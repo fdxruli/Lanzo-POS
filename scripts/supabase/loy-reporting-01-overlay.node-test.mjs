@@ -24,9 +24,14 @@ const pendingCatalog = {
 const appliedCatalog = { ...pendingCatalog, summary_definition_md5: '1d8c5f8730db56be2ea65d63a3ff728c',
   process_definition_md5: pendingCatalog.process_definition_md5 };
 const catalogText = (values = pendingCatalog) => `${columns.join(',')}\n${columns.map(key => values[key]).join(',')}\n`;
-const migrationList = versions => [
+const legacyVersion = '20261119010000';
+const legacyFile = '20261119010000_far_001_pharmacy_financial_reports.sql';
+const legacyEntry = { filename: legacyFile, bytes: Buffer.from(';\n') };
+const withLegacy = files => files.some(file => file.filename.slice(0, 14) === legacyVersion)
+  ? files : [legacyEntry, ...files];
+const migrationList = (versions, includeLegacy = true) => [
   'Local | Remote | Time', '------|--------|-----',
-  ...versions.map(version => `${version} | ${version} | 2026-01-01 00:00:00`)
+  ...(includeLegacy && !versions.includes(legacyVersion) ? [legacyVersion, ...versions] : versions).map(version => `${version} | ${version} | 2026-01-01 00:00:00`)
 ].join('\n');
 const candidateBytes = fs.readFileSync(new URL('../../supabase/migrations/20261226010000_loy_reporting_01_wallet_reconciliation.sql', import.meta.url));
 const baseFile = '20261201010000_production_historical_name_not_in_repository.sql';
@@ -38,6 +43,7 @@ function tempDirs() {
   const fetchedDirectory = path.join(root, 'release', 'supabase', 'migrations');
   fs.mkdirSync(fetchedDirectory, { recursive: true });
   fs.writeFileSync(path.join(fetchedDirectory, baseFile), baseSql);
+  fs.writeFileSync(path.join(fetchedDirectory, legacyFile), legacyEntry.bytes);
   return { root, fetchedDirectory, snapshotPath: path.join(root, 'snapshot.private.json') };
 }
 
@@ -52,7 +58,7 @@ const fetchedSerialization = bytes => Buffer.from(`${parseSqlStatements(bytes.to
 function prepareProofHistory(historyFiles, listedVersions = historyFiles.map(file => file.filename.slice(0, 14))) {
   const paths = tempDirs();
   for (const name of fs.readdirSync(paths.fetchedDirectory)) fs.rmSync(path.join(paths.fetchedDirectory, name));
-  for (const item of historyFiles) fs.writeFileSync(path.join(paths.fetchedDirectory, item.filename), item.bytes);
+  for (const item of withLegacy(historyFiles)) fs.writeFileSync(path.join(paths.fetchedDirectory, item.filename), item.bytes);
   prepare({ ...paths, migrationListOutput: migrationList(listedVersions), catalogProbeOutput: catalogText(),
     expectedVersions: SPEC.expectedVersions, candidateBytes });
   const dryRunPath = path.join(paths.root, 'dry-run.private.txt');
@@ -117,11 +123,11 @@ fi
     run({ remoteFiles = historyFiles, ledgerVersions = remoteFiles.map(file => file.filename.slice(0, 14)),
       fetchFail = false, listFail = false, malformedList = false, mainSha = expectedGitSha,
       snapshotTamper = false, overlayTamper = null, unexpectedFile = false,
-      linkedProjectRef = SPEC.projectRef, freshCatalog = pendingCatalog, proofTamper = false } = {}) {
+      linkedProjectRef = SPEC.projectRef, freshCatalog = pendingCatalog, proofTamper = false, omitLegacy = false } = {}) {
       for (const name of fs.readdirSync(remoteSource)) fs.rmSync(path.join(remoteSource, name));
-      for (const item of remoteFiles) fs.writeFileSync(path.join(remoteSource, item.filename), item.bytes);
+      for (const item of (omitLegacy ? remoteFiles : withLegacy(remoteFiles))) fs.writeFileSync(path.join(remoteSource, item.filename), item.bytes);
       if (unexpectedFile) fs.writeFileSync(path.join(remoteSource, 'README.txt'), 'unexpected local evidence');
-      fs.writeFileSync(listPath, malformedList ? 'unparseable migration evidence\n' : migrationList(ledgerVersions));
+      fs.writeFileSync(listPath, malformedList ? 'unparseable migration evidence\n' : migrationList(ledgerVersions, !omitLegacy));
       fs.writeFileSync(callsPath, '');
       fs.writeFileSync(catalogPath, catalogText(freshCatalog));
       if (proofTamper) {
@@ -190,12 +196,12 @@ test('prepares exactly one candidate over fetched Production names without chang
     const result = prepare({ ...paths, migrationListOutput: migrationList(['20261201010000']),
       catalogProbeOutput: catalogText(), expectedVersions: SPEC.expectedVersions, candidateBytes });
     assert.equal(result.state, 'pending');
-    assert.deepEqual(fs.readdirSync(paths.fetchedDirectory).sort(), [baseFile, SPEC.candidateFile].sort());
+    assert.deepEqual(fs.readdirSync(paths.fetchedDirectory).sort(), [legacyFile, baseFile, SPEC.candidateFile].sort());
     assert.deepEqual(fs.readFileSync(path.join(paths.fetchedDirectory, baseFile)), before);
     assert.equal(hash(fs.readFileSync(path.join(paths.fetchedDirectory, SPEC.candidateFile))), SPEC.candidateSha256);
     const snapshot = JSON.parse(fs.readFileSync(paths.snapshotPath, 'utf8'));
-    assert.deepEqual(snapshot.baseline.historicalFiles, [{ filename: baseFile, version: '20261201010000', sha256: hash(JSON.stringify(parseSqlStatements(baseSql.toString('utf8')))) }]);
-    assert.deepEqual(snapshot.baseline.remoteVersions, ['20261201010000']);
+    assert.deepEqual(snapshot.baseline.historicalFiles, [{ filename: legacyFile, version: legacyVersion, sha256: hash(legacyEntry.bytes) }, { filename: baseFile, version: '20261201010000', sha256: hash(JSON.stringify(parseSqlStatements(baseSql.toString('utf8')))) }]);
+    assert.deepEqual(snapshot.baseline.remoteVersions, [legacyVersion, '20261201010000']);
     assert.equal(snapshot.baseline.historicalFiles.some(row => row.version === SPEC.candidateVersion), false,
       'candidate SQL must stay out of the historical approval fingerprint');
     assert.equal(verifyPending({ ...paths, migrationListOutput: migrationList(['20261201010000']),
@@ -249,7 +255,7 @@ test('stops without adding SQL for wrong package, preview history, extra version
       const result = prepare({ ...paths, migrationListOutput: migrationList(item.versions),
         catalogProbeOutput: catalogText(item.catalog), expectedVersions: SPEC.expectedVersions, candidateBytes });
       assert.equal(result.state, 'uncertain');
-      assert.deepEqual(fs.readdirSync(paths.fetchedDirectory), [baseFile], 'uncertain must not add candidate SQL');
+      assert.deepEqual(fs.readdirSync(paths.fetchedDirectory).sort(), [legacyFile, baseFile].sort(), 'uncertain must not add candidate SQL');
       assert.equal(fs.existsSync(paths.snapshotPath), false);
     } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
   }
@@ -257,7 +263,7 @@ test('stops without adding SQL for wrong package, preview history, extra version
   try {
     assert.throws(() => prepare({ ...paths, migrationListOutput: migrationList(['20261201010000']),
       catalogProbeOutput: catalogText(), expectedVersions: '20261226010001', candidateBytes }), /expected_versions/);
-    assert.deepEqual(fs.readdirSync(paths.fetchedDirectory), [baseFile]);
+    assert.deepEqual(fs.readdirSync(paths.fetchedDirectory).sort(), [legacyFile, baseFile].sort());
   } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
 });
 
@@ -356,12 +362,12 @@ test('fresh remote verifier accepts only the authorized private historical inven
   const remoteFetchedDirectory = path.join(paths.root, 'final-independent-fetch', 'supabase', 'migrations');
   fs.mkdirSync(remoteFetchedDirectory, { recursive: true });
   try {
-    for (const item of history) fs.writeFileSync(path.join(remoteFetchedDirectory, item.filename), item.bytes);
+    for (const item of withLegacy(history)) fs.writeFileSync(path.join(remoteFetchedDirectory, item.filename), item.bytes);
     const verified = verifyFreshRemoteInventory({ overlayDirectory: paths.fetchedDirectory, snapshotPath: paths.snapshotPath,
       remoteFetchedDirectory, migrationListOutput: migrationList(history.map(item => item.filename.slice(0, 14))),
       expectedVersions: SPEC.expectedVersions, candidateBytes });
     assert.equal(verified.remoteInventoryVerified, true);
-    assert.equal(verified.remoteCount, 2);
+    assert.equal(verified.remoteCount, 3);
     // Fresh fetch may reserialize only separators; the SQL statements must
     // remain identical and ordered, while genuinely changed SQL is rejected.
     fs.writeFileSync(path.join(remoteFetchedDirectory, history[0].filename), Buffer.from('  \nselect 1;\n\n'));
@@ -397,6 +403,12 @@ test('apply-guarded consumes a fresh controlled remote fetch and never calls db 
     const failures = [
       { label: 'historical SQL changed at same version', remoteFiles: [{ ...fileA, bytes: Buffer.from('select 8;\n') }, fileB] },
       { label: 'historical SQL missing', remoteFiles: [{ ...fileA, bytes: Buffer.from('') }, fileB] },
+      { label: 'legacy placeholder missing', omitLegacy: true },
+      { label: 'legacy filename changed', remoteFiles: [{ ...legacyEntry, filename: `${legacyVersion}_renamed.sql` }, fileA, fileB] },
+      { label: 'legacy placeholder changed bytes', remoteFiles: [{ ...legacyEntry, bytes: Buffer.from(';\r\n') }, fileA, fileB] },
+      { label: 'legacy placeholder blank', remoteFiles: [{ ...legacyEntry, bytes: Buffer.alloc(0) }, fileA, fileB] },
+      { label: 'legacy placeholder contains SQL', remoteFiles: [{ ...legacyEntry, bytes: Buffer.from('select 1;') }, fileA, fileB] },
+      { label: 'legacy catalog evidence revoked', freshCatalog: { ...pendingCatalog, security_verified: false } },
       { label: 'historical filename changed at same version', remoteFiles: [{ ...fileA, filename: '20261201010000_renamed_history.sql' }, fileB] },
       { label: 'additional version', remoteFiles: [fileA, fileB, fileC] },
       { label: 'missing version', remoteFiles: [fileA] },
@@ -528,4 +540,46 @@ test('the disposable reporting regression runs on the exact HEAD even after an u
   assert.match(step, /--isolated-fixture --current-financial --far-001-reports --loy-reporting-01/u);
   assert.doesNotMatch(step, /continue-on-error/u);
   assert.ok(workflow.includes('--far-001-reports --loy-00-3-only'));
+});
+
+test('reproduces the verified FAR-001 historical NULL ledger entry without reconstructing its SQL', () => {
+  const paths = tempDirs();
+  const legacy = '20261119010000_far_001_pharmacy_financial_reports.sql';
+  try {
+    fs.writeFileSync(path.join(paths.fetchedDirectory, legacy), legacyEntry.bytes);
+    const result = prepare({ ...paths, migrationListOutput: migrationList(['20261119010000', '20261201010000']),
+      catalogProbeOutput: catalogText(), expectedVersions: SPEC.expectedVersions, candidateBytes });
+    assert.equal(result.state, 'pending');
+    assert.deepEqual(fs.readFileSync(path.join(paths.fetchedDirectory, legacy)), legacyEntry.bytes);
+    const snapshot = JSON.parse(fs.readFileSync(paths.snapshotPath, 'utf8'));
+    assert.deepEqual(snapshot.baseline.historicalFiles.find(row => row.filename === legacy),
+      { filename: legacy, version: '20261119010000', sha256: hash(legacyEntry.bytes) });
+  } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+});
+
+test('legacy exception is restricted to one exact historical placeholder and verified catalog', () => {
+  for (const scenario of [
+    { label: 'unknown empty SQL', edit: dir => fs.writeFileSync(path.join(dir, baseFile), '') },
+    { label: 'candidate empty SQL', edit: dir => fs.writeFileSync(path.join(dir, SPEC.candidateFile), '') },
+    { label: 'legacy name drift', edit: dir => fs.renameSync(path.join(dir, legacyFile), path.join(dir, `${legacyVersion}_renamed.sql`)) },
+    { label: 'legacy SQL invented', edit: dir => fs.writeFileSync(path.join(dir, legacyFile), 'select 1;') },
+    { label: 'legacy missing', edit: dir => fs.unlinkSync(path.join(dir, legacyFile)) }
+  ]) {
+    const paths = tempDirs();
+    try {
+      scenario.edit(paths.fetchedDirectory);
+      assert.throws(() => prepare({ ...paths, migrationListOutput: migrationList(['20261201010000']),
+        catalogProbeOutput: catalogText(), expectedVersions: SPEC.expectedVersions, candidateBytes }),
+      /empty SQL|legacy NULL migration placeholder/, scenario.label);
+      assert.equal(fs.existsSync(paths.snapshotPath), false);
+    } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
+  }
+  const paths = tempDirs();
+  try {
+    const result = prepare({ ...paths, migrationListOutput: migrationList(['20261201010000']),
+      catalogProbeOutput: catalogText({ ...pendingCatalog, security_verified: false }),
+      expectedVersions: SPEC.expectedVersions, candidateBytes });
+    assert.equal(result.state, 'uncertain');
+    assert.equal(fs.existsSync(path.join(paths.fetchedDirectory, SPEC.candidateFile)), false);
+  } finally { fs.rmSync(paths.root, { recursive: true, force: true }); }
 });

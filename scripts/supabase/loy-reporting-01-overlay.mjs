@@ -9,6 +9,13 @@ import { remoteVersionsFromList } from './verify-canonical-migration-ledger.mjs'
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const fail = message => { throw new Error(`LOY_REPORTING_01_OVERLAY: ${message}`); };
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+// The sole historical row missing SQL in the verified production ledger.
+// Do not reconstruct it from the repository or accept an arbitrary empty file.
+const LEGACY_NULL_VERSION = '20261119010000';
+const LEGACY_NULL_FILE = '20261119010000_far_001_pharmacy_financial_reports.sql';
+// CLI v2.79.0 migration fetch writes strings.Join(statements, ";\n") + ";\n";
+// for the verified NULL statement array, the exact placeholder is ";\n".
+const LEGACY_NULL_BYTES = Buffer.from(';\n', 'utf8');
 const MIGRATION_FILE = /^(\d{14})_([A-Za-z0-9][A-Za-z0-9_-]*)\.sql$/;
 // Exact definitions and ACLs observed in production, 2026-12-23. The
 // after fingerprints are independently checked by the disposable PG probe.
@@ -81,7 +88,16 @@ function inventory(directory) {
     // Bind historical SQL to its exact ordered statements, while tolerating
     // the separator whitespace that migration fetch can add or remove.
     // The new candidate remains byte-pinned in the pending overlay.
-    const statements = parseSqlStatements(decodeSql(bytes, entry.name));
+    const sql = decodeSql(bytes, entry.name);
+    if (version === LEGACY_NULL_VERSION) {
+      // The linked catalog probe independently requires the exact NULL ledger
+      // row. Bind the fetched placeholder byte-for-byte to the approval proof.
+      if (entry.name !== LEGACY_NULL_FILE || !bytes.equals(LEGACY_NULL_BYTES)) {
+        fail('verified legacy NULL migration placeholder differs from the reviewed identity');
+      }
+      return { filename: entry.name, version, sha256: sha256(bytes) };
+    }
+    const statements = parseSqlStatements(sql);
     if (statements.length === 0) fail('fetched history contains empty SQL evidence');
     const digest = version === SPEC.candidateVersion
       ? sha256(bytes)
@@ -89,6 +105,7 @@ function inventory(directory) {
     return { filename: entry.name, version, sha256: digest };
   }).sort((left, right) => left.version < right.version ? -1 : left.version > right.version ? 1 : 0);
   if (new Set(rows.map(row => row.version)).size !== rows.length) fail('fetched history contains duplicate versions');
+  if (!rows.some(row => row.filename === LEGACY_NULL_FILE)) fail('verified legacy NULL migration placeholder is missing');
   return rows;
 }
 
@@ -183,7 +200,8 @@ function isValidPendingSnapshot(snapshot, spec = SPEC) {
   const historicalVersions = snapshot.baseline.historicalFiles.map(row => row.version);
   const candidateRows = snapshot.files.filter(row => row.version === spec.candidateVersion);
   const historicFiles = snapshot.files.filter(row => row.version !== spec.candidateVersion);
-  return !historicalVersions.includes(spec.candidateVersion)
+  return snapshot.baseline.historicalFiles.some(row => row.filename === LEGACY_NULL_FILE && row.sha256 === sha256(LEGACY_NULL_BYTES))
+    && !historicalVersions.includes(spec.candidateVersion)
     && same(snapshot.baseline.remoteVersions, historicalVersions)
     && same(historicFiles, snapshot.baseline.historicalFiles)
     && candidateRows.length === 1 && candidateRows[0].filename === spec.candidateFile
