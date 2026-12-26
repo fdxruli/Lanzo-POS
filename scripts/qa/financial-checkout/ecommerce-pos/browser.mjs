@@ -2479,6 +2479,7 @@ try {
         assert.equal(reconciled.success, true, JSON.stringify(reconciled));
         assert.equal(reconciled.financialOperationId, before.operation);
         let pwaProjectionEvidence = null;
+        let pwaIdentityCorrelation = null;
         let unavailable = null;
         let contradictory = null;
         if (financialVerify || pwaRecovery) {
@@ -2518,7 +2519,7 @@ try {
           assert.match(pwaOriginalIdentity.requestHash, /^sha256:[a-f0-9]{64}$/i);
           assert.equal(pwaOriginalIdentity.idempotencyKey, `ecommerce:${oid}`);
           assert.equal(pwaOriginalIdentity.operationStatus, 'completed');
-          const pwaIdentityCorrelation = identityCorrelation(pwaOriginalIdentity);
+          pwaIdentityCorrelation = identityCorrelation(pwaOriginalIdentity);
           const projectedPending = await local();
           assert.ok(projectedPending.active && projectedPending.locked && projectedPending.actorOwnershipPresent);
           assert.equal(projectedPending.saleStatus, 'closed');
