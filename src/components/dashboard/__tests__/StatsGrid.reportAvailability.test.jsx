@@ -122,7 +122,7 @@ describe('Cloud official dashboard report availability', () => {
     expectCard(container, 'Ganancia bruta', profit);
   }
 
-  it('mounts the official wallet amount independently and hides it for an old contract or wrong period', () => {
+  it('mounts wallet independently and keeps old contracts unavailable without showing another period', () => {
     const report = cloud(15, 5);
     Object.assign(report.overview, { initial_collected_total: 12, wallet_applied_total: 3,
       originated_credit_total: 0, current_debt_total: 0, current_debt_scope: 'license' });
@@ -136,7 +136,7 @@ describe('Cloud official dashboard report availability', () => {
     rerender(view({ ...report, overview: { ...report.overview, wallet_applied_total: null } }));
     expect(within(screen.getByText('Monedero aplicado').closest('.stat-card-modern')).getByText('Incompleto')).toBeVisible();
     rerender(view(cloud()));
-    expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+    expect(within(screen.getByText('Monedero aplicado').closest('.stat-card-modern')).getByText('No disponible')).toBeVisible();
     rerender(view(report, { requestedRange: { ...requestedRange, dateFrom: '2026-12-07T00:00:00.000Z' } }));
     expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
   });

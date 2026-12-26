@@ -776,6 +776,9 @@ try:
       sql("UPDATE private.pos_loyalty_entries SET event_type='earn' WHERE idempotency_key='redeem-test'; UPDATE public.pos_sale_payments SET method='card' WHERE id='loy-report-wallet'")
       traditional=wallet_report()
       assert [traditional[k] for k in ('initial_collected_total','wallet_applied_total','originated_credit_total')] == [15,0,0], traditional
+      sql("UPDATE public.pos_sale_payments SET method='cash' WHERE id='loy-report-wallet'")
+      cash_only=wallet_report()
+      assert [cash_only[k] for k in ('initial_collected_total','wallet_applied_total','originated_credit_total')] == [15,0,0], cash_only
       sql("UPDATE private.pos_loyalty_entries SET event_type='redeem' WHERE idempotency_key='redeem-test'; UPDATE public.pos_sale_payments SET method='loyalty_wallet' WHERE id='loy-report-wallet'")
       for method in ('card','transfer'):
        sql("UPDATE public.pos_sale_payments SET method="+lit(method)+" WHERE id='financial-paid-pay'")

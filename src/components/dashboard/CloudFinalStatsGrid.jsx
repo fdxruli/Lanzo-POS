@@ -255,7 +255,7 @@ export default function CloudFinalStatsGrid({
           </div>
         </div>
 
-        {metrics.walletApplied && metrics.walletApplied.reason !== 'wallet_not_in_report' && (
+        {metrics.walletApplied && (
           <MetricCard
             label="Monedero aplicado"
             value={metricDisplay(metrics.walletApplied, formatCurrency)}
