@@ -9,23 +9,23 @@
   },
   "delta": {
     "entries": 0,
-    "totalBytes": 57646,
+    "totalBytes": -13196,
     "scriptEntries": 0,
-    "scriptBytes": 54270
+    "scriptBytes": -16572
   },
   "margins": {
-    "candidateTotalBytes": -39360,
-    "candidateLargestScriptBytes": 228655
+    "candidateTotalBytes": 31482,
+    "candidateLargestScriptBytes": 299497
   },
   "logicalChanges": [],
   "base": {
-    "directory": "/workspace/.qa-sales-history-current-base/dist",
+    "directory": "/tmp/baseline-boot",
     "entries": 40,
     "totalBytes": 6656714,
     "scripts": 32,
     "scriptBytes": 5724940,
     "largestScript": {
-      "url": "assets/App-D91DKCQa.js",
+      "url": "assets/App-BXNCAqd_.js",
       "bytes": 2862827
     },
     "files": [
@@ -34,7 +34,7 @@
         "bytes": 864129
       },
       {
-        "url": "assets/App-D91DKCQa.js",
+        "url": "assets/App-BXNCAqd_.js",
         "bytes": 2862827
       },
       {
@@ -42,7 +42,7 @@
         "bytes": 7932
       },
       {
-        "url": "assets/AssistantBot-DQgw9GHF.js",
+        "url": "assets/AssistantBot-CyVUddd4.js",
         "bytes": 17844
       },
       {
@@ -54,83 +54,83 @@
         "bytes": 55018
       },
       {
-        "url": "assets/botReadService-D03Gxsu0.js",
+        "url": "assets/botReadService-UqTQ-dHQ.js",
         "bytes": 9271
       },
       {
-        "url": "assets/customerCreditSyncHandler-DvX4wrug.js",
+        "url": "assets/customerCreditSyncHandler-CzXOQUkf.js",
         "bytes": 73501
       },
       {
-        "url": "assets/customerSyncHandler-D--YdM_r.js",
+        "url": "assets/customerSyncHandler-F7GTpw0E.js",
         "bytes": 13061
       },
       {
-        "url": "assets/databaseRuntime-BZrSI5aN.js",
+        "url": "assets/databaseRuntime-D8lht2l_.js",
         "bytes": 6256
       },
       {
-        "url": "assets/devConsoleCapture-D4rmcYUI.js",
+        "url": "assets/devConsoleCapture-DZDb73mC.js",
         "bytes": 3115
       },
       {
-        "url": "assets/devConsolePreferences-CfKMVr7c.js",
+        "url": "assets/devConsolePreferences-Nb3DUVya.js",
         "bytes": 1960
+      },
+      {
+        "url": "assets/ErrorBoundary-dNLLpWGk.js",
+        "bytes": 26020
       },
       {
         "url": "assets/ErrorBoundary-DWbmIn-i.css",
         "bytes": 8264
       },
       {
-        "url": "assets/ErrorBoundary-TioqECXA.js",
-        "bytes": 26020
-      },
-      {
-        "url": "assets/GlobalToaster-CM71aAI4.js",
+        "url": "assets/GlobalToaster-MN4CuKZd.js",
         "bytes": 6989
       },
       {
-        "url": "assets/incidentEventCenter-B-rNg5nA.js",
+        "url": "assets/incidentEventCenter-HKyFvyOU.js",
         "bytes": 7534
       },
       {
-        "url": "assets/index-B9tNYN9m.js",
+        "url": "assets/index-BBHows2-.js",
         "bytes": 402210
-      },
-      {
-        "url": "assets/index-BtI9dYwA.js",
-        "bytes": 13467
       },
       {
         "url": "assets/index-DpUzxb8D.css",
         "bytes": 47189
       },
       {
+        "url": "assets/index-PN6rS3lo.js",
+        "bytes": 13467
+      },
+      {
         "url": "assets/mobileZoomGuard-ChvuixZe.js",
         "bytes": 665
       },
       {
-        "url": "assets/pharmacyComposition-DNkWIwX9.js",
+        "url": "assets/pharmacyComposition-DzzMrCrN.js",
         "bytes": 38223
       },
       {
-        "url": "assets/PosApplicationBootstrap-CIxBm3X4.js",
+        "url": "assets/PosApplicationBootstrap-z1yatqs0.js",
         "bytes": 140597
       },
       {
-        "url": "assets/posSyncBootstrapAutoCoordinator-ykYUzIKX.js",
+        "url": "assets/posSyncBootstrapAutoCoordinator-Di7O3cyb.js",
         "bytes": 23872
       },
       {
-        "url": "assets/productStoreRecoveryGuard-DetdAqM9.js",
+        "url": "assets/productStoreRecoveryGuard-CnouiDi_.js",
         "bytes": 1128
       },
       {
-        "url": "assets/settingsAccessPolicy-DHhDHVEE.js",
+        "url": "assets/settingsAccessPolicy-B6TW0XQb.js",
         "bytes": 3534
       },
       {
-        "url": "assets/storageManager-Y1Ep-_Xr.js",
+        "url": "assets/storageManager-DpsJ_WYo.js",
         "bytes": 6084
       },
       {
@@ -138,19 +138,19 @@
         "bytes": 649
       },
       {
-        "url": "assets/useAppStore-C7-UzTi0.js",
+        "url": "assets/useAppStore-D38btF4h.js",
         "bytes": 1072789
       },
       {
-        "url": "assets/useInventoryCatalogStore-B4NFHy8B.js",
+        "url": "assets/useInventoryCatalogStore-BL7rjC4_.js",
         "bytes": 8640
       },
       {
-        "url": "assets/useMessageStore-BNAap-z1.js",
+        "url": "assets/useMessageStore-DZg73ccN.js",
         "bytes": 774
       },
       {
-        "url": "assets/usePosCatalogStore-DSC_j4zx.js",
+        "url": "assets/usePosCatalogStore-CVopVpPZ.js",
         "bytes": 144013
       },
       {
@@ -192,31 +192,31 @@
     ]
   },
   "candidate": {
-    "directory": "/workspace/Lanzo-POS/dist",
+    "directory": "/tmp/receipt-boot",
     "entries": 40,
-    "totalBytes": 6714360,
+    "totalBytes": 6643518,
     "scripts": 32,
-    "scriptBytes": 5779210,
+    "scriptBytes": 5708368,
     "largestScript": {
-      "url": "assets/App-54Dpg7UQ.js",
-      "bytes": 2917073
+      "url": "assets/App-B7cKF0RX.js",
+      "bytes": 2846231
     },
     "files": [
       {
-        "url": "assets/App-54Dpg7UQ.js",
-        "bytes": 2917073
+        "url": "assets/App-B7cKF0RX.js",
+        "bytes": 2846231
       },
       {
         "url": "assets/App-CRH6xCbU.css",
         "bytes": 867505
       },
       {
-        "url": "assets/AssistantBot-BfzX5-vg.css",
-        "bytes": 7932
+        "url": "assets/AssistantBot-0n3Tc_fX.js",
+        "bytes": 17844
       },
       {
-        "url": "assets/AssistantBot-DfolLb6U.js",
-        "bytes": 17844
+        "url": "assets/AssistantBot-BfzX5-vg.css",
+        "bytes": 7932
       },
       {
         "url": "assets/big-iguAmrCy.js",
@@ -227,31 +227,31 @@
         "bytes": 55018
       },
       {
-        "url": "assets/botReadService-CytkC8Dc.js",
+        "url": "assets/botReadService-CMQDFfkc.js",
         "bytes": 9271
       },
       {
-        "url": "assets/customerCreditSyncHandler-nPuxB4Gp.js",
+        "url": "assets/customerCreditSyncHandler-f-NUjtvg.js",
         "bytes": 73501
       },
       {
-        "url": "assets/customerSyncHandler-DWMYxkiD.js",
+        "url": "assets/customerSyncHandler-H2szx0PG.js",
         "bytes": 13061
       },
       {
-        "url": "assets/databaseRuntime-DlcmyMc4.js",
+        "url": "assets/databaseRuntime-CrGFw0d0.js",
         "bytes": 6256
       },
       {
-        "url": "assets/devConsoleCapture-V_Ox6dPF.js",
+        "url": "assets/devConsoleCapture-BV0fe5gX.js",
         "bytes": 3115
       },
       {
-        "url": "assets/devConsolePreferences-FwAKsaPl.js",
+        "url": "assets/devConsolePreferences-CQJQgA_z.js",
         "bytes": 1960
       },
       {
-        "url": "assets/ErrorBoundary-Bh2gcAIM.js",
+        "url": "assets/ErrorBoundary-D7LOsE0c.js",
         "bytes": 26020
       },
       {
@@ -259,51 +259,51 @@
         "bytes": 8264
       },
       {
-        "url": "assets/GlobalToaster-BB6s5ho1.js",
+        "url": "assets/GlobalToaster-DkkXPj7B.js",
         "bytes": 6989
       },
       {
-        "url": "assets/incidentEventCenter-CrkE-XRE.js",
+        "url": "assets/incidentEventCenter-BoevceJh.js",
         "bytes": 7534
+      },
+      {
+        "url": "assets/index-Chxo6Czx.js",
+        "bytes": 13467
+      },
+      {
+        "url": "assets/index-CyCKRwud.js",
+        "bytes": 402210
       },
       {
         "url": "assets/index-DpUzxb8D.css",
         "bytes": 47189
       },
       {
-        "url": "assets/index-ihefqR_K.js",
-        "bytes": 402210
-      },
-      {
-        "url": "assets/index-URgIMsyj.js",
-        "bytes": 13467
-      },
-      {
         "url": "assets/mobileZoomGuard-ChvuixZe.js",
         "bytes": 665
       },
       {
-        "url": "assets/pharmacyComposition-BcXuDuqo.js",
+        "url": "assets/pharmacyComposition-Cs28ibbA.js",
         "bytes": 38223
       },
       {
-        "url": "assets/PosApplicationBootstrap-DY3m3kr_.js",
+        "url": "assets/PosApplicationBootstrap-DJ05-mhd.js",
         "bytes": 140597
       },
       {
-        "url": "assets/posSyncBootstrapAutoCoordinator-CF-g-ahP.js",
+        "url": "assets/posSyncBootstrapAutoCoordinator-C9l4EV5P.js",
         "bytes": 23872
       },
       {
-        "url": "assets/productStoreRecoveryGuard--GEqo1Df.js",
+        "url": "assets/productStoreRecoveryGuard-iydjn9HS.js",
         "bytes": 1128
       },
       {
-        "url": "assets/settingsAccessPolicy-bD3usgr1.js",
+        "url": "assets/settingsAccessPolicy-CCqhKvru.js",
         "bytes": 3534
       },
       {
-        "url": "assets/storageManager-GCvySlyJ.js",
+        "url": "assets/storageManager-6alEa8S8.js",
         "bytes": 6084
       },
       {
@@ -311,19 +311,19 @@
         "bytes": 649
       },
       {
-        "url": "assets/useAppStore-nDYhUGfa.js",
+        "url": "assets/useAppStore-QUvmEYfY.js",
         "bytes": 1072813
       },
       {
-        "url": "assets/useInventoryCatalogStore-CPhgk-ac.js",
+        "url": "assets/useInventoryCatalogStore-COC-s4GV.js",
         "bytes": 8640
       },
       {
-        "url": "assets/useMessageStore-5csOXwn3.js",
+        "url": "assets/useMessageStore-qk9H8eJV.js",
         "bytes": 774
       },
       {
-        "url": "assets/usePosCatalogStore-99PEmOHR.js",
+        "url": "assets/usePosCatalogStore-OIerXAsF.js",
         "bytes": 144013
       },
       {

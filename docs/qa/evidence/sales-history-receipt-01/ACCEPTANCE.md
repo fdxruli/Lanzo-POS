@@ -1,5 +1,36 @@
 # SALES-HISTORY-RECEIPT-01 — aceptación y evidencia
 
+## Revalidación de #741 en edd853992bf7b31542df6dbe8d23bb99236d526e
+
+**NO-GO funcional.** APP-BUG-018 sigue abierto. El presupuesto pasa. Faltan actores autorizados y dos negocios de QA Pro para validar Reports, mine/license, revocación y aislamiento. Falta operar el selector nativo de archivos y el diálogo de impresión en dispositivo.
+
+### Presupuesto y regresiones
+
+Los dos JSON de precaché de esta carpeta corresponden a esta revalidación. Con Node 24.22.3 y las mismas dependencias y variables sintéticas indicadas abajo se ejecutaron ambos perfiles con `npm run build` y auditorías postbuild.
+
+| Perfil | BASE 9f195e88 | b15610ad | edd85399 | Margen hasta 6 675 000 B |
+|---|---:|---:|---:|---:|
+| PWA update | 6656789 | 6714435 | 6643593 | 31407 |
+| POS boot | 6656714 | 6714360 | 6643518 | 31482 |
+
+El incremento inicial de 57 646 B se concentraba en App.js (+54 246 B, incluye servicio y diálogo históricos), App.css (+3376 B) y otros JS (+24 B). El plugin de Rollup en scripts/admin-string-pool.mjs reutiliza literales repetidos del chunk App en builds sin sourcemap. Ahorra 70 842 B por perfil. Se mantienen 40 rutas, 32 JS de 48 y App de 2 846 231 B. La optimización afecta a todo App, por lo que se debe seguir probando el arranque y los flujos ajenos al historial.
+
+- PASS en ambos perfiles con `LANZO_ADMIN_PWA_BUILD_REQUIRED=1 npx vitest run adminPwaArchitecture adminStartupPrecacheAudit tenantRuntimeRouter productCatalogQueryService productCatalogPagination --maxWorkers=2`. BASE 122 y un omitido por Store ausente. Candidata 123. Tras `npm run build:store` en árboles separados con ambas variables BUILD_REQUIRED activas, adminPwaArchitecture y adminLazyRouteRecoveryArchitecture pasaron 29/29 en ambos.
+- RED en 9c2828697cbe5153c33b0909a3eb82f79d3b5e82 al copiar el test actual del servicio y envolver assertCurrent en Promise.resolve para admitir la antigua API síncrona. Los casos `blocks a payment breakdown` y `blocks sale-level totals` devolvían partial. `revalidates the durable sale status` resolvía tras cancelación. Estas correcciones ya estaban en b15610ad.
+- GREEN con `npx vitest run historicalReceiptService HistoricalSaleReceiptDialog admin-string-pool` (43 de servicio y diálogo más 1 del plugin). Las pruebas adicionales del diálogo simulan el rechazo del servicio y comprueban los tres botones. ESLint focal sin errores.
+- Los ocho workflows de edd85399 terminaron en success. [PR127](https://github.com/fdxruli/Lanzo-POS/actions/runs/51967320285) registró failure tanto en MAIN_OUTCOME como PR_OUTCOME, con fallos de exportación OSS en ambos. No se certifica la suite global íntegra ni la igualdad de todos los fallos por ese indicador.
+
+### Free Local en Chromium
+
+Desde la raíz, con Chromium y Playwright Python instalados, ejecutar `python scripts/qa/sales-history-receipt-01/free-offline.py dist` contra el build sintético PWA update. Alta y permisos simulados. Producto, apertura de Caja y venta por interfaz sin solicitar comprobante. Antes de recargar se retiran las rutas simuladas, se detiene el servidor y se desconecta Chromium. Se exige respuesta del service worker y una venta persistida.
+
+PASS para la venta de Agua Muse por 15, efectivo recibido 20 y cambio 5. [PNG descargado](free-offline.png), [PDF del popup en headless](free-print.pdf) y [huellas antes y después](free-offline.json). Los 36 almacenes del tenant conservaron contenido y conteos. Cero escrituras instrumentadas y cero solicitudes comerciales observadas. Hubo intentos offline de lectura del dashboard en cuatro rutas también observadas en el control de ventana en blanco. No se afirma silencio de red. La primera prueba falló al mantener respuestas simuladas de perfil tras desconectar (dos put en company). Al retirar esas rutas desaparecieron los put. El control distingue tipos de llamadas, no garantiza frecuencias idénticas.
+
+---
+
+## Registro anterior de dff3171 (resultados históricos, reemplazados arriba donde corresponda)
+
+
 ## Base y alcance
 
 - BASE inicial conocida: `fc5a0ec2cdf02c273dd1eced70f8448da670d285`. `origin/main` incorporó #740, #739 y #742; la BASE vigente/revalidada es `9f195e8850290889eaa845f7fe7cf3f7dfb975e7`.
