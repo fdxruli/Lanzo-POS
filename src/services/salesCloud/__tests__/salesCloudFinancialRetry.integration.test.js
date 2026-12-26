@@ -284,7 +284,7 @@ vi.mock('../../ecommerce/ecommerceOrderService', () => ({ releaseEcommerceOrderP
 vi.mock('../../auth/actorRuntimeController', () => ({
   actorRuntimeController: {
     capture: () => runtime.actorHandle,
-    getState: () => runtime.actorHandle,
+    getState: () => ({ ...runtime.actorHandle, status: 'granted' }),
     subscribe: listener => {
       runtime.actorListeners.add(listener);
       return () => runtime.actorListeners.delete(listener);
@@ -746,7 +746,7 @@ describe('active-order cloud retry transport', () => {
     const switchContext = () => {
       acting = other;
       runtime.database = replacement;
-      for (const listener of runtime.actorListeners) listener();
+      for (const listener of runtime.actorListeners) listener({ ...acting, status: 'granted' });
     };
     const table = original.table('sales');
     table.hook('creating').subscribe(switchContext);
@@ -860,6 +860,7 @@ it.each(['event', 'hydration'])('recovers a lost V1 Cloud response and finalizes
   // Hydration opens a reusable empty cart beside the parked checkout. It does
   // not consume commercial capacity until it contains a saleable order.
   const orderB = state().currentOrderId;
+  expect(state().activeOrders.get(orderId)?.checkoutParkedAttemptId).toBe(attempt);
   expect(orderB).toBeTruthy();
   expect(countCommercialOrders(state().activeOrders)).toBe(0);
   state().updateOrder(orderB, {

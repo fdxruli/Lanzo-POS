@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { onTestFinished, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 
@@ -98,6 +98,12 @@ import { useActiveOrders } from '../useActiveOrders';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { getAdminUpdateCartState } from '../../../pwa/adminUpdateSafety';
 
+const grantCashier = (actorKey, tenant) => {
+  vi.spyOn(actorRuntimeController, 'getState').mockReturnValue({ status: 'granted', actorKey, tenant });
+  vi.spyOn(actorRuntimeController, 'capture').mockReturnValue({ actorKey, tenant, assertCurrent: vi.fn() });
+  onTestFinished(() => vi.restoreAllMocks());
+};
+
 const makeOrder = (id) => ({
   id,
   items: [{ id: 'product-1', quantity: 1, price: 20 }],
@@ -182,6 +188,7 @@ describe('useActiveOrders checkout lock persistence', () => {
   it.each(['loadOpenOrder', 'loadOrdersFromDB'])(
     '%s derives protection from the durable draft even when the lock flag is missing',
     async (load) => {
+      grantCashier('actor-a', { opaqueId: 'tenant-a', databaseName: 'db-a' });
       const durable = {
         ...dbState.sales.get('order-a'),
         checkoutDraft: true,
@@ -294,6 +301,7 @@ describe('useActiveOrders checkout lock persistence', () => {
 });
 
 it('retains a pending direct checkout while allowing only one commercial cart across hydration', async () => {
+  grantCashier('actor-a');
   const pending = {
     ...dbState.sales.get('order-a'),
     checkoutDraft: true,
@@ -630,6 +638,7 @@ it('does not manufacture a local successor draft when the predecessor SALES evid
 });
 
 it('rehydrates an isolated direct BLOCKED review without spending the single commercial slot or erasing evidence', async () => {
+  grantCashier('actor-qa');
   const {countCommercialOrders} = await import('../../../services/financial/checkoutAttemptRecovery');
   const {generateID} = await import('../../../services/utils');
   const database = new Dexie('lanzo-direct-blocked-review-'+crypto.randomUUID());
@@ -665,6 +674,7 @@ it('rehydrates an isolated direct BLOCKED review without spending the single com
 
 // Diagnostic fixture reproduces the reload following a conflict at the hook boundary.
 it.each([['CONFLICT',false],['PENDING_RECEIPT',false],['BLOCKED',true]])('R0 durable reload %s marked=%s',async(status,marked)=>{
+  grantCashier('actor-qa');
   const {countCommercialOrders}=await import('../../../services/financial/checkoutAttemptRecovery');
   const {generateID}=await import('../../../services/utils');
   const database=new Dexie('lanzo-r0-'+crypto.randomUUID());
@@ -715,7 +725,7 @@ it.each(['valid','legacy','wrong-hash','wrong-device','lease','duplicate','write
     checkoutParkedAttemptId:'attempt-r1',checkoutActorKey:actorKey,checkoutActorGeneration:3,checkoutDeviceRef:'device-r1',
     checkoutTenantOpaqueId:tenant.opaqueId,checkoutTenantDatabaseName:tenant.databaseName,
     checkoutFinancialIntentId:'intent-r1',checkoutFinancialIdempotencyKey:'key-r1',checkoutDirectReviewHashV1:scenario==='legacy'?null:requestHash};
-  const intent={id:'intent-r1',idempotencyKey:'key-r1',ledgerVersion:1,requestContractVersion:1,operationType,requestPayload,canonicalRequest,
+  const intent={id:'intent-r1',idempotencyKey:'key-r1',ledgerVersion:1,requestContractVersion:1,operationType,cashSessionId,cashStationId,requestPayload,canonicalRequest,
     requestHash:scenario==='wrong-hash'?'sha256:'+'0'.repeat(64):requestHash,status:'CONFLICT',lastReceiptStatus:'CONFLICT',dispatchAttemptCount:1,
     firstDispatchAt:'2026-12-23T13:40:00Z',lastDispatchAt:'2026-12-23T13:40:01Z',
     originActorKey:actorKey,originActorSessionId:'session-r1',originActorGeneration:3,
@@ -775,6 +785,7 @@ it.each([
   ['multiple-orders', 1, false, false, true, 'sal_placeholder'],
   ['legacy', null, false, false, false, 'sal_placeholder']
 ])('R1 recarga con carrito seleccionado y revisión durable: %s', async (_case, version, parked, filled, multiple, expectedId) => {
+  grantCashier('staff:qa');
   const { useAppStore } = await import('../../../store/useAppStore');
   const { countCommercialOrders, isEmptyUncommittedCommercialCart } = await import('../../../services/financial/checkoutAttemptRecovery');
   const appState = vi.spyOn(useAppStore, 'getState').mockReturnValue({ enableMultipleOrders: multiple });
@@ -817,6 +828,81 @@ it.each([
     appState.mockRestore();
     dbState.realDatabase = null;
     database.close();
+    await database.delete();
+  }
+});
+
+it.each([undefined, 1])('keeps protected SALES out of another session across both hydration paths (version %s)', async version => {
+  const { resetAndHydrateActiveOrdersForTenant, selectCurrentOrder } = await import('../useActiveOrders');
+  const database = new Dexie('review-session-' + crypto.randomUUID());
+  database.version(1).stores({ sales: 'id,status', financial_intents: 'id', transaction_log: '++id', menu: 'id', product_batches: 'id' });
+  await database.open();
+  dbState.realDatabase = database;
+  const router = await import('../../../services/db/tenantRuntimeRouter');
+  const tenant = { opaqueId: 'tenant', databaseName: database.name, generation: 1 };
+  const readiness = vi.spyOn(router, 'getTenantRuntimeReadiness').mockReturnValue({ ready: true, runtime: tenant });
+  const signIn = async actorId => {
+    actorRuntimeController.lock();
+    expect(useActiveOrders.getState().activeOrders.has('private')).toBe(false);
+    actorRuntimeController.beginAuthentication({ actorType: 'staff' });
+    actorRuntimeController.beginHandoffCheck();
+    await resetAndHydrateActiveOrdersForTenant();
+    expect(useActiveOrders.getState().activeOrders.has('private')).toBe(false);
+    actorRuntimeController.grant({ actorType: 'staff', actorId, sessionId: actorId, deviceRef: 'device', permissions: ['pos'] });
+  };
+  const sale = { ...makeOrder('private'), status: 'open', isSaved: false, checkoutDraft: true,
+    isLockedForCheckout: true, checkoutActorKey: 'staff:original', checkoutContinuityVersion: version,
+    checkoutTenantOpaqueId: tenant.opaqueId, checkoutTenantDatabaseName: tenant.databaseName,
+    checkoutAttemptId: 'held', checkoutParkedAttemptId: 'held', checkoutFinancialIntentId: 'intent',
+    checkoutFinancialIdempotencyKey: 'key', customerId: 'private-customer',
+    items: [{ id: 'product-1', trackStock: true, quantity: 1, price: 20 }] };
+  const intent = { id: 'intent', status: 'BLOCKED', dispatchAttemptCount: 1 };
+  try {
+    await database.sales.put({ ...sale, checkoutParkedAttemptId: null });
+    await database.financial_intents.put(intent);
+    await signIn('original');
+    expect(useActiveOrders.getState()).toMatchObject({ currentOrderId: sale.id, isCurrentOrderLocked: true });
+    await database.sales.put(sale);
+    await signIn('original');
+    expect(useActiveOrders.getState().activeOrders.has(sale.id)).toBe(true);
+    useActiveOrders.getState().switchOrder(sale.id);
+    expect(selectCurrentOrder(useActiveOrders.getState())?.id).toBe(sale.id);
+    const { partialize, merge } = useActiveOrders.persist.getOptions();
+    const snapshot = partialize(useActiveOrders.getState());
+    expect(snapshot.activeOrders.find(([id]) => id === sale.id)[1].checkoutParkedAttemptId).toBeNull();
+    const { generateID } = await import('../../../services/utils');
+    vi.mocked(generateID).mockReturnValueOnce('sal_next');
+    await signIn('next');
+    const redacted = merge(snapshot, useActiveOrders.getState());
+    expect(redacted.activeOrders.has(sale.id)).toBe(false);
+    expect(redacted.currentOrderId).not.toBe(sale.id);
+    expect(useActiveOrders.getState().activeOrders.has(sale.id)).toBe(false);
+    await useActiveOrders.getState().loadOrdersFromDB();
+    const state = useActiveOrders.getState();
+    expect(state.activeOrders.has(sale.id)).toBe(false);
+    expect(JSON.stringify(partialize(state))).not.toContain('private-customer');
+    const { countCommercialOrders } = await import('../../../services/financial/checkoutAttemptRecovery');
+    expect(countCommercialOrders(state.activeOrders)).toBe(0);
+    const { getSessionAvailableStock } = await import('../../../store/orderActions');
+    const { evaluateProvisionalCartChange, validateCartCheckoutPriority } = await import('../../../services/sales/localCartPriority');
+    const item = { ...sale.items[0], stock: 1, committedStock: 0 };
+    const orderId = state.currentOrderId;
+    expect(getSessionAvailableStock(state, item, orderId)).toBe(0);
+    expect(evaluateProvisionalCartChange({ state, orderId, nextItems: [item] })).toMatchObject({ code: 'LOCAL_SOURCE_CHECKOUT_LOCKED' });
+    const cart = { ...state, activeOrders: new Map([[orderId, { items: [item] }]]) };
+    expect(validateCartCheckoutPriority({ state: cart, orderId })).toMatchObject({ origin: 'Cobro protegido' });
+    state.switchOrder(sale.id);
+    expect(selectCurrentOrder(useActiveOrders.getState())?.id).not.toBe(sale.id);
+    await expect(state.loadOpenOrder(sale.id)).resolves.toMatchObject({ code: 'CHECKOUT_OWNER_MISMATCH' });
+    await expect(state.cancelOrder(sale.id)).rejects.toThrow();
+    await expect(state.cancelOpenSaleByIdFromPos(sale.id)).resolves.toMatchObject({ success: false });
+    readiness.mockReturnValue({ ready: true, runtime: { ...tenant, opaqueId: 'other' } });
+    await signIn('original');
+    expect(useActiveOrders.getState().activeOrders.has(sale.id)).toBe(false);
+    expect(await database.sales.get(sale.id)).toEqual(sale);
+    expect(await database.financial_intents.get(intent.id)).toEqual(intent);
+  } finally {
+    actorRuntimeController.lock(); readiness.mockRestore(); dbState.realDatabase = null;
     await database.delete();
   }
 });
