@@ -2519,7 +2519,11 @@ try {
             globalThis.loyR3POS.exportProjectedPendingReceiptPwaScenario(id), id);
           const exerciseIsolatedReceiptRetry = async ({ buildLabel, expectsHistoricalRed }) => {
             await control({ action: 'deployBuild', build: buildLabel });
-            const isolatedContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+            const sourceStorageState = await context.storageState({ indexedDB: true });
+            const isolatedContext = await browser.newContext({
+              viewport: { width: 1440, height: 1100 },
+              storageState: sourceStorageState
+            });
             await isolatedContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
             let mountPreflightHeld = false;
             let allowPositiveRemoteState = false;
