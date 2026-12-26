@@ -27,7 +27,6 @@ import {
 import { useStatsStore } from '../../store/useStatsStore';
 import { REPORT_SOURCE_MODES } from '../../services/reports/reportSourceBadges';
 import { filterLocalDashboardReportForCustomer } from '../../services/sales/customerStatsFilter';
-import DashboardCustomerFilter from './DashboardCustomerFilter';
 import {
   addBusinessCalendarDays,
   formatBusinessInstant,
@@ -132,14 +131,6 @@ const METRIC_OPTIONS = {
 };
 
 const CLOUD_METRIC_KEYS = {
-  customersTotal: [
-    'customersTotal', 'customers_total', 'totalCustomers', 'total_customers',
-    'customerCount', 'customer_count', 'customersCount', 'customers_count'
-  ],
-  customersWithDebt: [
-    'customersWithDebt', 'customers_with_debt', 'debtorsCount', 'debtors_count',
-    'customersDebtCount', 'customers_debt_count', 'customers_with_balance', 'customersWithBalance'
-  ],
   debtTotal: [
     'debtTotal', 'debt_total', 'totalDebt', 'total_debt',
     'outstandingDebtTotal', 'outstanding_debt_total', 'customerDebtTotal', 'customer_debt_total'
@@ -431,13 +422,10 @@ export default function StatsGrid({
   isMixedReport = false,
   isStale = false,
   businessTimezone = null,
-  customerOptions = [],
-  customerId = null,
-  customerName = '',
-  onCustomerChange = () => {},
-  customerFilterDisabledReason = '',
   statsSourceLabel = 'Local'
 }) {
+  // Preserve the existing unfiltered financial calculation; customer analytics live elsewhere.
+  const customerId = null;
   const [timeRange, setTimeRange] = useState('today');
   const [selectedMetric, setSelectedMetric] = useState('revenue');
   const [filteredSales, setFilteredSales] = useState([]);
@@ -749,7 +737,7 @@ export default function StatsGrid({
           </p>
           <small className="text-muted">Las ventas a crédito cuentan como ventas, pero no como dinero cobrado.</small>
           <small className="text-muted dashboard-stats-context">
-            Cliente: {customerId ? customerName : 'Todos los clientes'} · {statsSourceLabel}
+            {statsSourceLabel}
           </small>
           {renderSourceBadges(reportContext.summaryBadges)}
         </div>
@@ -772,13 +760,6 @@ export default function StatsGrid({
               </button>
             ))}
           </div>
-
-          <DashboardCustomerFilter
-            customers={customerOptions}
-            value={customerId}
-            onChange={onCustomerChange}
-            disabledReason={customerFilterDisabledReason}
-          />
 
           <button
             type="button"
@@ -1012,7 +993,7 @@ export default function StatsGrid({
           <div className="card-value-small">{effectiveReportStatus === 'ready'
             ? (metrics.salesAttributionIncomplete ? 'Incompleto' : formatCurrency(metrics.avgTicket))
             : 'No disponible'}</div>
-          <small className="text-muted">Gasto por cliente</small>
+          <small className="text-muted">Promedio por venta neta</small>
           {renderSourceBadges(reportContext.salesBadges)}
         </div>
 
@@ -1066,18 +1047,6 @@ export default function StatsGrid({
 
         {!customerId && reportContext.shouldShowCloudCards && (
           <>
-            {renderCloudMetricCard({
-              key: 'customers-total',
-              label: 'Clientes totales',
-              metric: cloudMetrics.customersTotal,
-              note: 'Directorio de clientes'
-            })}
-            {renderCloudMetricCard({
-              key: 'customers-debt',
-              label: 'Clientes con deuda',
-              metric: cloudMetrics.customersWithDebt,
-              note: 'Crédito / abonos'
-            })}
             {renderCloudMetricCard({
               key: 'debt-total',
               label: 'Deuda total',

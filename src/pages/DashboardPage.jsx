@@ -44,24 +44,17 @@ import { classifyActorAuthorityError } from '../services/auth/actorAuthorityErro
 import { useActorRuntimeSnapshot } from '../services/auth/useActorRuntimeSnapshot';
 import { readAIReportUiState, writeAIReportUiState } from '../utils/aiReportUiState';
 import { getLicenseKeyFromDetails } from '../services/sync/syncConstants';
-import { buildCloudStatsRange, cloudReportMatchesRange } from '../services/reports/dashboardPeriodRange';
+import {
+  buildCloudStatsRange,
+  buildPreviousCloudStatsRange,
+  cloudReportMatchesRange
+} from '../services/reports/dashboardPeriodRange';
 import { hasSalesActorPermission, canAuditSalesReports } from '../services/auth/salesPermissionPolicy';
-import { isCustomerVisible } from '../services/customers/customerMapper';
 import { salesCloudCancellationService } from '../services/salesCloud/salesCloudCancellationService';
 import { isCloudCommittedSale, isCloudSaleCancelled } from '../services/salesCloud/salesCloudCancellationMapper';
 import { laboratoryRepository } from '../services/pharmacy/laboratoryRepository';
 
 const SALES_HISTORY_PAGE_SIZE = 50;
-
-const cloudDirectoryDisabledReason = (status) => {
-  const message = {
-    incomplete: 'El directorio de clientes está incompleto',
-    unverified: 'Todavía no se ha confirmado el directorio de clientes',
-    error: 'No se pudo consultar el directorio de clientes',
-    stale: 'El directorio de clientes requiere una actualización'
-  }[status] || 'Todavía no se ha confirmado el directorio de clientes';
-  return `${message}. El filtro por cliente está temporalmente deshabilitado. Esto no afecta los totales oficiales del negocio. El reporte Cloud se confirma por separado.`;
-};
 
 const buildWarningsMessage = (warnings = []) => {
   if (!warnings.length) return '';
@@ -81,13 +74,12 @@ const buildWarningsMessage = (warnings = []) => {
 export default function DashboardPage() {
   const [customers, setCustomers] = useState([]);
   const [isBrowserOnline, setIsBrowserOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
-  const [customerCatalog, setCustomerCatalog] = useState({ contextKey: null, complete: false, reason: '' });
-  const [statsCustomerSelection, setStatsCustomerSelection] = useState({ contextKey: null, id: null });
   const [reportingData, setReportingData] = useState({
     sales: [],
     wasteLogs: [],
     menu: [],
     overviewReport: null,
+    businessInsightsReport: null,
     reportSource: null,
     statsRequestedRange: null,
     statsCompletedRequestContext: null,
@@ -177,61 +169,27 @@ export default function DashboardPage() {
       window.removeEventListener('offline', updateOnlineStatus);
     };
   }, []);
-  const actorCanReadCustomers = hasSalesActorPermission(actorRuntime, 'customers');
-  const statsCustomerOptions = useMemo(() => customers.filter(isCustomerVisible), [customers]);
-  const customerCatalogContextKey = dashboardReportMode.cloudSalesFinal
-    ? JSON.stringify([salesHistoryContextKey, 'cloud_final', isBrowserOnline, actorCanReadCustomers,
-      [...(actorRuntime?.permissions || [])].sort()])
-    : salesHistoryContextKey;
-  const customerCatalogMatchesContext = customerCatalog.contextKey === customerCatalogContextKey;
+  // Local customer labels remain available for the existing small ranking and
+  // diagnostic view. Statistics never require Cloud directory confirmation.
+  const customerCatalogContextKey = JSON.stringify([salesHistoryContextKey,
+    [...(actorRuntime?.permissions || [])].sort()]);
   useLayoutEffect(() => {
     activeCustomerCatalogContextRef.current = customerCatalogContextKey;
     customerCatalogRequestRef.current += 1;
-    if (dashboardReportMode.cloudSalesFinal) {
-      setCustomerCatalog({ contextKey: null, complete: false, reason: '' });
-    }
+    setCustomers([]);
     return () => {
       activeCustomerCatalogContextRef.current = null;
       customerCatalogRequestRef.current += 1;
     };
-  }, [customerCatalogContextKey, dashboardReportMode.cloudSalesFinal]);
-  const localCustomerFilterAvailable = dashboardReportMode.mode === REPORT_SOURCE_MODES.LOCAL
-    && customerCatalogMatchesContext && customerCatalog.complete;
-  const cloudCustomerFilterAvailable = dashboardReportMode.cloudSalesFinal
-    && isBrowserOnline
-    && actorCanReadCustomers && customerCatalogMatchesContext && customerCatalog.complete;
-  const canFilterStatsByCustomer = localCustomerFilterAvailable || cloudCustomerFilterAvailable;
-  const customerFilterDisabledReason = canFilterStatsByCustomer
-    ? ''
-    : dashboardReportMode.cloudSalesFinal && !isBrowserOnline
-      ? 'Conéctate para confirmar el directorio Cloud autorizado de clientes.'
-      : dashboardReportMode.cloudSalesFinal && !actorCanReadCustomers
-        ? 'Tu usuario no tiene permiso para consultar el directorio de clientes.'
-        : dashboardReportMode.cloudSalesFinal && !customerCatalogMatchesContext
-          ? 'Comprobando el directorio de clientes autorizado…'
-          : dashboardReportMode.cloudSalesFinal && !customerCatalog.complete
-            ? customerCatalog.reason || cloudDirectoryDisabledReason('unverified')
-            : dashboardReportMode.mode === REPORT_SOURCE_MODES.LOCAL && !customerCatalogMatchesContext
-              ? 'Cargando clientes locales…'
-              : dashboardReportMode.cloudReports
-                ? 'El reporte Cloud actual no permite filtrar estadísticas por cliente.'
-                : customerCatalog.reason || 'No hay un directorio local de clientes disponible.';
-  const selectedStatsCustomerId = canFilterStatsByCustomer
-    && statsCustomerSelection.contextKey === salesHistoryContextKey
-    && statsCustomerOptions.some((customer) => String(customer.id) === String(statsCustomerSelection.id))
-    ? String(statsCustomerSelection.id)
-    : null;
-  const selectedStatsCustomerName = statsCustomerOptions.find((customer) => (
-    String(customer.id) === String(selectedStatsCustomerId)
-  ))?.name || '';
+  }, [customerCatalogContextKey]);
   // Statistics and history share authorization, not their period or pagination.
   const cloudStatsScope = dashboardReportMode.cloudSalesFinal ? salesFinalHistoryScope : 'mine';
   const cloudStatsOnline = !dashboardReportMode.cloudSalesFinal || isBrowserOnline;
   const statsCacheContextKey = dashboardReportMode.cloudSalesFinal
-    ? salesHistoryCacheContextKey : (selectedStatsCustomerId ? salesHistoryContextKey : null);
+    ? salesHistoryCacheContextKey : null;
   const statsLoadKey = dashboardReportMode.cloudSalesFinal ? JSON.stringify([
     salesHistoryContextKey, cloudStatsScope, cloudStatsPeriod, companyProfile?.timezone || null,
-    selectedStatsCustomerId, features.activeRubros, cloudStatsOnline
+    features.activeRubros, cloudStatsOnline
   ]) : null;
   useLayoutEffect(() => {
     activeStatsLoadKeyRef.current = statsLoadKey;
@@ -284,66 +242,21 @@ export default function DashboardPage() {
   // 4. PAPELERA
   const loadRecycleBin = useRecycleBinStore(state => state.loadRecycleBin);
 
-  useEffect(() => {
-    const selectionContextChanged = statsCustomerSelection.contextKey !== salesHistoryContextKey;
-    const selectedCustomerStillAvailable = statsCustomerSelection.id
-      && canFilterStatsByCustomer
-      && statsCustomerOptions.some((customer) => String(customer.id) === String(statsCustomerSelection.id));
-    if (selectionContextChanged || (statsCustomerSelection.id && !selectedCustomerStillAvailable)) {
-      setStatsCustomerSelection({ contextKey: salesHistoryContextKey, id: null });
-    }
-  }, [canFilterStatsByCustomer, salesHistoryContextKey, statsCustomerOptions, statsCustomerSelection]);
-
-  const handleStatsCustomerChange = useCallback((customerId) => {
-    const nextId = customerId && canFilterStatsByCustomer
-      && statsCustomerOptions.some((customer) => String(customer.id) === String(customerId))
-      ? String(customerId)
-      : null;
-    setStatsCustomerSelection({ contextKey: salesHistoryContextKey, id: nextId });
-  }, [canFilterStatsByCustomer, salesHistoryContextKey, statsCustomerOptions]);
-
   const loadCustomers = useCallback(async () => {
     const contextKey = customerCatalogContextKey;
     if (activeCustomerCatalogContextRef.current !== contextKey) return;
     const requestId = ++customerCatalogRequestRef.current;
     const isCurrent = () => requestId === customerCatalogRequestRef.current
       && activeCustomerCatalogContextRef.current === contextKey;
-    const canLoadCloudDirectory = Boolean(dashboardReportMode.cloudSalesFinal && isBrowserOnline && actorCanReadCustomers && licenseKey);
     try {
-      // Read the directory after checking its checkpoint, not in parallel with
-      // a snapshot that might become complete after the rows were read.
-      const cloudDirectoryStatus = canLoadCloudDirectory
-        ? await import('../services/customers/customerMigrationService')
-          .then(({ customerMigrationService }) => customerMigrationService.getCloudDirectoryStatus(licenseKey))
-        : 'unverified';
-      if (!isCurrent()) return;
       const customersData = await loadData(STORES.CUSTOMERS);
-      if (!isCurrent()) return;
-      const hasLocalDirectory = Array.isArray(customersData);
-      const complete = dashboardReportMode.mode === REPORT_SOURCE_MODES.LOCAL
-        ? hasLocalDirectory
-        : Boolean(canLoadCloudDirectory && cloudDirectoryStatus === 'confirmed' && hasLocalDirectory);
-      setCustomers(hasLocalDirectory ? customersData : []);
-      setCustomerCatalog({
-        contextKey,
-        complete,
-        reason: dashboardReportMode.cloudSalesFinal
-          ? complete ? '' : cloudDirectoryDisabledReason(hasLocalDirectory ? cloudDirectoryStatus : 'error')
-          : !hasLocalDirectory ? 'No se pudo leer el directorio local de clientes.' : ''
-      });
+      if (isCurrent()) setCustomers(Array.isArray(customersData) ? customersData : []);
     } catch (error) {
       if (!isCurrent()) return;
       Logger.error('Error cargando clientes:', error);
       setCustomers([]);
-      setCustomerCatalog({
-        contextKey,
-        complete: false,
-        reason: dashboardReportMode.cloudSalesFinal
-          ? cloudDirectoryDisabledReason('error')
-          : 'No se pudo cargar el directorio de clientes.'
-      });
     }
-  }, [actorCanReadCustomers, customerCatalogContextKey, dashboardReportMode.cloudSalesFinal, dashboardReportMode.mode, isBrowserOnline, licenseKey]);
+  }, [customerCatalogContextKey]);
 
   const loadDashboardReporting = useCallback(async () => {
     if (activeStatsLoadKeyRef.current !== statsLoadKey) return;
@@ -352,14 +265,19 @@ export default function DashboardPage() {
     const statsRequestedRange = shouldLoadFinalHistory
       ? buildCloudStatsRange(cloudStatsPeriod, new Date(), companyProfile?.timezone)
       : null;
+    const previousStatsRange = shouldLoadFinalHistory
+      ? buildPreviousCloudStatsRange(statsRequestedRange, companyProfile?.timezone)
+      : null;
     // Track completion separately from the report payload: a rejected request
     // has no overview to carry its context, but must still finish loading.
     const requestedStatsContext = {
-      customerId: selectedStatsCustomerId,
+      customerId: null,
       scope: cloudStatsScope,
       loadKey: statsLoadKey,
       dateFrom: statsRequestedRange?.dateFrom || null,
       dateTo: statsRequestedRange?.dateTo || null,
+      previousDateFrom: previousStatsRange?.dateFrom || null,
+      previousDateTo: previousStatsRange?.dateTo || null,
       contextKey: salesHistoryContextKey,
       cacheContextKey: statsCacheContextKey
     };
@@ -367,13 +285,14 @@ export default function DashboardPage() {
       ...current,
       isLoading: true,
       statsRequestedRange,
+      businessInsightsReport: null,
       creditHistoryReport: null,
       creditHistoryAttempted: false,
       usesRepositorySalesHistory: shouldLoadFinalHistory
     }));
 
     try {
-      const [localReportResult, cloudOverviewResult] = await Promise.allSettled([
+      const [localReportResult, cloudOverviewResult, businessInsightsResult] = await Promise.allSettled([
         reportingService.getDashboardReport({
           rangoFechas: null,
           rubros: features.activeRubros,
@@ -387,10 +306,18 @@ export default function DashboardPage() {
             rubros: features.activeRubros,
             scope: cloudStatsScope,
             ...(statsRequestedRange || {}),
-            customerId: selectedStatsCustomerId
+            customerId: null
           }, shouldLoadFinalHistory
             ? { cacheContextKey: statsCacheContextKey, strictOfficial: true }
-            : selectedStatsCustomerId ? { cacheContextKey: salesHistoryContextKey } : {})
+            : {}),
+        shouldLoadFinalHistory && Boolean(salesActorIdentity) && cloudStatsOnline && previousStatsRange
+          ? reportsRepository.getSalesFinalBusinessInsights({
+            scope: cloudStatsScope,
+            ...statsRequestedRange,
+            previousDateFrom: previousStatsRange.dateFrom,
+            previousDateTo: previousStatsRange.dateTo
+          }, { cacheContextKey: statsCacheContextKey })
+          : Promise.resolve(null)
       ]);
 
       if (requestId !== reportRequestRef.current) return;
@@ -399,6 +326,9 @@ export default function DashboardPage() {
         : { sales: [], wasteLogs: [], menu: [] };
       const overviewPayload = cloudOverviewResult.status === 'fulfilled'
         ? cloudOverviewResult.value
+        : null;
+      const businessInsightsPayload = businessInsightsResult.status === 'fulfilled'
+        ? businessInsightsResult.value
         : null;
       const reportDateRange = overviewPayload?.dateRange
         || overviewPayload?.date_range
@@ -414,6 +344,9 @@ export default function DashboardPage() {
       const overviewReport = overviewPayload
         ? { ...overviewPayload, statsRequestContext }
         : null;
+      const businessInsightsReport = businessInsightsPayload
+        ? { ...businessInsightsPayload, statsRequestContext }
+        : null;
       const shouldLoadCreditHistory = shouldLoadFinalHistory
         && Boolean(salesActorIdentity)
         && (overviewReport?.scope || overviewReport?.raw?.scope) === cloudStatsScope
@@ -428,7 +361,7 @@ export default function DashboardPage() {
             scope: cloudStatsScope,
             limit: SALES_HISTORY_PAGE_SIZE,
             offset: 0,
-            customerId: selectedStatsCustomerId,
+            customerId: null,
             ...statsRequestedRange
           }, { cacheContextKey: statsCacheContextKey, strictOfficial: true })
           : Promise.resolve(null)
@@ -456,6 +389,9 @@ export default function DashboardPage() {
       if (creditHistoryResult.status === 'rejected') {
         Logger.warn('No se pudo cargar historial Cloud para conciliar crédito:', creditHistoryResult.reason);
       }
+      if (businessInsightsResult.status === 'rejected') {
+        Logger.warn('No se pudo cargar agregación Cloud de evolución y rankings:', businessInsightsResult.reason);
+      }
 
       if (requestId !== reportRequestRef.current) return;
       setReportingData((current) => ({
@@ -464,6 +400,7 @@ export default function DashboardPage() {
         wasteLogs: localReport.wasteLogs || [],
         menu: localReport.menu || [],
         overviewReport,
+        businessInsightsReport,
         reportSource: overviewReport?.source || null,
         statsRequestedRange,
         statsCompletedRequestContext: statsRequestContext,
@@ -479,6 +416,7 @@ export default function DashboardPage() {
       setReportingData((current) => ({
         ...current,
         overviewReport: null,
+        businessInsightsReport: null,
         reportSource: null,
         statsCompletedRequestContext: requestedStatsContext,
         creditHistoryReport: null,
@@ -486,7 +424,7 @@ export default function DashboardPage() {
         refreshKey: Date.now()
       }));
     }
-  }, [companyProfile?.timezone, dashboardReportMode, cloudStatsPeriod, features.activeRubros, salesActorIdentity, salesHistoryContextKey, selectedStatsCustomerId, cloudStatsScope, cloudStatsOnline, statsCacheContextKey, statsLoadKey]);
+  }, [companyProfile?.timezone, dashboardReportMode, cloudStatsPeriod, features.activeRubros, salesActorIdentity, salesHistoryContextKey, cloudStatsScope, cloudStatsOnline, statsCacheContextKey, statsLoadKey]);
 
   useEffect(() => {
     if (!dashboardReportMode.cloudSalesFinal && !salesHistoryLaboratoryId) return undefined;
@@ -815,11 +753,14 @@ export default function DashboardPage() {
   const currentCloudStatsRange = statsIsCloudFinal
     ? buildCloudStatsRange(cloudStatsPeriod, new Date(), companyProfile?.timezone)
     : null;
+  const currentCloudStatsPreviousRange = statsIsCloudFinal
+    ? buildPreviousCloudStatsRange(currentCloudStatsRange, companyProfile?.timezone)
+    : null;
   const currentCloudStatsRequest = reportingData.statsCompletedRequestContext || {};
   const cloudStatsRequestMatchesCurrent = Boolean(
     !statsIsCloudFinal
     || (
-      currentCloudStatsRequest.customerId === selectedStatsCustomerId
+      currentCloudStatsRequest.customerId === null
       && currentCloudStatsRequest.scope === cloudStatsScope
       && currentCloudStatsRequest.loadKey === statsLoadKey
       && currentCloudStatsRequest.contextKey === salesHistoryContextKey
@@ -889,30 +830,22 @@ export default function DashboardPage() {
           {statsIsCloudFinal ? (
             <CloudFinalStatsGrid
               reportData={scopedOverviewReport}
+              businessInsightsReport={cloudStatsContextReady ? reportingData.businessInsightsReport : null}
               reportSource={scopedReportSource}
               creditHistoryReport={cloudStatsContextReady ? reportingData.creditHistoryReport : null}
               scope={cloudStatsScope}
               period={cloudStatsPeriod}
               onPeriodChange={setCloudStatsPeriod}
               requestedRange={currentCloudStatsRange}
+              previousRange={currentCloudStatsPreviousRange}
               businessTimezone={companyProfile?.timezone || null}
               isLoading={cloudStatsIsLoading}
-              customers={canFilterStatsByCustomer ? statsCustomerOptions : []}
-              customerId={selectedStatsCustomerId}
-              customerName={selectedStatsCustomerName}
-              onCustomerChange={handleStatsCustomerChange}
-              customerFilterDisabledReason={customerFilterDisabledReason}
               statsCustomerContextKey={salesHistoryContextKey}
             />
           ) : (
             <StatsGrid
               stats={stats}
               customers={customers}
-              customerOptions={canFilterStatsByCustomer ? statsCustomerOptions : []}
-              customerId={selectedStatsCustomerId}
-              customerName={selectedStatsCustomerName}
-              onCustomerChange={handleStatsCustomerChange}
-              customerFilterDisabledReason={customerFilterDisabledReason}
               statsSourceLabel={dashboardReportMode.mode === REPORT_SOURCE_MODES.LOCAL ? 'Local' : 'Origen Cloud'}
               reportRefreshKey={reportingData.refreshKey}
               activeRubros={features.activeRubros}

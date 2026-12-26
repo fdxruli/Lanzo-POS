@@ -18,6 +18,10 @@ vi.mock('../TrendChart', () => ({
   AreaTrendChart: ({ data }) => <output data-testid="area-values">{data.map((point) => point.value).join(',')}</output>,
   BarWeekdayChart: ({ data }) => <output data-testid="bar-values">{data.map((point) => point.value).join(',')}</output>
 }));
+vi.mock('../TrendChart', () => ({
+  AreaTrendChart: ({ data }) => <output data-testid="area-values">{data.map((point) => point.value).join(',')}</output>,
+  BarWeekdayChart: ({ data }) => <output data-testid="bar-values">{data.map((point) => point.value).join(',')}</output>
+}));
 
 const rubros = ['farmacia'];
 const nonPharmacyRubros = ['abarrotes'];
@@ -53,6 +57,7 @@ describe('Local dashboard report availability', () => {
     const { container } = render(<StatsGrid activeRubros={nonPharmacyRubros} businessTimezone="UTC" />);
     await waitFor(() => expectLocalValues(container, '$0.00', '$0.00', '$0.00'));
     expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Cliente para estadísticas' })).not.toBeInTheDocument();
   });
 
   it('shows verified zero in an empty period and agrees with the chart for a paid pharmacy sale in Total', async () => {
@@ -128,6 +133,8 @@ describe('Cloud official dashboard report availability', () => {
       originated_credit_total: 0, current_debt_total: 0, current_debt_scope: 'license' });
     const { container, rerender } = render(view(report));
     expectCloudValues(container, '$15.00', '$12.00', '$5.00');
+    expect(screen.queryByRole('combobox', { name: 'Cliente para estadísticas' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Todos los clientes/)).not.toBeInTheDocument();
     const card = screen.getByText('Monedero aplicado').closest('.stat-card-modern');
     expect(within(card).getByText('$3.00')).toBeVisible();
     expect(screen.getByText(/Dinero recibido:/)).toBeVisible();
@@ -161,6 +168,9 @@ describe('Cloud official dashboard report availability', () => {
       cacheContextKey: 'actor-a', ...requestedRange };
     const { rerender } = render(view(report, { statsCustomerContextKey: 'actor-a' }));
     expect(screen.getByText('Monedero aplicado')).toBeVisible();
+    rerender(view({ ...report, statsRequestContext: { ...report.statsRequestContext, customerId: 'other-customer' } }, { statsCustomerContextKey: 'actor-a' }));
+    expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+    expect(screen.getByText(/No se confirma el alcance o la sesión autorizada/)).toBeVisible();
     rerender(view(report, { statsCustomerContextKey: 'actor-b' }));
     expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
   });
@@ -198,7 +208,7 @@ describe('Cloud official dashboard report availability', () => {
     expectCloudValues(container, money(net), money(1050), money(600));
     expect(screen.getByText(/Alcance consultado: Negocio/)).toBeVisible();
     const grid = within(container.querySelector('.stats-grid-modern'));
-    for (const [label, value] of [['Ventas', String(count)], ['Ventas brutas', money(gross)], ['Canceladas', money(cancelled)]]) {
+    for (const [label, value] of [['Número de ventas', String(count)], ['Ventas brutas', money(gross)], ['Canceladas', money(cancelled)]]) {
       const card = grid.getByText(label, { selector: '.card-label' }).closest('.stat-card-modern');
       expect(within(card).getByText(value, { selector: '.card-value-small' })).toBeVisible();
     }
@@ -217,5 +227,88 @@ describe('Cloud official dashboard report availability', () => {
       later_collected_total: null, gross_profit_total: null, profit_status: 'incomplete'
     } }));
     expectCloudValues(container, '$24.00', 'Incompleto', 'Incompleto');
+  });
+
+  it('shows only reconciled official evolution and rankings for the matching actor, range, and scope', () => {
+    const contextKey = 'license-qa:staff:session-a';
+    const previousRange = { dateFrom: '2026-11-24T00:00:00.000Z', dateTo: requestedRange.dateFrom };
+    const overview = cloud(24, 12);
+    overview.scope = 'mine';
+    overview.overview.net_sales_count = 1;
+    overview.statsRequestContext = {
+      customerId: null, scope: 'mine', contextKey, cacheContextKey: contextKey, ...requestedRange
+    };
+    const insights = {
+      success: true,
+      scope: 'mine',
+      source: { mode: 'cloud_final', final: true, stale: false },
+      dateRange: { date_from: requestedRange.dateFrom, date_to: requestedRange.dateTo },
+      previous_date_range: { date_from: previousRange.dateFrom, date_to: previousRange.dateTo },
+      statsRequestContext: {
+        customerId: null, scope: 'mine', contextKey, cacheContextKey: contextKey,
+        ...requestedRange, previousDateFrom: previousRange.dateFrom, previousDateTo: previousRange.dateTo
+      },
+      current_period: {
+        net_sales_total: 24, sales_count: 1, unknown_amount_sales: 0,
+        daily: [
+          { period: '2026-12-01', net_sales_total: 24, sales_count: 1, unknown_amount_sales: 0 },
+          ...Array.from({ length: 6 }, (_, index) => ({
+            period: `2026-12-${String(index + 2).padStart(2, '0')}`,
+            net_sales_total: 0,
+            sales_count: 0,
+            unknown_amount_sales: 0
+          }))
+        ]
+      },
+      previous_period: { net_sales_total: 20, sales_count: 1, unknown_amount_sales: 0 },
+      rankings: {
+        products_by_quantity: [{ product_id: 'p1', product_name: 'Producto uno', quantity: 2, net_sales_total: 24 }],
+        products_by_revenue: [{ product_id: 'p1', product_name: 'Producto uno', quantity: 2, net_sales_total: 24 }],
+        product_coverage: { complete_for_quantity: true, complete_for_revenue: true },
+        top_customers: [{ customer_id: 'c1', customer_name: 'Cliente uno', purchases: 1, net_sales_total: 24 }],
+        customer_coverage: { complete: true }
+      }
+    };
+    const props = {
+      statsCustomerContextKey: contextKey,
+      requestedRange,
+      previousRange,
+      businessInsightsReport: insights
+    };
+    const { rerender } = render(view(overview, props));
+    expect(screen.getByText('Evolución de ventas netas')).toBeVisible();
+    expect(screen.getByText('Día de mayor actividad: 01/12 · 1 ventas')).toBeVisible();
+    expect(screen.getByTestId('area-values')).toHaveTextContent('24');
+
+    const incompleteDaily = {
+      ...insights,
+      current_period: { ...insights.current_period, daily: [{ period: '2026-12-01', net_sales_total: null, sales_count: 1 }] }
+    };
+    rerender(view(overview, { ...props, businessInsightsReport: incompleteDaily }));
+    expect(screen.getByText(/La evolución diaria no está disponible/)).toBeVisible();
+    expect(screen.queryByTestId('area-values')).not.toBeInTheDocument();
+
+    const unknownCurrentAmount = {
+      ...insights,
+      current_period: { ...insights.current_period, unknown_amount_sales: 1 }
+    };
+    rerender(view(overview, { ...props, businessInsightsReport: unknownCurrentAmount }));
+    expect(screen.getByText(/La evolución diaria no está disponible/)).toBeVisible();
+    expect(screen.getByText(/Período anterior: \$20\.00/)).toBeVisible();
+    expect(screen.queryByText(/vs\. período anterior/)).not.toBeInTheDocument();
+
+    const unknownPreviousAmount = {
+      ...insights,
+      previous_period: { ...insights.previous_period, unknown_amount_sales: 1 }
+    };
+    rerender(view(overview, { ...props, businessInsightsReport: unknownPreviousAmount }));
+    expect(screen.getByText('Período anterior: Cobertura incompleta')).toBeVisible();
+    expect(screen.queryByText(/vs\. período anterior/)).not.toBeInTheDocument();
+
+    rerender(view(overview, { ...props, businessInsightsReport: {
+      ...insights, statsRequestContext: { ...insights.statsRequestContext, contextKey: 'another-actor' }
+    } }));
+    expect(screen.queryByText('Evolución de ventas netas')).not.toBeInTheDocument();
+    expect(screen.getByText(/falta el agregado oficial completo para este período y alcance/)).toBeVisible();
   });
 });

@@ -197,6 +197,34 @@ export const reportsCloudRepository = {
     });
   },
 
+  async getSalesFinalBusinessInsights({
+    licenseKey,
+    previousDateFrom = null,
+    previousDateTo = null,
+    force = false,
+    requestContextKey = null,
+    ...filters
+  } = {}) {
+    assertSupabase();
+    const baseArgs = await buildBaseRpcArgs(licenseKey);
+    const params = {
+      ...buildFinalFilters(filters),
+      p_previous_date_from: previousDateFrom,
+      p_previous_date_to: previousDateTo
+    };
+
+    return cachedReportRpc({
+      rpcName: 'pos_get_sales_final_business_insights',
+      licenseKey,
+      baseArgs,
+      params,
+      requestContextKey,
+      tags: [CLOUD_REQUEST_TAGS.SALES],
+      force,
+      fn: () => callRpc('pos_get_sales_final_business_insights', { ...baseArgs, ...params })
+    });
+  },
+
   async getSalesFinalHistory({ licenseKey, status = null, paymentMethod = null, search = null, laboratoryId = null, limit = 100, offset = 0, force = false, discardCachedResponse = false, requestContextKey = null, ...filters } = {}) {
     assertSupabase();
     const baseArgs = await buildBaseRpcArgs(licenseKey);

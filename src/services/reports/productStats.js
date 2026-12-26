@@ -1,85 +1,178 @@
-import { getLineCostSnapshot, getLineRevenue, getSaleLineRevenueAllocations, normalizeFinancialNumber } from '../sales/financialPolicy';
+import Big from 'big.js';
+import { getLineCostSnapshot, getSaleLineRevenueAllocations, normalizeFinancialNumber } from '../sales/financialPolicy';
+import { Money } from '../../utils/moneyMath';
+import { isClosedCommercialSale } from './reportSaleEligibility';
 
-const isCancelledSale = (sale = {}) => {
-  const status = String(sale.status || '').toLowerCase();
-  const fulfillmentStatus = String(sale.fulfillmentStatus || '').toLowerCase();
-  return status === 'cancelled' || fulfillmentStatus === 'cancelled';
+const textId = (value) => value === undefined || value === null || String(value).trim() === ''
+  ? ''
+  : String(value).trim();
+
+const productIdentity = (item = {}) => {
+  const productId = textId(item.parentId ?? item.parent_id ?? item.productId ?? item.product_id ?? item.id);
+  if (!productId) return null;
+  const variantId = textId(item.variantId ?? item.variant_id);
+  return variantId ? `${productId}::variant:${variantId}` : productId;
 };
 
-// Shared by the dashboard and Lanzó Bot; monetary rules remain in financialPolicy.
-export const accumulateProductStats = (sales, productMap) => {
+const addQuantity = (product, field, amount) => {
+  const exactField = `${field}Exact`;
+  const current = new Big(product[exactField] ?? product[field] ?? 0);
+  const total = current.plus(String(amount));
+  product[exactField] = total.toString();
+  product[field] = Number(total.toString());
+};
 
-    sales.forEach(sale => {
-      if (isCancelledSale(sale) || !Array.isArray(sale.items)) return;
+const addCents = (product, field, cents) => {
+  const centsField = `${field}Cents`;
+  product[centsField] = (product[centsField] || 0) + cents;
+  product[field] = Money.toNumber(Money.fromCents(product[centsField]));
+};
 
-      const lineRevenueAllocations = getSaleLineRevenueAllocations(sale);
-      sale.items.forEach((item, index) => {
-        const id = item.parentId || item.id;
-        const quantity = normalizeFinancialNumber(item.quantity || 0);
-        const allocationKnown = lineRevenueAllocations.status !== 'unknown';
-        const lineRevenue = allocationKnown
-          ? Number((lineRevenueAllocations.amounts[index] ?? getLineRevenue(item)).round(2).toString())
-          : null;
-        const costSnapshot = getLineCostSnapshot(item);
-        const hasMissingCost = !costSnapshot.isKnown;
-        const unitCost = costSnapshot.amount;
-        const existing = productMap.get(id) || {
-          id,
-          name: item.name,
-          quantity: 0,
-          revenue: 0,
-          confirmedRevenue: 0,
-          confirmedProfit: 0,
-          missingRevenue: 0,
-          missingCostItems: 0,
-          unattributedLines: 0,
-          hasUnknownRevenueAttribution: false,
-          image: item.image
-        };
+const createProductRow = (id, item = {}) => ({
+  id,
+  name: String(item.name ?? item.productName ?? item.product_name ?? '').trim() || 'Producto sin nombre',
+  image: item.image ?? item.imageUrl ?? item.image_url ?? null,
+  quantity: 0,
+  quantityExact: '0',
+  revenue: 0,
+  revenueCents: 0,
+  confirmedRevenue: 0,
+  confirmedRevenueCents: 0,
+  confirmedProfit: 0,
+  confirmedProfitCents: 0,
+  missingRevenue: 0,
+  missingRevenueCents: 0,
+  missingCostItems: 0,
+  missingCostItemsExact: '0',
+  unattributedLines: 0,
+  hasUnknownRevenueAttribution: false,
+  hasUnknownQuantity: false,
+  hasMissingName: !String(item.name ?? item.productName ?? item.product_name ?? '').trim()
+});
 
-        existing.quantity += quantity;
-        if (!allocationKnown) {
-          existing.unattributedLines += 1;
-          existing.hasUnknownRevenueAttribution = true;
-          existing.revenue = null;
-          existing.confirmedRevenue = null;
-          existing.confirmedProfit = null;
-          existing.missingRevenue = null;
-          if (hasMissingCost) existing.missingCostItems += quantity;
-          productMap.set(id, existing);
-          return;
-        }
+const incrementCoverage = (coverage, key) => {
+  if (coverage) coverage[key] += 1;
+};
 
-        if (existing.hasUnknownRevenueAttribution) {
-          if (hasMissingCost) existing.missingCostItems += quantity;
-          productMap.set(id, existing);
-          return;
-        }
+// Shared by the dashboard and Lanzó Bot; all reporting money rules remain in
+// financialPolicy and moneyMath. This accepts already queried sale snapshots.
+export const accumulateProductStats = (sales = [], productMap = new Map(), coverage = null) => {
+  (Array.isArray(sales) ? sales : []).forEach((sale = {}) => {
+    if (!isClosedCommercialSale(sale)) return;
+    incrementCoverage(coverage, 'commercialSales');
 
-        existing.revenue += lineRevenue;
+    const items = Array.isArray(sale.items) ? sale.items : [];
+    if (items.length === 0) {
+      incrementCoverage(coverage, 'salesWithoutItems');
+      return;
+    }
 
-        if (hasMissingCost) {
-          existing.missingRevenue += lineRevenue;
-          existing.missingCostItems += quantity;
-        } else {
-          existing.confirmedRevenue += lineRevenue;
-          existing.confirmedProfit += lineRevenue - (costSnapshot.isTotal ? unitCost : unitCost * quantity);
-        }
+    const lineRevenueAllocations = getSaleLineRevenueAllocations(sale);
+    if (lineRevenueAllocations.status === 'unknown') incrementCoverage(coverage, 'unknownRevenueSales');
 
+    items.forEach((item = {}, index) => {
+      const id = productIdentity(item);
+      if (!id) {
+        incrementCoverage(coverage, 'unidentifiedProductLines');
+        return;
+      }
+
+      const quantityRaw = item.quantity ?? item.qty;
+      const quantity = normalizeFinancialNumber(quantityRaw, Number.NaN);
+      const quantityKnown = Number.isFinite(quantity) && quantity > 0;
+      if (!quantityKnown) incrementCoverage(coverage, 'unknownQuantityLines');
+
+      const itemName = String(item.name ?? item.productName ?? item.product_name ?? '').trim();
+      if (!itemName) incrementCoverage(coverage, 'missingProductNameLines');
+
+      const allocationKnown = lineRevenueAllocations.status !== 'unknown';
+      const lineRevenue = allocationKnown ? lineRevenueAllocations.amounts[index] : null;
+      const lineRevenueCents = lineRevenue === null ? null : Money.toCents(lineRevenue);
+      const costSnapshot = getLineCostSnapshot(item);
+      const costKnown = costSnapshot.isKnown && (costSnapshot.isTotal || quantityKnown);
+      const existing = productMap.get(id) || createProductRow(id, item);
+
+      if (quantityKnown) addQuantity(existing, 'quantity', quantity);
+      else existing.hasUnknownQuantity = true;
+      if (!existing.name || existing.name === 'Producto sin nombre') {
+        if (itemName) existing.name = itemName;
+      }
+      if (!itemName) existing.hasMissingName = true;
+      if (!existing.image && (item.image || item.imageUrl || item.image_url)) {
+        existing.image = item.image ?? item.imageUrl ?? item.image_url;
+      }
+
+      if (!allocationKnown) {
+        existing.unattributedLines += 1;
+        existing.hasUnknownRevenueAttribution = true;
+        existing.revenue = null;
+        existing.confirmedRevenue = null;
+        existing.confirmedProfit = null;
+        existing.missingRevenue = null;
+        if (!costKnown) addQuantity(existing, 'missingCostItems', quantityKnown ? quantity : 1);
         productMap.set(id, existing);
-      });
+        return;
+      }
+
+      if (existing.hasUnknownRevenueAttribution) {
+        if (!costKnown) addQuantity(existing, 'missingCostItems', quantityKnown ? quantity : 1);
+        productMap.set(id, existing);
+        return;
+      }
+
+      addCents(existing, 'revenue', lineRevenueCents);
+      if (!costKnown) {
+        addCents(existing, 'missingRevenue', lineRevenueCents);
+        addQuantity(existing, 'missingCostItems', quantityKnown ? quantity : 1);
+      } else {
+        addCents(existing, 'confirmedRevenue', lineRevenueCents);
+        const lineCost = costSnapshot.isTotal
+          ? Money.toCents(costSnapshot.amount)
+          : Money.toCents(Money.multiply(costSnapshot.amount, quantity));
+        addCents(existing, 'confirmedProfit', lineRevenueCents - lineCost);
+      }
+
+      productMap.set(id, existing);
     });
+  });
 
+  return productMap;
 };
 
-export const aggregateProductStats = (sales = []) => {
-    const productMap = new Map();
-    accumulateProductStats(sales, productMap);
-    return Array.from(productMap.values()).map(product => ({
-      ...product,
-      revenueAttributionStatus: product.hasUnknownRevenueAttribution ? 'incomplete' : 'complete',
-      marginPct: product.confirmedRevenue > 0 && !product.hasUnknownRevenueAttribution
-        ? (product.confirmedProfit / product.confirmedRevenue) * 100
-        : null
-    }));
+export const aggregateProductStatsWithCoverage = (sales = []) => {
+  const productMap = new Map();
+  const coverage = {
+    commercialSales: 0,
+    salesWithoutItems: 0,
+    unknownRevenueSales: 0,
+    unidentifiedProductLines: 0,
+    unknownQuantityLines: 0,
+    missingProductNameLines: 0
+  };
+  accumulateProductStats(sales, productMap, coverage);
+
+  const products = Array.from(productMap.values()).map((product) => ({
+    ...product,
+    revenueAttributionStatus: product.hasUnknownRevenueAttribution ? 'incomplete' : 'complete',
+    marginPct: product.confirmedRevenue > 0 && !product.hasUnknownRevenueAttribution
+      ? (product.confirmedProfit / product.confirmedRevenue) * 100
+      : null
+  }));
+
+  return {
+    products,
+    coverage: {
+      ...coverage,
+      completeForRevenue: coverage.salesWithoutItems === 0
+        && coverage.unknownRevenueSales === 0
+        && coverage.unidentifiedProductLines === 0
+        && coverage.missingProductNameLines === 0,
+      completeForQuantity: coverage.salesWithoutItems === 0
+        && coverage.unidentifiedProductLines === 0
+        && coverage.unknownQuantityLines === 0
+        && coverage.missingProductNameLines === 0
+    }
+  };
 };
+
+export const aggregateProductStats = (sales = []) => aggregateProductStatsWithCoverage(sales).products;
