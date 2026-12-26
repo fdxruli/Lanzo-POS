@@ -43,6 +43,112 @@ const pick = (row = {}, keys = [], fallback = null) => {
 
 const normalizeArray = (value) => (Array.isArray(value) ? value : []);
 
+const hasHistoricalValue = (row = {}, keys = []) => keys.some((key) => (
+  row?.[key] !== undefined && row?.[key] !== null && row?.[key] !== ''
+));
+
+const firstHistoricalValue = (row = {}, keys = []) => {
+  for (const key of keys) {
+    if (row?.[key] !== undefined && row?.[key] !== null && row?.[key] !== '') {
+      return { field: key, value: row[key] };
+    }
+  }
+  return null;
+};
+
+const historicalReceiptRawValues = (row = {}, items = []) => {
+  const fields = {
+    sourceModeKnown: ['sourceMode', 'source_mode'],
+    statusKnown: ['status', 'sale_status'],
+    soldAtKnown: ['soldAt', 'sold_at', 'timestamp', 'created_at'],
+    totalKnown: ['total', 'net_total', 'net_sales_total'],
+    currencyKnown: ['currency', 'currency_code'],
+    businessNameSnapshotKnown: ['businessNameSnapshot', 'business_name_snapshot', 'companyNameSnapshot', 'company_name_snapshot'],
+    financialFolioKnown: ['folio', 'cloud_folio', 'cloudFolio', 'local_folio', 'localFolio'],
+    operationalFolioKnown: ['posFolio', 'pos_folio', 'operationalFolio', 'operational_folio'],
+    ecommerceOrderCodeKnown: ['ecommerceOrderCode', 'ecommerce_order_code', 'ecommerceOrderId', 'ecommerce_order_id'],
+    itemCountKnown: ['itemsCount', 'items_count'],
+    paymentMethodKnown: ['paymentMethod', 'payment_method'],
+    initialPaidKnown: ['initialAmountPaid', 'initial_amount_paid', 'amountPaid', 'amount_paid', 'abono', 'paid_total'],
+    initialCreditKnown: ['initialCreditAmount', 'initial_credit_amount', 'originalBalanceDue', 'original_balance_due'],
+    receivedAmountKnown: ['receivedAmount', 'received_amount'],
+    changeAmountKnown: ['changeAmount', 'change_amount'],
+    subtotalKnown: ['subtotal', 'grossSubtotal', 'gross_subtotal'],
+    discountKnown: ['discount', 'discountTotal', 'discount_total'],
+    taxKnown: ['taxTotal', 'tax_total'],
+    loyaltyEarnedAmountKnown: ['loyaltyEarnedAmount', 'loyalty_earned_amount'],
+    paymentsKnown: ['payments', 'sale_payments']
+  };
+  const rawValues = {};
+  Object.entries(fields).forEach(([evidenceKey, keys]) => {
+    const original = firstHistoricalValue(row, keys);
+    if (original) rawValues[evidenceKey] = original;
+  });
+  const originalItems = firstHistoricalValue(row, ['items', 'sale_items']);
+  if (originalItems) rawValues.itemsKnown = { field: originalItems.field, value: items };
+  return rawValues;
+};
+
+const buildHistoricalReceiptItemEvidence = (item = {}) => ({
+  nameKnown: hasHistoricalValue(item, ['name', 'product_name', 'productName', 'description']),
+  quantityKnown: hasHistoricalValue(item, ['quantity', 'qty']),
+  unitPriceKnown: hasHistoricalValue(item, ['unitPrice', 'unit_price', 'price', 'priceSnapshot', 'price_snapshot']),
+  lineTotalKnown: hasHistoricalValue(item, ['total', 'line_total', 'lineTotal', 'subtotal']),
+  discountKnown: hasHistoricalValue(item, ['discountAmount', 'discount_amount', 'discount']),
+  taxKnown: hasHistoricalValue(item, ['taxAmount', 'tax_amount', 'tax']),
+  unitKnown: hasHistoricalValue(item, ['unitSnapshot', 'unit_snapshot', 'unitLabel', 'unit_label', 'unit', 'unitName', 'unit_name']),
+  variantKnown: hasHistoricalValue(item, ['variantName', 'variant_name', 'selectedVariantName', 'selected_variant_name', 'variantSnapshot', 'variant_snapshot']),
+  modifiersKnown: hasHistoricalValue(item, ['modifiers', 'modifierSnapshots', 'modifier_snapshots']),
+  historicalReceiptRawValues: Object.fromEntries(Object.entries({
+    nameKnown: ['name', 'product_name', 'productName', 'description'],
+    quantityKnown: ['quantity', 'qty'],
+    unitPriceKnown: ['unitPrice', 'unit_price', 'price', 'priceSnapshot', 'price_snapshot'],
+    lineTotalKnown: ['total', 'line_total', 'lineTotal', 'subtotal'],
+    discountKnown: ['discountAmount', 'discount_amount', 'discount'],
+    taxKnown: ['taxAmount', 'tax_amount', 'tax'],
+    unitKnown: ['unitSnapshot', 'unit_snapshot', 'unitLabel', 'unit_label', 'unit', 'unitName', 'unit_name'],
+    variantKnown: ['variantName', 'variant_name', 'selectedVariantName', 'selected_variant_name', 'variantSnapshot', 'variant_snapshot'],
+    modifiersKnown: ['modifiers', 'modifierSnapshots', 'modifier_snapshots']
+  }).flatMap(([evidenceKey, keys]) => {
+    const original = firstHistoricalValue(item, keys);
+    return original ? [[evidenceKey, original]] : [];
+  }))
+});
+
+const buildHistoricalReceiptEvidence = (row = {}, items = []) => ({
+  sourceModeKnown: hasHistoricalValue(row, ['sourceMode', 'source_mode']),
+  statusKnown: hasHistoricalValue(row, ['status', 'sale_status']),
+  soldAtKnown: hasHistoricalValue(row, ['soldAt', 'sold_at', 'timestamp', 'createdAt', 'created_at']),
+  totalKnown: hasHistoricalValue(row, ['total', 'net_total', 'net_sales_total']),
+  currencyKnown: hasHistoricalValue(row, ['currency', 'currency_code']),
+  businessNameSnapshotKnown: hasHistoricalValue(row, [
+    'businessNameSnapshot', 'business_name_snapshot', 'companyNameSnapshot', 'company_name_snapshot'
+  ]),
+  financialFolioKnown: hasHistoricalValue(row, ['folio', 'cloud_folio', 'cloudFolio', 'local_folio', 'localFolio']),
+  operationalFolioKnown: hasHistoricalValue(row, ['posFolio', 'pos_folio', 'operationalFolio', 'operational_folio']),
+  ecommerceOrderCodeKnown: hasHistoricalValue(row, [
+    'ecommerceOrderCode', 'ecommerce_order_code', 'ecommerceOrderId', 'ecommerce_order_id'
+  ]),
+  itemsKnown: Array.isArray(row.items) || Array.isArray(row.sale_items),
+  itemCountKnown: hasHistoricalValue(row, ['itemsCount', 'items_count']),
+  paymentsKnown: Array.isArray(row.payments) || Array.isArray(row.sale_payments),
+  paymentMethodKnown: hasHistoricalValue(row, ['paymentMethod', 'payment_method']),
+  initialPaidKnown: hasHistoricalValue(row, [
+    'initialAmountPaid', 'initial_amount_paid', 'amountPaid', 'amount_paid', 'abono', 'paid_total'
+  ]),
+  initialCreditKnown: hasHistoricalValue(row, [
+    'initialCreditAmount', 'initial_credit_amount', 'originalBalanceDue', 'original_balance_due'
+  ]),
+  receivedAmountKnown: hasHistoricalValue(row, ['receivedAmount', 'received_amount']),
+  changeAmountKnown: hasHistoricalValue(row, ['changeAmount', 'change_amount']),
+  subtotalKnown: hasHistoricalValue(row, ['subtotal', 'grossSubtotal', 'gross_subtotal']),
+  discountKnown: hasHistoricalValue(row, ['discount', 'discountTotal', 'discount_total']),
+  taxKnown: hasHistoricalValue(row, ['taxTotal', 'tax_total']),
+  loyaltyEarnedAmountKnown: hasHistoricalValue(row, ['loyaltyEarnedAmount', 'loyalty_earned_amount']),
+  historicalReceiptRawValues: historicalReceiptRawValues(row, items),
+  items: items.map((item) => item.historicalReceiptEvidence || buildHistoricalReceiptItemEvidence(item))
+});
+
 const normalizeSalesProfitRows = (rows = []) => normalizeArray(rows).map((row = {}) => {
   if (!Object.hasOwn(row, 'discount_allocation_status')) return row;
   const allocationUnknown = String(row.discount_allocation_status || '').toLowerCase() === 'unknown';
@@ -111,13 +217,15 @@ const normalizeSalesFinalHistoryRow = (row = {}, mode = REPORT_SOURCE_MODES.CLOU
   const status = String(pick(row, ['status', 'sale_status'], 'closed') || 'closed').toLowerCase();
   const soldAt = pick(row, ['soldAt', 'sold_at', 'timestamp', 'created_at']);
   const cancelledAt = pick(row, ['cancelledAt', 'cancelled_at']);
-  const items = normalizeArray(row.items || row.sale_items).map((item = {}) => ({
+  const rawItems = normalizeArray(row.items || row.sale_items);
+  const items = rawItems.map((item = {}) => ({
     ...item,
     id: pick(item, ['id', 'sale_item_id', 'product_id', 'lineId'], undefined),
     name: pick(item, ['name', 'product_name', 'productName', 'description'], 'Producto'),
     quantity: toNumber(pick(item, ['quantity', 'qty'], 0), 0),
     cost: pick(item, ['cost', 'unit_cost', 'cost_snapshot'], null),
     total: toNumber(pick(item, ['total', 'line_total', 'subtotal'], null), null),
+    historicalReceiptEvidence: item.historicalReceiptEvidence || buildHistoricalReceiptItemEvidence(item),
     ...(sourceMode === 'cloud_committed' ? projectCloudPharmacyCostAuthority(item) : {})
   }));
 
@@ -169,6 +277,7 @@ const normalizeSalesFinalHistoryRow = (row = {}, mode = REPORT_SOURCE_MODES.CLOU
     cancelReason: pick(row, ['cancelReason', 'cancel_reason'], ''),
     itemsCount: toNumber(pick(row, ['itemsCount', 'items_count'], items.length), items.length),
     itemsQuantity: toNumber(pick(row, ['itemsQuantity', 'items_quantity'], items.reduce((sum, item) => sum + toNumber(item.quantity, 0), 0)), 0),
+    historicalReceiptEvidence: row.historicalReceiptEvidence || buildHistoricalReceiptEvidence(row, rawItems),
     payments: normalizeArray(row.payments || row.sale_payments),
     items,
     effects: {

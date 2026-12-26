@@ -1,0 +1,77 @@
+{
+  "browser": "Chromium",
+  "observations": [
+    {
+      "label": "desktop-light-1280",
+      "width": 1280,
+      "height": 900,
+      "theme": "light",
+      "metrics": {
+        "clientWidth": 758,
+        "scrollWidth": 758,
+        "clientHeight": 844,
+        "bodyClientHeight": 693,
+        "bodyScrollHeight": 2287,
+        "documentScrollWidth": 1280
+      }
+    },
+    {
+      "label": "mobile-320-light",
+      "width": 320,
+      "height": 900,
+      "theme": "light",
+      "metrics": {
+        "clientWidth": 318,
+        "scrollWidth": 318,
+        "clientHeight": 898,
+        "bodyClientHeight": 640,
+        "bodyScrollHeight": 3716,
+        "documentScrollWidth": 320
+      }
+    },
+    {
+      "label": "mobile-375-dark",
+      "width": 375,
+      "height": 812,
+      "theme": "dark",
+      "metrics": {
+        "clientWidth": 373,
+        "scrollWidth": 373,
+        "clientHeight": 810,
+        "bodyClientHeight": 609,
+        "bodyScrollHeight": 3230,
+        "documentScrollWidth": 375
+      }
+    },
+    {
+      "label": "tablet-1024-light",
+      "width": 1024,
+      "height": 768,
+      "theme": "light",
+      "metrics": {
+        "clientWidth": 758,
+        "scrollWidth": 758,
+        "clientHeight": 720,
+        "bodyClientHeight": 569,
+        "bodyScrollHeight": 2287,
+        "documentScrollWidth": 1024
+      }
+    }
+  ],
+  "printEvidence": {
+    "hasReceipt": true,
+    "hasOriginalTotal": true,
+    "hasLastLine": true,
+    "excludesDashboardControls": true
+  },
+  "pngEvidence": {
+    "filename": "comprobante-pos-demo-108.png",
+    "bytes": 972693,
+    "hasPngSignature": true,
+    "width": 1080,
+    "height": 4332,
+    "hasImageEnd": true
+  },
+  "shareNotice": "Este navegador no permite compartir archivos directamente. Descarga la imagen para adjuntarla manualmente.",
+  "pageErrors": []
+}

@@ -43,14 +43,22 @@ export const shareCustomerMessageImage = async (imageResult, {
   navigatorRef = globalThis.navigator,
   documentRef = globalThis.document,
   urlApi = globalThis.URL,
-  title = 'Comprobante de Lanzo POS'
+  title = 'Comprobante de Lanzo POS',
+  fallbackDownload = true,
+  canShareErrorAsUnsupported = false
 } = {}) => {
   if (!imageResult?.ok || !imageResult.file) {
     return { status: 'failed', code: imageResult?.code || 'IMAGE_RESULT_INVALID' };
   }
   const files = [imageResult.file];
   if (typeof navigatorRef?.share === 'function') {
-    const canShare = typeof navigatorRef.canShare !== 'function' || navigatorRef.canShare({ files });
+    let canShare = true;
+    try {
+      canShare = typeof navigatorRef.canShare !== 'function' || navigatorRef.canShare({ files });
+    } catch (error) {
+      if (!canShareErrorAsUnsupported) throw error;
+      canShare = false;
+    }
     if (canShare) {
       try {
         await navigatorRef.share({ files, title });
@@ -67,5 +75,6 @@ export const shareCustomerMessageImage = async (imageResult, {
       }
     }
   }
+  if (!fallbackDownload) return { status: 'unsupported', code: 'IMAGE_SHARE_UNSUPPORTED' };
   return downloadCustomerMessageImage(imageResult, { documentRef, urlApi });
 };

@@ -79,9 +79,17 @@ Conservar capturas con fecha, negocio/tenant visible, actor y plan. Para una ope
 - **Condición inicial:** historial de ventas de un tenant QA, con una venta autorizada visible en la página actual.
 - **Acciones:** exportar CSV de la página y abrir/imprimir el PDF del historial. Revisar si el detalle individual de la venta ofrece reimpresión o descarga de comprobante.
 - **Resultado esperado:** la interfaz confirma que se solicitó la descarga CSV; comprobar que el navegador crea el archivo y que incluye únicamente filas filtradas de la página. El PDF corresponde a las filas/periodo seleccionados. Una confirmación de solicitud por sí sola no demuestra que el navegador descargó el archivo.
-- **Límite conocido:** no se encontró un generador existente de comprobante individual reimprimible/descargable en Historial; no marcar ese requisito como PASS ni compartir automáticamente con terceros.
+- **Observación inicial en BASE:** no se encontró un generador existente de comprobante individual reimprimible/descargable en Historial; no volver a cobrar la venta para probarlo ni compartir automáticamente con terceros.
 - **Observar:** mensaje visible, nombre y contenido del CSV, filas exportadas, ventana de impresión y controles del detalle.
 - **Evidencia:** captura del mensaje, CSV descargado sin datos ajenos al tenant y vista previa de impresión. No cancelar ni volver a cobrar la venta para probar el comprobante.
+
+### Estado del candidato SALES-HISTORY-RECEIPT-01
+
+- **Estado QA:** implementación candidata en revisión; APP-BUG-018 no está cerrado en producción.
+- **Base/branch:** `fc5a0ec2cdf02c273dd1eced70f8448da670d285` → `feat/sales-history-receipt-01`.
+- **Evidencia disponible:** matriz de procedencia en [SALES-HISTORY-RECEIPT-01-DIAGNOSTIC.md](./SALES-HISTORY-RECEIPT-01-DIAGNOSTIC.md); [tabla de aceptación](./evidence/sales-history-receipt-01/ACCEPTANCE.md); capturas, PNG y smoke offline de shell con datos sintéticos en [evidence/sales-history-receipt-01](./evidence/sales-history-receipt-01/).
+- **Límites:** la pasada Chromium valida el diálogo con un adaptador local sintético y no equivale a tenant QA real. Falta recorrido Free Local con Dexie/caché instalada y servidor detenido, y contrato aislado Pro para Staff mine/auditor license/aislamiento de dos negocios. El diálogo nativo Guardar como PDF y el menú nativo Web Share requieren validación en un navegador/plataforma que los ofrezca.
+- **Criterio de cierre:** no cerrar este bug hasta completar la matriz de plan/autoridad con tenant QA, revisar exportaciones con operador y obtener la validación Pro; los mocks sintéticos no sustituyen esas pruebas.
 
 ## Resultado de sesión
 

@@ -1,0 +1,20 @@
+{
+  "browser": "Chromium",
+  "previewServerStoppedBeforeOfflineReload": true,
+  "beforeOffline": {
+    "controller": true,
+    "caches": [
+      "workbox-precache-v2-http://127.0.0.1:5180/",
+      "lanzo-admin-upgrade-bridge-v1"
+    ],
+    "rootText": "Lanzo POS\n\nCentro de recuperación\n\nNo pudimos mostrar esta sección\n\nOcurrió un problema inesperado. Puedes recuperar esta sección sin reiniciar todo Lanzo POS.\n"
+  },
+  "afterOffline": {
+    "url": "http://127.0.0.1:5180/",
+    "title": "Lanzo POS",
+    "rootText": "Comprobando la base local...\n\nLanzo está verificando que la base local pueda abrirse de forma segura.",
+    "rootChildren": 1
+  },
+  "pageErrors": [],
+  "scope": "PWA shell only; no authenticated actor, Dexie sale, or receipt query."
+}
