@@ -38,6 +38,16 @@ setup += "update public.plans set features=features || '{\"cloud_reports_sync\":
 const setupPath = join(evidence, 'loy-reporting-real-refund-setup.sql');
 await writeFile(setupPath, setup);
 await runFile(setupPath);
+// The isolated clone reproduces the known historical ledger shape; no remote
+// project is linked or queried by this runner.
+await sql(`create schema if not exists supabase_migrations;
+  create table if not exists supabase_migrations.schema_migrations (
+    version text primary key, name text, statements text[]
+  );
+  insert into supabase_migrations.schema_migrations(version,name,statements)
+  values ('20261119010000','far_001_pharmacy_financial_reports',null)
+  on conflict (version) do nothing;`);
+
 async function probe(expectedDefinition) {
   const { stdout } = await psql('--csv', '-f', 'scripts/supabase/loy-reporting-01-catalog-probe.sql');
   const rows = stdout.trim().split(/\r?\n/);
@@ -49,6 +59,16 @@ async function probe(expectedDefinition) {
   return values;
 }
 const beforeCatalog = await probe('3b04db75f33e2fa2552c3bd95f11eec3');
+// Actual PostgreSQL catalog must reject an empty array (not the observed NULL)
+// and an incorrect historical name; restore the synthetic row afterward.
+for (const change of ["statements = array[]::text[]", "name = 'incorrect_name'"]) {
+  await sql(`update supabase_migrations.schema_migrations set ${change} where version='20261119010000'`);
+  const drift = (await psql('--csv', '-f', 'scripts/supabase/loy-reporting-01-catalog-probe.sql')).stdout.trim().split(/\r?\n/).at(-1);
+  assert.match(drift, /,(?:f|false)$/);
+  await sql("update supabase_migrations.schema_migrations set name='far_001_pharmacy_financial_reports', statements=null where version='20261119010000'");
+  assert.deepEqual(await probe('3b04db75f33e2fa2552c3bd95f11eec3'), beforeCatalog);
+}
+
 const base = await readFile('supabase/tests/loy_credit_allocation_reversal_test.sql', 'utf8');
 const anchor = "  refunded := pg_temp.loy_fin01('customer.allocation_refund','refund-test-allocation',request);";
 assert.equal(base.split(anchor).length, 2);
