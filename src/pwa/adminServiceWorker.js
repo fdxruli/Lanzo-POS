@@ -145,7 +145,9 @@ async function verifiedTransition(transition) {
     if (await verify() !== true || verify !== verifyPersistence) throw new Error();
   } catch {
     publish({ reloadDeferred: true });
-    throw new Error('No se pudo verificar el estado de los cobros. Conserva los pedidos protegidos e intenta actualizar más tarde.');
+    const reason = getReloadBlockReason()
+      || 'No se pudo verificar el estado de los cobros. Conserva los pedidos protegidos e intenta actualizar más tarde.';
+    throw Object.assign(new Error(reason), { code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
   }
   return transition();
 }
