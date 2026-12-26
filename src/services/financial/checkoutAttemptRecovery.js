@@ -18,6 +18,12 @@ export const isDirectCheckoutDraft = order => Boolean(order
   && order.reservationAuthority !== 'cloud'
   && !(order.items || []).some(item => item?.inventoryReservation?.source === 'table'));
 
+// Session snapshots redact the parked marker. Treat a linked locked draft
+// as private even before the authoritative SALES row has been read.
+export const isLinkedDirectDraft = order => isDirectCheckoutDraft(order)
+  && Boolean(order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey
+    || order.checkoutParkedAttemptId || order.checkoutDirectReviewHashV1);
+
 // Only the verified, dispatched direct checkout can vacate a cart slot.
 export const isCheckoutPendingReview = order => Boolean(
   order?.isLockedForCheckout === true && isDirectCheckoutDraft(order)

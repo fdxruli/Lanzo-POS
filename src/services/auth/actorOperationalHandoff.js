@@ -4,7 +4,7 @@ import {
   actorRuntimeController,
   ActorRuntimeError
 } from './actorRuntimeController';
-import { checkoutIntentsForOrder, isCheckoutPendingReview, matchesParkedDirectEvidence, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
+import { checkoutIntentsForOrder, isLinkedDirectDraft, isCheckoutPendingReview, matchesParkedDirectEvidence, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
 
 export const ACTOR_HANDOFF_PENDING_OPERATIONS = 'ACTOR_HANDOFF_PENDING_OPERATIONS';
 export const ACTOR_HANDOFF_CHECKOUT_OWNED = 'ACTOR_HANDOFF_CHECKOUT_OWNED';
@@ -94,7 +94,8 @@ export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null, ex
   }
 
   const sales = operationalDb.table(operationalStores.SALES);
-  const readLocks = () => sales.filter(sale => sale?.isLockedForCheckout === true
+  const readLocks = () => sales.filter(sale => (sale?.isLockedForCheckout === true
+    || (sale?.status === 'open' && isLinkedDirectDraft(sale)))
     && !isParkedCloudEcommerceReview(sale)
     && !isParkedEcommerceFinancialReview(sale)).toArray();
   let activeSales = await readLocks();

@@ -193,7 +193,8 @@ export const getSessionAvailableStock = (state, product, orderId, batch = null) 
 
   const baseAvailableStock = getCartAvailableStock(product, batch);
   if (baseAvailableStock === null) return null;
-  const reservedInOtherOrders = getSessionReservedQuantity(state.activeOrders, product, orderId);
+  const reservedInOtherOrders = getSessionReservedQuantity(state.activeOrders, product, orderId)
+    + (state.protectedStock?.(getInventoryReservationKey(product)) || 0);
 
   return normalizeStock(Math.max(0, baseAvailableStock - reservedInOtherOrders));
 };
