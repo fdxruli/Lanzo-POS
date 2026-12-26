@@ -53,6 +53,7 @@ describe('Local dashboard report availability', () => {
     const { container } = render(<StatsGrid activeRubros={nonPharmacyRubros} businessTimezone="UTC" />);
     await waitFor(() => expectLocalValues(container, '$0.00', '$0.00', '$0.00'));
     expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Cliente para estadísticas' })).not.toBeInTheDocument();
   });
 
   it('shows verified zero in an empty period and agrees with the chart for a paid pharmacy sale in Total', async () => {
@@ -128,6 +129,8 @@ describe('Cloud official dashboard report availability', () => {
       originated_credit_total: 0, current_debt_total: 0, current_debt_scope: 'license' });
     const { container, rerender } = render(view(report));
     expectCloudValues(container, '$15.00', '$12.00', '$5.00');
+    expect(screen.queryByRole('combobox', { name: 'Cliente para estadísticas' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Todos los clientes/)).not.toBeInTheDocument();
     const card = screen.getByText('Monedero aplicado').closest('.stat-card-modern');
     expect(within(card).getByText('$3.00')).toBeVisible();
     expect(screen.getByText(/Dinero recibido:/)).toBeVisible();
@@ -161,6 +164,9 @@ describe('Cloud official dashboard report availability', () => {
       cacheContextKey: 'actor-a', ...requestedRange };
     const { rerender } = render(view(report, { statsCustomerContextKey: 'actor-a' }));
     expect(screen.getByText('Monedero aplicado')).toBeVisible();
+    rerender(view({ ...report, statsRequestContext: { ...report.statsRequestContext, customerId: 'other-customer' } }, { statsCustomerContextKey: 'actor-a' }));
+    expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+    expect(screen.getByText(/No se confirma el alcance o la sesión autorizada/)).toBeVisible();
     rerender(view(report, { statsCustomerContextKey: 'actor-b' }));
     expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
   });

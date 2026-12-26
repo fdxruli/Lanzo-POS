@@ -1,6 +1,6 @@
 // src/components/dashboard/TopCustomers.jsx
-import React, { useMemo } from 'react';
-import { Users, Star, Phone, Crown } from 'lucide-react';
+import { useMemo } from 'react';
+import { Users, Star, Crown } from 'lucide-react';
 import './TopCustomers.css';
 
 export default function TopCustomers({ customers, sales, limit = 3 }) {
@@ -23,7 +23,6 @@ export default function TopCustomers({ customers, sales, limit = 3 }) {
       const existing = customerPurchases.get(sale.customerId) || {
         customerId: sale.customerId,
         name: customerName,
-        phone: actualCustomer ? actualCustomer.phone : sale.customerPhone,
         totalSpent: 0,
         orders: 0
       };
@@ -46,8 +45,7 @@ export default function TopCustomers({ customers, sales, limit = 3 }) {
     return (
       <div className="top-customers-empty">
         <Users size={48} strokeWidth={1.5} />
-        <p>No hay clientes registrados aún</p>
-        <small>Los clientes más frecuentes aparecerán aquí</small>
+        <p>No hay compras asociadas a clientes en este período.</p>
       </div>
     );
   }
@@ -57,8 +55,9 @@ export default function TopCustomers({ customers, sales, limit = 3 }) {
       <div className="top-customers-header">
         <div className="top-customers-title">
           <Star size={20} />
-          <h3>Clientes Frecuentes</h3>
+          <h3>Clientes con mayor importe de compra</h3>
         </div>
+        <small className="text-muted">Ventas del período disponibles en este dispositivo.</small>
       </div>
 
       <div className="top-customers-list">
@@ -97,16 +96,7 @@ export default function TopCustomers({ customers, sales, limit = 3 }) {
                 </span>
               </div>
 
-              {(customer.phone) && (
-                <div className="top-customer-contact">
-                  {customer.phone && (
-                    <a href={`tel:${customer.phone}`} className="top-customer-contact-item">
-                      <Phone size={12} />
-                      {customer.phone}
-                    </a>
-                  )}
-                </div>
-              )}
+
             </div>
           </div>
         ))}

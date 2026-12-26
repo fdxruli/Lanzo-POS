@@ -13,7 +13,6 @@ import {
   isCloudFinalSource
 } from '../../services/reports/cloudFinalDashboardMetrics';
 import { Money } from '../../utils/moneyMath';
-import DashboardCustomerFilter from './DashboardCustomerFilter';
 
 const currencyFormatter = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
 const numberFormatter = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1 });
@@ -101,11 +100,6 @@ export default function CloudFinalStatsGrid({
   requestedRange = null,
   businessTimezone = null,
   isLoading = false,
-  customers = [],
-  customerId = null,
-  customerName = '',
-  onCustomerChange = () => {},
-  customerFilterDisabledReason = '',
   statsCustomerContextKey = null
 }) {
   const reportFailed = reportData?.success === false;
@@ -117,13 +111,13 @@ export default function CloudFinalStatsGrid({
   const reportScope = reportData?.scope || reportData?.raw?.scope || null;
   const scopeMatches = reportScope === scope;
   const customerContextMatches = statsCustomerContextKey
-    ? requestContext.customerId === customerId
+    ? requestContext.customerId === null
       && requestContext.scope === scope
       && requestContext.contextKey === statsCustomerContextKey
       && requestContext.dateFrom === requestedRange?.dateFrom
       && requestContext.dateTo === requestedRange?.dateTo
       && requestContext.cacheContextKey === statsCustomerContextKey
-    : !customerId;
+    : (requestContext.customerId === null || requestContext.customerId === undefined);
   const verifiedReport = !isLoading && !reportFailed && cloudFinalSource && rangeMatches && scopeMatches && customerContextMatches
     ? reportData
     : null;
@@ -131,7 +125,7 @@ export default function CloudFinalStatsGrid({
   const metrics = getCloudFinalDashboardMetrics(verifiedReport, {
     creditHistoryReport,
     scope,
-    customerId,
+    customerId: null,
     expectedContextKey: statsCustomerContextKey
   });
   const initialTender = [
@@ -172,7 +166,7 @@ export default function CloudFinalStatsGrid({
             <Activity size={16} /> Ventas y cobros del período seleccionado.
           </p>
           <small className="text-muted">
-            {periodLabel} {scopeLabel} Cliente: {customerId ? customerName : 'Todos los clientes'}.
+            {periodLabel} {scopeLabel}
           </small>
           <div className="card-mini-stats card-mini-stats--inline">
             <span className="mini-stat-pill">{sourceLabel}</span>
@@ -185,12 +179,6 @@ export default function CloudFinalStatsGrid({
                 aria-pressed={period === key} onClick={() => onPeriodChange(key)}>{label}</button>
             ))}
           </div>
-          <DashboardCustomerFilter
-            customers={customers}
-            value={customerId}
-            onChange={onCustomerChange}
-            disabledReason={customerFilterDisabledReason}
-          />
         </div>
       </div>
 
@@ -284,7 +272,7 @@ export default function CloudFinalStatsGrid({
           label="Pendiente por cobrar"
           value={metricDisplay(metrics.pendingDebt, formatCurrency)}
           note={metrics.pendingDebt.status === 'complete'
-            ? `Saldo actual ${customerId ? 'del cliente' : 'del negocio'} · fuera del filtro de fechas.`
+            ? 'Saldo actual del negocio · fuera del filtro de fechas.'
             : !cloudFinalSource
             ? 'No hay un reporte Cloud oficial confirmado para este periodo y alcance.'
             : 'Saldo actual no disponible para el alcance de este usuario o dispositivo.'}
