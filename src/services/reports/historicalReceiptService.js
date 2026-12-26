@@ -291,11 +291,23 @@ const normalizeSaleItem = (item = {}, index = 0) => {
   }
   if (hasConflictingMoneyAliases(item, ['discountAmount', 'discount_amount', 'discount'])) fieldErrors.push('aliases de descuento');
   if (hasConflictingMoneyAliases(item, ['taxAmount', 'tax_amount', 'tax'])) fieldErrors.push('aliases de impuesto');
-  if (quantity.known && unitPrice.known && lineSubtotal.known && normalizedQuantity && normalizedUnitPrice
-    && normalizedLineSubtotal && !hasValue(item.splitRoundingAdjustment ?? item.split_rounding_adjustment)) {
-    const expectedLineSubtotal = Money.multiply(normalizedQuantity.amount, normalizedUnitPrice.amount).round(2);
-    if (Money.toCents(expectedLineSubtotal) !== Money.toCents(normalizedLineSubtotal.amount)) {
-      fieldErrors.push('cantidad, precio aplicado y subtotal de partida');
+  if (normalizedQuantity && normalizedUnitPrice) {
+    const adjustment = item.splitRoundingAdjustment ?? item.split_rounding_adjustment;
+    const rounding = normalizeExactMoney(hasValue(adjustment) ? adjustment : 0, { allowNegative: true });
+    if (!rounding) {
+      fieldErrors.push('ajuste de redondeo');
+    } else {
+      // Local may store the adjusted price, while Cloud projects the split base price.
+      const gross = Money.multiply(normalizedQuantity.amount, normalizedUnitPrice.amount).round(2);
+      const matches = (expected, stored) => Money.toCents(expected) === Money.toCents(stored)
+        || Money.toCents(expected.plus(rounding.amount)) === Money.toCents(stored);
+      if (normalizedLineSubtotal && !matches(gross, normalizedLineSubtotal.amount)) {
+        fieldErrors.push('cantidad, precio aplicado y subtotal de partida');
+      }
+      if (!lineSubtotal.known && normalizedTotal && normalizedDiscount
+        && !matches(gross.minus(normalizedDiscount.amount).round(2), normalizedTotal.amount)) {
+        fieldErrors.push('cantidad, precio aplicado, descuento e importe de partida');
+      }
     }
   }
 
@@ -750,6 +762,10 @@ export const buildHistoricalReceiptModel = ({
   if (received && change && paidInitially && !received.amount.minus(change.amount).eq(paidInitially.amount)
     && !paymentRows.entries.length) {
     financialConflict ||= 'Recibido, cambio y pago inicial no concilian en el registro original.';
+  }
+  if (paymentMethodKey === 'cash' && !paymentRows.entries.length && !creditEvidence.known
+    && total && paidInitially && !paidInitially.amount.eq(total.amount)) {
+    financialConflict ||= 'El pago inicial en efectivo no concilia con el total comercial original.';
   }
   if (total && paidInitially && initialCredit
     && !paidInitially.amount.plus(initialCredit.amount).eq(total.amount)) {

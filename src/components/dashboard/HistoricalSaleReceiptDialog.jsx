@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Download, Printer, Share2, X } from 'lucide-react';
 import { useDismissibleHistoryLayer } from '../../hooks/useDismissibleHistoryLayer';
 import {
@@ -73,6 +73,7 @@ export default function HistoricalSaleReceiptDialog({
   imageRef.current = visibleImageResult;
 
   const dismiss = useCallback(() => {
+    requestIdRef.current += 1;
     setResultBinding(null);
     setImageBinding(null);
     onClose?.();
@@ -91,7 +92,7 @@ export default function HistoricalSaleReceiptDialog({
     }
   }, [isOpen, selectedSale, contextKey, sourceKey, dismiss, isSelectionCurrent]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return undefined;
     const requestId = ++requestIdRef.current;
     const requestSource = sourceRef.current;
@@ -121,6 +122,7 @@ export default function HistoricalSaleReceiptDialog({
         const resolved = await service.resolve({ selectedSale, source: requestSource, contextKey });
         if (!isRequestCurrent()) return;
         if (resolved?.assertCurrent) await resolved.assertCurrent();
+        if (!isRequestCurrent()) return;
         setResult(resolved);
         setResultBinding(currentRequestKey);
         setLoading(false);
@@ -134,6 +136,7 @@ export default function HistoricalSaleReceiptDialog({
         });
         if (!isRequestCurrent()) return;
         if (resolved?.assertCurrent) await resolved.assertCurrent();
+        if (!isRequestCurrent()) return;
         setImageResult(rendered);
         setImageBinding(currentRequestKey);
         setRenderingImage(false);
@@ -171,130 +174,137 @@ export default function HistoricalSaleReceiptDialog({
     };
   }, [isOpen, selectedSale, contextKey, sourceKey, service, retryCount]);
 
-  const assertSelectionCurrent = () => {
-    const current = resultRef.current;
-    const currentSourceMode = sourceRef.current?.mode;
-    if (!current?.model?.canExport || !selectionCheckRef.current?.(getSaleId(selectedSale, currentSourceMode), contextKey, currentSourceMode, selectedSale)) {
-      throw new Error('RECEIPT_CONTEXT_CHANGED');
-    }
-    return current;
-  };
-
-  const assertCurrent = async () => {
-    const current = assertSelectionCurrent();
-    try {
-      await current.assertCurrent?.();
-    } catch (error) {
-      if (String(error?.code || '').startsWith('RECEIPT_SALE_')) {
-        setImageResult(null);
-        setImageBinding(null);
-        setResult((current) => current ? {
-          ...current,
-          state: 'unavailable',
-          status: 'unavailable',
-          code: error.code,
-          title: 'Comprobante no disponible',
-          reason: 'La venta cambió desde la consulta. Vuelve al historial y abre de nuevo el registro vigente.',
-          canExport: false,
-          model: null
-        } : current);
+  const beginAction = () => {
+    if (actionLockRef.current || !visibleResult?.model?.canExport) return null;
+    const generation = requestIdRef.current;
+    const receipt = visibleResult;
+    const model = receipt.model;
+    const image = visibleImageResult;
+    const mode = source?.mode;
+    const saleId = getSaleId(selectedSale, mode);
+    const ownsDialog = () => requestIdRef.current === generation;
+    const assertBound = () => {
+      if (!ownsDialog() || resultRef.current !== receipt || receipt.model !== model
+        || !model.canExport || (image && imageRef.current !== image)
+        || !selectionCheckRef.current?.(saleId, contextKey, mode, selectedSale)) {
+        throw new Error('RECEIPT_CONTEXT_CHANGED');
       }
-      throw error;
-    }
-    assertSelectionCurrent();
+    };
+    const revalidate = async () => {
+      assertBound();
+      try {
+        await receipt.assertCurrent?.();
+      } catch (error) {
+        if (ownsDialog() && resultRef.current === receipt && error?.code?.startsWith?.('RECEIPT_SALE_')) {
+          setImageResult(null);
+          setImageBinding(null);
+          setResult({
+            ...receipt, state: 'unavailable', status: 'unavailable', code: error.code,
+            title: 'Comprobante no disponible',
+            reason: 'La venta cambió desde la consulta. Vuelve al historial y abre de nuevo el registro vigente.',
+            canExport: false, model: null
+          });
+        }
+        throw error;
+      }
+      assertBound();
+    };
+    const finish = () => {
+      if (!ownsDialog()) return;
+      actionLockRef.current = false;
+      setPerformingAction(false);
+    };
+    actionLockRef.current = true;
+    setPerformingAction(true);
+    return { model, image, ownsDialog, assertBound, revalidate, finish };
   };
 
   const handlePrint = async () => {
-    if (actionLockRef.current) return;
-    actionLockRef.current = true;
-    setPerformingAction(true);
-    let popup = null;
+    const action = beginAction();
+    if (!action) return;
+    let popup;
+    const fail = () => {
+      if (!action.ownsDialog()) return;
+      popup?.close?.();
+      printPopupRef.current = null;
+      setMessage('La autorización o la venta seleccionada cambió. No se imprimió el comprobante.');
+      action.finish();
+    };
     try {
-      const current = assertSelectionCurrent();
-      const html = buildHistoricalReceiptPrintHtml(current.model);
+      action.assertBound();
+      const html = buildHistoricalReceiptPrintHtml(action.model);
       if (!html || typeof windowRef?.open !== 'function') throw new Error('PRINT_UNAVAILABLE');
       popup = windowRef.open('', '_blank');
       if (!popup) {
         setMessage('El navegador bloqueó la ventana de impresión. Permite la ventana emergente y vuelve a intentar.');
-        actionLockRef.current = false;
-        setPerformingAction(false);
+        action.finish();
         return;
       }
-      await assertCurrent();
+      printPopupRef.current = popup;
+      await action.revalidate();
+      action.assertBound();
       popup.opener = null;
       popup.document.open();
       popup.document.write(html);
       popup.document.close();
-      printPopupRef.current = popup;
       printTimerRef.current = globalThis.setTimeout(async () => {
+        if (!action.ownsDialog()) return;
         printTimerRef.current = null;
         try {
-          await assertCurrent();
+          await action.revalidate();
+          action.assertBound();
           popup.focus();
+          action.assertBound();
           popup.print();
+          action.finish();
         } catch {
-          popup.close();
-          printPopupRef.current = null;
-          setMessage('La autorización o la venta seleccionada cambió. No se imprimió el comprobante.');
-        } finally {
-          actionLockRef.current = false;
-          setPerformingAction(false);
+          fail();
         }
       }, 80);
       setMessage('');
     } catch {
-      popup?.close?.();
-      printPopupRef.current = null;
-      setMessage('La autorización o la venta seleccionada cambió. No se imprimió el comprobante.');
-      actionLockRef.current = false;
-      setPerformingAction(false);
+      fail();
     }
   };
 
   const handleDownload = async () => {
-    if (actionLockRef.current) return;
-    actionLockRef.current = true;
-    setPerformingAction(true);
+    const action = beginAction();
+    if (!action) return;
     try {
-      await assertCurrent();
-      const currentImage = imageRef.current;
-      if (!currentImage?.ok) throw new Error('IMAGE_NOT_READY');
-      const downloaded = downloadCustomerMessageImage(currentImage);
+      await action.revalidate();
+      action.assertBound();
+      if (!action.image?.ok) throw new Error('IMAGE_NOT_READY');
+      const downloaded = downloadCustomerMessageImage(action.image);
       setMessage(downloaded.status === 'downloaded'
         ? 'Imagen descargada.'
         : 'No se pudo descargar la imagen en este navegador.');
     } catch {
-      setMessage('La autorización o la venta seleccionada cambió. No se descargó el comprobante.');
+      if (action.ownsDialog()) setMessage('La autorización o la venta seleccionada cambió. No se descargó el comprobante.');
     } finally {
-      actionResetTimerRef.current = globalThis.setTimeout(() => {
-        actionResetTimerRef.current = null;
-        actionLockRef.current = false;
-        setPerformingAction(false);
-      }, 200);
+      if (action.ownsDialog()) actionResetTimerRef.current = globalThis.setTimeout(action.finish, 200);
     }
   };
 
   const handleShare = async () => {
-    if (actionLockRef.current) return;
-    actionLockRef.current = true;
-    setPerformingAction(true);
+    const action = beginAction();
+    if (!action) return;
     try {
-      await assertCurrent();
-      const currentImage = imageRef.current;
-      if (!currentImage?.ok) throw new Error('IMAGE_NOT_READY');
-      const shared = await shareCustomerMessageImage(currentImage, {
+      await action.revalidate();
+      action.assertBound();
+      if (!action.image?.ok) throw new Error('IMAGE_NOT_READY');
+      const shared = await shareCustomerMessageImage(action.image, {
         fallbackDownload: false,
         canShareErrorAsUnsupported: true
       });
+      action.assertBound();
       if (shared.status === 'cancelled') setMessage(SHARE_COPY.cancelled);
       else if (shared.status === 'unsupported') setMessage(SHARE_COPY.unsupported);
       else if (shared.status === 'failed') setMessage(SHARE_COPY.failed);
       else setMessage('Comprobante compartido.');
     } catch (error) {
-      setMessage(error?.name === 'AbortError' ? SHARE_COPY.cancelled : 'La autorización o la venta seleccionada cambió. No se compartió el comprobante.');
+      if (action.ownsDialog()) setMessage(error?.name === 'AbortError' ? SHARE_COPY.cancelled : 'La autorización o la venta seleccionada cambió. No se compartió el comprobante.');
     } finally {
-      actionLockRef.current = false;
-      setPerformingAction(false);
+      action.finish();
     }
   };
 

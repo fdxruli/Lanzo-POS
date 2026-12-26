@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../hooks/useDismissibleHistoryLayer', () => ({
@@ -76,6 +76,86 @@ const renderDialog = ({
 );
 
 describe('HistoricalSaleReceiptDialog', () => {
+  it.each(['Imprimir', 'Descargar imagen', 'Compartir'])('discards delayed %s across close, B and A again', async name => {
+    for (const backToA of [false, true]) {
+      const gate = Promise.withResolvers();
+      const original = receiptResult(vi.fn());
+      const other = receiptResult();
+      const popup = {
+        close: vi.fn(), print: vi.fn(), focus: vi.fn(),
+        document: { open: vi.fn(), write: vi.fn(), close: vi.fn() }
+      };
+      const service = { resolve: async ({ selectedSale }) => selectedSale.id === 'A' ? original : other };
+      const view = (id, isOpen = true) => <HistoricalSaleReceiptDialog
+        isOpen={isOpen} selectedSale={{ id }} contextKey="same" source={{ mode: 'local' }}
+        isSelectionCurrent={() => true} service={service} windowRef={{ open: () => popup }}
+      />;
+      const { rerender, unmount } = render(view('A'));
+      const ready = () => waitFor(() => expect(screen.getByRole('button', { name: 'Compartir' })).toBeEnabled());
+      await ready();
+      original.assertCurrent.mockImplementationOnce(() => gate.promise);
+      fireEvent.click(screen.getByRole('button', { name }));
+      rerender(view('A', false));
+      rerender(view('B'));
+      await ready();
+      if (backToA) {
+        rerender(view('A'));
+        await ready();
+      }
+      await act(async () => { gate.resolve(); });
+      expect(popup.document.write).not.toHaveBeenCalled();
+      expect(downloadCustomerMessageImage).not.toHaveBeenCalled();
+      expect(shareCustomerMessageImage).not.toHaveBeenCalled();
+      expect(screen.queryByText(/autorización o la venta/)).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it.each(['Imprimir', 'Compartir'])('ignores late %s completion after opening another sale', async name => {
+    const gate = Promise.withResolvers();
+    const check = vi.fn();
+    const popup = { close: vi.fn(), print: vi.fn(), focus: vi.fn(),
+      document: { open: vi.fn(), write: vi.fn(), close: vi.fn() } };
+    const service = { resolve: vi.fn().mockResolvedValueOnce(receiptResult(check)).mockResolvedValueOnce(receiptResult()) };
+    const { rerender } = renderDialog({ service, windowRef: { open: () => popup } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Compartir' })).toBeEnabled());
+    if (name === 'Imprimir') check.mockResolvedValueOnce(true).mockImplementationOnce(() => gate.promise);
+    else shareCustomerMessageImage.mockImplementationOnce(() => gate.promise);
+    fireEvent.click(screen.getByRole('button', { name }));
+    await waitFor(() => expect(name === 'Imprimir' ? check : shareCustomerMessageImage)
+      .toHaveBeenCalledTimes(name === 'Imprimir' ? 4 : 1));
+    rerender(<HistoricalSaleReceiptDialog isOpen selectedSale={{ id: 'B' }} source={{ mode: 'local' }}
+      isSelectionCurrent={() => true} service={service} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Compartir' })).toBeEnabled());
+    await act(async () => { gate.resolve({ status: 'shared' }); });
+    expect(popup.print).not.toHaveBeenCalled();
+    expect(screen.queryAllByText(/Comprobante compartido|autorización o la venta/)).toHaveLength(0);
+  });
+
+  it('ignores a late rejection without invalidating or unlocking the next sale', async () => {
+    const first = Promise.withResolvers();
+    const second = Promise.withResolvers();
+    const a = receiptResult(vi.fn());
+    const b = receiptResult(vi.fn());
+    const service = { resolve: vi.fn().mockResolvedValueOnce(a).mockResolvedValueOnce(b) };
+    const { rerender } = renderDialog({ service });
+    const click = async (result, gate) => {
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Compartir' })).toBeEnabled());
+      result.assertCurrent.mockImplementationOnce(() => gate.promise);
+      fireEvent.click(screen.getByRole('button', { name: 'Compartir' }));
+    };
+    await click(a, first);
+    rerender(<HistoricalSaleReceiptDialog isOpen selectedSale={{ id: 'B' }} source={{ mode: 'local' }}
+      isSelectionCurrent={() => true} service={service} />);
+    await click(b, second);
+    await act(async () => { first.reject(Object.assign(new Error(), { code: 'RECEIPT_SALE_STATUS_CHANGED' })); });
+    expect(screen.getByRole('button', { name: 'Compartir' })).toBeDisabled();
+    expect(screen.queryAllByText(/La venta cambió|autorización o la venta/)).toHaveLength(0);
+    shareCustomerMessageImage.mockResolvedValueOnce({ status: 'shared' });
+    await act(async () => { second.resolve(); });
+    expect(shareCustomerMessageImage).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['Imprimir', 'Descargar imagen', 'Compartir'])('blocks %s after revocation', async name => {
     const assertCurrent = vi.fn().mockResolvedValue(true);
     const popup = { print: vi.fn(), close: vi.fn(), document: { write: vi.fn() } };

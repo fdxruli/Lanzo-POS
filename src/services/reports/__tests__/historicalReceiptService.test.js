@@ -35,6 +35,30 @@ const authorizedContext = { contextKey: 'ctx-admin-license-device-1', scope: 'mi
 const authority = () => ({ capture: vi.fn(() => ({ assertCurrent: vi.fn() })) });
 
 describe('historical receipt model', () => {
+  it('blocks underpaid cash without tenders but preserves missing evidence and credit', () => {
+    const receipt = overrides => buildHistoricalReceiptModel({ sale: localSale({
+      paymentMethod: 'cash', payments: undefined, amountPaid: '10', receivedAmount: '10', changeAmount: '0',
+      ...overrides
+    }) });
+    expect(receipt({})).toMatchObject({ state: 'unavailable', canExport: false });
+    expect(receipt({ amountPaid: undefined, receivedAmount: undefined })).toMatchObject({ canExport: true });
+    expect(receipt({ initialCreditAmount: '5' })).toMatchObject({ canExport: true });
+    expect(receipt({ paymentMethod: 'mixed_credit' })).toMatchObject({ canExport: true });
+  });
+
+  it('checks applied price against net amount without a line subtotal', () => {
+    const receipt = (item, overrides = {}) => buildHistoricalReceiptModel({ sale: localSale({
+      items: [{ name: 'Muse', quantity: '1', unitPrice: '200', total: '15', discountAmount: '0', ...item }],
+      ...overrides
+    }) });
+    expect(receipt({})).toMatchObject({ state: 'unavailable', canExport: false });
+    expect(receipt({ quantity: '1.5', unitPrice: '11', discountAmount: '1.5' },
+      { subtotal: '16.5', discount: '1.5' }).canExport).toBe(true);
+    expect(receipt({ unitPrice: '15', splitBasePrice: '14.99', splitRoundingAdjustment: '0.01' }).canExport).toBe(true);
+    expect(receipt({ unitPrice: '15.01', split_rounding_adjustment: '-0.01' }).canExport).toBe(true);
+    expect(receipt({ unitPrice: '14.99', splitRoundingAdjustment: '0.01' }).canExport).toBe(true);
+  });
+
   it('keeps the original total, applied cash, wallet redemption, reward, received cash and change separate', () => {
     const result = buildHistoricalReceiptModel({ sale: localSale(), businessTimezone: authorizedContext.businessTimezone });
 
