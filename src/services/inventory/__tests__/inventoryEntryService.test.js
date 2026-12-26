@@ -194,6 +194,35 @@ describe('pharmacy stage 2 - local reception', () => {
   });
   afterEach(() => { closeTestTenantRuntime(); });
 
+  it('matches Cloud multilot cost, confirmed zero and unknown acquisition evidence', async () => {
+    const products = db.table(STORES.MENU);
+    const batches = db.table(STORES.PRODUCT_BATCHES);
+    await products.put(medicine({ cost: 80 }));
+    await batches.put({
+      id: 'd04-a', productId: 'product-1', manufacturerBatchId: 'A', expiryDate: '2099-01-01',
+      stock: 0, isActive: false, status: 'inactive', trackStock: false, attributes: null,
+      metadata: { farCostAuthorityV1: { state: 'unknown', unitCost: null, hasAcquisitionHistory: false } }
+    });
+    const receive = (key, lot, quantity, unitCost, state, batchId = null) => {
+      const entry = pharmacyEntry({
+        operationId: key, invoice: key, manufacturerBatchId: lot, expiryDate: '2099-01-01', quantity, batchId
+      });
+      entry.metadata.farCostRequestV1 = { state, reason: 'Documented donation' };
+      return addInventoryEntry({ ...entry, unitCost });
+    };
+    for (let i = 0; i < 2; i++) await receive('d04-first', 'A', 3, 90, 'positive', 'd04-a');
+    expect(await products.get('product-1')).toMatchObject({ stock: 3, cost: 90 });
+    await batches.update('d04-a', { attributes: { pao: '12M' }, committedStock: 1 });
+    await products.update('product-1', { cost: 80 });
+    for (let i = 0; i < 2; i++) await receive('d04-second', 'B', 2, 70, 'positive');
+    expect(await products.get('product-1')).toMatchObject({ stock: 5, cost: 82, committedStock: 1 });
+    expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(2);
+    await receive('d04-zero', 'C', 5, 0, 'zero_confirmed');
+    expect(await products.get('product-1')).toMatchObject({ stock: 10, cost: 41 });
+    await receive('d04-unknown', 'A', 1, null, 'unknown', 'd04-a');
+    expect(await products.get('product-1')).toMatchObject({ stock: 11, cost: 41 });
+  });
+
   it('stores separate documentary evidence for two receipts of the same lot and no duplicate on retry', async () => {
     await db.table(STORES.MENU).put(medicine());
     const first = pharmacyEntry({

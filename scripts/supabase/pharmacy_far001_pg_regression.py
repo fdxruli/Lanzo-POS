@@ -95,9 +95,14 @@ try:
     sql(catalog[start:catalog.index("$$;", start) + 3])
     sql((migrations / "20261208234500_far_cost_authority_01.sql").read_text()
         + "\n" + (migrations / "20261226164442_pharmacy_batch_receipt_01.sql").read_text()
+        + "\n" + (migrations / "20261226170721_pharmacy_parent_cost_projection.sql").read_text()
+        + "\n" + (fixtures / "pharmacy_parent_cost_cases.sql").read_text()
         + "\n" + (fixtures / "pharmacy_batch_receipt_cases.sql").read_text()
         + "\n" + (fixtures / "pharmacy_far_cost_authority_cases.sql").read_text())
-    print("PASS isolated pharmacy cost authority scenarios")
+    print("PASS isolated pharmacy multilot projection and cost authority scenarios")
+    print(sql("""select proname,md5(prosrc) from pg_proc where pronamespace='private'::regnamespace
+      and proname in ('far_001_add_inventory_entry','recalculate_pos_product_projection',
+                      'pos_requires_commercial_variant') order by proname;""").stdout.strip())
 except subprocess.CalledProcessError as error:
     print(error.stderr)
     raise

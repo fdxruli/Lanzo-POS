@@ -6,7 +6,7 @@ import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled, isPharmacyCloudAu
 import { useAppStore } from '../../store/useAppStore';
 import { assertLocalTenantSyncAccess } from '../tenant/localTenantGuard';
 import { getPharmacyClassification, isSpecialPharmacyProduct } from '../../utils/pharmacyClassification';
-import { isCommercialVariantProduct, isApparelCommercialVariantProduct } from '../products/commercialVariants';
+import { projectBatchCost, requiresVariant, hasVariantAttributes } from '../products/batchCostProjection';
 import { isBatchArchived, isPharmacyReceiptDestination } from '../products/batchStatus';
 import { PRODUCT_CLOUD_SYNC_BADGE_STATUS, resolveProductCloudSyncBadge } from '../products/productConstants';
 import { canAddInventoryEntry, hasInventoryRecipe } from './inventoryEntryEligibility';
@@ -40,12 +40,6 @@ const normalizeQuantity = (value, code = 'INVALID_QUANTITY') => {
 };
 
 const usesBatches = (product) => product?.batchManagement?.enabled === true;
-const hasVariantAttributes = (batch) => ['talla', 'color', 'modelo', 'marca'].some((key) => {
-  const value = batch?.attributes?.[key];
-  return ['string', 'number'].includes(typeof value) && String(value).trim() !== '';
-});
-const requiresVariant = (product, batches) => isCommercialVariantProduct(product)
-  || isApparelCommercialVariantProduct(product, batches.filter((batch) => !batch.deletedAt && !batch.deleted_at));
 const isStrict = (product) => String(product?.expirationMode || '').toUpperCase() === 'STRICT';
 const isPharmacyMedicine = (product) => {
   const pharmacy = getPharmacyClassification(product);
@@ -80,14 +74,12 @@ const buildProjection = ({ product, batches, timestamp }) => {
   ));
   const stock = activeBatches.reduce((sum, batch) => sum + Math.max(0, asNumber(batch.stock, 0)), 0);
   const committedStock = batches.reduce((sum, batch) => sum + Math.max(0, asNumber(batch.committedStock ?? batch.committed_stock, 0)), 0);
-  const variants = requiresVariant(product, activeBatches);
-  const incompleteCost = activeBatches.some((batch) => batch.stock > 0 && (batch.cost ?? null) === null);
   const inventoryValue = activeBatches.reduce((sum, batch) => sum + (Math.max(0, asNumber(batch.stock, 0)) * Math.max(0, asNumber(batch.cost, 0))), 0);
   return {
     ...product,
     stock,
     committedStock,
-    cost: variants || stock <= 0 || incompleteCost ? product.cost : Number((inventoryValue / stock).toFixed(4)),
+    cost: projectBatchCost(product, batches, stock, inventoryValue),
     hasBatches: true,
     updatedAt: timestamp
   };
