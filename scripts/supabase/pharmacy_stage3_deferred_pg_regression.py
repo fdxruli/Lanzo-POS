@@ -9,8 +9,9 @@ Evidence: work/pharmacy-stage3[-current]-results.json. Container removed on exit
 import subprocess, json, datetime, sys, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+LOY_REPORTING_01 = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports', '--loy-reporting-01']
 LOY_00_3_ONLY = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports', '--loy-00-3-only']
-FINANCIAL_REPORTS = LOY_00_3_ONLY or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports']
+FINANCIAL_REPORTS = LOY_REPORTING_01 or LOY_00_3_ONLY or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports']
 FAR_001 = FINANCIAL_REPORTS or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001']
 FAR_COST_AUTHORITY_ONLY = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-cost-authority-only']
 CURRENT_FINANCIAL = FAR_COST_AUTHORITY_ONLY or FAR_001 or sys.argv[1:] == ['--isolated-fixture', '--current-financial']
@@ -741,7 +742,169 @@ try:
       assert result['success'], result
       return result
 
+     if LOY_REPORTING_01: wallet_start = scalar("SELECT clock_timestamp()")
      assert call(request('financial-paid','far001-vi',batch='batch-entry-far001-second',qty=2)).returncode == 0
+     if LOY_REPORTING_01:
+      # Exact loyalty table definitions, with synthetic data only. The report
+      # itself and its wrapper are the same fixture and FAR migration used above.
+      loyalty = Path('supabase/migrations/20261218010000_loy_foundation_01_wallet_core_v1.sql').read_text()
+      sql('CREATE UNIQUE INDEX loy_test_customers ON public.pos_customers(license_id,id); CREATE UNIQUE INDEX loy_test_sales ON public.pos_sales(license_id,id);')
+      eligible_start = loyalty.index('create or replace function private.pos_loyalty_license_eligible_v1(')
+      eligible_end = loyalty.index('$function$;', eligible_start + loyalty[eligible_start:].index('as $function$') + len('as $function$')) + len('$function$;')
+      sql(loyalty[eligible_start:eligible_end])
+      sql("UPDATE public.plans SET code='pro_monthly' WHERE id='00000000-0000-0000-0000-0000000000f0'; UPDATE public.licenses SET license_type='subscription',max_devices=10 WHERE id="+lit(L)+"; UPDATE public.license_devices SET is_active=true WHERE license_id="+lit(L))
+      for table in ['pos_loyalty_programs','pos_loyalty_accounts','pos_loyalty_entries']:
+       start = loyalty.index('create table if not exists private.'+table+' (')
+       end = loyalty.index('\n);',start)+3
+       sql(loyalty[start:end])
+      sql('CREATE INDEX idx_pos_loyalty_entries_sale ON private.pos_loyalty_entries (license_id,source_sale_id,event_type) WHERE source_sale_id IS NOT NULL')
+      sql("INSERT INTO public.pos_customers(id,license_id,name,credit_limit) VALUES ('loy-report-customer',"+lit(L)+",'Synthetic wallet customer',200); UPDATE public.pos_sales SET total=15,amount_paid=15,customer_id='loy-report-customer' WHERE id='financial-paid'; UPDATE public.pos_sale_payments SET amount=12 WHERE sale_id='financial-paid'; UPDATE public.pos_cash_movements SET amount=12 WHERE sale_id='financial-paid' AND type in ('venta','venta_efectivo'); INSERT INTO public.pos_sale_payments(id,license_id,sale_id,method,amount) VALUES ('loy-report-wallet',"+lit(L)+",'financial-paid','loyalty_wallet',3);")
+      sql("INSERT INTO private.pos_loyalty_programs(id,license_id,program_key,adapter_key,unit_code) VALUES ('10000000-0000-0000-0000-000000000002',"+lit(L)+",'pharmacy.wallet','pharmacy.margin_v1','MXN'); UPDATE private.pos_loyalty_programs SET status='active' WHERE license_id="+lit(L)+"; INSERT INTO private.pos_loyalty_accounts(id,license_id,program_id,customer_id,unit_code) VALUES ('10000000-0000-0000-0000-000000000001',"+lit(L)+",'10000000-0000-0000-0000-000000000002','loy-report-customer','MXN'); INSERT INTO private.pos_loyalty_entries(license_id,program_id,account_id,policy_version,event_type,unit_code,amount,idempotency_key,source_sale_id) VALUES ("+lit(L)+",'10000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001',0,'redeem','MXN',3,'redeem-test','financial-paid'), ("+lit(L)+",'10000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001',0,'earn','MXN',0.24,'earn-test','financial-paid');")
+      sig='public.pos_get_sales_final_overview_unlimited(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text)'
+      digest=scalar("SELECT md5(replace(pg_get_functiondef("+lit(sig)+"::regprocedure),chr(13),''))")
+      assert digest == '3b04db75f33e2fa2552c3bd95f11eec3', digest
+      before_acl=scalar("SELECT coalesce(proacl::text,'null') FROM pg_proc WHERE oid="+lit(sig)+"::regprocedure")
+      red=report(wallet_start,customer_id='loy-report-customer')['overview']
+      assert red['net_sales_total']==15 and red['initial_collected_total'] is None and red['originated_credit_total'] is None, red
+      print('LOY REPORT RED',json.dumps({k:red.get(k) for k in ['net_sales_total','initial_collected_total','originated_credit_total']}),flush=True)
+      # A report migration must preserve every v1 overview value for a
+      # non-pharmacy business. Capture the same synthetic sale under the same
+      # report actor and filters before the candidate function is replaced.
+      sql("UPDATE public.business_profiles SET business_type=ARRAY['abarrotes'::public.business_category] WHERE license_id="+lit(L))
+      nonpharmacy_before=report(wallet_start,customer_id='loy-report-customer')['overview']
+      assert 'far_initial_paid' in nonpharmacy_before and nonpharmacy_before['far_initial_paid'] is None, nonpharmacy_before
+      print('LOY NONPHARM BASELINE',json.dumps(nonpharmacy_before,sort_keys=True),flush=True)
+      migration=Path('supabase/migrations/20261226010000_loy_reporting_01_wallet_reconciliation.sql').read_text()
+      sql(migration)
+      after_digest=scalar("SELECT md5(replace(pg_get_functiondef("+lit(sig)+"::regprocedure),chr(13),''))")
+      assert after_digest == '1d8c5f8730db56be2ea65d63a3ff728c', after_digest
+      print('LOY REPORT AFTER MD5', after_digest, flush=True)
+      assert scalar("SELECT coalesce(proacl::text,'null') FROM pg_proc WHERE oid="+lit(sig)+"::regprocedure") == before_acl
+      assert sql(migration,check=False).returncode != 0  # definition drift fails closed
+      nonpharmacy_after=report(wallet_start,customer_id='loy-report-customer')['overview']
+      print('LOY NONPHARM CANDIDATE',json.dumps(nonpharmacy_after,sort_keys=True),flush=True)
+      assert nonpharmacy_after == nonpharmacy_before, {'before':nonpharmacy_before,'after':nonpharmacy_after}
+      sql("UPDATE public.business_profiles SET business_type=ARRAY['farmacia'::public.business_category] WHERE license_id="+lit(L))
+      def wallet_report(): return report(wallet_start,customer_id='loy-report-customer')['overview']
+      assert wallet_report()['wallet_reporting_available'] is True
+      sql("UPDATE private.pos_loyalty_programs SET status='suspended' WHERE license_id="+lit(L))
+      assert wallet_report()['wallet_reporting_available'] is True
+      sql("UPDATE private.pos_loyalty_programs SET status='draft' WHERE license_id="+lit(L))
+      assert wallet_report()['wallet_reporting_available'] is False
+      sql("UPDATE private.pos_loyalty_programs SET status='active' WHERE license_id="+lit(L)+"; UPDATE public.plans SET code='qa_no_wallet' WHERE code='pro_monthly'")
+      assert wallet_report()['wallet_reporting_available'] is False
+      sql("UPDATE public.plans SET code='pro_monthly' WHERE code='qa_no_wallet'")
+      sql("UPDATE private.pos_loyalty_programs SET program_key='different.program' WHERE license_id="+lit(L))
+      assert wallet_report()['wallet_reporting_available'] is False
+      sql("UPDATE private.pos_loyalty_programs SET program_key='pharmacy.wallet' WHERE license_id="+lit(L))
+      green=wallet_report()
+      keys=['net_sales_total','initial_collected_total','wallet_applied_total','originated_credit_total','later_collected_total','current_debt_total']
+      assert [green[k] for k in keys] == [15,12,3,0,0,0], green
+      assert scalar("SELECT count(*)||':'||sum(amount) FROM public.pos_cash_movements WHERE sale_id='financial-paid' AND type in ('venta','venta_efectivo')") in ('1:12','1:12.00')
+      print('LOY REPORT GREEN',json.dumps({k:green[k] for k in keys}),flush=True)
+      # The Cloud sale cancellation contract is sale_id + reason, and its
+      # financial dispatcher has no partial-item-return operation. Exercise
+      # that unsupported operation against this disposable backend and verify
+      # the real sale, tender, cash, inventory and operation rows stay intact.
+      cancel_contract=json.loads(scalar("SELECT private.canonical_financial_request_v1('sale.cancel',"
+       +lit(json.dumps({'sale_id':'financial-paid','reason':'synthetic full cancellation','items':[{'id':'financial-paid-line','quantity':1}],
+                        'refunds':[{'method':'cash','amount':7.5}]}))+"::jsonb)::text"))
+      assert cancel_contract == {'sale_id':'financial-paid','reason':'synthetic full cancellation'}, cancel_contract
+      def partial_return_state():
+       return json.loads(scalar("SELECT json_build_object('sale_status',(SELECT status FROM public.pos_sales WHERE id='financial-paid'),"
+        "'cancelled_at',(SELECT cancelled_at FROM public.pos_sales WHERE id='financial-paid'),"
+        "'amount_paid',(SELECT amount_paid FROM public.pos_sales WHERE id='financial-paid'),"
+        "'payments',(SELECT count(*) FROM public.pos_sale_payments WHERE sale_id='financial-paid'),"
+        "'cash',(SELECT count(*) FROM public.pos_cash_movements WHERE sale_id='financial-paid'),"
+        "'inventory',(SELECT count(*) FROM public.pos_inventory_movements WHERE sale_id='financial-paid'),"
+        "'operations',(SELECT count(*) FROM public.pos_financial_operations WHERE idempotency_key='loy-report-partial-return'))::text"))
+      partial_before=partial_return_state()
+      partial_request=lit(json.dumps({'sale_id':'financial-paid','reason':'synthetic partial item return',
+        'items':[{'id':'financial-paid-line','quantity':1}],'refunds':[{'method':'cash','amount':7.5}]}))+'::jsonb'
+      unsupported_partial=sql("BEGIN; SET LOCAL ROLE anon; SELECT public.pos_execute_financial_operation_v1("+endpoints
+       +",'loy-report-partial-return','sha256:"+('0'*64)+"','sale.partial_return',"+partial_request+"); COMMIT;",check=False,user='authenticator')
+      assert unsupported_partial.returncode != 0 and 'FINANCIAL_OPERATION_TYPE_UNSUPPORTED' in (unsupported_partial.stdout+unsupported_partial.stderr), unsupported_partial
+      assert partial_return_state() == partial_before, {'before':partial_before,'after':partial_return_state()}
+      print('LOY CLOUD PARTIAL ITEM RETURN rejected by real dispatcher; no sale, payment, cash or inventory effects',flush=True)
+      sql("UPDATE private.pos_loyalty_entries SET event_type='earn' WHERE idempotency_key='redeem-test'")
+      no_redemption=wallet_report()
+      assert no_redemption['initial_collected_total'] is None and no_redemption['wallet_applied_total'] is None and no_redemption['originated_credit_total'] is None
+      sql("UPDATE private.pos_loyalty_entries SET event_type='redeem' WHERE idempotency_key='redeem-test'")
+      # Invalid evidence must not be certified even when the nominal sums match.
+      for change, restore in [
+       ("UPDATE private.pos_loyalty_accounts SET customer_id='lab-p0-customer' WHERE customer_id='loy-report-customer'", "UPDATE private.pos_loyalty_accounts SET customer_id='loy-report-customer' WHERE customer_id='lab-p0-customer'"),
+       ("UPDATE private.pos_loyalty_programs SET program_key='other.program'", "UPDATE private.pos_loyalty_programs SET program_key='pharmacy.wallet'"),
+       ("UPDATE private.pos_loyalty_entries SET unit_code='PTS' WHERE idempotency_key='redeem-test'", "UPDATE private.pos_loyalty_entries SET unit_code='MXN' WHERE idempotency_key='redeem-test'"),
+       ("INSERT INTO public.pos_sale_payments(id,license_id,sale_id,method,amount) SELECT 'loy-duplicate-payment',license_id,sale_id,method,amount FROM public.pos_sale_payments WHERE id='loy-report-wallet'", "DELETE FROM public.pos_sale_payments WHERE id='loy-duplicate-payment'"),
+       ("INSERT INTO private.pos_loyalty_entries(license_id,program_id,account_id,policy_version,event_type,unit_code,amount,idempotency_key,source_sale_id) SELECT license_id,program_id,account_id,policy_version,event_type,unit_code,amount,'duplicate-redeem',source_sale_id FROM private.pos_loyalty_entries WHERE idempotency_key='redeem-test'", "DELETE FROM private.pos_loyalty_entries WHERE idempotency_key='duplicate-redeem'"),
+       ("DELETE FROM public.pos_sale_payments WHERE id='loy-report-wallet'", "INSERT INTO public.pos_sale_payments(id,license_id,sale_id,method,amount) VALUES ('loy-report-wallet',"+lit(L)+",'financial-paid','loyalty_wallet',3)"),
+      ]:
+       sql(change)
+       bad=wallet_report()
+       assert bad['initial_collected_total'] is None and bad['wallet_applied_total'] is None and bad['originated_credit_total'] is None, bad
+       sql(restore)
+      # Traditional v1 consumers continue to receive money, without a wallet component.
+      sql("UPDATE private.pos_loyalty_entries SET event_type='earn' WHERE idempotency_key='redeem-test'; UPDATE public.pos_sale_payments SET method='card' WHERE id='loy-report-wallet'")
+      traditional=wallet_report()
+      assert [traditional[k] for k in ('initial_collected_total','wallet_applied_total','originated_credit_total')] == [15,0,0], traditional
+      sql("UPDATE public.pos_sale_payments SET method='cash' WHERE id='loy-report-wallet'")
+      cash_only=wallet_report()
+      assert [cash_only[k] for k in ('initial_collected_total','wallet_applied_total','originated_credit_total')] == [15,0,0], cash_only
+      sql("UPDATE private.pos_loyalty_entries SET event_type='redeem' WHERE idempotency_key='redeem-test'; UPDATE public.pos_sale_payments SET method='loyalty_wallet' WHERE id='loy-report-wallet'")
+      for method in ('card','transfer'):
+       sql("UPDATE public.pos_sale_payments SET method="+lit(method)+" WHERE id='financial-paid-pay'")
+       assert [wallet_report()[k] for k in ('initial_collected_total','wallet_applied_total','originated_credit_total')] == [12,3,0]
+      sql("UPDATE public.pos_sale_payments SET method='cash' WHERE id='financial-paid-pay'")
+      # Only this disposable database drops the constraint to exercise the report's legacy negative-data guard.
+      sql('ALTER TABLE public.pos_sale_payments DROP CONSTRAINT pos_sale_payments_amount_nonnegative_chk')
+      for statement in [
+       "UPDATE private.pos_loyalty_entries SET amount=2 WHERE event_type='redeem'",
+       "UPDATE public.pos_sale_payments SET amount=11 WHERE id='financial-paid-pay'",
+       "UPDATE public.pos_sale_payments SET amount=-3 WHERE id='loy-report-wallet'",
+       "UPDATE public.pos_sale_payments SET method='unknown-method' WHERE id='financial-paid-pay'",
+      ]:
+       sql(statement)
+       bad=wallet_report()
+       assert bad['initial_collected_total'] is None and bad['wallet_applied_total'] is None and bad['originated_credit_total'] is None, bad
+       sql("UPDATE private.pos_loyalty_entries SET amount=3 WHERE event_type='redeem'; UPDATE public.pos_sale_payments SET amount=12,method='cash' WHERE id='financial-paid-pay'; UPDATE public.pos_sale_payments SET amount=3 WHERE id='loy-report-wallet';")
+      # The wallet adapter only authorizes fully settled sales, not wallet plus fiado.
+      sql("UPDATE public.pos_sale_payments SET amount=9 WHERE id='financial-paid-pay'; UPDATE public.pos_sales SET amount_paid=12,credit_effect_status='applied' WHERE id='financial-paid'")
+      partial=wallet_report()
+      assert partial['initial_collected_total'] is None and partial['wallet_applied_total'] is None and partial['originated_credit_total'] is None
+      sql("UPDATE public.pos_sale_payments SET amount=12 WHERE id='financial-paid-pay'; UPDATE public.pos_sales SET amount_paid=15,credit_effect_status='not_applied' WHERE id='financial-paid'")
+      other=report(wallet_start,customer_id='far001-other-customer')['overview']
+      assert other['net_sales_total']==0 and other['wallet_applied_total']==0
+      before_cancel=scalar('SELECT clock_timestamp()')
+      sql("UPDATE public.pos_sales SET status='cancelled',cancelled_at=clock_timestamp() WHERE id='financial-paid'; INSERT INTO private.pos_loyalty_entries(license_id,program_id,account_id,policy_version,event_type,unit_code,amount,idempotency_key,source_sale_id,reference_entry_id) SELECT license_id,program_id,account_id,0,'redemption_restitution','MXN',3,'restitution-test',source_sale_id,id FROM private.pos_loyalty_entries WHERE idempotency_key='redeem-test'")
+      cancelled=wallet_report()
+      assert [cancelled[k] for k in ('net_sales_total','initial_collected_total','wallet_applied_total','originated_credit_total')] == [0,0,0,0], cancelled
+      # Existing semantics use the sale's current cancellation status even for
+      # a sale-period query whose end precedes the cancellation event.
+      prior=report(wallet_start,before_cancel,'loy-report-customer')['overview']
+      assert [prior[k] for k in ('net_sales_total','initial_collected_total','wallet_applied_total')] == [0,0,0], prior
+      outside=report('2001-01-01T00:00:00Z','2001-01-02T00:00:00Z','loy-report-customer')['overview']
+      assert outside['net_sales_total']==outside['wallet_applied_total']==0
+      sql("UPDATE public.license_devices SET security_token='lab-device-token-b',is_active=true WHERE id='00000000-0000-0000-0000-00000000000b'; UPDATE public.license_staff_sessions SET revoked_at=null,expires_at=now()+interval '1 day',session_token_hash=extensions.crypt('lab-staff-session',extensions.gen_salt('bf')) WHERE id='00000000-0000-0000-0000-0000000000c1'; UPDATE public.license_staff_users SET is_active=true,permissions=permissions || '{\"reportes\": true}' WHERE id='00000000-0000-0000-0000-0000000000ab'")
+      staff=report(wallet_start,actor="'lab-license-a','lab-device-b','lab-device-token-b','lab-staff-session'")['overview']
+      assert staff['net_sales_total']==0 and staff['wallet_applied_total']==0 and staff['current_debt_total'] is None
+      foreign=sql("SET ROLE anon; SELECT public.pos_get_sales_final_overview("+endpoints.replace('lab-license-a','lab-license-b')+");",check=False,user='authenticator')
+      assert foreign.returncode != 0 or '\"success\": false' in foreign.stdout
+      sql("INSERT INTO public.pos_customers(id,license_id,name,credit_limit) VALUES ('loy-credit-test',"+lit(L)+",'Synthetic credit',200)")
+      credit_start=scalar('SELECT clock_timestamp()')
+      credit_req=request('loy-report-credit','far001-vi',batch='batch-entry-far001-second',qty=2)
+      credit_req['customer_id']='loy-credit-test'
+      credit_req['sale'].update(customer_id='loy-credit-test',payment_method='credit',amount_paid=0,balance_due=20,change_amount=0)
+      credit_req['payments']=[]
+      assert call(credit_req,op='sale.credit').returncode==0
+      later=sql("SET ROLE anon; SELECT public.pos_record_customer_payment("+endpoints+",'loy-credit-test',10,'transferencia',NULL,NULL,'[]'::jsonb,'loy-report-credit-payment');",user='authenticator')
+      assert json.loads(later.stdout.strip().splitlines()[-1])['success']
+      credit=report(credit_start,customer_id='loy-credit-test')['overview']
+      assert [credit[k] for k in ('initial_collected_total','wallet_applied_total','originated_credit_total','later_collected_total','current_debt_total')]==[0,0,20,10,10],credit
+      sql("UPDATE public.business_profiles SET business_type=ARRAY['abarrotes'::public.business_category] WHERE license_id="+lit(L))
+      other_rubro=report(credit_start,customer_id='loy-credit-test')['overview']
+      assert other_rubro['net_sales_total']==20 and 'wallet_applied_total' not in other_rubro and 'financial_coverage_version' not in other_rubro, other_rubro
+      print('LOY REPORT combinations, discrepancies, customer, cancellation and ACL PASS',flush=True)
+      raise SystemExit(0)
      assert float(scalar("SELECT total_cost FROM public.pos_inventory_movements WHERE sale_id='financial-paid'")) == 8
      assert scalar("SELECT metadata->>'cost_source' FROM public.pos_inventory_movements WHERE sale_id='financial-paid'") == 'lot_at_sale'
      customer = 'far001-other-customer'

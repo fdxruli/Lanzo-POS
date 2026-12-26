@@ -20,6 +20,7 @@ vi.mock('../TrendChart', () => ({
 }));
 
 const rubros = ['farmacia'];
+const nonPharmacyRubros = ['abarrotes'];
 const emptyReport = { sales: [], wasteLogs: [], customers: [], customerLedger: [], cancelledSales: [], cashReversalMovements: [] };
 const sale = {
   id: 'qa-sale', status: 'closed', timestamp: '2026-12-01T12:00:00.000Z',
@@ -48,6 +49,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Local dashboard report availability', () => {
+  it('keeps wallet messaging out of a local non-pharmacy business', async () => {
+    const { container } = render(<StatsGrid activeRubros={nonPharmacyRubros} businessTimezone="UTC" />);
+    await waitFor(() => expectLocalValues(container, '$0.00', '$0.00', '$0.00'));
+    expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+  });
+
   it('shows verified zero in an empty period and agrees with the chart for a paid pharmacy sale in Total', async () => {
     const { container } = render(<StatsGrid activeRubros={rubros} businessTimezone="UTC" />);
     await waitFor(() => expectLocalValues(container, '$0.00', '$0.00', '$0.00'));
@@ -114,6 +121,49 @@ describe('Cloud official dashboard report availability', () => {
     expectCard(container, 'Cobrado', collected);
     expectCard(container, 'Ganancia bruta', profit);
   }
+
+  it('mounts wallet independently and keeps old contracts unavailable without showing another period', () => {
+    const report = cloud(15, 5);
+    Object.assign(report.overview, { wallet_reporting_available: true, initial_collected_total: 12, wallet_applied_total: 3,
+      originated_credit_total: 0, current_debt_total: 0, current_debt_scope: 'license' });
+    const { container, rerender } = render(view(report));
+    expectCloudValues(container, '$15.00', '$12.00', '$5.00');
+    const card = screen.getByText('Monedero aplicado').closest('.stat-card-modern');
+    expect(within(card).getByText('$3.00')).toBeVisible();
+    expect(screen.getByText(/Dinero recibido:/)).toBeVisible();
+    expect(within(screen.getByText('Vendido a crédito').closest('.stat-card-modern')).getByText('$0.00')).toBeVisible();
+    expect(within(screen.getByText('Pendiente por cobrar').closest('.stat-card-modern')).getByText('$0.00')).toBeVisible();
+    rerender(view({ ...report, overview: { ...report.overview, wallet_applied_total: null } }));
+    expect(within(screen.getByText('Monedero aplicado').closest('.stat-card-modern')).getByText('Incompleto')).toBeVisible();
+    rerender(view({ ...cloud(), overview: { ...cloud().overview, wallet_reporting_available: true } }));
+    expect(within(screen.getByText('Monedero aplicado').closest('.stat-card-modern')).getByText('No disponible')).toBeVisible();
+    rerender(view(report, { requestedRange: { ...requestedRange, dateFrom: '2026-12-07T00:00:00.000Z' } }));
+    expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+  });
+
+  it('requires confirmed wallet availability and displays an accredited zero', () => {
+    const report = cloud(0, 0);
+    Object.assign(report.overview, { wallet_reporting_available: true, wallet_applied_total: 0 });
+    const { rerender } = render(view(report));
+    expect(within(screen.getByText('Monedero aplicado').closest('.stat-card-modern')).getByText('$0.00')).toBeVisible();
+    for (const available of [false, null, undefined]) {
+      rerender(view({ ...report, overview: { ...report.overview, wallet_reporting_available: available } }));
+      expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+    }
+    rerender(view({ ...report, source: { mode: 'cloud_final', final: true, stale: true } }));
+    expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+  });
+
+  it('does not reuse wallet visibility or amounts across actor contexts', () => {
+    const report = cloud(15, 5);
+    Object.assign(report.overview, { wallet_reporting_available: true, wallet_applied_total: 3 });
+    report.statsRequestContext = { customerId: null, scope: 'mine', contextKey: 'actor-a',
+      cacheContextKey: 'actor-a', ...requestedRange };
+    const { rerender } = render(view(report, { statsCustomerContextKey: 'actor-a' }));
+    expect(screen.getByText('Monedero aplicado')).toBeVisible();
+    rerender(view(report, { statsCustomerContextKey: 'actor-b' }));
+    expect(screen.queryByText('Monedero aplicado')).not.toBeInTheDocument();
+  });
 
   it('shows official amounts and zeros, never a prior range or unconfirmed local fallback', () => {
     const { container, rerender } = render(view(cloud()));

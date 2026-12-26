@@ -951,23 +951,64 @@ describe('PublicStorePage', () => {
   });
 
   it('keeps silent same-revision checks free of progress and success notifications', async () => {
-    serviceMocks.getPublicPortalBySlug
-      .mockResolvedValueOnce({ ...portalResult, catalogRevision: 7 })
-      .mockResolvedValueOnce({ ...portalResult, catalogRevision: 7 });
-    serviceMocks.getPublicCatalog.mockResolvedValueOnce({ ...catalogResult, catalogRevision: 7 });
-    renderPage();
+    const pendingRevision = deferred();
+    const listenerSpy = vi.spyOn(window, 'addEventListener');
+    let usingFakeTimers = false;
+    try {
+      serviceMocks.getPublicPortalBySlug
+        .mockResolvedValueOnce({ ...portalResult, catalogRevision: 7 })
+        .mockReturnValueOnce(pendingRevision.promise);
+      serviceMocks.getPublicCatalog.mockResolvedValueOnce({ ...catalogResult, catalogRevision: 7 });
+      renderPage();
 
-    expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
-    fireEvent.focus(window);
-    await waitFor(() => expect(serviceMocks.getPublicPortalBySlug).toHaveBeenCalledTimes(2));
-    await act(async () => {
-      await new Promise((resolve) => window.setTimeout(resolve, 800));
-    });
+      expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+      await waitFor(() => expect(listenerSpy).toHaveBeenCalledWith('focus', expect.any(Function)));
+      expect(serviceMocks.getPublicPortalBySlug).toHaveBeenCalledTimes(1);
 
-    expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('Actualizando…')).not.toBeInTheDocument();
-    expect(screen.queryByText('Catálogo al día')).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+      vi.useFakeTimers();
+      usingFakeTimers = true;
+      fireEvent.focus(window);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(serviceMocks.getPublicPortalBySlug).toHaveBeenCalledTimes(2);
+      expect(serviceMocks.getPublicPortalBySlug).toHaveBeenLastCalledWith(
+        'mi-negocio', { cache: false, reason: 'focus' }
+      );
+
+      const expectSilentCatalog = () => {
+        expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText('Actualizando…')).not.toBeInTheDocument();
+        expect(screen.queryByText('Catálogo al día')).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+      };
+
+      // Exercise the notification delay with the revision request still pending,
+      // then again after the identical revision has been processed.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(800);
+      });
+      expectSilentCatalog();
+
+      await act(async () => {
+        pendingRevision.resolve({ ...portalResult, catalogRevision: 7 });
+        await pendingRevision.promise;
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(800);
+      });
+      expectSilentCatalog();
+    } finally {
+      try {
+        if (usingFakeTimers) {
+          vi.clearAllTimers();
+          vi.useRealTimers();
+        }
+      } finally {
+        listenerSpy.mockRestore();
+        cleanup();
+      }
+    }
   });
 
   it('keeps cached products visible offline and refreshes them after reconnecting', async () => {

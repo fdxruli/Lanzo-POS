@@ -6,7 +6,7 @@ on:
       release_package:
         description: canonical preserves the normal guard; reviewed release packages use private historical overlays.
         type: choice
-        options: [canonical, restaurant_backend_v1, pos_sync_593, loy_stabilization_614, loy_final_shadow, loy_fix_prod, loy_fix_residual, loy_fix_r2, loy_foundation_01, ecom_free_local_720, ecom_cloud_preparation_726, loy_qa_farmacia_pro_729, loy_fin01_discovery_730, loy_checkout_eligibility_731]
+        options: [canonical, restaurant_backend_v1, pos_sync_593, loy_stabilization_614, loy_final_shadow, loy_fix_prod, loy_fix_residual, loy_fix_r2, loy_foundation_01, ecom_free_local_720, ecom_cloud_preparation_726, loy_qa_farmacia_pro_729, loy_fin01_discovery_730, loy_checkout_eligibility_731, loy_reporting_01]
         default: canonical
         required: true
       mode:
@@ -75,6 +75,9 @@ jobs:
           if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261223050000,* ]]; then
             test "${{ inputs.release_package }}" = loy_checkout_eligibility_731
           fi
+          if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261226010000,* ]]; then
+            test "${{ inputs.release_package }}" = loy_reporting_01
+          fi
           if [ "${APPLY_MODE}" = APPLY ]; then
             test "${EXPECTED_VERSIONS}" != NONE
             test "${APPLY_CONFIRMATION}" = "APPLY ${EXPECTED_VERSIONS}"
@@ -93,6 +96,10 @@ jobs:
           fi
           if [ "${{ inputs.release_package }}" = loy_checkout_eligibility_731 ]; then
             test "${EXPECTED_VERSIONS}" = 20261223050000
+            if [ "${APPLY_MODE}" = APPLY ]; then [[ "${DRY_RUN_RUN_ID}" =~ ^[0-9]+$ ]]; fi
+          fi
+          if [ "${{ inputs.release_package }}" = loy_reporting_01 ]; then
+            test "${EXPECTED_VERSIONS}" = 20261226010000
             if [ "${APPLY_MODE}" = APPLY ]; then [[ "${DRY_RUN_RUN_ID}" =~ ^[0-9]+$ ]]; fi
           fi
       - id: prepare_release
@@ -150,6 +157,9 @@ jobs:
               ;;
             loy_checkout_eligibility_731)
               release_root="$(mktemp -d "${RUNNER_TEMP}/loy-checkout-eligibility-731.XXXXXX")"
+              ;;
+            loy_reporting_01)
+              release_root="$(mktemp -d "${RUNNER_TEMP}/loy-reporting-01.XXXXXX")"
               ;;
             *) exit 1 ;;
           esac
@@ -234,6 +244,16 @@ jobs:
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-overlay.mjs" prepare \
               "${release_root}/supabase/migrations" "${release_root}/snapshot.private.json" \
               "${release_root}/migration-list.before.txt" "${release_root}/catalog-probe.before.csv" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            node --test "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.node-test.mjs"
+            supabase migration fetch --linked > "${release_root}/fetch.private.log" 2>&1
+            supabase migration list --linked > "${release_root}/migration-list.before.txt"
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-catalog-probe.sql" \
+              > "${release_root}/catalog-probe.before.csv"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" prepare \
+              "${release_root}/supabase/migrations" "${release_root}/snapshot.private.json" \
+              "${release_root}/migration-list.before.txt" "${release_root}/catalog-probe.before.csv" "${EXPECTED_VERSIONS}"
           elif [[ "${RELEASE_PACKAGE}" = loy_stabilization_614 || "${RELEASE_PACKAGE}" = loy_final_shadow || "${RELEASE_PACKAGE}" = loy_fix_prod || "${RELEASE_PACKAGE}" = loy_fix_residual || "${RELEASE_PACKAGE}" = loy_fix_r2 ]]; then
             # Historical SQL and snapshots stay in this private temporary directory.
             node --test "${GITHUB_WORKSPACE}/scripts/supabase/loy-release-614-overlay.test.mjs"
@@ -250,7 +270,7 @@ jobs:
               "${release_root}/snapshot.private.json" "${EXPECTED_VERSIONS}"
           fi
       - name: Stop if production state is uncertain
-        if: (inputs.release_package == 'ecom_free_local_720' || inputs.release_package == 'ecom_cloud_preparation_726' || inputs.release_package == 'loy_qa_farmacia_pro_729' || inputs.release_package == 'loy_fin01_discovery_730' || inputs.release_package == 'loy_checkout_eligibility_731') && (steps.prepare_release.outputs.release_state == 'uncertain' || (inputs.mode == 'APPLY' && steps.prepare_release.outputs.release_state != 'pending'))
+        if: (inputs.release_package == 'ecom_free_local_720' || inputs.release_package == 'ecom_cloud_preparation_726' || inputs.release_package == 'loy_qa_farmacia_pro_729' || inputs.release_package == 'loy_fin01_discovery_730' || inputs.release_package == 'loy_checkout_eligibility_731' || inputs.release_package == 'loy_reporting_01') && (steps.prepare_release.outputs.release_state == 'uncertain' || (inputs.mode == 'APPLY' && steps.prepare_release.outputs.release_state != 'pending'))
         shell: bash
         run: |
           echo "Release state is uncertain or not pending for APPLY. No migration SQL was run. Reconcile read-only or rerun DRY_RUN." >&2
@@ -359,8 +379,34 @@ jobs:
           printf '%s' "${proof_b64}" | base64 --decode > "${proof_dir}/proof.json"
           node "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-overlay.mjs" verify-proof \
             "${proof_dir}/proof.json" "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_GIT_SHA}" "${DRY_RUN_RUN_ID}"
+      - name: Require separate successful DRY_RUN proof for wallet reporting APPLY
+        if: inputs.release_package == 'loy_reporting_01' && inputs.mode == 'APPLY'
+        shell: bash
+        env:
+          DRY_RUN_RUN_ID: ${{ inputs.dry_run_run_id }}
+          EXPECTED_GIT_SHA: ${{ inputs.expected_git_sha }}
+          EXPECTED_VERSIONS: ${{ inputs.expected_versions }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_json="${RUNNER_TEMP}/loy-reporting-01-prior-run.json"
+          proof_dir="${RUNNER_TEMP}/loy-reporting-01-prior-proof"
+          prior_log="${RUNNER_TEMP}/loy-reporting-01-prior-run.log"
+          mkdir -m 700 "${proof_dir}"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${DRY_RUN_RUN_ID}" > "${run_json}"
+          jq -e --arg sha "${EXPECTED_GIT_SHA}" --arg repo "${GITHUB_REPOSITORY}" --arg run_id "${DRY_RUN_RUN_ID}" \
+            '(.id | tostring) == $run_id and .status == "completed" and .conclusion == "success" and .event == "workflow_dispatch" and .head_branch == "main" and .head_sha == $sha and .path == ".github/workflows/supabase-production-migrations.yml" and .repository.full_name == $repo' \
+            "${run_json}" >/dev/null
+          umask 077
+          gh run view "${DRY_RUN_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --log > "${prior_log}"
+          mapfile -t proof_lines < <(grep -Eo 'LOY_REPORTING_01_PROOF:[A-Za-z0-9+/=]+' "${prior_log}" || true)
+          test "${#proof_lines[@]}" -eq 1
+          proof_b64="${proof_lines[0]#LOY_REPORTING_01_PROOF:}"
+          printf '%s' "${proof_b64}" | base64 --decode > "${proof_dir}/proof.json"
+          node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" verify-proof \
+            "${proof_dir}/proof.json" "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_GIT_SHA}" "${DRY_RUN_RUN_ID}"
       - name: Validate exact pending set and dry-run
-        if: (inputs.release_package != 'ecom_free_local_720' && inputs.release_package != 'ecom_cloud_preparation_726' && inputs.release_package != 'loy_qa_farmacia_pro_729' && inputs.release_package != 'loy_fin01_discovery_730' && inputs.release_package != 'loy_checkout_eligibility_731') || ((inputs.release_package == 'ecom_free_local_720' || inputs.release_package == 'ecom_cloud_preparation_726' || inputs.release_package == 'loy_qa_farmacia_pro_729' || inputs.release_package == 'loy_fin01_discovery_730' || inputs.release_package == 'loy_checkout_eligibility_731') && steps.prepare_release.outputs.release_state == 'pending')
+        if: (inputs.release_package != 'ecom_free_local_720' && inputs.release_package != 'ecom_cloud_preparation_726' && inputs.release_package != 'loy_qa_farmacia_pro_729' && inputs.release_package != 'loy_fin01_discovery_730' && inputs.release_package != 'loy_checkout_eligibility_731' && inputs.release_package != 'loy_reporting_01') || ((inputs.release_package == 'ecom_free_local_720' || inputs.release_package == 'ecom_cloud_preparation_726' || inputs.release_package == 'loy_qa_farmacia_pro_729' || inputs.release_package == 'loy_fin01_discovery_730' || inputs.release_package == 'loy_checkout_eligibility_731' || inputs.release_package == 'loy_reporting_01') && steps.prepare_release.outputs.release_state == 'pending')
         shell: bash
         env:
           RELEASE_PACKAGE: ${{ inputs.release_package }}
@@ -392,6 +438,10 @@ jobs:
             supabase db query --linked --output csv \
               --file "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-catalog-probe.sql" \
               > "${RUNNER_TEMP}/catalog-probe.before.csv"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-catalog-probe.sql" \
+              > "${RUNNER_TEMP}/catalog-probe.before.csv"
           fi
           if [ "${RELEASE_PACKAGE}" = ecom_cloud_preparation_726 ]; then
             node "${GITHUB_WORKSPACE}/scripts/supabase/ecom-cloud-preparation-726-overlay.mjs" verify \
@@ -407,6 +457,10 @@ jobs:
               "${RUNNER_TEMP}/migration-list.before.txt" "${RUNNER_TEMP}/catalog-probe.before.csv" "${EXPECTED_VERSIONS}"
           elif [ "${RELEASE_PACKAGE}" = loy_checkout_eligibility_731 ]; then
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-overlay.mjs" verify \
+              "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
+              "${RUNNER_TEMP}/migration-list.before.txt" "${RUNNER_TEMP}/catalog-probe.before.csv" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" verify \
               "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
               "${RUNNER_TEMP}/migration-list.before.txt" "${RUNNER_TEMP}/catalog-probe.before.csv" "${EXPECTED_VERSIONS}"
           else
@@ -450,6 +504,11 @@ jobs:
             dry_run_output="${RELEASE_ROOT}/db-push-dry-run.private.txt"
             supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-overlay.mjs" verify-dry-run \
+              "${dry_run_output}" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            dry_run_output="${RELEASE_ROOT}/db-push-dry-run.private.txt"
+            supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" verify-dry-run \
               "${dry_run_output}" "${EXPECTED_VERSIONS}"
           else
             supabase db push --dry-run --linked | tee "${RUNNER_TEMP}/db-push-dry-run.txt"
@@ -510,8 +569,21 @@ jobs:
             "${RUNNER_TEMP}/loy-checkout-eligibility-731-proof/proof.json" "${EXPECTED_GIT_SHA}"
           proof_b64="$(base64 --wrap=0 "${RUNNER_TEMP}/loy-checkout-eligibility-731-proof/proof.json")"
           printf 'LOY_CHECKOUT_ELIGIBILITY_731_PROOF:%s\n' "${proof_b64}"
+      - name: Create non-sensitive wallet reporting DRY_RUN proof
+        if: inputs.release_package == 'loy_reporting_01' && inputs.mode == 'DRY_RUN' && steps.prepare_release.outputs.release_state == 'pending'
+        shell: bash
+        env:
+          EXPECTED_GIT_SHA: ${{ inputs.expected_git_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "${RUNNER_TEMP}/loy-reporting-01-proof"
+          node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" write-proof \
+            "${RELEASE_ROOT}/snapshot.private.json" "${RELEASE_ROOT}/db-push-dry-run.private.txt" \
+            "${RUNNER_TEMP}/loy-reporting-01-proof/proof.json" "${EXPECTED_GIT_SHA}"
+          proof_b64="$(base64 --wrap=0 "${RUNNER_TEMP}/loy-reporting-01-proof/proof.json")"
+          printf 'LOY_REPORTING_01_PROOF:%s\n' "${proof_b64}"
       - name: Apply exactly the reviewed set
-        if: inputs.mode == 'APPLY' && (inputs.release_package != 'ecom_free_local_720' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'ecom_cloud_preparation_726' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_qa_farmacia_pro_729' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_fin01_discovery_730' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_checkout_eligibility_731' || steps.prepare_release.outputs.release_state == 'pending')
+        if: inputs.mode == 'APPLY' && (inputs.release_package != 'ecom_free_local_720' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'ecom_cloud_preparation_726' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_qa_farmacia_pro_729' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_fin01_discovery_730' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_checkout_eligibility_731' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_reporting_01' || steps.prepare_release.outputs.release_state == 'pending')
         shell: bash
         env:
           RELEASE_PACKAGE: ${{ inputs.release_package }}
@@ -563,6 +635,10 @@ jobs:
             supabase db query --linked --output csv \
               --file "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-catalog-probe.sql" \
               > "${RUNNER_TEMP}/catalog-probe.apply.csv"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-catalog-probe.sql" \
+              > "${RUNNER_TEMP}/catalog-probe.apply.csv"
           fi
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.apply.txt"
@@ -584,6 +660,10 @@ jobs:
               "${RUNNER_TEMP}/migration-list.apply.txt" "${RUNNER_TEMP}/catalog-probe.apply.csv" "${EXPECTED_VERSIONS}"
           elif [ "${RELEASE_PACKAGE}" = loy_checkout_eligibility_731 ]; then
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-overlay.mjs" verify \
+              "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
+              "${RUNNER_TEMP}/migration-list.apply.txt" "${RUNNER_TEMP}/catalog-probe.apply.csv" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" verify \
               "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
               "${RUNNER_TEMP}/migration-list.apply.txt" "${RUNNER_TEMP}/catalog-probe.apply.csv" "${EXPECTED_VERSIONS}"
           fi
@@ -622,6 +702,11 @@ jobs:
             supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-overlay.mjs" verify-dry-run \
               "${dry_run_output}" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            dry_run_output="${RELEASE_ROOT}/db-push-apply-dry-run.private.txt"
+            supabase db push --dry-run --linked 2>&1 | tee "${dry_run_output}"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" verify-dry-run \
+              "${dry_run_output}" "${EXPECTED_VERSIONS}"
           else
             supabase db push --dry-run --linked
           fi
@@ -646,6 +731,10 @@ jobs:
             supabase db query --linked --output csv \
               --file "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-catalog-probe.sql" \
               > "${RUNNER_TEMP}/catalog-probe.apply-confirm.csv"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-catalog-probe.sql" \
+              > "${RUNNER_TEMP}/catalog-probe.apply-confirm.csv"
           fi
           node "${GITHUB_WORKSPACE}/scripts/supabase/verify-canonical-migration-ledger.mjs" \
             "${RELEASE_ROOT}/supabase/migrations" "${EXPECTED_VERSIONS}" "${RUNNER_TEMP}/migration-list.apply-confirm.txt"
@@ -669,6 +758,10 @@ jobs:
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-overlay.mjs" verify \
               "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
               "${RUNNER_TEMP}/migration-list.apply-confirm.txt" "${RUNNER_TEMP}/catalog-probe.apply-confirm.csv" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" verify \
+              "${RELEASE_ROOT}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
+              "${RUNNER_TEMP}/migration-list.apply-confirm.txt" "${RUNNER_TEMP}/catalog-probe.apply-confirm.csv" "${EXPECTED_VERSIONS}"
           fi
           if [ "${RELEASE_PACKAGE}" = loy_fin01_discovery_730 ]; then
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-fin01-discovery-730-overlay.mjs" apply-guarded \
@@ -682,6 +775,12 @@ jobs:
               "${RUNNER_TEMP}/loy-checkout-eligibility-731-prior-proof/proof.json" "${DRY_RUN_RUN_ID}"
             exit 0
           fi
+          if [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" apply-guarded \
+              "${RELEASE_ROOT}" "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_VERSIONS}" "${EXPECTED_GIT_SHA}" \
+              "${RUNNER_TEMP}/loy-reporting-01-prior-proof/proof.json" "${DRY_RUN_RUN_ID}"
+            exit 0
+          fi
           if [ "${RELEASE_PACKAGE}" = loy_qa_farmacia_pro_729 ]; then
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-qa-farmacia-pro-729-overlay.mjs" apply-guarded \
               "${RELEASE_ROOT}" "${RELEASE_ROOT}/snapshot.private.json" "${EXPECTED_VERSIONS}" "${EXPECTED_GIT_SHA}"
@@ -689,7 +788,7 @@ jobs:
             supabase db push --linked --yes
           fi
       - name: Verify final canonical ledger
-        if: inputs.mode == 'APPLY' && (inputs.release_package != 'ecom_free_local_720' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'ecom_cloud_preparation_726' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_qa_farmacia_pro_729' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_fin01_discovery_730' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_checkout_eligibility_731' || steps.prepare_release.outputs.release_state == 'pending')
+        if: inputs.mode == 'APPLY' && (inputs.release_package != 'ecom_free_local_720' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'ecom_cloud_preparation_726' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_qa_farmacia_pro_729' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_fin01_discovery_730' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_checkout_eligibility_731' || steps.prepare_release.outputs.release_state == 'pending') && (inputs.release_package != 'loy_reporting_01' || steps.prepare_release.outputs.release_state == 'pending')
         shell: bash
         env:
           RELEASE_PACKAGE: ${{ inputs.release_package }}
@@ -777,6 +876,21 @@ jobs:
             node "${GITHUB_WORKSPACE}/scripts/supabase/loy-checkout-eligibility-731-overlay.mjs" verify-applied \
               "${verification_root}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
               "${verification_root}/migration-list.after.txt" "${verification_root}/catalog-probe.after.csv" "${EXPECTED_VERSIONS}"
+          elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
+            verification_root="$(mktemp -d "${RUNNER_TEMP}/loy-reporting-01-verify.XXXXXX")"
+            echo "VERIFICATION_ROOT=${verification_root}" >> "${GITHUB_ENV}"
+            mkdir -p "${verification_root}/supabase/migrations"
+            cp "${GITHUB_WORKSPACE}/supabase/config.toml" "${verification_root}/supabase/config.toml"
+            cd "${verification_root}"
+            supabase link --project-ref "${SUPABASE_PROJECT_REF}" --password "${SUPABASE_DB_PASSWORD}"
+            supabase migration fetch --linked > "${verification_root}/fetch.private.log" 2>&1
+            supabase migration list --linked > "${verification_root}/migration-list.after.txt"
+            supabase db query --linked --output csv \
+              --file "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-catalog-probe.sql" \
+              > "${verification_root}/catalog-probe.after.csv"
+            node "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.mjs" verify-applied \
+              "${verification_root}/supabase/migrations" "${RELEASE_ROOT}/snapshot.private.json" \
+              "${verification_root}/migration-list.after.txt" "${verification_root}/catalog-probe.after.csv" "${EXPECTED_VERSIONS}"
           fi
       - name: Remove private historical SQL and connection metadata
         if: always()
@@ -807,6 +921,10 @@ jobs:
             test ! -L "${RELEASE_ROOT}"
             rm -rf -- "${RELEASE_ROOT}"
           fi
+          if [[ "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-reporting-01."* ]]; then
+            test ! -L "${RELEASE_ROOT}"
+            rm -rf -- "${RELEASE_ROOT}"
+          fi
           if [[ "${VERIFICATION_ROOT:-}" == "${RUNNER_TEMP}/loy-qa-farmacia-pro-729-verify."* ]]; then
             test ! -L "${VERIFICATION_ROOT}"
             rm -rf -- "${VERIFICATION_ROOT}"
@@ -816,6 +934,10 @@ jobs:
             rm -rf -- "${VERIFICATION_ROOT}"
           fi
           if [[ "${VERIFICATION_ROOT:-}" == "${RUNNER_TEMP}/loy-checkout-eligibility-731-verify."* ]]; then
+            test ! -L "${VERIFICATION_ROOT}"
+            rm -rf -- "${VERIFICATION_ROOT}"
+          fi
+          if [[ "${VERIFICATION_ROOT:-}" == "${RUNNER_TEMP}/loy-reporting-01-verify."* ]]; then
             test ! -L "${VERIFICATION_ROOT}"
             rm -rf -- "${VERIFICATION_ROOT}"
           fi
@@ -831,15 +953,23 @@ jobs:
             test ! -L "${FINAL_REMOTE_ROOT}"
             rm -rf -- "${FINAL_REMOTE_ROOT}"
           fi
+          if [[ "${FINAL_REMOTE_ROOT:-}" == "${RUNNER_TEMP}/loy-reporting-01-preapply."* ]]; then
+            test ! -L "${FINAL_REMOTE_ROOT}"
+            rm -rf -- "${FINAL_REMOTE_ROOT}"
+          fi
           rm -rf -- "${RUNNER_TEMP}/loy-qa-farmacia-pro-729-prior-proof" \
             "${RUNNER_TEMP}/loy-qa-farmacia-pro-729-proof"
           rm -rf -- "${RUNNER_TEMP}/loy-fin01-discovery-730-prior-proof" \
             "${RUNNER_TEMP}/loy-fin01-discovery-730-proof"
           rm -rf -- "${RUNNER_TEMP}/loy-checkout-eligibility-731-prior-proof" \
             "${RUNNER_TEMP}/loy-checkout-eligibility-731-proof"
+          rm -rf -- "${RUNNER_TEMP}/loy-reporting-01-prior-proof" \
+            "${RUNNER_TEMP}/loy-reporting-01-proof"
           rm -f -- "${RUNNER_TEMP}/loy-qa-farmacia-pro-729-prior-run.json" \
             "${RUNNER_TEMP}/loy-qa-farmacia-pro-729-prior-run.log"
           rm -f -- "${RUNNER_TEMP}/loy-fin01-discovery-730-prior-run.json" \
             "${RUNNER_TEMP}/loy-fin01-discovery-730-prior-run.log"
           rm -f -- "${RUNNER_TEMP}/loy-checkout-eligibility-731-prior-run.json" \
             "${RUNNER_TEMP}/loy-checkout-eligibility-731-prior-run.log"
+          rm -f -- "${RUNNER_TEMP}/loy-reporting-01-prior-run.json" \
+            "${RUNNER_TEMP}/loy-reporting-01-prior-run.log"

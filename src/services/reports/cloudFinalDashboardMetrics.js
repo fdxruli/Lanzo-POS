@@ -216,7 +216,11 @@ export const getCloudFinalDashboardMetrics = (
     const later = readMetric(overview, ['later_collected_total']);
     const credit = readMetric(overview, ['originated_credit_total']);
     const debt = readMetric(overview, ['current_debt_total']);
+    const wallet = readMetric(overview, ['wallet_applied_total']);
     return {
+      walletApplied: Object.hasOwn(overview, 'wallet_applied_total')
+        ? (wallet.has && wallet.value >= 0 ? complete(wallet.value) : incomplete('wallet_not_reconciled'))
+        : unavailable('wallet_not_in_report'),
       netSales,
       collected: initial.has && later.has
         ? complete(Money.toNumber(Money.add(initial.value, later.value)))

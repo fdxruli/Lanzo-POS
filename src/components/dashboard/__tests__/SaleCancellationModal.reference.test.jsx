@@ -114,6 +114,7 @@ describe('SaleCancellationModal sale references', () => {
     await act(() => fireEvent.submit(dialog));
     expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'Duplicada' }));
     expect(view.onConfirm).toHaveBeenCalledTimes(1);
+    expect(view.onConfirm).toHaveBeenCalledWith(expect.objectContaining({ refunds: [] }));
   });
 
   it.each([

@@ -73,7 +73,7 @@ const getNetSalesNote = (metric) => {
 };
 
 const getCollectedNote = (metric) => {
-  if (metric.status === 'complete') return 'Pagos iniciales de ventas vigentes y abonos posteriores del período.';
+  if (metric.status === 'complete') return 'Dinero recibido: pagos iniciales de ventas vigentes y abonos posteriores del período.';
   if (metric.reason === 'cloud_collections_coverage_incomplete') {
     return 'Falta conciliar el cobro inicial o los abonos del período.';
   }
@@ -254,6 +254,15 @@ export default function CloudFinalStatsGrid({
             )}
           </div>
         </div>
+
+        {verifiedReport && finalOverview.wallet_reporting_available === true && metrics.walletApplied && (
+          <MetricCard
+            label="Monedero aplicado"
+            value={metricDisplay(metrics.walletApplied, formatCurrency)}
+            note="Monedero utilizado en ventas vigentes del período."
+            warning={metrics.walletApplied.status === 'incomplete'}
+          />
+        )}
 
         <MetricCard
           label="Vendido a crédito"
