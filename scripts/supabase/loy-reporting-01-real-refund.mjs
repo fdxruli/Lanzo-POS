@@ -65,17 +65,17 @@ async function exercise(expected, phase) {
 }
 await exercise(50, 'RED');
 await runFile('supabase/migrations/20261226010000_loy_reporting_01_wallet_reconciliation.sql');
-const afterCatalog = await probe('eb54b7a177d0af297bbefef06720bda4');
+const afterCatalog = await probe('1d8c5f8730db56be2ea65d63a3ff728c');
 assert.deepEqual(afterCatalog.slice(1, 4), beforeCatalog.slice(1, 4), 'ACL and dependency definition must remain unchanged');
 // Deliberate security drift only in this disposable clone must fail the probe.
 await sql(`revoke execute on function ${signature} from service_role`);
 let badProbe = (await psql('--csv', '-f', 'scripts/supabase/loy-reporting-01-catalog-probe.sql')).stdout.trim().split(/\r?\n/).at(-1);
 assert.match(badProbe, /,(?:f|false)$/);
 await sql(`grant execute on function ${signature} to service_role`);
-assert.deepEqual(await probe('eb54b7a177d0af297bbefef06720bda4'), afterCatalog);
+assert.deepEqual(await probe('1d8c5f8730db56be2ea65d63a3ff728c'), afterCatalog);
 await sql('drop index private.idx_pos_loyalty_entries_sale');
 badProbe = (await psql('--csv', '-f', 'scripts/supabase/loy-reporting-01-catalog-probe.sql')).stdout.trim().split(/\r?\n/).at(-1);
 assert.match(badProbe, /,(?:f|false)$/);
 await sql('create index idx_pos_loyalty_entries_sale on private.pos_loyalty_entries(license_id,source_sale_id,event_type) where source_sale_id is not null');
-assert.deepEqual(await probe('eb54b7a177d0af297bbefef06720bda4'), afterCatalog);
+assert.deepEqual(await probe('1d8c5f8730db56be2ea65d63a3ff728c'), afterCatalog);
 await exercise(20, 'GREEN');

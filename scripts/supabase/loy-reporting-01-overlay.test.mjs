@@ -21,7 +21,7 @@ const pendingCatalog = {
   process_acl_md5: 'dfda960bf9e0be03ea7516906ee58e3b',
   security_verified: true
 };
-const appliedCatalog = { ...pendingCatalog, summary_definition_md5: 'eb54b7a177d0af297bbefef06720bda4',
+const appliedCatalog = { ...pendingCatalog, summary_definition_md5: '1d8c5f8730db56be2ea65d63a3ff728c',
   process_definition_md5: pendingCatalog.process_definition_md5 };
 const catalogText = (values = pendingCatalog) => `${columns.join(',')}\n${columns.map(key => values[key]).join(',')}\n`;
 const migrationList = versions => [
@@ -172,7 +172,7 @@ test('pins one release package, exact version, filename, and candidate bytes', (
   assert.deepEqual(SPEC, {
     candidateFile: '20261226010000_loy_reporting_01_wallet_reconciliation.sql',
     candidateVersion: '20261226010000',
-    candidateSha256: 'f9b2e40ce6c5fd9004633a043152e310341e4fa2861a9bf420ae6ee6af5231a6',
+    candidateSha256: '8d4b148e5fb54d7a12c16bc78860b97489c4089964ecf5d258f79bef4f7ba005',
     expectedVersions: '20261226010000',
     previewOnlyVersion: '20261008180000',
     package: 'loy_reporting_01',

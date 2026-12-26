@@ -767,11 +767,24 @@ try:
       red=report(wallet_start,customer_id='loy-report-customer')['overview']
       assert red['net_sales_total']==15 and red['initial_collected_total'] is None and red['originated_credit_total'] is None, red
       print('LOY REPORT RED',json.dumps({k:red.get(k) for k in ['net_sales_total','initial_collected_total','originated_credit_total']}),flush=True)
+      # A report migration must preserve every v1 overview value for a
+      # non-pharmacy business. Capture the same synthetic sale under the same
+      # report actor and filters before the candidate function is replaced.
+      sql("UPDATE public.business_profiles SET business_type=ARRAY['abarrotes'::public.business_category] WHERE license_id="+lit(L))
+      nonpharmacy_before=report(wallet_start,customer_id='loy-report-customer')['overview']
+      assert 'far_initial_paid' in nonpharmacy_before and nonpharmacy_before['far_initial_paid'] is None, nonpharmacy_before
+      print('LOY NONPHARM BASELINE',json.dumps(nonpharmacy_before,sort_keys=True),flush=True)
       migration=Path('supabase/migrations/20261226010000_loy_reporting_01_wallet_reconciliation.sql').read_text()
       sql(migration)
-      print('LOY REPORT AFTER MD5', scalar("SELECT md5(replace(pg_get_functiondef("+lit(sig)+"::regprocedure),chr(13),''))"), flush=True)
+      after_digest=scalar("SELECT md5(replace(pg_get_functiondef("+lit(sig)+"::regprocedure),chr(13),''))")
+      assert after_digest == '1d8c5f8730db56be2ea65d63a3ff728c', after_digest
+      print('LOY REPORT AFTER MD5', after_digest, flush=True)
       assert scalar("SELECT coalesce(proacl::text,'null') FROM pg_proc WHERE oid="+lit(sig)+"::regprocedure") == before_acl
       assert sql(migration,check=False).returncode != 0  # definition drift fails closed
+      nonpharmacy_after=report(wallet_start,customer_id='loy-report-customer')['overview']
+      print('LOY NONPHARM CANDIDATE',json.dumps(nonpharmacy_after,sort_keys=True),flush=True)
+      assert nonpharmacy_after == nonpharmacy_before, {'before':nonpharmacy_before,'after':nonpharmacy_after}
+      sql("UPDATE public.business_profiles SET business_type=ARRAY['farmacia'::public.business_category] WHERE license_id="+lit(L))
       def wallet_report(): return report(wallet_start,customer_id='loy-report-customer')['overview']
       assert wallet_report()['wallet_reporting_available'] is True
       sql("UPDATE private.pos_loyalty_programs SET status='suspended' WHERE license_id="+lit(L))
@@ -789,6 +802,30 @@ try:
       assert [green[k] for k in keys] == [15,12,3,0,0,0], green
       assert scalar("SELECT count(*)||':'||sum(amount) FROM public.pos_cash_movements WHERE sale_id='financial-paid' AND type in ('venta','venta_efectivo')") in ('1:12','1:12.00')
       print('LOY REPORT GREEN',json.dumps({k:green[k] for k in keys}),flush=True)
+      # The Cloud sale cancellation contract is sale_id + reason, and its
+      # financial dispatcher has no partial-item-return operation. Exercise
+      # that unsupported operation against this disposable backend and verify
+      # the real sale, tender, cash, inventory and operation rows stay intact.
+      cancel_contract=json.loads(scalar("SELECT private.canonical_financial_request_v1('sale.cancel',"
+       +lit(json.dumps({'sale_id':'financial-paid','reason':'synthetic full cancellation','items':[{'id':'financial-paid-line','quantity':1}],
+                        'refunds':[{'method':'cash','amount':7.5}]}))+"::jsonb)::text"))
+      assert cancel_contract == {'sale_id':'financial-paid','reason':'synthetic full cancellation'}, cancel_contract
+      def partial_return_state():
+       return json.loads(scalar("SELECT json_build_object('sale_status',(SELECT status FROM public.pos_sales WHERE id='financial-paid'),"
+        "'cancelled_at',(SELECT cancelled_at FROM public.pos_sales WHERE id='financial-paid'),"
+        "'amount_paid',(SELECT amount_paid FROM public.pos_sales WHERE id='financial-paid'),"
+        "'payments',(SELECT count(*) FROM public.pos_sale_payments WHERE sale_id='financial-paid'),"
+        "'cash',(SELECT count(*) FROM public.pos_cash_movements WHERE sale_id='financial-paid'),"
+        "'inventory',(SELECT count(*) FROM public.pos_inventory_movements WHERE sale_id='financial-paid'),"
+        "'operations',(SELECT count(*) FROM public.pos_financial_operations WHERE idempotency_key='loy-report-partial-return'))::text"))
+      partial_before=partial_return_state()
+      partial_request=lit(json.dumps({'sale_id':'financial-paid','reason':'synthetic partial item return',
+        'items':[{'id':'financial-paid-line','quantity':1}],'refunds':[{'method':'cash','amount':7.5}]}))+'::jsonb'
+      unsupported_partial=sql("BEGIN; SET LOCAL ROLE anon; SELECT public.pos_execute_financial_operation_v1("+endpoints
+       +",'loy-report-partial-return','sha256:"+('0'*64)+"','sale.partial_return',"+partial_request+"); COMMIT;",check=False,user='authenticator')
+      assert unsupported_partial.returncode != 0 and 'FINANCIAL_OPERATION_TYPE_UNSUPPORTED' in (unsupported_partial.stdout+unsupported_partial.stderr), unsupported_partial
+      assert partial_return_state() == partial_before, {'before':partial_before,'after':partial_return_state()}
+      print('LOY CLOUD PARTIAL ITEM RETURN rejected by real dispatcher; no sale, payment, cash or inventory effects',flush=True)
       sql("UPDATE private.pos_loyalty_entries SET event_type='earn' WHERE idempotency_key='redeem-test'")
       no_redemption=wallet_report()
       assert no_redemption['initial_collected_total'] is None and no_redemption['wallet_applied_total'] is None and no_redemption['originated_credit_total'] is None

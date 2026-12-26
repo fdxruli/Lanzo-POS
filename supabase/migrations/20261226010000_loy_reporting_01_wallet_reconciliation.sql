@@ -71,9 +71,9 @@ $before$, $after$  ), pharmacy_initial as (
 $after$);
   if revised = definition then raise exception 'LOY_REPORTING_01_ANCHOR_MISSING: pharmacy_initial'; end if;
   definition := revised;
-  revised := replace(definition, $before$    'far_initial_paid', case when v_pharmacy and fi.missing_paid = 0 then coalesce(fi.paid, 0) end,$before$, $after$    'far_initial_paid', jsonb_build_object(
-      'money', case when v_pharmacy and fi.missing_paid = 0 then coalesce(fi.paid, 0) end,
-      'wallet', case when v_pharmacy and fi.missing_paid = 0 then coalesce(fi.wallet, 0) end),$after$);
+  revised := replace(definition, $before$    'far_initial_paid', case when v_pharmacy and fi.missing_paid = 0 then coalesce(fi.paid, 0) end,$before$, $after$    'far_initial_paid', case when v_pharmacy then jsonb_build_object(
+      'money', case when fi.missing_paid = 0 then coalesce(fi.paid, 0) end,
+      'wallet', case when fi.missing_paid = 0 then coalesce(fi.wallet, 0) end) else null::jsonb end,$after$);
   if revised = definition then raise exception 'LOY_REPORTING_01_ANCHOR_MISSING: far_initial_paid'; end if;
   definition := revised;
   revised := replace(definition, $before$      'initial_collected_total', v_overview->'far_initial_paid',$before$, $after$      'initial_collected_total', v_overview->'far_initial_paid'->'money',

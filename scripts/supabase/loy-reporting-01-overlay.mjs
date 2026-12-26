@@ -15,13 +15,13 @@ const MIGRATION_FILE = /^(\d{14})_([A-Za-z0-9][A-Za-z0-9_-]*)\.sql$/;
 const CATALOG_COLUMNS = ['summary_definition_md5', 'summary_acl_md5', 'process_definition_md5', 'process_acl_md5', 'security_verified'];
 const BEFORE_MD5 = Object.freeze({ summary_definition_md5: '3b04db75f33e2fa2552c3bd95f11eec3', process_definition_md5: '3ee818f902b2cf7d4262e5bcfe6fe1cd' });
 // Replaced only with an independently verified PG17 result from this candidate.
-const AFTER_MD5 = Object.freeze({ summary_definition_md5: 'eb54b7a177d0af297bbefef06720bda4', process_definition_md5: '3ee818f902b2cf7d4262e5bcfe6fe1cd' });
+const AFTER_MD5 = Object.freeze({ summary_definition_md5: '1d8c5f8730db56be2ea65d63a3ff728c', process_definition_md5: '3ee818f902b2cf7d4262e5bcfe6fe1cd' });
 const ACL_MD5 = Object.freeze({});
 
 export const SPEC = Object.freeze({
   candidateFile: '20261226010000_loy_reporting_01_wallet_reconciliation.sql',
   candidateVersion: '20261226010000',
-  candidateSha256: 'f9b2e40ce6c5fd9004633a043152e310341e4fa2861a9bf420ae6ee6af5231a6',
+  candidateSha256: '8d4b148e5fb54d7a12c16bc78860b97489c4089964ecf5d258f79bef4f7ba005',
   expectedVersions: '20261226010000',
   previewOnlyVersion: '20261008180000',
   package: 'loy_reporting_01',
