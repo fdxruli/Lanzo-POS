@@ -1,5 +1,5 @@
 import Big from 'big.js';
-import { getLineCostSnapshot, getSaleLineRevenueAllocations, normalizeFinancialNumber } from '../sales/financialPolicy';
+import { exactPhysicalNumber, getSaleFinancialSnapshot } from '../sales/financialPolicy';
 import { Money } from '../../utils/moneyMath';
 import { isClosedCommercialSale } from './reportSaleEligibility';
 
@@ -32,7 +32,7 @@ const createProductRow = (id, item = {}) => ({
   id,
   name: String(item.name ?? item.productName ?? item.product_name ?? '').trim() || 'Producto sin nombre',
   image: item.image ?? item.imageUrl ?? item.image_url ?? null,
-  quantity: 0,
+  quantity: null,
   quantityExact: '0',
   revenue: 0,
   revenueCents: 0,
@@ -67,8 +67,12 @@ export const accumulateProductStats = (sales = [], productMap = new Map(), cover
       return;
     }
 
-    const lineRevenueAllocations = getSaleLineRevenueAllocations(sale);
-    if (lineRevenueAllocations.status === 'unknown') incrementCoverage(coverage, 'unknownRevenueSales');
+    const { revenue, revenueAllocations, lineCosts } = getSaleFinancialSnapshot(sale);
+    const allocationKnown = revenue !== null && revenueAllocations.status !== 'unknown'
+      && revenueAllocations.amounts.length === items.length
+      && revenueAllocations.amounts.reduce((sum, amount) => sum.plus(Money.toCents(amount)), new Big(0))
+        .eq(Money.toCents(revenue));
+    if (!allocationKnown) incrementCoverage(coverage, 'unknownRevenueSales');
 
     items.forEach((item = {}, index) => {
       const id = productIdentity(item);
@@ -78,22 +82,23 @@ export const accumulateProductStats = (sales = [], productMap = new Map(), cover
       }
 
       const quantityRaw = item.quantity ?? item.qty;
-      const quantity = normalizeFinancialNumber(quantityRaw, Number.NaN);
-      const quantityKnown = Number.isFinite(quantity) && quantity > 0;
+      const quantity = exactPhysicalNumber(quantityRaw);
+      const quantityKnown = Number.isFinite(quantity) && quantity > 0
+        && (typeof quantityRaw === 'number' || /^(?:\d+\.?\d*|\.\d+)$/.test(quantityRaw.trim()));
       if (!quantityKnown) incrementCoverage(coverage, 'unknownQuantityLines');
 
       const itemName = String(item.name ?? item.productName ?? item.product_name ?? '').trim();
       if (!itemName) incrementCoverage(coverage, 'missingProductNameLines');
 
-      const allocationKnown = lineRevenueAllocations.status !== 'unknown';
-      const lineRevenue = allocationKnown ? lineRevenueAllocations.amounts[index] : null;
+      const lineRevenue = allocationKnown ? revenueAllocations.amounts[index] : null;
       const lineRevenueCents = lineRevenue === null ? null : Money.toCents(lineRevenue);
-      const costSnapshot = getLineCostSnapshot(item);
+      const costSnapshot = lineCosts[index];
       const costKnown = costSnapshot.isKnown && (costSnapshot.isTotal || quantityKnown);
       const existing = productMap.get(id) || createProductRow(id, item);
 
-      if (quantityKnown) addQuantity(existing, 'quantity', quantity);
-      else existing.hasUnknownQuantity = true;
+      if (!quantityKnown) existing.hasUnknownQuantity = true;
+      if (existing.hasUnknownQuantity) existing.quantity = null;
+      else addQuantity(existing, 'quantity', String(quantityRaw).trim());
       if (!existing.name || existing.name === 'Producto sin nombre') {
         if (itemName) existing.name = itemName;
       }

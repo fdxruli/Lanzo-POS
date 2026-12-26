@@ -281,18 +281,40 @@ export default function DashboardPage() {
       contextKey: salesHistoryContextKey,
       cacheContextKey: statsCacheContextKey
     };
+    const loadInsights = shouldLoadFinalHistory && salesActorIdentity && cloudStatsOnline && previousStatsRange;
     setReportingData((current) => ({
       ...current,
       isLoading: true,
       statsRequestedRange,
       businessInsightsReport: null,
+      insightsStatus: loadInsights ? 'loading' : 'unavailable',
       creditHistoryReport: null,
       creditHistoryAttempted: false,
       usesRepositorySalesHistory: shouldLoadFinalHistory
     }));
 
+    if (loadInsights) {
+      const finish = (payload, insightsStatus) => {
+        if (reportRequestRef.current !== requestId) return;
+        setReportingData(current => ({
+          ...current,
+          insightsStatus,
+          businessInsightsReport: payload ? { ...payload, statsRequestContext: requestedStatsContext } : null
+        }));
+      };
+      Promise.resolve().then(() => reportsRepository.getSalesFinalBusinessInsights({
+            scope: cloudStatsScope,
+            ...statsRequestedRange,
+            previousDateFrom: previousStatsRange.dateFrom,
+            previousDateTo: previousStatsRange.dateTo
+          }, { cacheContextKey: statsCacheContextKey })).then(
+        payload => finish(payload, payload?.success === false ? 'error' : 'ready'),
+        () => finish(null, 'error')
+      );
+    }
+
     try {
-      const [localReportResult, cloudOverviewResult, businessInsightsResult] = await Promise.allSettled([
+      const localResult = Promise.allSettled([
         reportingService.getDashboardReport({
           rangoFechas: null,
           rubros: features.activeRubros,
@@ -300,6 +322,8 @@ export default function DashboardPage() {
           incluirMermas: true,
           incluirProductos: true
         }),
+      ]);
+      const [cloudOverviewResult] = await Promise.allSettled([
         shouldLoadFinalHistory && (!salesActorIdentity || !cloudStatsOnline)
           ? Promise.resolve(null)
           : reportsRepository.getOverviewReport({
@@ -309,26 +333,12 @@ export default function DashboardPage() {
             customerId: null
           }, shouldLoadFinalHistory
             ? { cacheContextKey: statsCacheContextKey, strictOfficial: true }
-            : {}),
-        shouldLoadFinalHistory && Boolean(salesActorIdentity) && cloudStatsOnline && previousStatsRange
-          ? reportsRepository.getSalesFinalBusinessInsights({
-            scope: cloudStatsScope,
-            ...statsRequestedRange,
-            previousDateFrom: previousStatsRange.dateFrom,
-            previousDateTo: previousStatsRange.dateTo
-          }, { cacheContextKey: statsCacheContextKey })
-          : Promise.resolve(null)
+            : {})
       ]);
 
       if (requestId !== reportRequestRef.current) return;
-      const localReport = localReportResult.status === 'fulfilled'
-        ? localReportResult.value
-        : { sales: [], wasteLogs: [], menu: [] };
       const overviewPayload = cloudOverviewResult.status === 'fulfilled'
         ? cloudOverviewResult.value
-        : null;
-      const businessInsightsPayload = businessInsightsResult.status === 'fulfilled'
-        ? businessInsightsResult.value
         : null;
       const reportDateRange = overviewPayload?.dateRange
         || overviewPayload?.date_range
@@ -344,9 +354,12 @@ export default function DashboardPage() {
       const overviewReport = overviewPayload
         ? { ...overviewPayload, statsRequestContext }
         : null;
-      const businessInsightsReport = businessInsightsPayload
-        ? { ...businessInsightsPayload, statsRequestContext }
-        : null;
+      if (shouldLoadFinalHistory) {
+        setReportingData(current => ({
+          ...current, overviewReport, reportSource: overviewReport?.source || null,
+          statsCompletedRequestContext: statsRequestContext, isLoading: false
+        }));
+      }
       const shouldLoadCreditHistory = shouldLoadFinalHistory
         && Boolean(salesActorIdentity)
         && (overviewReport?.scope || overviewReport?.raw?.scope) === cloudStatsScope
@@ -380,6 +393,10 @@ export default function DashboardPage() {
         }
         : null;
 
+      const [localReportResult] = await localResult;
+      const localReport = localReportResult.status === 'fulfilled'
+        ? localReportResult.value
+        : { sales: [], wasteLogs: [], menu: [] };
       if (localReportResult.status === 'rejected') {
         Logger.error('Error cargando datos locales del dashboard:', localReportResult.reason);
       }
@@ -389,10 +406,6 @@ export default function DashboardPage() {
       if (creditHistoryResult.status === 'rejected') {
         Logger.warn('No se pudo cargar historial Cloud para conciliar crédito:', creditHistoryResult.reason);
       }
-      if (businessInsightsResult.status === 'rejected') {
-        Logger.warn('No se pudo cargar agregación Cloud de evolución y rankings:', businessInsightsResult.reason);
-      }
-
       if (requestId !== reportRequestRef.current) return;
       setReportingData((current) => ({
         ...current,
@@ -400,7 +413,6 @@ export default function DashboardPage() {
         wasteLogs: localReport.wasteLogs || [],
         menu: localReport.menu || [],
         overviewReport,
-        businessInsightsReport,
         reportSource: overviewReport?.source || null,
         statsRequestedRange,
         statsCompletedRequestContext: statsRequestContext,
@@ -830,6 +842,7 @@ export default function DashboardPage() {
           {statsIsCloudFinal ? (
             <CloudFinalStatsGrid
               reportData={scopedOverviewReport}
+              insightsStatus={reportingData.insightsStatus}
               businessInsightsReport={cloudStatsContextReady ? reportingData.businessInsightsReport : null}
               reportSource={scopedReportSource}
               creditHistoryReport={cloudStatsContextReady ? reportingData.creditHistoryReport : null}

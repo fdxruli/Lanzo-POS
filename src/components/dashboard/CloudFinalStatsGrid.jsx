@@ -183,6 +183,7 @@ export default function CloudFinalStatsGrid({
   businessTimezone = null,
   isLoading = false,
   statsCustomerContextKey = null,
+  insightsStatus,
   businessInsightsReport = null
 }) {
   const reportFailed = reportData?.success === false;
@@ -522,7 +523,9 @@ export default function CloudFinalStatsGrid({
       {!isLoading && verifiedReport && !verifiedBusinessInsights && (
         <div className="financial-quality-warning financial-quality-warning--compact" role="status">
           <AlertTriangle size={15} />
-          <span>El resumen financiero está confirmado. Evolución y rankings Cloud no disponibles: falta el agregado oficial completo para este período y alcance.</span>
+          <span>{insightsStatus === 'loading' ? 'Consultando evolución y rankings…'
+            : insightsStatus === 'error' ? 'Falló la consulta de evolución y rankings Cloud.'
+              : 'El resumen financiero está confirmado. Evolución y rankings Cloud no disponibles: falta el agregado oficial completo para este período y alcance.'}</span>
         </div>
       )}
     </div>

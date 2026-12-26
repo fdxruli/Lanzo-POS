@@ -41,7 +41,7 @@ const getCoverageMessage = (coverage, view) => {
     parts.push(`${coverage.unknownQuantityLines} línea${coverage.unknownQuantityLines === 1 ? '' : 's'} sin cantidad válida`);
   }
   if (view === 'revenue' && coverage.unknownRevenueSales) {
-    parts.push(`${coverage.unknownRevenueSales} venta${coverage.unknownRevenueSales === 1 ? '' : 's'} con descuento no atribuible`);
+    parts.push(`${coverage.unknownRevenueSales} venta${coverage.unknownRevenueSales === 1 ? '' : 's'} sin conciliación por producto`);
   }
   if (coverage.unidentifiedProductLines) {
     parts.push(`${coverage.unidentifiedProductLines} línea${coverage.unidentifiedProductLines === 1 ? '' : 's'} sin identidad de producto`);
@@ -84,7 +84,7 @@ export default function TopProducts({ sales = [], limit = 5, rankingData = null 
     }
 
     return ordered
-      .sort((left, right) => new Big(right.quantityExact).cmp(left.quantityExact) || compareByIdentity(left, right))
+      .sort((left, right) => Number(left.hasUnknownQuantity) - Number(right.hasUnknownQuantity) || new Big(right.quantityExact).cmp(left.quantityExact) || compareByIdentity(left, right))
       .slice(0, maxProducts);
   }, [activeView, limit, productStats, rankingData]);
 
@@ -143,7 +143,7 @@ export default function TopProducts({ sales = [], limit = 5, rankingData = null 
                   {confirmedLeader ? (
                     <Crown size={20} className="crown-icon" aria-hidden="true" />
                   ) : (
-                    <span className="rank-number">#{index + 1}</span>
+                    <span className="rank-number">{orderIncomplete ? '–' : '#' + (index + 1)}</span>
                   )}
                 </div>
 
@@ -161,7 +161,7 @@ export default function TopProducts({ sales = [], limit = 5, rankingData = null 
                     ? 'Cantidad no disponible'
                     : `${formatQuantity(product.quantity)} unid.`}</span>
                   {product.hasUnknownRevenueAttribution && (
-                    <span className="top-product-warning">Importe no disponible: descuento sin asignación verificable</span>
+                    <span className="top-product-warning">Importe no disponible: partidas o descuentos sin conciliar</span>
                   )}
                 </div>
 

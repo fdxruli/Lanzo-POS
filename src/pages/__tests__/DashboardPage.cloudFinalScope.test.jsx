@@ -83,8 +83,11 @@ vi.mock('../../components/dashboard/StatsGrid', () => ({
     </div>
   )
 }));
-vi.mock('../../components/dashboard/CloudFinalStatsGrid', () => ({
-  default: ({ creditHistoryReport, reportData, scope, period, onPeriodChange, customers, customerId, onCustomerChange, customerFilterDisabledReason, isLoading }) => (
+vi.mock('../../components/dashboard/CloudFinalStatsGrid', async (original) => {
+  const RealGrid = (await original()).default;
+  return { default: props => harness.realGrid ? <RealGrid {...props} /> : <GridProbe {...props} /> };
+});
+const GridProbe = ({ creditHistoryReport, reportData, scope, period, onPeriodChange, customers, customerId, onCustomerChange, customerFilterDisabledReason, isLoading }) => (
     <div>
       <output data-testid="credit-scope">{creditHistoryReport?.scope || 'unavailable'}</output>
       <output data-testid="stats-period">{period}</output>
@@ -99,8 +102,7 @@ vi.mock('../../components/dashboard/CloudFinalStatsGrid', () => ({
       <button type="button" onClick={() => onPeriodChange('last7')}>Ver 7 días</button>
       <button type="button" onClick={() => onPeriodChange('today')}>Ver Hoy</button>
     </div>
-  )
-}));
+);
 vi.mock('../../components/dashboard/SalesHistory', async (importOriginal) => {
   const { default: SalesHistory } = await importOriginal();
   return {
@@ -608,4 +610,41 @@ describe('Dashboard Cloud final scope and history pagination', () => {
       { cacheContextKey: null }
     );
   });
+});
+
+it('renders the real official overview while insights wait and ignores a stale failure', async () => {
+  harness.realGrid = true;
+  try {
+    let rejectOld;
+    harness.getSalesFinalBusinessInsights.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }));
+    renderDashboard({ status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] });
+    expect(await screen.findByText('$20.00')).toBeVisible();
+    expect(screen.getByText(/Consultando evolución/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '7 días' }));
+    expect(await screen.findByText(/falta el agregado oficial/)).toBeVisible();
+    await act(async () => rejectOld(new Error('old')));
+    expect(screen.queryByText(/Falló la consulta/)).toBeNull();
+    harness.getSalesFinalBusinessInsights.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: '15 días' }));
+    expect(await screen.findByText(/Falló la consulta/)).toBeVisible();
+    expect(screen.getByText('$20.00')).toBeVisible();
+  } finally { harness.realGrid = false; }
+});
+
+it('keeps the staff failure and overview when an old admin aggregate resolves', async () => {
+  harness.realGrid = true;
+  try {
+    let resolveAdmin;
+    harness.getSalesFinalBusinessInsights.mockImplementationOnce(() => new Promise(resolve => { resolveAdmin = resolve; }));
+    const view = renderDashboard({ status: 'granted', actorType: 'admin', actorId: 'admin-a', sessionId: 'session-a', permissions: ['*'] });
+    expect(await screen.findByText(/Consultando evolución/)).toBeVisible();
+    harness.actor = { status: 'granted', actorType: 'staff', actorId: 'staff-basic', sessionId: 'session-b', permissions: ['reports'], generation: 2 };
+    harness.getOverviewReport.mockImplementation(async filters => overviewFor(filters, { overview: { net_sales_total: 235 } }));
+    harness.getSalesFinalBusinessInsights.mockRejectedValueOnce(new Error('staff'));
+    view.rerender(<MemoryRouter initialEntries={['/ventas?tab=stats']}><DashboardPage /></MemoryRouter>);
+    expect(await screen.findByText(/Falló la consulta/)).toBeVisible();
+    await act(async () => resolveAdmin({ success: true, scope: 'license' }));
+    expect(screen.getByText(/Falló la consulta/)).toBeVisible();
+    expect(screen.getByText('$235.00')).toBeVisible();
+  } finally { harness.realGrid = false; }
 });

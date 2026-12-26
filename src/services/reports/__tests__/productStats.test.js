@@ -123,3 +123,20 @@ describe('Shared dashboard/bot product statistics', () => {
     });
   });
 });
+
+it('keeps physical units independent from missing revenue and reconciles each sale separately', () => {
+  const sale = (total, quantity, variantId = 'v') => ({ status: 'closed', total, discountTotal: 0,
+    items: [{ productId: 'p', name: 'P', variantId, quantity, lineTotal: 60 }] });
+  const result = aggregateProductStatsWithCoverage([
+    sale(100, 0.125), sale(20, '0.375'), sale(60, '0.125'), sale(60, 0.375, 'other')
+  ]);
+  expect(result.coverage).toMatchObject({ completeForQuantity: true, completeForRevenue: false, unknownRevenueSales: 2 });
+  expect(result.products[0]).toMatchObject({ quantityExact: '0.625', revenue: null });
+  expect(result.products[1]).toMatchObject({ quantity: 0.375, revenue: 60 });
+});
+it.each([null, '', true, '0x10', -1, Infinity, 'abc'])('does not invent units for %s', quantity => {
+  const result = aggregateProductStatsWithCoverage([{ status: 'closed', total: 10, discountTotal: 0,
+    items: [{ id: 'p', name: 'P', quantity, lineTotal: 10 }] }]);
+  expect(result.products[0].quantity).toBeNull();
+  expect(result.coverage.completeForQuantity).toBe(false);
+});
