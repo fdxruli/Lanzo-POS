@@ -800,9 +800,14 @@ try:
       sql("UPDATE public.pos_sale_payments SET amount=12 WHERE id='financial-paid-pay'; UPDATE public.pos_sales SET amount_paid=15,credit_effect_status='not_applied' WHERE id='financial-paid'")
       other=report(wallet_start,customer_id='far001-other-customer')['overview']
       assert other['net_sales_total']==0 and other['wallet_applied_total']==0
-      sql("UPDATE public.pos_sales SET status='cancelled',cancelled_at=clock_timestamp() WHERE id='financial-paid'")
+      before_cancel=scalar('SELECT clock_timestamp()')
+      sql("UPDATE public.pos_sales SET status='cancelled',cancelled_at=clock_timestamp() WHERE id='financial-paid'; INSERT INTO private.pos_loyalty_entries(license_id,program_id,account_id,policy_version,event_type,unit_code,amount,idempotency_key,source_sale_id,reference_entry_id) SELECT license_id,program_id,account_id,0,'redemption_restitution','MXN',3,'restitution-test',source_sale_id,id FROM private.pos_loyalty_entries WHERE idempotency_key='redeem-test'")
       cancelled=wallet_report()
       assert [cancelled[k] for k in ('net_sales_total','initial_collected_total','wallet_applied_total','originated_credit_total')] == [0,0,0,0], cancelled
+      # Existing semantics use the sale's current cancellation status even for
+      # a sale-period query whose end precedes the cancellation event.
+      prior=report(wallet_start,before_cancel,'loy-report-customer')['overview']
+      assert [prior[k] for k in ('net_sales_total','initial_collected_total','wallet_applied_total')] == [0,0,0], prior
       outside=report('2001-01-01T00:00:00Z','2001-01-02T00:00:00Z','loy-report-customer')['overview']
       assert outside['net_sales_total']==outside['wallet_applied_total']==0
       sql("UPDATE public.license_staff_users SET permissions=permissions || '{\"reportes\": true}' WHERE id='00000000-0000-0000-0000-0000000000ab'")
@@ -821,6 +826,9 @@ try:
       assert json.loads(later.stdout.strip().splitlines()[-1])['success']
       credit=report(credit_start,customer_id='loy-credit-test')['overview']
       assert [credit[k] for k in ('initial_collected_total','wallet_applied_total','originated_credit_total','later_collected_total','current_debt_total')]==[0,0,20,10,10],credit
+      sql("UPDATE public.business_profiles SET business_type=ARRAY['abarrotes'::public.business_category] WHERE license_id="+lit(L))
+      other_rubro=report(credit_start,customer_id='loy-credit-test')['overview']
+      assert other_rubro['net_sales_total']==20 and 'wallet_applied_total' not in other_rubro and 'financial_coverage_version' not in other_rubro, other_rubro
       print('LOY REPORT combinations, discrepancies, customer, cancellation and ACL PASS',flush=True)
       raise SystemExit(0)
      assert float(scalar("SELECT total_cost FROM public.pos_inventory_movements WHERE sale_id='financial-paid'")) == 8
