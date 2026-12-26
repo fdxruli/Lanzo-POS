@@ -2,7 +2,8 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "git": {
     "deploymentEnabled": {
-      "codex/ecom-pos-cash-opening": false
+      "codex/ecom-pos-cash-opening": false,
+      "fix/pos-ecom-zombie-r2-1": false
     }
   },
   "headers": [

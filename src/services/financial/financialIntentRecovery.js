@@ -16,6 +16,7 @@ import {
 import { applyFinancialProjection } from './financialProjectionRegistry';
 import { FINANCIAL_RECEIPT_CLASSIFICATION, classifyFinancialReceipt } from './financialReceiptClassifier';
 import { runTrackedActorOperationWithHandle } from '../auth/actorOperationalHandoff';
+import { isCheckoutSaleIntent } from './checkoutAttemptRecovery';
 
 const dispatchWithCheckoutReviewGuard = async (dispatch) => {
   try {
@@ -33,6 +34,9 @@ const isProjectionRepair = (intent) => (
   intent?.status === FINANCIAL_INTENT_STATUS.COMPLETED
   && [FINANCIAL_PROJECTION_STATUS.PENDING, FINANCIAL_PROJECTION_STATUS.FAILED].includes(intent.projectionStatus)
 );
+const isEcommerceProjectionRepair = intent => isProjectionRepair(intent)
+  && isCheckoutSaleIntent(intent)
+  && Boolean(intent.requestPayload?.sale?.metadata?.ecommerceConversionKey);
 
 const persistReceipt = async ({ intentId, actorHandle, receipt, status, code = null, recoveryLeaseId }) => (
   updateFinancialIntentForRecovery(intentId, {
@@ -96,7 +100,12 @@ const recoverFinancialIntentInternal = async ({
 
   let claim;
   try {
-    claim = await claimFinancialIntentRecovery({ intentId, actorHandle, leaseMs });
+    claim = await claimFinancialIntentRecovery({
+      intentId,
+      actorHandle,
+      leaseMs,
+      ...(isEcommerceProjectionRepair(intent) ? { strictCheckoutLease: true } : {})
+    });
   } catch (error) {
     if (error?.code === 'FINANCIAL_RECOVERY_LEASE_HELD' || error?.message === 'FINANCIAL_RECOVERY_LEASE_HELD') {
       return { intentId, outcome: 'lease_held' };

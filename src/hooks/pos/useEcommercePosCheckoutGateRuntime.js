@@ -1225,8 +1225,8 @@ export function createEcommercePosCheckoutGate({ checkout }) {
       return { ...saleResult, confirmationPending: true, confirmationError: confirmation };
     }
 
-    const finalization = await conversionService.finalizeEcommerceConversionLocally({ orderId, saleId });
-    if (order.ecommerceCloudAuthorityGeneration && finalization?.success !== true) {
+    const finalization = await conversionService.finalizeEcommerceConversionLocally({ orderId, saleId, confirmation });
+    if (finalization?.success !== true) {
       return { ...saleResult, confirmationPending: true, confirmationError: finalization };
     }
     if (getOrderById(orderId)) {

@@ -80,10 +80,36 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     const row = screen.getByText('Caja objetivo').closest('article');
     expect(row).toHaveClass('business-cash-session--needs-review');
     expect(row).toHaveClass('business-cash-session--attention-target');
-    expect(screen.getByText(/Requiere revisión/)).toBeInTheDocument();
+    expect(screen.getByText(/Turno abierto desde hace más de 24 horas/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Revisar' }));
     expect(onReviewSession).toHaveBeenCalledWith(session);
+  });
+
+  it.each([
+    [25, 'Turno abierto desde hace más de 24 horas'],
+    [73, 'Turno abierto desde hace 3 días o más']
+  ])('shows visible age meaning for a %s hour card without hover', (hours, ageLabel) => {
+    render(
+      <CajaBusinessCashSummary
+        adminOpenSessions={[{
+          id: `cash-${hours}-hours`,
+          status: 'open',
+          actor_key: 'admin:one',
+          responsible_name: 'Ana López',
+          device_name: 'Caja mostrador',
+          opened_at: new Date(Date.now() - hours * 60 * 60 * 1000).toISOString(),
+          expected_cash_total: '125.50'
+        }]}
+      />
+    );
+
+    const card = screen.getByText('Caja mostrador').closest('article');
+    expect(within(card).getByText(ageLabel)).toBeVisible();
+    expect(within(card).getByText(/Este recordatorio se debe a la antigüedad del turno; por sí solo no indica un descuadre/)).toBeVisible();
+    if (hours >= 72) {
+      expect(within(card).getByText(/Te recomendamos revisar el turno y realizar el corte cuando corresponda/)).toBeVisible();
+    }
   });
 
   it('keeps sessions at the verified current station visible without treating a station as actor identity', () => {
@@ -102,7 +128,7 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
 
     const currentStation = document.querySelector('.business-cash-current-station');
     expect(currentStation).toHaveTextContent('Hay 1 turno abierto en esta estación');
-    expect(screen.getByText('Misma estación · otro turno').closest('article')).toHaveTextContent('Chrome/Linux');
+    expect(screen.getByText('Otro turno en esta estación').closest('article')).toHaveTextContent('Chrome/Linux');
     expect(screen.getByText('Otra estación').closest('article')).toHaveTextContent('Chrome/Android');
     expect(screen.getByText('$50.00')).toBeVisible();
     expect(screen.queryByText('$75.00')).not.toBeInTheDocument();
@@ -136,7 +162,7 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
 
     expect(screen.getByText('3 turnos abiertos')).toBeVisible();
     expect(screen.getByText('Mi turno')).toBeVisible();
-    expect(screen.getByText('Misma estación · otro turno').closest('article')).toHaveTextContent('$50.00');
+    expect(screen.getByText('Otro turno en esta estación').closest('article')).toHaveTextContent('$50.00');
     expect(screen.getByText('Otra estación').closest('article')).toHaveTextContent('$75.00');
     expect(document.querySelectorAll('.business-cash-session')).toHaveLength(3);
   });
@@ -172,16 +198,51 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     />);
 
     const ownCard = screen.getByText('Mi turno').closest('article');
-    const otherCard = screen.getByText('Misma estación · otro turno').closest('article');
+    const otherCard = screen.getByText('Otro turno en esta estación').closest('article');
     expect(ownCard).toHaveTextContent('Responsable actual');
-    expect(ownCard).toHaveTextContent('Revisión prioritaria');
+    expect(ownCard).toHaveTextContent('Turno abierto desde hace 3 días o más');
     expect(otherCard).toHaveTextContent('Responsable anterior');
     expect(otherCard).toHaveClass('business-cash-session--attention-target');
-    expect(otherCard).toHaveTextContent('Revisión prioritaria');
+    expect(otherCard).toHaveTextContent('Turno abierto desde hace 3 días o más');
     expect(document.querySelectorAll('.business-cash-session')).toHaveLength(2);
     expect(document.querySelectorAll('[id="cash-session-attention-other-actor-turn"]')).toHaveLength(1);
 
     fireEvent.click(within(otherCard).getByRole('button', { name: 'Revisar' }));
     expect(onReviewSession).toHaveBeenCalledWith(otherActorTurn);
+  });
+
+  it('does not invent a responsible, opening date, or expected amount when fields are absent', () => {
+    render(<CajaBusinessCashSummary adminOpenSessions={[{ id: 'cash-unknown', status: 'open' }]} />);
+
+    const card = document.querySelector('.business-cash-session');
+    expect(card).toHaveTextContent('ResponsableNo disponible');
+    expect(card).toHaveTextContent('Fecha de apertura no disponible');
+    expect(card).toHaveTextContent('No disponible');
+    expect(card).not.toHaveTextContent('$0.00');
+  });
+
+  it('keeps valid, zero, null, empty, and malformed expected amounts separate without dropping sessions', () => {
+    const sessions = [
+      { id: 'cash-valid', status: 'open', device_name: 'Caja válida', expected_cash_total: '125.50' },
+      { id: 'cash-zero', status: 'open', device_name: 'Caja cero', expected_cash_total: '0' },
+      { id: 'cash-null', status: 'open', device_name: 'Caja null', expected_cash_total: null },
+      { id: 'cash-empty', status: 'open', device_name: 'Caja vacía', expected_cash_total: '' },
+      { id: 'cash-malformed', status: 'open', device_name: 'Caja malformada', expected_cash_total: 'dato-invalido' }
+    ];
+    const onReviewSession = vi.fn();
+
+    render(<CajaBusinessCashSummary adminOpenSessions={sessions} onReviewSession={onReviewSession} />);
+
+    expect(screen.getByText('5 turnos abiertos')).toBeVisible();
+    expect(screen.getByText('Caja válida').closest('article')).toHaveTextContent('$125.50');
+    expect(screen.getByText('Caja cero').closest('article')).toHaveTextContent('$0.00');
+    expect(screen.getByText('Caja null').closest('article')).toHaveTextContent('No disponible');
+    expect(screen.getByText('Caja vacía').closest('article')).toHaveTextContent('No disponible');
+    const malformedCard = screen.getByText('Caja malformada').closest('article');
+    expect(malformedCard).toHaveTextContent('No disponible');
+    expect(malformedCard).not.toHaveTextContent('$0.00');
+
+    fireEvent.click(within(malformedCard).getByRole('button', { name: 'Revisar' }));
+    expect(onReviewSession).toHaveBeenCalledWith(sessions[4]);
   });
 });

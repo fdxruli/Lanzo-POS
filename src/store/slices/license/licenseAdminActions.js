@@ -35,6 +35,7 @@ import {
 } from '../../../services/db/databaseRecoveryState';
 import Logger from '../../../services/Logger';
 import { actorRuntimeController, ActorRuntimeError, ACTOR_RUNTIME_ERROR_CODES } from '../../../services/auth/actorRuntimeController';
+import { getPendingActorOperations } from '../../../services/auth/actorOperationalHandoff';
 import { getTenantRuntimeReadiness } from '../../../services/db/tenantRuntimeRouter';
 import {
   classifyAdminAccessDiscoveryFailure,
@@ -1109,6 +1110,12 @@ export const createLicenseAdminActions = ({ set, get }) => {
   },
 
   logoutAdmin: async () => {
+    const actor = actorRuntimeController.getState();
+    if (getPendingActorOperations().some(operation => operation.label === 'ecommerce.reconcile.finalize'
+      && operation.tenantOpaqueId === actor.tenant?.opaqueId)) {
+      return { success: false, code: 'ACTOR_HANDOFF_PENDING_OPERATIONS',
+        message: 'Espera a que termine la recuperación de la venta antes de cerrar sesión.' };
+    }
     const licenseKey = get().licenseDetails?.license_key || get().adminLoginLicenseKey;
     // Invalidate actor-sensitive async work before any remote/local logout I/O.
     // Tenant teardown keeps its existing behavior in this phase.

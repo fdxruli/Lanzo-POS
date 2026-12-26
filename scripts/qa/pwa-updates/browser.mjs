@@ -1,13 +1,13 @@
 // Two real Vite/Workbox builds, real Chromium SW/cache/network, production UI
 // and coordinator. Isolated Zustand slice and synthetic business IDB records:
 // integration evidence, not Android installation or commercial checkout QA.
-import { build } from 'vite';
 import { createServer } from 'node:http';
 import { readFile, mkdir, writeFile, cp, symlink } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { buildApplicationPair } from './build-pair.mjs';
 
 const root = process.cwd();
 const output = resolve(process.env.UPDATE_QA_OUTPUT || '/tmp/lanzo-update-browser');
@@ -24,36 +24,37 @@ execFileSync('git', ['worktree', 'add', '--detach', baselineRoot, baselineCommit
 await cp(resolve(root, 'scripts/qa/pwa-updates/fixture.jsx'), resolve(baselineRoot, 'scripts/qa/pwa-updates/fixture.jsx'));
 await cp(resolve(root, 'scripts/qa/pwa-updates/store.js'), resolve(baselineRoot, 'scripts/qa/pwa-updates/store.js'));
 await symlink(resolve(root, 'node_modules'), resolve(baselineRoot, 'node_modules'), 'dir');
-const builds = {};
-const priorBuildCommit = process.env.VERCEL_GIT_COMMIT_SHA;
-const priorWorkingDirectory = process.cwd();
+let builtPair;
 try {
-  for (const [label, buildRoot, commit] of [
-    ['A', baselineRoot, baselineCommit],
-    ['B', root, candidateCommit]
-  ]) {
-    const directory = resolve(output, label);
-    process.env.VERCEL_GIT_COMMIT_SHA = commit;
-    process.chdir(buildRoot);
-    await build({ root: buildRoot, configFile: resolve(buildRoot, 'vite.config.js'), logLevel: 'error',
-      define: { 'import.meta.env.VITE_UPDATE_QA_LEGACY_SYNC_BLOCKER': JSON.stringify(label === 'A') },
-      plugins: [{ name: 'isolated-update-fixture', enforce: 'pre',
-        resolveId(source) {
-          if (source.endsWith('/store/useAppStore')) return resolve(buildRoot, 'scripts/qa/pwa-updates/store.js');
-        },
-        transformIndexHtml: { order: 'pre', handler(html) {
-          return html.replace('/src/main.jsx', '/scripts/qa/pwa-updates/fixture.jsx');
-        } },
-      }],
-      build: { outDir: directory, emptyOutDir: true },
-    });
-    builds[label] = JSON.parse(await readFile(resolve(directory, 'build-info.json'), 'utf8'));
-  }
+  builtPair = await buildApplicationPair({
+    output,
+    baselineRoot,
+    candidateRoot: root,
+    baselineCommit,
+    candidateCommit,
+    configureBuild: ({ label, root: buildRoot, output: buildOutput }) => {
+      const directory = resolve(buildOutput, label);
+      return { root: buildRoot, configFile: resolve(buildRoot, 'vite.config.js'), logLevel: 'error',
+        define: { 'import.meta.env.VITE_UPDATE_QA_LEGACY_SYNC_BLOCKER': JSON.stringify(label === 'A') },
+        plugins: [{ name: 'isolated-update-fixture', enforce: 'pre',
+          resolveId(source) {
+            if (source.endsWith('/store/useAppStore')) return resolve(buildRoot, 'scripts/qa/pwa-updates/store.js');
+          },
+          transformIndexHtml: { order: 'pre', handler(html) {
+            return html.replace('/src/main.jsx', '/scripts/qa/pwa-updates/fixture.jsx');
+          } },
+        }],
+        build: { outDir: directory, emptyOutDir: true },
+      };
+    }
+  });
 } finally {
-  process.chdir(priorWorkingDirectory);
-  if (priorBuildCommit === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
-  else process.env.VERCEL_GIT_COMMIT_SHA = priorBuildCommit;
   execFileSync('git', ['worktree', 'remove', '--force', baselineRoot], { stdio: 'ignore' });
+}
+const builds = {};
+for (const label of ['A', 'B']) {
+  builds[label] = JSON.parse(await readFile(resolve(output, label, 'build-info.json'), 'utf8'));
+  assert.equal(builtPair[label].commit, builds[label].commit);
 }
 assert.notEqual(builds.A.buildId, builds.B.buildId);
 assert.equal(builds.A.commit, baselineCommit);
@@ -109,7 +110,8 @@ await new Promise(done => server.listen(0, '127.0.0.1', done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const playwrightPath = process.env.UPDATE_QA_PLAYWRIGHT || '/tmp/lanzo-update-qa/node_modules/playwright/index.mjs';
 const { chromium } = await import(pathToFileURL(playwrightPath).href);
-const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'],
+  ...(process.env.UPDATE_QA_CHROMIUM ? { executablePath: process.env.UPDATE_QA_CHROMIUM } : {}) });
 const results = [];
 const record = (scenario, evidence) => { results.push({ scenario, evidence }); console.log(scenario, JSON.stringify(evidence)); };
 const open = async context => {

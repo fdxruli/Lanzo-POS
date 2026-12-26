@@ -86,7 +86,8 @@ vi.mock('../actorScopedStorage', () => ({
 vi.mock('../committedCheckoutLockReconciliation', () => ({
   reconcileCommittedCheckoutLocks: io.reconcile
 }));
-vi.mock('../actorOperationalHandoff', () => ({
+vi.mock('../actorOperationalHandoff', async (importOriginal) => ({
+  getPendingActorOperations: (await importOriginal()).getPendingActorOperations,
   configureActorOperationalPersistence: vi.fn(), installActorOperationalHandoffGuards: async () => {},
   refreshPersistedActorCheckoutOwnership: async () => [], assertActorOperationalHandoffClear: io.handoff,
   rebindActorOperationalOwnership: vi.fn()

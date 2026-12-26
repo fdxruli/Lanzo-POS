@@ -2,7 +2,7 @@ import { AlertTriangle, Building2, Clock3, UserRound, UsersRound } from 'lucide-
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import {
-  buildBusinessCashSummary,
+  getUniqueOpenBusinessCashSessions,
   getCashSessionAge,
   getCashSessionStationLabel,
   isStaffCashSession
@@ -11,16 +11,25 @@ import { getCashSessionAttentionDomId } from '../../../services/cash/cashSession
 import { areCashStationsEquivalent, isCanonicalCashStation, isLocalStationKey } from '../../../services/cash/cashStation';
 import BusinessInstantValue from '../BusinessInstantValue';
 
-const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value || 0), 'Dato no disponible');
+const formatMoney = (value) => {
+  if (value === null || value === undefined || value === '') return 'No disponible';
+  try {
+    return formatCurrencyMXN(Money.toNumber(value), 'No disponible');
+  } catch {
+    return 'No disponible';
+  }
+};
 
-const getResponsibleName = (session = {}) => (
-  session.responsible_name ||
-  session.responsibleName ||
-  session.responsable_apertura ||
-  session.staff_display_name ||
-  session.staffDisplayName ||
-  'Responsable no asignado'
-);
+const getResponsibleName = (session = {}) => {
+  const value = [
+    session.responsible_name,
+    session.responsibleName,
+    session.responsable_apertura,
+    session.staff_display_name,
+    session.staffDisplayName
+  ].find((candidate) => typeof candidate === 'string' && candidate.trim());
+  return value?.trim() || 'No disponible';
+};
 
 const getOpenedAt = (session = {}) => session.opened_at || session.fecha_apertura;
 
@@ -37,7 +46,7 @@ const formatOpenedAt = (value, timeZone) => {
 };
 
 const getExpectedCash = (session = {}) => (
-  session.expected_cash_total ?? session.total_teorico_cloud ?? 0
+  session.expected_cash_total ?? session.total_teorico_cloud ?? null
 );
 
 const getStationIdentity = (session = {}) => [
@@ -65,11 +74,12 @@ const CashSessionCard = ({
   const sessionId = getSessionId(session);
   const isAttentionTarget = Boolean(attentionSessionId && String(sessionId) === String(attentionSessionId));
   const needsReview = age.level === 'important' || age.level === 'review';
-  const ageLabel = age.level === 'important'
-    ? `Requiere revisión · ${age.label}`
-    : age.level === 'review'
-      ? `Revisión prioritaria · ${age.durationLabel}`
-      : age.label;
+  const ageLabel = age.message || age.label;
+  const ageExplanation = needsReview
+    ? `Este recordatorio se debe a la antigüedad del turno; por sí solo no indica un descuadre.${age.level === 'review'
+      ? ' Te recomendamos revisar el turno y realizar el corte cuando corresponda.'
+      : ''}`
+    : null;
 
   return (
     <article
@@ -110,10 +120,10 @@ const CashSessionCard = ({
         <span className="business-cash-session-value__label">Efectivo esperado</span>
         <span>Estado: Abierta</span>
         <span className={['business-cash-age', `business-cash-age--${age.level}`].join(' ')} title={age.detail || age.label}>
-          {age.level !== 'normal' && <AlertTriangle size={13} aria-hidden="true" />}
           <Clock3 size={13} aria-hidden="true" />{ageLabel}
         </span>
       </div>
+      {ageExplanation && <p className="business-cash-age-explanation">{ageExplanation}</p>}
       {onReviewSession && (
         <button type="button" className="business-cash-review" onClick={() => onReviewSession(session)} disabled={isReadOnly}>
           {isReadOnly ? 'Sin conexión' : 'Revisar'}
@@ -133,11 +143,18 @@ const CajaBusinessCashSummary = ({
   currentStationIdentityVerified = false,
   businessTimezone = null
 }) => {
-  const summary = buildBusinessCashSummary(adminOpenSessions, cajaActual);
+  const sessions = getUniqueOpenBusinessCashSessions(adminOpenSessions, cajaActual);
   const currentSessionId = getSessionId(cajaActual || {});
   const currentActorSession = currentSessionId
-    ? summary.sessions.find((session) => String(getSessionId(session)) === String(currentSessionId)) || null
+    ? sessions.find((session) => String(getSessionId(session)) === String(currentSessionId)) || null
     : null;
+  const openCount = sessions.length;
+  const otherAdminCount = sessions.filter((session) => {
+    const sessionId = getSessionId(session);
+    const isCurrentSession = Boolean(currentSessionId && sessionId
+      && String(sessionId) === String(currentSessionId));
+    return !isCurrentSession && !isStaffCashSession(session);
+  }).length;
   const activeStationId = currentStationId || getStationIdentity(currentActorSession || cajaActual || {});
   const activeStationVerified = Boolean(
     activeStationId && (
@@ -147,11 +164,11 @@ const CajaBusinessCashSummary = ({
     )
   );
   const currentActorSessionId = getSessionId(currentActorSession || {});
-  const visibleSessions = summary.sessions.filter((session) => (
+  const visibleSessions = sessions.filter((session) => (
     !currentActorSessionId || String(getSessionId(session)) !== String(currentActorSessionId)
   ));
   const sessionsAtStation = activeStationId
-    ? summary.sessions.filter((session) => (
+    ? sessions.filter((session) => (
       getStationIdentity(session)
       && areCashStationsEquivalent(getStationIdentity(session), activeStationId)
     ))
@@ -168,16 +185,16 @@ const CajaBusinessCashSummary = ({
           </div>
         </div>
         <span className="items-count">
-          {summary.openCount} {summary.openCount === 1 ? 'turno abierto' : 'turnos abiertos'}
+          {openCount} {openCount === 1 ? 'turno abierto' : 'turnos abiertos'}
         </span>
       </div>
 
-      {summary.otherAdminCount > 0 && (
+      {otherAdminCount > 0 && (
         <div className="cash-opening-notice cash-opening-notice--warning" role="status">
           <AlertTriangle size={18} aria-hidden="true" />
           <p>
-            Tienes {summary.otherAdminCount} otra{summary.otherAdminCount === 1 ? '' : 's'} caja administrativa
-            {summary.otherAdminCount === 1 ? '' : 's'} abierta{summary.otherAdminCount === 1 ? '' : 's'}. Cada caja mantiene su efectivo por separado.
+            Tienes {otherAdminCount} otra{otherAdminCount === 1 ? '' : 's'} caja administrativa
+            {otherAdminCount === 1 ? '' : 's'} abierta{otherAdminCount === 1 ? '' : 's'}. Cada caja mantiene su efectivo por separado.
           </p>
         </div>
       )}
@@ -212,7 +229,7 @@ const CajaBusinessCashSummary = ({
           const sameStation = Boolean(activeStationId && sessionStationId
             && areCashStationsEquivalent(sessionStationId, activeStationId));
           const stationRelationship = sameStation
-            ? 'Misma estación · otro turno'
+            ? 'Otro turno en esta estación'
             : activeStationVerified && sessionStationId
               ? 'Otra estación'
               : 'Relación de estación no verificada';

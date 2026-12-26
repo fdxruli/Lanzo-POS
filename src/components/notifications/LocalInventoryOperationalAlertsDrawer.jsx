@@ -83,6 +83,7 @@ export default function LocalInventoryOperationalAlertsDrawer({
   cashAttentionRecord,
   onCashAttentionRecordChange,
   cashSessionAgeAttention,
+  businessTimezone = null,
   onReviewCashSessions,
   backupAttention,
   inventoryEnabled = true,
@@ -243,6 +244,7 @@ export default function LocalInventoryOperationalAlertsDrawer({
 
         <CashSessionAgeAttention
           attention={cashSessionAgeAttention}
+          businessTimezone={businessTimezone}
           onReview={onReviewCashSessions}
         />
 

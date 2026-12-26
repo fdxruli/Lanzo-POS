@@ -2,34 +2,62 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';
+import { buildApplicationPair } from '../../pwa-updates/build-pair.mjs';
+import { canonicalJsonV1 } from '../../../../src/services/financial/financialCanonicalV1.js';
 
 const root = process.cwd();
 const fixtureRoot = resolve(root, 'scripts/qa/financial-checkout/ecommerce-pos');
 const output = resolve(process.env.LOY_R4_INTEGRATION_EVIDENCE || '/tmp/lanzo-loy-r4-ecommerce-pos');
-const dist = join(output, 'site');
+let dist = join(output, 'site');
 const database = process.env.PGDATABASE || 'pr338_integrated_fixture';
 const psqlBin = process.env.PSQL_BIN;
 const causalReproOnly = process.env.LOY_R6_CAUSAL_ONLY === 'true';
 const acquisitionReproOnly = process.env.LOY_R7_CAUSAL_ONLY === 'true';
 const cloudAuthorityOnly = process.env.LOY_CLOUD_AUTHORITY_ONLY === 'true';
 const freeLocalCashOnly = process.env.ECOM_FREE_LOCAL_CASH_ONLY === 'true';
+const zombie = process.env.ZOMBIE_R21 === 'true';
+const lost = process.env.ZOMBIE_LOST_REPLY === 'true';
+const financialLost = process.env.Z737_FIN_LOST === 'true';
+const financialVerify = process.env.Z737_FIN_VERIFY === 'true';
+const pwaRecovery = process.env.Z737_PWA_RECOVERY === 'true';
+const project = process.env.ZOMBIE_PROJECTION === 'true';
+const holdOps = process.env.Z737_HOLD_OPERATIONS === 'true';
+const replaceLease = process.env.Z737_REPLACE_LEASE === 'true';
+const replaceAttempt = process.env.Z737_REPLACE_ATTEMPT === 'true';
+const loseAuthority = process.env.Z737_LOSE_AUTHORITY === 'true';
+const expiredProjection = process.env.Z737_PROJECTION_EXPIRED === 'true';
+const pendingProjection = process.env.Z737_PROJECTION_PENDING === 'true';
+const leaseProbe = process.env.Z737_LEASE_CLASS || (process.env.Z737_EXPIRED_LEASE === 'true' ? 'expired' : '');
+assert.ok(['', 'expired', 'active', 'invalid'].includes(leaseProbe));
+const ordinary = process.env.ZOMBIE_ORDINARY;
+const variant = pwaRecovery ? 'finpwa' : financialVerify ? 'finverify' : financialLost ? 'finlost' : lost && leaseProbe
+  ? `lost_${leaseProbe}` : lost ? 'lost' : project && replaceLease ? 'projection_replace' : project && replaceAttempt ? 'projection_attempt' : project && loseAuthority ? 'projection_authority' : project && holdOps ? 'projection_hold' : project && pendingProjection ? 'projection_pending' : project && expiredProjection ? 'projection_expired' : project ? 'projection' : ordinary || 'inbox';
+const zombieClone = zombie && (database === 'pos_ecom_r21_' + variant
+  || (financialVerify && database.startsWith('pos_ecom_r21_finverify_'))
+  || (pwaRecovery && database.startsWith('pos_ecom_r21_finpwa_')));
+if (zombie || lost || project || ordinary) {
+  assert.ok(zombie && cloudAuthorityOnly && !freeLocalCashOnly);
+  assert.ok(['inbox', 'lost', 'projection', 'normal', 'retry', 'finlost', 'finverify', 'finpwa', 'lost_expired', 'lost_active', 'lost_invalid', 'projection_hold', 'projection_replace', 'projection_attempt', 'projection_authority', 'projection_expired', 'projection_pending'].includes(variant));
+  if (replaceLease || replaceAttempt || loseAuthority) assert.ok(project && holdOps);
+  assert.ok([lost, project, ordinary].filter(Boolean).length <= 1);
+}
 const dynamicChunkFailureOnly = process.env.ECOM_DYNAMIC_CHUNK_FAILURE_ONLY === 'true';
 assert.ok([causalReproOnly, acquisitionReproOnly, cloudAuthorityOnly, freeLocalCashOnly].filter(Boolean).length <= 1, 'Only one integration mode may run at a time');
 if (dynamicChunkFailureOnly) assert.equal(cloudAuthorityOnly || freeLocalCashOnly, true,
   'Dynamic chunk failure probe requires either the Pro Cloud or Free Local disposable fixture');
-if (cloudAuthorityOnly) assert.ok(['pos_ecom_cloud_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_cloud_725qa'] : [])].includes(database));
+if (cloudAuthorityOnly) assert.ok(zombieClone || ['pos_ecom_cloud_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_cloud_725qa'] : [])].includes(database));
 if (freeLocalCashOnly) assert.ok(['pos_ecom_free_cash_browser', ...(dynamicChunkFailureOnly ? ['ecom_chunk_free_725qa'] : [])].includes(database));
 assert.ok(psqlBin, 'PSQL_BIN must point to the disposable PostgreSQL wrapper');
 assert.equal(process.env.PGHOST, '127.0.0.1', 'Only loopback PostgreSQL is permitted');
 assert.ok(
   (['pr338_integrated_fixture', 'loy_r6_causal_base', 'loy_r7_causal_base'].includes(database) && !cloudAuthorityOnly)
-    || (cloudAuthorityOnly && database === 'pos_ecom_cloud_browser')
+    || (cloudAuthorityOnly && (database === 'pos_ecom_cloud_browser' || zombieClone))
     || (freeLocalCashOnly && database === 'pos_ecom_free_cash_browser')
     || (dynamicChunkFailureOnly && cloudAuthorityOnly && database === 'ecom_chunk_cloud_725qa')
     || (dynamicChunkFailureOnly && freeLocalCashOnly && database === 'ecom_chunk_free_725qa'),
@@ -311,8 +339,11 @@ const sanitizeEvidenceValue = (value) => {
 const serializeSafeEvidence = (value) => JSON.stringify(sanitizeEvidenceValue(value), null, 2);
 const rpcCalls = [];
 let armedTransportFailure = null;
+let receiptBlocked = false;
+let receiptContradictory = false;
 let armedRpcBarrier = null;
 let server;
+let deployedBuild = 'A';
 const writeJson = (response, value, status = 200) => {
   response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   response.end(JSON.stringify(value));
@@ -460,6 +491,19 @@ ${databaseMerge}`);
   });`);
     }
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
+      if (project) {
+        const projection = 'const result = await project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId });';
+        assert.ok(source.includes(projection));
+        source = source.replace(projection, `
+          if (globalThis.__holdLegacyProjection && intent.operationType === 'sale.cashier_inventory') {
+            throw new Error('QA_INTERRUPT_BEFORE_LOCAL_PROJECTION');
+          }
+          if (globalThis.__z737HoldProjection && intent.operationType === 'sale.cashier_inventory') {
+            globalThis.__z737ProjectionHeld = true;
+            await new Promise(resolve => { globalThis.__z737ReleaseProjection = resolve; });
+          }
+          ${projection}`);
+      }
       assert.match(source, /const persistPreparedFinancialIntent = async/);
       return `${source}\nexport { persistPreparedFinancialIntent as __qaPersistPreparedFinancialIntent };\n`;
     }
@@ -534,13 +578,28 @@ ${databaseMerge}`);
   }
 };
 
-await build({
-  configFile: false,
-  plugins: [react(), exposeFinancialIntentPreparation],
-  root: fixtureRoot,
+const buildOptionsFor = (buildRoot, outDir, includePwa) => ({
+  configFile: includePwa ? resolve(buildRoot, 'vite.config.js') : false,
+  plugins: [
+    ...(!includePwa ? [react()] : []),
+    exposeFinancialIntentPreparation,
+    ...(includePwa ? [{ name: 'financial-fixture-entry', enforce: 'pre',
+      transformIndexHtml: { order: 'pre', handler: html => {
+        const productionMount = '<div id="root"></div>';
+        assert.ok(html.includes(productionMount), 'Production PWA HTML must retain the root mount before fixture injection');
+        return html.replace(productionMount,
+          '<main><h1>LOY R3 Store to POS checkout</h1><p>Actor: <output id="qa-actor"></output></p>'
+            + '<div id="qa-pos"></div><pre id="qa-evidence">Loading</pre></main>')
+          .replace('/src/main.jsx', '/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx');
+      } }
+    }] : [])
+  ],
+  root: includePwa ? buildRoot : fixtureRoot,
   envFile: false,
   define: {
     'import.meta.env.VITE_QA_ECOMMERCE_FREE_LOCAL': JSON.stringify(String(freeLocalCashOnly)),
+    'import.meta.env.VITE_QA_Z737_HOLD': JSON.stringify(String(holdOps || pwaRecovery)),
+    'import.meta.env.VITE_QA_PWA_PAIR': JSON.stringify(String(pwaRecovery)),
     'import.meta.env.VITE_SUPABASE_URL': JSON.stringify('http://127.0.0.1:9'),
     'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('synthetic-loopback-key'),
     'import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES': JSON.stringify('true'),
@@ -548,24 +607,111 @@ await build({
   },
   resolve: {
     alias: [
-      { find: '@', replacement: resolve(root, 'src') },
-      { find: resolve(root, 'src/hooks/useInventoryMovement.js'), replacement: resolve(fixtureRoot, 'inventoryMovementHook.js') }
+      { find: '@', replacement: resolve(buildRoot, 'src') },
+      ...(includePwa ? [{ find: /^.*App\.jsx$/,
+        replacement: resolve(fixtureRoot, 'pwaAppStub.jsx') }] : []),
+      ...(includePwa ? [{ find: /^(?:.*\/)?useStatsStore(?:\.js)?$/,
+        replacement: resolve(fixtureRoot, 'pwaStatsStub.js') }] : []),
+      { find: resolve(buildRoot, 'src/hooks/useInventoryMovement.js'), replacement: resolve(fixtureRoot, 'inventoryMovementHook.js') }
     ]
   },
-  build: { outDir: dist, emptyOutDir: true },
+  worker: { format: 'es' },
+  build: { outDir, emptyOutDir: true },
   logLevel: 'error'
 });
 
-const assets = (await readdir(dist, { recursive: true, withFileTypes: true }))
-  .filter((entry) => entry.isFile())
-  .map((entry) => '/' + join(entry.parentPath, entry.name).slice(dist.length + 1));
+let buildDirectories = { A: dist, B: dist };
+let pwaBuildInfo = null;
+if (pwaRecovery) {
+  const baselineRef = process.env.UPDATE_QA_BASELINE_REF || 'origin/main';
+  const historicalRef = process.env.UPDATE_QA_HISTORICAL_REF;
+  const z737FixRef = process.env.UPDATE_QA_Z737_FIX_REF;
+  assert.ok(historicalRef, 'UPDATE_QA_HISTORICAL_REF must pin the isolated pre-Z737 RED build');
+  assert.ok(z737FixRef, 'UPDATE_QA_Z737_FIX_REF must identify the receipt-recovery fix');
+  const baselineCommit = execFileSync('git', ['rev-parse', `${baselineRef}^{commit}`], { encoding: 'utf8' }).trim();
+  const historicalCommit = execFileSync('git', ['rev-parse', `${historicalRef}^{commit}`], { encoding: 'utf8' }).trim();
+  const z737FixCommit = execFileSync('git', ['rev-parse', `${z737FixRef}^{commit}`], { encoding: 'utf8' }).trim();
+  const z737FixParents = execFileSync('git', ['show', '-s', '--format=%P', z737FixCommit], { encoding: 'utf8' }).trim().split(/\s+/u);
+  assert.ok(z737FixParents.includes(historicalCommit),
+    'The pinned historical RED commit must be a direct parent of the Z737 receipt-recovery fix');
+  execFileSync('git', ['merge-base', '--is-ancestor', historicalCommit, baselineCommit], { stdio: 'ignore' });
+  execFileSync('git', ['merge-base', '--is-ancestor', z737FixCommit, baselineCommit], { stdio: 'ignore' });
+  assert.notEqual(historicalCommit, baselineCommit, 'The historical RED build must stay separate from current main');
+  assert.notEqual(historicalCommit, sha, 'The historical RED build must stay separate from the candidate');
+  const baselineRoot = resolve(output, 'pwa-main-worktree');
+  try { execFileSync('git', ['worktree', 'remove', '--force', baselineRoot], { stdio: 'ignore' }); } catch { /* no previous worktree */ }
+  execFileSync('git', ['worktree', 'add', '--detach', baselineRoot, baselineCommit], { stdio: 'ignore' });
+  await mkdir(resolve(baselineRoot, 'scripts/qa/financial-checkout/ecommerce-pos'), { recursive: true });
+  for (const filename of ['fixture.jsx', 'inventoryMovementHook.js']) {
+    await readFile(resolve(fixtureRoot, filename)).then(contents => writeFile(
+      resolve(baselineRoot, 'scripts/qa/financial-checkout/ecommerce-pos', filename), contents));
+  }
+  await symlink(resolve(root, 'node_modules'), resolve(baselineRoot, 'node_modules'), 'dir');
+  const pairOutput = resolve(output, 'pwa-builds');
+  const pair = await buildApplicationPair({
+    output: pairOutput,
+    baselineRoot,
+    candidateRoot: root,
+    baselineCommit,
+    candidateCommit: sha,
+    configureBuild: ({ label, root: buildRoot }) => buildOptionsFor(
+      buildRoot, resolve(pairOutput, label), true
+    )
+  });
+  const historicalRoot = resolve(output, 'pwa-pre-z737-historical-worktree');
+  try { execFileSync('git', ['worktree', 'remove', '--force', historicalRoot], { stdio: 'ignore' }); } catch { /* no previous worktree */ }
+  execFileSync('git', ['worktree', 'add', '--detach', historicalRoot, historicalCommit], { stdio: 'ignore' });
+  await mkdir(resolve(historicalRoot, 'scripts/qa/financial-checkout/ecommerce-pos'), { recursive: true });
+  for (const filename of ['fixture.jsx', 'inventoryMovementHook.js']) {
+    await readFile(resolve(fixtureRoot, filename)).then(contents => writeFile(
+      resolve(historicalRoot, 'scripts/qa/financial-checkout/ecommerce-pos', filename), contents));
+  }
+  await symlink(resolve(root, 'node_modules'), resolve(historicalRoot, 'node_modules'), 'dir');
+  const historicalOutput = resolve(pairOutput, 'HISTORICAL');
+  const priorBuildCommit = process.env.VERCEL_GIT_COMMIT_SHA;
+  const priorDirectory = process.cwd();
+  let historicalBuildInfo;
+  try {
+    process.env.VERCEL_GIT_COMMIT_SHA = historicalCommit;
+    process.chdir(historicalRoot);
+    await build(buildOptionsFor(historicalRoot, historicalOutput, true));
+    historicalBuildInfo = JSON.parse(await readFile(resolve(historicalOutput, 'build-info.json'), 'utf8'));
+  } finally {
+    process.chdir(priorDirectory);
+    if (priorBuildCommit === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
+    else process.env.VERCEL_GIT_COMMIT_SHA = priorBuildCommit;
+    execFileSync('git', ['worktree', 'remove', '--force', historicalRoot], { stdio: 'ignore' });
+  }
+  const aInfo = JSON.parse(await readFile(resolve(pair.A.output, 'build-info.json'), 'utf8'));
+  const bInfo = JSON.parse(await readFile(resolve(pair.B.output, 'build-info.json'), 'utf8'));
+  assert.equal(aInfo.commit, baselineCommit);
+  assert.equal(bInfo.commit, sha);
+  assert.equal(historicalBuildInfo.commit, historicalCommit);
+  buildDirectories = { A: pair.A.output, B: pair.B.output, HISTORICAL: historicalOutput };
+  pwaBuildInfo = { A: aInfo, B: bInfo, HISTORICAL: historicalBuildInfo,
+    historicalContract: { z737FixCommit, preZ737Commit: historicalCommit, verifiedDirectParent: true } };
+  await execFileSync('git', ['worktree', 'remove', '--force', baselineRoot], { stdio: 'ignore' });
+} else {
+  await build(buildOptionsFor(root, dist, false));
+}
+
+const assetsByBuild = {};
+for (const [label, directory] of Object.entries(buildDirectories)) {
+  assetsByBuild[label] = (await readdir(directory, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => '/' + join(entry.parentPath, entry.name).slice(directory.length + 1));
+}
+const assets = [...new Set(Object.values(assetsByBuild).flat())];
+dist = buildDirectories.A;
 const preparationChunkPath = assets.find(asset => /ecommercePosDraftPreparation(?:-[A-Za-z0-9_-]+)?\.js$/u.test(asset)) || null;
 if (dynamicChunkFailureOnly) assert.ok(preparationChunkPath,
   'The ecommerce POS preparation module must remain a separate dynamic build chunk');
 let preparationChunkFailureRemaining = dynamicChunkFailureOnly ? 1 : 0;
 const preparationChunkResponses = [];
 const dynamicChunkBrowserLogs = [];
-const contentTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+const contentTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
+  '.png': 'image/png', '.ico': 'image/x-icon' };
 server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://127.0.0.1');
@@ -576,6 +722,19 @@ server = createServer(async (request, response) => {
       if (payload.action === 'armTransportFailure') {
         armedTransportFailure = { name: payload.name, phase: payload.phase };
         return writeJson(response, { armed: true });
+      }
+      if (payload.action === 'blockFinancialReceipts') {
+        receiptBlocked = payload.blocked === true;
+        return writeJson(response, { blocked: receiptBlocked });
+      }
+      if (payload.action === 'contradictFinancialReceipt') {
+        receiptContradictory = payload.enabled === true;
+        return writeJson(response, { enabled: receiptContradictory });
+      }
+      if (payload.action === 'deployBuild' && pwaRecovery) {
+        if (!['A', 'B', 'HISTORICAL'].includes(payload.build)) return writeJson(response, { error: 'LOY_R3_BUILD_INVALID' }, 400);
+        deployedBuild = payload.build;
+        return writeJson(response, { deployedBuild });
       }
       if (payload.action === 'armRpcBarrier') {
         if (armedRpcBarrier) return writeJson(response, { error: 'LOY_R3_RPC_BARRIER_ALREADY_ARMED' }, 409);
@@ -618,6 +777,10 @@ server = createServer(async (request, response) => {
           from public.ecommerce_orders o where o.id=${uuid(args.p_order_id)}` ]));
       }
       rpcCalls.push(call);
+      if (receiptBlocked && name.startsWith('pos_get_financial_operation_receipt')) {
+        call.sqlDispatched = false;
+        return writeJson(response, { transportFailure: true, error: { code: 'ECONNRESET', message: 'Failed to fetch' } }, 502);
+      }
       if (actorKey !== 'admin:00000000-0000-0000-0000-0000000000aa') {
         return writeJson(response, { error: { code: 'QA_ACTOR_CREDENTIAL_MISMATCH', message: 'Synthetic fixture actor mismatch.' } });
       }
@@ -650,7 +813,10 @@ server = createServer(async (request, response) => {
       if (armedTransportFailure?.name === name && armedTransportFailure.phase === 'after') {
         armedTransportFailure = null;
         call.transportResponseLost = true;
-        return writeJson(response, { transportFailure: true, error: { code: 'ECONNRESET', message: 'Synthetic post-commit transport loss.' } }, 502);
+        return writeJson(response, { transportFailure: true, error: { code: 'ECONNRESET', message: 'Failed to fetch' } }, 502);
+      }
+      if (receiptContradictory && name === 'pos_get_financial_operation_receipt_v2' && call.response?.payload?.result?.sale) {
+        call.response.payload.result.sale.id = 'z737-contradictory-sale';
       }
       return writeJson(response, { data: call.response, error: null });
     }
@@ -664,8 +830,17 @@ server = createServer(async (request, response) => {
     }
     const file = assets.includes(url.pathname) ? url.pathname : '/index.html';
     if (!assets.includes(file)) return response.writeHead(404).end();
+    const activeDist = pwaRecovery ? buildDirectories[deployedBuild] : dist;
+    let contents;
+    try { contents = await readFile(join(activeDist, file)); }
+    catch (error) {
+      const fallbackLabel = deployedBuild === 'A' ? 'B' : deployedBuild === 'B' ? 'A' : null;
+      const fallback = fallbackLabel ? buildDirectories[fallbackLabel] : null;
+      if (!fallback) throw error;
+      contents = await readFile(join(fallback, file));
+    }
     response.writeHead(200, { 'content-type': contentTypes[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
-    response.end(await readFile(join(dist, file)));
+    response.end(contents);
   } catch (error) {
     writeJson(response, { error: { code: error?.code || 'LOY_R3_RPC_BRIDGE_ERROR', message: String(error?.stderr || error?.message || error) } }, 500);
   }
@@ -2153,6 +2328,8 @@ const evidence = {
   storeInboxSqlContract,
   server: cloudAuthorityOnly ? 'PostgreSQL 17 dedicated clone; candidate Cloud authority, FIN01 v2 and receipt are real SQL RPCs.'
     : 'PostgreSQL 17 disposable loopback; Store RPC, financial negotiation, legacy FIN01 writer and receipt served by the actual SQL functions.',
+  ...(pwaRecovery ? { pwa: { builds: pwaBuildInfo, browser: 'Chromium', sameOrigin: true,
+    sameContext: true, sameIndexedDb: true, updater: 'production Workbox service worker and admin update monitor' } } : {}),
   ui: 'Actual EcommerceOrdersPage and EcommerceOrdersRuntime for Store acceptance and preparation; then PosPage, usePos, PosPageContent, EcommercePosConversionPanel and PaymentModal. Confirmation, ownership, receipt, finalization and sales/FIN01 services are unmocked.',
   status: 'NOT RUN',
   steps: []
@@ -2160,6 +2337,9 @@ const evidence = {
 if (dynamicChunkFailureOnly) evidence.dynamicChunkBuildAsset = preparationChunkPath;
 let browser;
 let page;
+let pwaFinancialControl = null;
+let pwaOriginalIdentity = null;
+const browserDiagnostics = { pageErrors: [], consoleErrors: [], failedRequests: [], badResponses: [] };
 try {
   const { chromium } = await import(pathToFileURL(process.env.FINANCIAL_QA_PLAYWRIGHT).href);
   browser = await chromium.launch({ executablePath: process.env.FINANCIAL_QA_CHROMIUM });
@@ -2167,6 +2347,18 @@ try {
   await context.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
   await context.route((url) => url.origin !== origin, (route) => route.abort());
   page = await context.newPage();
+  page.on('pageerror', error => browserDiagnostics.pageErrors.push(String(error?.stack || error?.message || error).slice(0, 2000)));
+  page.on('console', message => {
+    if (message.type() === 'error') browserDiagnostics.consoleErrors.push(message.text().slice(0, 2000));
+  });
+  page.on('requestfailed', request => browserDiagnostics.failedRequests.push({
+    method: request.method(), path: new URL(request.url()).pathname, failure: request.failure()?.errorText || null
+  }));
+  page.on('response', response => {
+    if (response.status() >= 400) browserDiagnostics.badResponses.push({
+      status: response.status(), path: new URL(response.url()).pathname
+    });
+  });
   if (dynamicChunkFailureOnly) {
     page.on('pageerror', error => dynamicChunkBrowserLogs.push({ kind: 'pageerror', message: error.message }));
     page.on('console', message => {
@@ -2178,8 +2370,897 @@ try {
   assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
   const bootstrapEvidence = await page.evaluate(() => globalThis.loyR3POS.getBootstrapEvidence());
   evidence.bootstrap = bootstrapEvidence;
+  if (pwaRecovery) {
+    const buildAId = pwaBuildInfo.A.buildId;
+    await waitFor(async () => {
+      const state = await page.evaluate(() => globalThis.loyR3POS.readAdminUpdateState());
+      return state.runningBuildId === buildAId && state.controllerBuildId === buildAId
+        && state.activeBuildId === buildAId && state.waitingBuildId === null;
+    }, 'Build A is controlled by its own active service worker');
+    evidence.steps.push({ name: 'PWA Build A baseline: active controller verified', status: 'PASS', buildId: buildAId });
+  }
 
   causalScenario: {
+    if (process.env.ZOMBIE_FREE === 'true') {
+      const retry = process.env.ZOMBIE_FREE_RETRY === 'true';
+      const completion = 'ecommerce_confirm_free_local_sale_v1';
+      assert.ok(freeLocalCashOnly);
+      const id = 'ecom-' + orderIdFor('4');
+      await page.evaluate(() => globalThis.loyR3POS.openCajaForProbe());
+      await page.reload();
+      const checkout = await clickPrepare(page, '124');
+      await checkout.click();
+      await page.locator('#payment-modal').waitFor();
+      const local = () => page.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+      await page.getByLabel('Ofrecer comprobante como imagen al terminar').uncheck();
+      if (retry) await control({ action: 'armTransportFailure', name: completion, phase: 'before' });
+      await confirmExactCash(page);
+      let pending;
+      if (retry) {
+        const button = page.getByRole('button', { name: 'Reintentar confirmación' });
+        await button.waitFor();
+        pending = await local();
+        assert.ok(pending.receipt && pending.active && pending.saleStatus === 'closed');
+        await page.keyboard.press('Escape');
+        await button.click();
+      }
+      await waitFor(() => callsFor(completion).at(-1)?.response?.success, 'free sale confirmed');
+      await waitFor(async () => !(await local()).active, 'Free Local tab removed');
+      const after = await local();
+      assert.ok(after.receipt && after.folio && !after.operationId);
+      if (retry) assert.equal(after.receipt, pending.receipt);
+      assert.ok(after.saleStatus === 'closed' && after.durable === 'completed' && !after.actorOwnershipPresent && !after.commercialCount);
+      await page.reload();
+      await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
+      assert.deepEqual(await local(), after);
+      evidence.steps.push({ name: 'Free Local original receipt and presentation', status: 'PASS', retry, pending, after });
+      break causalScenario;
+    }
+    if (zombie) {
+      assert.ok(cloudAuthorityOnly && candidateFenceInstalled && !dynamicChunkFailureOnly);
+      const oid = orderIdFor('6');
+      const id = 'ecom-' + oid;
+      const rpc = 'ecommerce_reconcile_pos_financial_sale_v1';
+      const local = () => page.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+      const effects = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+        'sales',(select count(*) from pos_sales where id='${id}'),
+        'folio',(select folio from pos_sales where id='${id}'),
+        'payments',(select count(*) from pos_sale_payments where sale_id='${id}' and method='cash' and amount=10),
+        'cash',(select count(*) from pos_cash_movements where sale_id='${id}' and amount=10),
+        'inventory',(select count(*) from pos_inventory_movements where sale_id='${id}'),
+        'stock',(select stock from pos_products where id='loy-r3-product-finalize'),
+        'operation',(select id from pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'))`]));
+      // A released synthetic draft is outside fresh generational admission.
+      psql(['-c', `update ecommerce_orders set pos_draft_status='released' where id=${uuid(oid)}`]);
+      await page.evaluate(() => globalThis.loyR3POS.openCajaForProbe());
+      await page.reload();
+      const checkout = await clickPrepare(page, '126');
+      const stock = effects().stock;
+      // Let the original hold expire naturally after FIN01, without releasing it.
+      if (!ordinary) psql(['-c', `update ecommerce_orders set fulfillment_hold_expires_at=now()+interval '10 seconds' where id=${uuid(oid)}`]);
+      await checkout.click();
+      await page.locator('#payment-modal').waitFor();
+      if (financialLost || financialVerify || pwaRecovery) {
+        await control({ action: 'blockFinancialReceipts', blocked: true });
+        await control({ action: 'armTransportFailure', name: 'pos_execute_financial_operation_v2', phase: 'after' });
+      } else if (project) await page.evaluate(() => { globalThis.__holdLegacyProjection = true; });
+      else if (ordinary !== 'normal') await control({ action: 'armTransportFailure', name: 'ecommerce_complete_pos_conversion', phase: 'before' });
+      await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+      if (financialLost || financialVerify || pwaRecovery) {
+        await waitFor(() => callsFor('pos_execute_financial_operation_v2').some(call => call.transportResponseLost), 'FIN01 response lost after commit');
+        await waitFor(async () => (await local()).intentStatus === 'PENDING_RECEIPT', 'receipt pending locally');
+        const pending = await local();
+        assert.equal(Boolean(pending.receipt), false);
+        const before = effects();
+        assert.deepEqual({ sales: before.sales, payments: before.payments, cash: before.cash, inventory: before.inventory },
+          { sales: 1, payments: 1, cash: 1, inventory: 1 });
+        const readOriginalIdentity = () => JSON.parse(psql(['-c', `select jsonb_build_object(
+          'orderUuid',(select id from public.ecommerce_orders where id=${uuid(oid)}),
+          'remoteSaleUuid',(select converted_sale_id from public.ecommerce_orders where id=${uuid(oid)}),
+          'posSaleUuid',(select id from public.pos_sales where id=${sqlQuote(id)}),
+          'folio',(select folio from public.pos_sales where id=${sqlQuote(id)}),
+          'requestHash',(select request_hash from public.pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'),
+          'idempotencyKey',(select idempotency_key from public.pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'),
+          'operationId',(select id from public.pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'),
+          'operationStatus',(select status from public.pos_financial_operations where idempotency_key='ecommerce:${oid}'))` ]));
+          const identityCorrelation = identity => createHash('sha256').update(canonicalJsonV1({
+            operationId: identity.operationId, requestHash: identity.requestHash,
+            idempotencyKey: identity.idempotencyKey, posSaleUuid: identity.posSaleUuid, folio: identity.folio
+          })).digest('hex');
+        const bDevice = 'ef030000-0000-4000-8000-000000000811';
+        const bSession = 'ef030000-0000-4000-8000-000000000812';
+        psql(['-c', `insert into public.license_devices(id,license_id,device_fingerprint,security_token,is_active,device_mode,device_role)
+          values ('${bDevice}','00000000-0000-0000-0000-000000000001','z737-terminal-b','z737-token-b',true,'admin_only','admin');
+          insert into public.license_admin_sessions(id,license_id,admin_user_id,device_id,session_token_hash,expires_at)
+          values ('${bSession}','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-0000000000aa','${bDevice}',extensions.crypt('z737-session-b',extensions.gen_salt('bf')),now()+interval '1 hour');`]);
+        await waitFor(() => psql(['-c', `select fulfillment_hold_expires_at<=now() and pos_conversion_status='reserved' from ecommerce_orders where id=${uuid(oid)}`]) === 't', 'expired reserved hold', 20000);
+        const reconciled = callFixtureRpcDirectly(rpc, { ...labAdminAuth, p_device_fingerprint: 'z737-terminal-b',
+          p_security_token: 'z737-token-b', p_staff_session_token: 'z737-session-b', p_order_id: oid });
+        assert.equal(reconciled.success, true, JSON.stringify(reconciled));
+        assert.equal(reconciled.financialOperationId, before.operation);
+        let pwaProjectionEvidence = null;
+        let pwaIdentityCorrelation = null;
+        let unavailable = null;
+        let contradictory = null;
+        if (financialVerify || pwaRecovery) {
+          // The dedicated differential only exercises positive receipt recovery.
+          // Receipt unavailability and contradictory-receipt guards remain in
+          // the existing Z737 acceptance above and are not part of this RED case.
+          await control({ action: 'blockFinancialReceipts', blocked: false });
+        } else {
+          unavailable = await page.evaluate(orderId => globalThis.loyR3POS.recoverLegacyOrder(orderId), id);
+          assert.equal(unavailable.success, false);
+          assert.ok((await local()).active);
+          assert.deepEqual(effects(), before);
+          await control({ action: 'blockFinancialReceipts', blocked: false });
+          await control({ action: 'contradictFinancialReceipt', enabled: true });
+          contradictory = await page.evaluate(orderId => globalThis.loyR3POS.recoverLegacyOrder(orderId), id);
+          assert.equal(contradictory.success, false);
+          assert.ok((await local()).active);
+          assert.deepEqual(effects(), before);
+          await control({ action: 'contradictFinancialReceipt', enabled: false });
+        }
+        if (pwaRecovery) {
+          // Keep the POS conversion panel unmounted while creating this exact
+          // persisted split state; its mount recovery is exercised in Build B.
+          await page.goto(origin + '/pedidos-online');
+          await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
+          pwaProjectionEvidence = await page.evaluate(id =>
+            globalThis.loyR3POS.prepareProjectedPendingReceiptPwaScenario(id), id);
+          assert.deepEqual(pwaProjectionEvidence, {
+            receiptStatus: 'COMPLETED', receiptOperationId: before.operation,
+            saleId: id, saleStatus: 'closed', conversionStatus: 'completed',
+            activeStatus: 'confirmation_pending', intentStatus: 'PENDING_RECEIPT',
+            financialDispatchCount: 1, operationProjectedThroughProductionProjector: true
+          });
+          assert.deepEqual(effects(), before, 'receipt projection must not add a financial dispatch or duplicate effects');
+          pwaOriginalIdentity = readOriginalIdentity();
+          assert.equal(pwaOriginalIdentity.remoteSaleUuid, id);
+          assert.match(pwaOriginalIdentity.requestHash, /^sha256:[a-f0-9]{64}$/i);
+          assert.equal(pwaOriginalIdentity.idempotencyKey, `ecommerce:${oid}`);
+          assert.equal(pwaOriginalIdentity.operationStatus, 'completed');
+          pwaIdentityCorrelation = identityCorrelation(pwaOriginalIdentity);
+          const projectedPending = await local();
+          assert.ok(projectedPending.active && projectedPending.locked && projectedPending.actorOwnershipPresent);
+          assert.equal(projectedPending.saleStatus, 'closed');
+          assert.equal(projectedPending.intentStatus, 'PENDING_RECEIPT');
+          const baselineSnapshot = await page.evaluate(id =>
+            globalThis.loyR3POS.exportProjectedPendingReceiptPwaScenario(id), id);
+          const exerciseIsolatedReceiptRetry = async ({ buildLabel, expectsHistoricalRed }) => {
+            await control({ action: 'deployBuild', build: buildLabel });
+            const sourceStorageState = await context.storageState({ indexedDB: true });
+            const isolatedContext = await browser.newContext({
+              viewport: { width: 1440, height: 1100 },
+              storageState: sourceStorageState
+            });
+            await isolatedContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+            let mountPreflightHeld = false;
+            let allowPositiveRemoteState = false;
+            let isolatedPage = null;
+            let receiptPendingAtRead = null;
+            await isolatedContext.route(`${origin}/qa-rpc`, async route => {
+              let name = null;
+              try { name = JSON.parse(route.request().postData() || '{}').name; } catch { /* keep the request unchanged */ }
+              if (!allowPositiveRemoteState && name === 'ecommerce_get_pos_conversion_state') {
+                mountPreflightHeld = true;
+                await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({
+                  transportFailure: true,
+                  error: { code: `QA_${buildLabel}_MOUNT_PREFLIGHT_HELD`, message: `Isolated ${buildLabel} mount preflight held until manual Retry.` }
+                }) });
+                return;
+              }
+              if (allowPositiveRemoteState && name === 'pos_get_financial_operation_receipt_v2') {
+                receiptPendingAtRead = await isolatedPage.evaluate(async id => {
+                  const state = await globalThis.loyR3POS.readLegacyReview(id);
+                  return { active: state.active, intentStatus: state.intentStatus, receiptPayloadPresent: state.receiptPayloadPresent };
+                }, id);
+              }
+              await route.continue();
+            });
+            await isolatedContext.route((url) => url.origin !== origin, route => route.abort());
+            isolatedPage = await isolatedContext.newPage();
+            await control({ action: 'blockFinancialReceipts', blocked: true });
+            await isolatedPage.goto(origin + '/');
+            await waitFor(() => isolatedPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+              `${buildLabel} isolated UI boot`);
+            assert.equal(await isolatedPage.evaluate(() => globalThis.loyR3POSError), undefined);
+            await isolatedPage.evaluate(snapshot => globalThis.loyR3POS.importProjectedPendingReceiptPwaScenario(snapshot), baselineSnapshot);
+            await waitFor(() => isolatedPage.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
+              `${buildLabel} retry button from isolated pending-receipt snapshot`);
+            await waitFor(() => mountPreflightHeld,
+              `${buildLabel} mount preflight held before manual Retry`);
+            const beforeRetry = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+            assert.ok(beforeRetry.active && beforeRetry.locked,
+              `${buildLabel} must retain the protected checkout before Retry: ${JSON.stringify(beforeRetry)}`);
+            assert.equal(beforeRetry.intentStatus, 'PENDING_RECEIPT');
+            assert.equal(beforeRetry.saleStatus, 'closed');
+            await control({ action: 'blockFinancialReceipts', blocked: false });
+            const receiptReadsBeforeRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
+            const remoteStateCallsBeforeRetry = callsFor('ecommerce_get_pos_conversion_state').length;
+            const financialDispatchesBeforeRetry = callsFor('pos_execute_financial_operation_v2')
+              .filter(call => call.ecommerceOrderId === oid).length;
+            allowPositiveRemoteState = true;
+            await isolatedPage.getByRole('button', { name: 'Reintentar confirmación' }).click();
+            try {
+              await waitFor(async () => !(await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
+                `${buildLabel} manual Retry finalization`);
+            } catch (error) {
+              const stalledState = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+              throw new Error(`${error.message}: ${JSON.stringify(stalledState)}`);
+            }
+            const retryRemoteState = callsFor('ecommerce_get_pos_conversion_state').slice(remoteStateCallsBeforeRetry)
+              .findLast(call => call.sqlDispatched === true && call.response?.conversionStatus === 'completed');
+            assert.ok(retryRemoteState, `${buildLabel} Retry must observe positive completed conversion state`);
+            const receiptReadsAfterRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
+            const afterRetry = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+            const retryDispatchCount = callsFor('pos_execute_financial_operation_v2')
+              .filter(call => call.ecommerceOrderId === oid).length;
+            assert.equal(retryDispatchCount, financialDispatchesBeforeRetry,
+              `${buildLabel} Retry must not issue a second financial dispatch`);
+            assert.deepEqual(effects(), before, `${buildLabel} local recovery must not mutate SQL financial effects`);
+            const originalIdentityAfterRetry = readOriginalIdentity();
+            assert.deepEqual(originalIdentityAfterRetry, pwaOriginalIdentity,
+              `${buildLabel} recovery must preserve the original attempt, folio, request hash and operation ID`);
+
+            let originalReceipt = null;
+            let receiptHash = null;
+            let receiptOperationId = null;
+            if (expectsHistoricalRed) {
+              assert.equal(receiptReadsAfterRetry, receiptReadsBeforeRetry,
+                'The pinned pre-Z737 build must reproduce the historical receipt bypass');
+              assert.equal(receiptPendingAtRead, null,
+                'The historical build must not query the completed receipt before removing the tab');
+              assert.equal(afterRetry.active, false);
+              assert.equal(afterRetry.intentStatus, 'PENDING_RECEIPT');
+              assert.equal(afterRetry.receiptPayloadPresent, false);
+              assert.equal(afterRetry.actorOwnershipPresent, false);
+              assert.equal(afterRetry.commercialCount, 0);
+            } else {
+              assert.ok(receiptReadsAfterRetry > receiptReadsBeforeRetry,
+                `${buildLabel} Retry must query the original positive FIN01 receipt before closing`);
+              assert.deepEqual(receiptPendingAtRead,
+                { active: true, intentStatus: 'PENDING_RECEIPT', receiptPayloadPresent: false },
+                `${buildLabel} must query the receipt while the original tab is still protected and pending`);
+              originalReceipt = callsFor('pos_get_financial_operation_receipt_v2')
+                .slice(receiptReadsBeforeRetry)
+                .findLast(call => call.sqlDispatched === true
+                  && call.response?.payload?.status === 'COMPLETED'
+                  && call.response.payload.result?.sale?.id === pwaOriginalIdentity.posSaleUuid
+                  && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
+              assert.ok(originalReceipt, `${buildLabel} Retry must read the exact original FIN01 receipt`);
+              receiptOperationId = originalReceipt.response.operation?.operation_id
+                || originalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
+                || originalReceipt.response.payload.result?.cloudSyncEnvelope?.operation?.operation_id || null;
+              assert.equal(receiptOperationId, pwaOriginalIdentity.operationId);
+              assert.equal(originalReceipt.response.operation?.operation_type
+                || originalReceipt.response.payload.operation_type, 'sale.cashier_inventory');
+              assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity,
+                `${buildLabel} Retry must retain the original SQL attempt, request hash and idempotency key`);
+              receiptHash = createHash('sha256').update(canonicalJsonV1(originalReceipt.response.payload.result)).digest('hex');
+              assert.equal(afterRetry.active, false);
+              assert.equal(afterRetry.durable, 'completed');
+              assert.equal(afterRetry.intentStatus, 'COMPLETED');
+              assert.equal(afterRetry.saleStatus, 'closed');
+              assert.equal(afterRetry.actorOwnershipPresent, false);
+              assert.equal(afterRetry.commercialCount, 0);
+              assert.equal(afterRetry.operationId, pwaOriginalIdentity.operationId);
+              assert.equal(afterRetry.folio, pwaOriginalIdentity.folio);
+              assert.equal(afterRetry.receiptContent, receiptHash);
+              assert.ok(afterRetry.receipt);
+            }
+
+            await isolatedPage.reload();
+            await waitFor(() => isolatedPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+              `${buildLabel} durable Retry reload`);
+            assert.equal(await isolatedPage.evaluate(() => globalThis.loyR3POSError), undefined);
+            const afterReload = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+            assert.equal(afterReload.active, false);
+            assert.equal(afterReload.actorOwnershipPresent, false);
+            assert.equal(afterReload.commercialCount, 0);
+            const originalIdentityAfterReload = readOriginalIdentity();
+            assert.deepEqual(originalIdentityAfterReload, pwaOriginalIdentity);
+            assert.deepEqual(effects(), before);
+            assert.equal(callsFor('pos_execute_financial_operation_v2')
+              .filter(call => call.ecommerceOrderId === oid).length, financialDispatchesBeforeRetry);
+            if (expectsHistoricalRed) {
+              assert.equal(afterReload.intentStatus, 'PENDING_RECEIPT');
+              assert.equal(afterReload.receiptPayloadPresent, false);
+              assert.equal(Boolean(afterReload.receipt), false);
+            } else {
+              assert.equal(afterReload.durable, 'completed');
+              assert.equal(afterReload.intentStatus, 'COMPLETED');
+              assert.equal(afterReload.saleStatus, 'closed');
+              assert.equal(afterReload.operationId, pwaOriginalIdentity.operationId);
+              assert.equal(afterReload.folio, pwaOriginalIdentity.folio);
+              assert.equal(afterReload.receiptContent, receiptHash);
+              assert.ok(afterReload.receipt);
+            }
+            const visible = (await isolatedPage.locator('body').innerText()).slice(-1800);
+            const screenshotName = expectsHistoricalRed ? 'r21-finpwa-historical-red.png'
+              : 'r21-finpwa-build-a-green.png';
+            await isolatedPage.screenshot({ path: join(output, screenshotName) });
+            await isolatedContext.close();
+            return {
+              role: expectsHistoricalRed ? 'HISTORICAL_RED' : 'GREEN_MAIN', buildLabel,
+              buildId: pwaBuildInfo[buildLabel].buildId, commit: pwaBuildInfo[buildLabel].commit,
+              projectedLocalSale: true, receiptLocallyPendingBeforeRetry: true,
+              mountPreflightIsolated: mountPreflightHeld, retryRemoteCompleted: true,
+              receiptReadsBeforeRetry, receiptReadsAfterRetry,
+              receiptReadsAdded: receiptReadsAfterRetry - receiptReadsBeforeRetry,
+              receiptPendingAtRead,
+              receiptBypassed: expectsHistoricalRed, tabRemovedAfterRetry: !afterRetry.active,
+              ...(expectsHistoricalRed
+                ? { historicalPendingPersistsAfterReload: afterReload.intentStatus === 'PENDING_RECEIPT'
+                  && !afterReload.receiptPayloadPresent && !afterReload.receipt }
+                : { receiptRecoveryDurableAfterReload: afterReload.intentStatus === 'COMPLETED'
+                  && Boolean(afterReload.receipt) }),
+              actorOwnershipReleasedAfterReload: !afterReload.actorOwnershipPresent,
+              commercialCountAfterReload: afterReload.commercialCount,
+              financialDispatches: financialDispatchesBeforeRetry,
+              originalIdentityRetained: true, effectsIntact: true, originalIdentity: pwaOriginalIdentity,
+              requestIdentityValidBeforeRetry: true, sameRequestIdentityAfterRetry: true,
+              sameRequestIdentityAfterReload: true, identityCorrelation: pwaIdentityCorrelation,
+              ...(originalReceipt ? { receiptOperationId,
+                saleId: originalReceipt.response.payload.result.sale.id,
+                folio: originalReceipt.response.payload.result.sale.folio, receiptHash } : {}),
+              visible, screenshot: screenshotName
+            };
+          };
+          const mainBuildAGreen = await exerciseIsolatedReceiptRetry({ buildLabel: 'A', expectsHistoricalRed: false });
+          evidence.steps.push({ name: 'Main Build A GREEN: Retry queries and durably applies original FIN01 receipt',
+            status: 'PASS', ...mainBuildAGreen });
+          const mainBuildAState = await local();
+          assert.ok(mainBuildAState.active && mainBuildAState.locked && mainBuildAState.actorOwnershipPresent);
+          assert.equal(mainBuildAState.intentStatus, 'PENDING_RECEIPT');
+          assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.ecommerceOrderId === oid).length, 1);
+
+          const historicalRed = await exerciseIsolatedReceiptRetry({ buildLabel: 'HISTORICAL', expectsHistoricalRed: true });
+          const historicalRedEvidence = {
+            revision: { role: 'PRE_Z737_HISTORICAL', sha: pwaBuildInfo.HISTORICAL.commit,
+              z737FixCommit: pwaBuildInfo.historicalContract.z737FixCommit,
+              verifiedDirectParentOfZ737Fix: pwaBuildInfo.historicalContract.verifiedDirectParent },
+            contract: 'Historical Retry observes completed conversion, bypasses the completed FIN01 receipt, then removes its local tab with the original receipt still pending.',
+            status: 'PASS', scenario: historicalRed
+          };
+          await writeFile(join(output, 'r21-finpwa-historical-red.json'), serializeSafeEvidence(historicalRedEvidence));
+          evidence.steps.push({ name: 'Historical pre-Z737 RED: exact pinned build bypasses completed FIN01 receipt',
+            status: 'PASS', ...historicalRed });
+          await control({ action: 'deployBuild', build: 'A' });
+
+          const financialControlContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+          await financialControlContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+          await financialControlContext.route((url) => url.origin !== origin, (route) => route.abort());
+          const financialControlPage = await financialControlContext.newPage();
+          await financialControlPage.goto(origin + '/');
+          await waitFor(() => financialControlPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'second tab fixture boot for active financial negative control');
+          assert.equal(await financialControlPage.evaluate(() => globalThis.loyR3POSError), undefined);
+          await financialControlPage.evaluate(() => globalThis.loyR3POS.openCajaForProbe());
+          const financialControlSaleId = await financialControlPage.evaluate(() => globalThis.loyR3POS.seedOfflineExistingCartForProbe());
+          await financialControlPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
+          await financialControlPage.locator('#payment-modal').waitFor({ state: 'visible' });
+          await control({ action: 'armRpcBarrier', name: 'pos_execute_financial_operation_v2', phase: 'before' });
+          await confirmExactCash(financialControlPage);
+          await waitFor(async () => (await control({ action: 'rpcBarrierState' })).held,
+            'real FIN01 dispatch held at the disposable PostgreSQL bridge');
+          const activeDispatch = await control({ action: 'rpcBarrierState' });
+          assert.equal(activeDispatch.name, 'pos_execute_financial_operation_v2');
+          assert.equal(activeDispatch.call.sqlDispatched, false);
+          assert.equal(activeDispatch.call.saleId, financialControlSaleId);
+          assert.equal(activeDispatch.call.operationType, 'sale.cashier_inventory');
+
+          await control({ action: 'deployBuild', build: 'B' });
+          const updateCheck = await page.evaluate(() => globalThis.loyR3POS.checkAdminUpdate());
+          assert.equal(updateCheck.status, 'available');
+          const controlUpdateCheck = await financialControlPage.evaluate(() => globalThis.loyR3POS.checkAdminUpdate());
+          assert.equal(controlUpdateCheck.status, 'available');
+          const buildBId = pwaBuildInfo.B.buildId;
+          await waitFor(async () => (await financialControlPage.evaluate(() => globalThis.loyR3POS.readAdminUpdateState())).waitingBuildId === buildBId,
+            'candidate B is waiting while actual FIN01 dispatch is active');
+          const activeUpdate = await financialControlPage.evaluate(() => globalThis.loyR3POS.attemptPwaUpdateDuringRecovery());
+          assert.deepEqual(activeUpdate, { blocked: true, code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
+          const blockedState = await financialControlPage.evaluate(() => globalThis.loyR3POS.readAdminUpdateState());
+          assert.equal(blockedState.runningBuildId, pwaBuildInfo.A.buildId);
+          assert.equal(blockedState.waitingBuildId, buildBId);
+          evidence.steps.push({ name: 'PWA negative control: active FIN01 dispatch blocks worker activation', status: 'PASS',
+            activeRpc: activeDispatch.name, heldBeforeSql: activeDispatch.held && activeDispatch.call.sqlDispatched === false,
+            runningBuildId: blockedState.runningBuildId, waitingBuildId: blockedState.waitingBuildId,
+            blockedCode: activeUpdate.code, saleId: financialControlSaleId });
+
+          await control({ action: 'releaseRpcBarrier' });
+          await waitFor(() => callsFor('pos_execute_financial_operation_v2').some(call => call.sqlDispatched
+            && (call.response?.success === true || call.response?.payload?.success === true)
+            && call.saleId === financialControlSaleId),
+          'active FIN01 negative-control dispatch completed');
+          const financialControlEffects = JSON.parse(psql(['-c', `select jsonb_build_object(
+            'sales',(select count(*) from pos_sales where id=${sqlQuote(financialControlSaleId)} and status='closed'),
+            'payments',(select count(*) from pos_sale_payments where sale_id=${sqlQuote(financialControlSaleId)}),
+            'cash',(select count(*) from pos_cash_movements where sale_id=${sqlQuote(financialControlSaleId)}),
+            'inventory',(select count(*) from pos_inventory_movements where sale_id=${sqlQuote(financialControlSaleId)}))` ]));
+          assert.deepEqual(financialControlEffects, { sales: 1, payments: 1, cash: 1, inventory: 1 });
+          pwaFinancialControl = { saleId: financialControlSaleId, activeDispatch: true,
+            updateBlocked: true, financialEffects: financialControlEffects };
+          await financialControlContext.close();
+          await page.close();
+          page = await context.newPage();
+          await page.goto(origin + '/pedidos-online');
+          await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'same-context reopening on candidate B');
+          assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+          await waitFor(async () => {
+            const state = await page.evaluate(() => globalThis.loyR3POS.readAdminUpdateState());
+            return state.runningBuildId === buildBId && state.controllerBuildId === buildBId
+              && state.activeBuildId === buildBId && state.waitingBuildId === null;
+          }, 'B controls the reopened application after normal worker activation');
+          const reopened = await page.evaluate(() => globalThis.loyR3POS.readAdminUpdateState());
+          const recoveredPending = await local();
+          assert.ok(recoveredPending.active && recoveredPending.locked,
+            `Build B must reopen with the blocked pending-receipt tab: ${JSON.stringify({
+              active: recoveredPending.active,
+              locked: recoveredPending.locked,
+              actorOwnershipPresent: recoveredPending.actorOwnershipPresent
+            })}`);
+          assert.equal(recoveredPending.intentStatus, 'PENDING_RECEIPT');
+          assert.equal(Boolean(recoveredPending.receipt), false);
+          assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity);
+          assert.deepEqual(effects(), before);
+          await page.screenshot({ path: join(output, 'r21-finpwa-build-b-pending.png') });
+          evidence.steps.push({ name: 'PWA A→B safe reopen: same Chromium context and durable pending FIN01', status: 'PASS',
+            activeBuildId: reopened.activeBuildId, runningBuildId: reopened.runningBuildId,
+            waitingBuildId: reopened.waitingBuildId, localDbRetained: true, originalIdentityRetained: true,
+            sameRequestIdentityAfterUpgrade: true, identityCorrelation: pwaIdentityCorrelation,
+            financialControl: pwaFinancialControl });
+
+          // Exercise Build B's explicit Retry in the same Chromium context and
+          // IndexedDB that safely reopened from A. Hold the POS mount preflight
+          // so the button click is the first positive recovery read.
+          let candidateMountPreflightHeld = false;
+          let candidateAllowPositiveRemoteState = false;
+          let candidateReceiptPendingAtRead = null;
+          const candidateRetryRoute = async route => {
+            let name = null;
+            try { name = JSON.parse(route.request().postData() || '{}').name; } catch { /* leave request unchanged */ }
+            if (!candidateAllowPositiveRemoteState && name === 'ecommerce_get_pos_conversion_state') {
+              candidateMountPreflightHeld = true;
+              await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({
+                transportFailure: true,
+                error: { code: 'QA_BUILD_B_MOUNT_PREFLIGHT_HELD', message: 'Candidate mount preflight held until the manual retry.' }
+              }) });
+              return;
+            }
+            if (candidateAllowPositiveRemoteState && name === 'pos_get_financial_operation_receipt_v2') {
+              candidateReceiptPendingAtRead = await page.evaluate(async orderId => {
+                const state = await globalThis.loyR3POS.readLegacyReview(orderId);
+                return { active: state.active, intentStatus: state.intentStatus, receiptPayloadPresent: state.receiptPayloadPresent };
+              }, id);
+            }
+            await route.continue();
+          };
+          await context.route(`${origin}/qa-rpc`, candidateRetryRoute);
+          await page.goto(origin + '/');
+          await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'candidate Build B same-profile retry boot');
+          assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+          await waitFor(async () => {
+            const state = await page.evaluate(() => globalThis.loyR3POS.readAdminUpdateState());
+            return state.runningBuildId === pwaBuildInfo.B.buildId
+              && state.controllerBuildId === pwaBuildInfo.B.buildId
+              && state.activeBuildId === pwaBuildInfo.B.buildId;
+          }, 'same Chromium profile is executing candidate Build B');
+          await waitFor(() => page.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
+            'candidate Build B retry confirmation button');
+          await waitFor(() => candidateMountPreflightHeld,
+            'candidate Build B automatic mount preflight is held before manual retry');
+          const candidatePending = await local();
+          assert.ok(candidatePending.active && candidatePending.locked,
+            `candidate pending retry state: ${JSON.stringify({
+              active: candidatePending.active,
+              locked: candidatePending.locked,
+              actorOwnershipPresent: candidatePending.actorOwnershipPresent,
+              intentStatus: candidatePending.intentStatus,
+              saleStatus: candidatePending.saleStatus,
+              projection: candidatePending.projection,
+              receiptPayloadPresent: candidatePending.receiptPayloadPresent
+            })}`);
+          assert.equal(candidatePending.intentStatus, 'PENDING_RECEIPT');
+          assert.equal(candidatePending.receiptPayloadPresent, false);
+          assert.equal(candidatePending.saleStatus, 'closed');
+          const candidateIdentityBefore = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityBefore, pwaOriginalIdentity,
+            'candidate Build B must retain the exact SQL operation, request hash and idempotency key from A');
+          const candidateReceiptReadsBefore = callsFor('pos_get_financial_operation_receipt_v2').length;
+          const candidateRemoteStateCallsBefore = callsFor('ecommerce_get_pos_conversion_state').length;
+          const candidateDispatchesBefore = callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length;
+          assert.equal(candidateDispatchesBefore, 1,
+            'candidate Retry starts from the original single completed FIN01 dispatch');
+          candidateAllowPositiveRemoteState = true;
+          await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
+          try {
+            await waitFor(async () => !(await local()).active,
+              'candidate Build B Retry closes the original projected ecommerce tab');
+          } catch (error) {
+            const summarizeCall = call => ({
+              sqlDispatched: call.sqlDispatched === true,
+              transportResponseLost: call.transportResponseLost === true,
+              success: call.response?.success ?? call.response?.payload?.success ?? null,
+              status: call.response?.status ?? call.response?.payload?.status ?? null,
+              conversionStatus: call.response?.conversionStatus ?? null,
+              convertedSaleId: call.response?.convertedSaleId ?? null,
+              code: call.response?.code ?? call.response?.error?.code ?? null,
+              operationId: call.response?.operation?.operation_id
+                ?? call.response?.payload?.cloudSyncEnvelope?.operation?.operation_id ?? null
+            });
+            const diagnosticState = await page.evaluate(async id => ({
+              recovery: await globalThis.loyR3POS.readLegacyReview(id),
+              pendingOperations: globalThis.loyR3POS.recoveryPendingLabels(),
+              appError: globalThis.loyR3POSError?.message || null
+            }), id);
+            const bodyTail = (await page.locator('body').innerText().catch(() => '')).slice(-1200);
+            await page.screenshot({ path: join(output, 'r21-finpwa-build-b-retry-timeout.png') });
+            error.message += `; candidate diagnostic ${JSON.stringify({
+              state: diagnosticState,
+              remoteStateCalls: callsFor('ecommerce_get_pos_conversion_state')
+                .slice(candidateRemoteStateCallsBefore).map(summarizeCall),
+              receiptCalls: callsFor('pos_get_financial_operation_receipt_v2')
+                .slice(candidateReceiptReadsBefore).map(summarizeCall),
+              financialDispatches: callsFor('pos_execute_financial_operation_v2')
+                .filter(call => call.ecommerceOrderId === oid).length,
+              bodyTail
+            })}`;
+            throw error;
+          }
+          const candidateRemoteState = callsFor('ecommerce_get_pos_conversion_state').slice(candidateRemoteStateCallsBefore)
+            .findLast(call => call.sqlDispatched === true && call.response?.conversionStatus === 'completed');
+          assert.ok(candidateRemoteState, 'candidate Retry must observe the completed remote conversion');
+          const candidateReceiptReadsAfter = callsFor('pos_get_financial_operation_receipt_v2').length;
+          assert.ok(candidateReceiptReadsAfter > candidateReceiptReadsBefore,
+            'candidate Retry must query the original FIN01 receipt');
+          const candidateOriginalReceipt = callsFor('pos_get_financial_operation_receipt_v2')
+            .slice(candidateReceiptReadsBefore)
+            .findLast(call => call.sqlDispatched === true
+              && call.response?.payload?.status === 'COMPLETED'
+              && call.response.payload.result?.sale?.id === id
+              && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
+          assert.ok(candidateOriginalReceipt, 'candidate Retry must read the original positive FIN01 receipt');
+          assert.deepEqual(candidateReceiptPendingAtRead,
+            { active: true, intentStatus: 'PENDING_RECEIPT', receiptPayloadPresent: false },
+            'candidate Build B must query the receipt while the original tab is still protected and pending');
+          const candidateReceiptOperationId = candidateOriginalReceipt.response.operation?.operation_id
+            || candidateOriginalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
+            || candidateOriginalReceipt.response.payload.result?.cloudSyncEnvelope?.operation?.operation_id || null;
+          assert.equal(candidateReceiptOperationId, pwaOriginalIdentity.operationId,
+            'candidate Retry must retain the original receipt operation identity');
+          assert.equal(candidateOriginalReceipt.response.operation?.operation_type
+            || candidateOriginalReceipt.response.payload.operation_type, 'sale.cashier_inventory');
+          const candidateIdentityAfterRetry = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityAfterRetry, candidateIdentityBefore,
+            'candidate Retry must retain the original SQL attempt, request hash and idempotency key');
+          const candidateRecovered = await local();
+          assert.equal(candidateRecovered.active, false);
+          assert.equal(candidateRecovered.actorOwnershipPresent, false);
+          assert.equal(candidateRecovered.commercialCount, 0);
+          assert.equal(candidateRecovered.intentStatus, 'COMPLETED');
+          assert.equal(candidateRecovered.saleStatus, 'closed');
+          assert.ok(candidateRecovered.receipt);
+          assert.equal(candidateRecovered.operationId, pwaOriginalIdentity.operationId);
+          assert.equal(candidateRecovered.folio, pwaOriginalIdentity.folio);
+          assert.equal(candidateRecovered.receiptContent,
+            createHash('sha256').update(canonicalJsonV1(candidateOriginalReceipt.response.payload.result)).digest('hex'));
+          assert.equal(callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
+          const candidateIdentityAfterProjection = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityAfterProjection, candidateIdentityBefore);
+          assert.deepEqual(effects(), before);
+          await context.unroute(`${origin}/qa-rpc`, candidateRetryRoute);
+          await page.reload();
+          await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'candidate Build B Retry durable reload');
+          assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+          const candidateRetryAfterReload = await local();
+          assert.equal(candidateRetryAfterReload.active, false);
+          assert.equal(candidateRetryAfterReload.actorOwnershipPresent, false);
+          assert.equal(candidateRetryAfterReload.commercialCount, 0);
+          assert.equal(candidateRetryAfterReload.intentStatus, 'COMPLETED');
+          assert.equal(candidateRetryAfterReload.folio, candidateRecovered.folio);
+          assert.equal(candidateRetryAfterReload.operationId, candidateRecovered.operationId);
+          const candidateIdentityAfterReload = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityAfterReload, candidateIdentityBefore);
+          assert.deepEqual(effects(), before);
+          assert.equal(callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
+          await page.screenshot({ path: join(output, 'r21-finpwa-build-b-retry-green.png') });
+          evidence.retryConfirmationRecovery = {
+            route: 'Reintentar confirmación', buildId: pwaBuildInfo.B.buildId,
+            remoteCompleted: true, projectedLocalSale: true, receiptLocallyPending: true,
+            mountPreflightIsolated: candidateMountPreflightHeld,
+            receiptReadsBeforeRecovery: candidateReceiptReadsBefore,
+            receiptReadsAfterRecovery: candidateReceiptReadsAfter,
+            receiptPendingAtRead: candidateReceiptPendingAtRead,
+            financialDispatches: candidateDispatchesBefore,
+            receiptOperationId: candidateReceiptOperationId,
+            requestIdentityValidBeforeRetry: true,
+            sameRequestIdentityAfterRetry: true,
+            sameRequestIdentityAfterReload: true,
+            identityCorrelation: identityCorrelation(candidateIdentityBefore),
+            saleId: candidateOriginalReceipt.response.payload.result.sale.id,
+            receiptHash: candidateRetryAfterReload.receiptContent,
+            durableAfterReload: candidateRetryAfterReload.intentStatus === 'COMPLETED',
+            tabActiveAfterReload: candidateRetryAfterReload.active,
+            actorOwnershipPresentAfterReload: candidateRetryAfterReload.actorOwnershipPresent,
+            commercialCountAfterReload: candidateRetryAfterReload.commercialCount,
+            folio: candidateRetryAfterReload.folio,
+            operationId: candidateRetryAfterReload.operationId,
+            originalIdentityRetained: true,
+            originalIdentity: pwaOriginalIdentity,
+            effectsIntact: true
+          };
+          evidence.steps.push({
+            name: 'Candidate Build B Reintentar confirmación uses positive FIN01 receipt-only recovery',
+            status: 'PASS', ...evidence.retryConfirmationRecovery
+          });
+          const receiptReadsBeforeBRecovery = candidateReceiptReadsBefore;
+          const receiptReadsAfterBRecovery = candidateReceiptReadsAfter;
+          assert.ok(receiptReadsAfterBRecovery > receiptReadsBeforeBRecovery,
+            'Build B must read the original positive FIN01 receipt during UI recovery without another dispatch');
+          const buildBRecovered = await local();
+          assert.equal(buildBRecovered.active, false, 'Build B must remove the recovered local ecommerce tab');
+          assert.equal(buildBRecovered.actorOwnershipPresent, false,
+            'Build B must leave no operational ownership after receipt recovery');
+          assert.equal(buildBRecovered.commercialCount, 0, 'Build B must leave zero local commercial checkout slots');
+          assert.equal(buildBRecovered.intentStatus, 'COMPLETED');
+          assert.equal(buildBRecovered.saleStatus, 'closed');
+          assert.ok(buildBRecovered.receipt, 'Build B must durably retain the original FIN01 receipt');
+          assert.equal(callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length, 1,
+          'Build B receipt recovery must not add another financial dispatch');
+          pwaFinancialControl.receiptReadsBeforeBRecovery = receiptReadsBeforeBRecovery;
+          pwaFinancialControl.receiptReadsAfterBRecovery = receiptReadsAfterBRecovery;
+          await page.screenshot({ path: join(output, 'r21-finpwa-build-b-green.png') });
+          await page.reload();
+          await waitFor(() => page.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+            'Build B full reload after receipt recovery');
+          assert.equal(await page.evaluate(() => globalThis.loyR3POSError), undefined);
+          await waitFor(async () => !(await local()).active,
+            'Build B reload preserves durable receipt closure and zero checkout slots');
+          const afterRecoveryReload = await local();
+          assert.equal(afterRecoveryReload.actorOwnershipPresent, false);
+          assert.equal(afterRecoveryReload.commercialCount, 0);
+          assert.equal(afterRecoveryReload.intentStatus, 'COMPLETED');
+          assert.equal(afterRecoveryReload.saleStatus, 'closed');
+          assert.ok(afterRecoveryReload.receipt);
+          assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity);
+          assert.deepEqual(effects(), before);
+          assert.equal(callsFor('pos_execute_financial_operation_v2')
+            .filter(call => call.ecommerceOrderId === oid).length, 1);
+          await page.screenshot({ path: join(output, 'r21-finpwa-build-b-after-reload.png') });
+          evidence.receiptRecovery = { route: 'Reintentar confirmación after safe reopen',
+            receiptReadsBeforeRecovery: receiptReadsBeforeBRecovery, receiptReadsAfterRecovery: receiptReadsAfterBRecovery,
+            financialDispatches: 1, remoteCompleted: true, durableAfterReload: true,
+            activeAfterReload: afterRecoveryReload.active,
+            actorOwnershipReleased: !afterRecoveryReload.actorOwnershipPresent,
+            commercialCountAfterReload: afterRecoveryReload.commercialCount,
+            intentStatusAfterReload: afterRecoveryReload.intentStatus,
+            saleStatusAfterReload: afterRecoveryReload.saleStatus,
+            receiptRetainedAfterReload: Boolean(afterRecoveryReload.receipt) };
+        } else if (financialVerify) {
+          await page.getByRole('button', { name: 'Verificar o recuperar FIN01' }).click();
+          const receiptReadsBeforeVerify = callsFor('pos_get_financial_operation_receipt_v2').length;
+          await page.getByRole('button', { name: 'Verificar intento original' }).click();
+          await waitFor(async () => !(await local()).active, 'Verify FIN01 uses receipt-only recovery');
+          const receiptReadsAfterVerify = callsFor('pos_get_financial_operation_receipt_v2').length;
+          assert.ok(receiptReadsAfterVerify > receiptReadsBeforeVerify,
+            'the candidate Verify FIN01 route must read the original FIN01 receipt');
+          assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.ecommerceOrderId === oid).length, 1,
+            'Verify FIN01 must recover the original receipt without another financial dispatch');
+          assert.deepEqual(effects(), before);
+          evidence.receiptRecovery = { route: 'Verificar FIN01', receiptReadsBeforeRecovery: receiptReadsBeforeVerify,
+            receiptReadsAfterRecovery: receiptReadsAfterVerify, financialDispatches: 1, remoteCompleted: true };
+          await page.screenshot({ path: join(output, 'r21-finverify-green.png') });
+        } else {
+          await page.getByRole('button', { name: 'Verificar o recuperar FIN01' }).click();
+          await page.getByRole('button', { name: 'Verificar intento original' }).click();
+          await waitFor(async () => !(await local()).active, 'receipt-only recovery completed');
+        }
+        const after = await local();
+        assert.equal(after.operationId, before.operation);
+        assert.equal(after.folio, before.folio);
+        assert.ok(after.receipt);
+        if (pwaRecovery) {
+          assert.equal(after.durable, 'completed');
+          assert.equal(after.saleStatus, 'closed');
+          assert.equal(after.commercialCount, 0);
+          assert.equal(after.actorOwnershipPresent, false);
+        }
+        const originalReceipt = callsFor('pos_get_financial_operation_receipt_v2').findLast(call =>
+          call.response?.payload?.status === 'COMPLETED' && call.response.payload.result?.sale?.id === id);
+        assert.ok(originalReceipt, 'the original completed FIN01 receipt was read');
+        assert.equal(after.receiptContent, createHash('sha256').update(canonicalJsonV1(originalReceipt.response.payload.result)).digest('hex'));
+        assert.deepEqual(effects(), before);
+        assert.equal(rpcCalls.filter(call => call.name.startsWith('pos_execute_financial_operation') && call.ecommerceOrderId === oid).length, 1);
+        await page.reload();
+        await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
+        const reload = await local();
+        assert.equal(reload.commercialCount, 0);
+        assert.equal(reload.active, false);
+        assert.equal(reload.actorOwnershipPresent, false);
+        assert.equal(reload.operationId, before.operation);
+        assert.equal(reload.folio, before.folio);
+        assert.equal(reload.receipt, after.receipt);
+        assert.equal(reload.receiptContent, after.receiptContent);
+        if (pwaRecovery) {
+          assert.equal(reload.durable, 'completed');
+          assert.equal(reload.saleStatus, 'closed');
+          assert.equal(reload.commercialCount, 0);
+          assert.equal(reload.actorOwnershipPresent, false);
+        }
+        const replay = callFixtureRpcDirectly(rpc, { ...labAdminAuth, p_device_fingerprint: 'z737-terminal-b',
+          p_security_token: 'z737-token-b', p_staff_session_token: 'z737-session-b', p_order_id: oid });
+        assert.ok(replay.success && replay.idempotent && replay.financialOperationId === before.operation && replay.saleFolio === before.folio);
+        if (pwaRecovery) assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity);
+        let independent;
+        if (pwaRecovery) {
+          independent = pwaFinancialControl.financialEffects;
+        } else {
+          const independentId = await page.evaluate(() => globalThis.loyR3POS.seedOfflineExistingCartForProbe());
+          assert.notEqual(independentId, id);
+          await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
+          await page.locator('#payment-modal').waitFor({ state: 'visible' });
+          await page.getByRole('button', { name: 'Confirmar Pago' }).click();
+          await waitFor(() => psql(['-c', `select count(*) from pos_sales where id=${sqlQuote(independentId)}`]) === '1', 'independent sale committed', 30000);
+          independent = JSON.parse(psql(['-c', `select jsonb_build_object(
+            'sales',(select count(*) from pos_sales where id=${sqlQuote(independentId)}),
+            'payments',(select count(*) from pos_sale_payments where sale_id=${sqlQuote(independentId)}),
+            'cash',(select count(*) from pos_cash_movements where sale_id=${sqlQuote(independentId)}),
+            'inventory',(select count(*) from pos_inventory_movements where sale_id=${sqlQuote(independentId)}))`]));
+        }
+        assert.deepEqual(independent, { sales: 1, payments: 1, cash: 1, inventory: 1 });
+        assert.deepEqual(effects(), before);
+        assert.equal(rpcCalls.filter(call => call.name.startsWith('pos_execute_financial_operation') && call.ecommerceOrderId === oid).length, 1);
+        evidence.steps.push({
+          name: pwaRecovery ? 'FIN01 pending receipt recovery from Build B after safe reopen'
+            : financialVerify ? 'FIN01 pending receipt recovery from Verificar FIN01'
+              : 'FIN01 response lost before reconciliation by another terminal',
+          status: 'PASS', route: pwaRecovery ? 'Build B POS UI recovery after safe reopen' : financialVerify ? 'verify FIN01' : 'verify FIN01',
+          pending, before, after, reload, unavailable, contradictory, independent,
+          ...(pwaRecovery ? { pwa: { builds: pwaBuildInfo, financialControl: pwaFinancialControl,
+            originalIdentityBeforeAndAfter: pwaOriginalIdentity, projection: pwaProjectionEvidence,
+            sameRequestIdentityAfterUpgrade: true, identityCorrelation: pwaIdentityCorrelation,
+            recoveredOriginalOrderAfterSafeReopen: true } } : {})
+        });
+        break causalScenario;
+      }
+      if (project) await waitFor(async () => (await local()).projection === 'FAILED', 'projection interrupted');
+      else if (ordinary === 'normal') await waitFor(async () => !(await local()).active, 'checkout removed');
+      else await waitFor(async () => (await local()).status === 'confirmation_pending', 'legacy confirmation pending');
+      const pending = await local();
+      if (ordinary !== 'normal') assert.ok(pending.locked && pending.actorOwnershipPresent && pending.commercialCount === 1);
+      assert.ok(pending.receipt);
+      if (project) assert.equal(pending.saleStatus, 'open');
+      if (expiredProjection || pendingProjection) await page.evaluate(({ id, kind }) => globalThis.loyR3POS.setRecoveryLeaseForProbe(id, kind), { id, kind: pendingProjection ? 'pending' : 'expired' });
+      const before = effects();
+      assert.ok(before.operation && before.folio);
+      assert.equal(pending.operationId, before.operation);
+      assert.deepEqual(before, { sales: 1, payments: 1, cash: 1, inventory: 1, stock: stock - 1,
+        operation: before.operation, folio: before.folio });
+      if (ordinary === 'retry') {
+        await page.getByRole('button', { name: 'Ahora no', exact: true }).waitFor();
+        await page.keyboard.press('Escape');
+        const receipt = page.getByRole('button', { name: 'Ahora no', exact: true });
+        if (await receipt.isVisible()) await receipt.click();
+        await page.getByRole('button', { name: 'Reintentar confirmación' }).click();
+        await waitFor(async () => !(await local()).active, 'retry removed the presentation');
+      } else if (!ordinary) {
+        await waitFor(() => psql(['-c', `select fulfillment_hold_expires_at<=now() and pos_conversion_status='reserved'
+          from ecommerce_orders where id=${uuid(oid)}`]) === 't', 'expired reserved hold', 20000);
+        await page.goto(origin + '/pedidos-online');
+        await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
+        assert.equal((await local()).commercialCount, 1);
+        await page.getByRole('button', { name: new RegExp(`Abrir .* de LOY R3 ${orderCustomerFor('126')}`) }).click();
+        await page.getByRole('button', { name: 'Conciliar venta existente' }).click();
+        if (project) assert.equal((await local()).projection, pendingProjection ? 'PENDING' : 'FAILED', 'no background projection before reconciliation');
+        if (lost) await control({ action: 'armTransportFailure', name: rpc, phase: 'after' });
+        if (holdOps) await page.evaluate(() => { globalThis.__holdLegacyProjection = false; globalThis.__z737HoldProjection = true; });
+        await page.getByRole('button', { name: 'Conciliar sin volver a cobrar' }).click();
+        if (holdOps) {
+          await page.waitForFunction(() => globalThis.__z737ProjectionHeld === true);
+          const protection = await page.evaluate(() => globalThis.loyR3POS.readRecoveryOperationalProtection());
+          let verifiedTransitions;
+          try {
+            assert.ok(protection.pendingLabels.includes('ecommerce.reconcile.finalize'), JSON.stringify(protection));
+            assert.equal(protection.sessionCloseAllowed, false);
+            assert.equal(protection.nextActorAllowed, false);
+            assert.ok(protection.updateBlockReason);
+            const logout = await page.evaluate(() => globalThis.loyR3POS.attemptAdminLogoutDuringRecovery());
+            assert.equal(logout?.code, 'ACTOR_HANDOFF_PENDING_OPERATIONS');
+            assert.equal((await page.evaluate(() => globalThis.loyR3POS.getActor())).status, 'granted');
+            const switchOperator = await page.evaluate(() => globalThis.loyR3POS.attemptOperatorSwitchDuringRecovery());
+            assert.deepEqual(switchOperator, { blocked: true, sameActor: true });
+            const business = await page.evaluate(() => globalThis.loyR3POS.attemptBusinessSwitchDuringRecovery());
+            assert.deepEqual(business, { blocked: true, sameDatabase: true });
+            const update = await page.evaluate(() => globalThis.loyR3POS.attemptPwaUpdateDuringRecovery());
+            assert.deepEqual(update, { blocked: true, code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
+            verifiedTransitions = { logoutBlocked: logout?.code === 'ACTOR_HANDOFF_PENDING_OPERATIONS',
+              operatorBlocked: switchOperator.blocked, businessBlocked: business.blocked, pwaBlocked: update.blocked };
+            if (replaceLease) {
+              const replacement = await page.evaluate(orderId => globalThis.loyR3POS.replaceRecoveryLeaseDuringProjection(orderId), id);
+              assert.deepEqual(replacement, { rejected: true, leaseId: 'z737-replacement' });
+            }
+            if (replaceAttempt) await page.evaluate(orderId => globalThis.loyR3POS.replaceAttemptDuringProjection(orderId), id);
+            if (loseAuthority) assert.equal(await page.evaluate(() => globalThis.loyR3POS.loseActorAuthorityDuringRecovery()), 'locked');
+          } finally {
+            await page.evaluate(() => { globalThis.__z737HoldProjection = false; globalThis.__z737ReleaseProjection(); });
+          }
+          evidence.steps.push({ name: 'operational protection during held projection', status: 'PASS', protection, verifiedTransitions });
+        }
+        if (replaceLease || replaceAttempt || loseAuthority) {
+          await waitFor(async () => !(await page.evaluate(() => globalThis.loyR3POS.recoveryPendingLabels())).includes('ecommerce.reconcile.finalize'), 'stale projection owner released');
+          const retained = await local();
+          if (replaceLease) assert.equal(retained.leaseId, 'z737-replacement');
+          if (replaceAttempt) assert.equal(retained.checkoutAttempt, 'z737-replacement-attempt');
+          assert.ok(retained.active && retained.locked);
+          assert.equal(retained.saleStatus, 'open');
+          assert.deepEqual(effects(), before);
+          assert.equal(rpcCalls.filter(call => call.name.startsWith('pos_execute_financial_operation') && call.ecommerceOrderId === oid).length, 1);
+          evidence.steps.push({ name: replaceLease ? 'replaced lease survives stale projection owner'
+            : replaceAttempt ? 'replaced attempt rejects stale projection owner' : 'lost authority rejects stale projection owner', status: 'PASS', retained, before });
+          break causalScenario;
+        }
+        await waitFor(() => callsFor(rpc).at(-1)?.response?.success, 'positive reconciliation');
+        assert.equal(Boolean(callsFor(rpc).at(-1).transportResponseLost), lost);
+        assert.equal(callsFor(rpc).at(-1).response.financialOperationId, pending.operationId);
+        await page.getByRole('button', { name: 'Conciliar venta existente' }).waitFor({ state: 'detached' });
+        if (!lost) await waitFor(async () => !(await local()).active, 'inbox removed the local review');
+        if (holdOps) {
+          const released = await page.evaluate(() => globalThis.loyR3POS.readRecoveryOperationalProtection());
+          assert.ok(!released.pendingLabels.includes('ecommerce.reconcile.finalize'));
+          assert.equal(released.updateBlockReason, null);
+          evidence.steps.push({ name: 'operational protection released after recovery', status: 'PASS', released });
+        }
+      }
+      const after = await local();
+      if (lost) assert.ok(after.active && after.locked && after.commercialCount === 1);
+      if (leaseProbe) {
+        assert.ok(lost);
+        await page.evaluate(({ id, kind }) => globalThis.loyR3POS.setRecoveryLeaseForProbe(id, kind), { id, kind: leaseProbe });
+      }
+      assert.equal(psql(['-c', `select pos_conversion_status,stock_reservation_status from ecommerce_orders where id=${uuid(oid)}`]), 'completed|consumed');
+      assert.deepEqual(effects(), before);
+      await page.goto(origin + '/');
+      await page.waitForFunction(() => Boolean(globalThis.loyR3POS));
+      if (['active', 'invalid'].includes(leaseProbe)) {
+        const retained = await local();
+        assert.ok(retained.active && retained.locked && retained.commercialCount === 1);
+        assert.equal(retained.leaseId, 'z737-owner');
+        if (leaseProbe === 'invalid') assert.equal(retained.leaseUntil, 'invalid');
+        assert.deepEqual(effects(), before);
+        assert.equal(rpcCalls.filter(call => call.name.startsWith('pos_execute_financial_operation') && call.ecommerceOrderId === oid).length, 1);
+        evidence.steps.push({ name: 'active or malformed lease remains protected', status: 'PASS', leaseProbe, before, retained });
+        break causalScenario;
+      }
+      await waitFor(async () => !(await local()).active, 'reconciled presentation removed on reload');
+      const reload = await local();
+      for (const state of lost ? [reload] : [after, reload]) {
+        assert.equal(state.active, false);
+        assert.equal(state.actorOwnershipPresent, false);
+        assert.equal(state.commercialCount, 0);
+        assert.equal(state.durable, 'completed');
+        assert.equal(state.projection, 'APPLIED');
+        assert.equal(state.saleStatus, 'closed');
+        assert.equal(state.folio, before.folio);
+        assert.equal(state.operationId, before.operation);
+        assert.equal(state.receipt, pending.receipt);
+      }
+      if (!ordinary) {
+        const replay = callFixtureRpcDirectly(rpc, { ...labAdminAuth, p_order_id: oid });
+        assert.ok(replay.success && replay.idempotent && replay.saleFolio === before.folio && replay.financialOperationId === before.operation);
+      }
+      assert.equal(rpcCalls.filter(call => call.name.startsWith('pos_execute_financial_operation') && call.ecommerceOrderId === oid).length, 1);
+      assert.notEqual(await page.evaluate(() => globalThis.loyR3POS.seedOfflineExistingCartForProbe()), id);
+      assert.deepEqual(effects(), before);
+      evidence.steps.push({ name: 'R2.1 legacy completion', status: 'PASS', variant, before, pending, after, reload });
+      break causalScenario;
+    }
     if (dynamicChunkFailureOnly) {
       await runDynamicChunkFailureProbe();
       break causalScenario;
@@ -3882,7 +4963,7 @@ try {
 
   evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
   evidence.status = 'PASS';
-  const evidenceFilename = dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
+  const evidenceFilename = zombie ? `r21-${variant}.json` : dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
     : freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');
@@ -3891,6 +4972,15 @@ try {
 } catch (error) {
   evidence.status = 'FAIL';
   evidence.error = { name: error?.name, message: String(error?.message || error), stack: error?.stack || null };
+  evidence.browserDiagnostics = {
+    pageErrors: browserDiagnostics.pageErrors.slice(-20),
+    consoleErrors: browserDiagnostics.consoleErrors.slice(-30),
+    failedRequests: browserDiagnostics.failedRequests.slice(-30),
+    badResponses: browserDiagnostics.badResponses.slice(-30),
+    page: page ? await page.evaluate(() => ({ url: location.pathname,
+      bodyText: document.body?.innerText?.slice(0, 2000) || '',
+      scripts: [...document.scripts].map(script => new URL(script.src, location.href).pathname) })).catch(() => null) : null
+  };
   if (dynamicChunkFailureOnly) {
     evidence.dynamicChunkFailure = {
       status: 'FAIL', chunkPath: preparationChunkPath,
@@ -3913,7 +5003,7 @@ try {
     await page.screenshot({ path: join(output, screenshotFilename), fullPage: true }).catch(() => {});
   }
   evidence.rpcCalls = rpcCalls.map(rpcEvidenceCall);
-  const evidenceFilename = dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
+  const evidenceFilename = zombie ? `r21-${variant}.json` : dynamicChunkFailureOnly ? 'dynamic-chunk-failure-browser.json'
     : freeLocalCashOnly ? 'free-local-cash-browser.json' : cloudAuthorityOnly ? 'cloud-authority-browser.json' : causalReproOnly
     ? 'loy-r6-bootstrap-base-reproduction.json'
     : (acquisitionReproOnly ? 'loy-r7-historical-base-reproduction.json' : 'loy-r4-ecommerce-pos.json');

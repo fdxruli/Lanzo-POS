@@ -73,6 +73,7 @@ export default function NotificationCenterDrawer({
   unreadCount = 0,
   showBusinessTimezoneReminder = false,
   cashSessionAgeAttention = null,
+  businessTimezone = null,
   onReviewCashSessions
 }) {
   const actorAccess = useActorAccess();
@@ -770,6 +771,7 @@ export default function NotificationCenterDrawer({
           {!syncDiagnosticsOpen && (
             <CashSessionAgeAttention
               attention={cashSessionAgeAttention}
+              businessTimezone={businessTimezone}
               onReview={onReviewCashSessions}
             />
           )}
