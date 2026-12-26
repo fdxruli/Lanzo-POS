@@ -1,0 +1,20 @@
+{
+  "browser": "Chromium",
+  "previewServerStoppedBeforeOfflineReload": true,
+  "beforeOffline": {
+    "controller": true,
+    "caches": [
+      "workbox-precache-v2-http://127.0.0.1:5180/",
+      "lanzo-admin-upgrade-bridge-v1"
+    ],
+    "rootText": "LANZO POS\nTu negocio, bajo control\nVende, organiza y controla tu negocio.\n\nGestiona ventas, caja, inventario, clientes y reportes desde un solo lugar.\n\nVentas\nR"
+  },
+  "afterOffline": {
+    "url": "http://127.0.0.1:5180/",
+    "title": "Lanzo POS",
+    "rootText": "Preparando Lanzo POS...\n\nLa base local está lista. Estamos cargando el entorno administrativo.",
+    "rootChildren": 1
+  },
+  "pageErrors": [],
+  "scope": "PWA shell only; no authenticated actor, Dexie sale, or receipt query."
+}

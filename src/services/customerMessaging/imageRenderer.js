@@ -227,11 +227,18 @@ const canvasToBlob = (canvas) => new Promise((resolve, reject) => {
   canvas.toBlob((blob) => blob ? resolve(blob) : reject(Object.assign(new Error('PNG generation failed.'), { code: 'IMAGE_PNG_EMPTY' })), 'image/png');
 });
 
-export const renderCustomerMessageImage = async (payload, { canvasFactory, FileCtor = globalThis.File, template = null } = {}) => {
-  const eventType = payload?.eventType || null;
+export const renderReceiptModelImage = async (model, {
+  canvasFactory,
+  FileCtor = globalThis.File,
+  filename = 'comprobante.png',
+  eventType = null,
+  maxHeight = null
+} = {}) => {
   try {
-    const built = buildImageReceiptModel(payload, { template });
-    if (!built.ok) return { ok: false, code: built.code, error: new Error(built.code), eventType };
+    if (!model || !cleanText(model.businessName) || !cleanText(model.title)
+      || !Array.isArray(model.rows) || !Array.isArray(model.sections)) {
+      return { ok: false, code: 'IMAGE_MODEL_INVALID', error: new Error('IMAGE_MODEL_INVALID'), eventType };
+    }
     const canvas = getCanvas(canvasFactory);
     const context = canvas?.getContext?.('2d');
     if (!canvas || !context) throw Object.assign(new Error('Canvas is unavailable.'), { code: 'IMAGE_CANVAS_UNAVAILABLE' });
@@ -241,20 +248,23 @@ export const renderCustomerMessageImage = async (payload, { canvasFactory, FileC
       context.font = font;
       blocks.push({ lines: wrapText(context, text, CONTENT_WIDTH), font, color, gap });
     };
-    pushLines(built.model.businessName, '700 54px sans-serif', '#0f172a', 14);
-    pushLines(built.model.title, '700 42px sans-serif', '#0f766e', 34);
-    for (const row of built.model.rows) {
+    pushLines(model.businessName, '700 54px sans-serif', '#0f172a', 14);
+    pushLines(model.title, '700 42px sans-serif', '#0f766e', 34);
+    for (const row of model.rows) {
       pushLines(row.label.toUpperCase(), '700 22px sans-serif', '#475569', 6);
       pushLines(row.value, '400 34px sans-serif', '#0f172a', 24);
     }
-    if (built.model.sections.length) {
+    if (model.sections.length) {
       pushLines('DETALLE', '700 22px sans-serif', '#475569', 12);
-      built.model.sections.forEach((line) => pushLines(line, '400 30px sans-serif', '#0f172a', 18));
+      model.sections.forEach((line) => pushLines(line, '400 30px sans-serif', '#0f172a', 18));
     }
-    pushLines(built.model.footer, '400 24px sans-serif', '#475569', 0);
+    pushLines(model.footer, '400 24px sans-serif', '#475569', 0);
 
     const lineHeight = (font) => Number(font.match(/(\d+)px/)?.[1] || 30) * 1.35;
     const height = Math.max(720, Math.ceil((PADDING * 2) + blocks.reduce((sum, block) => sum + (block.lines.length * lineHeight(block.font)) + block.gap, 0)));
+    if (!Number.isFinite(height) || (Number.isFinite(maxHeight) && height > maxHeight)) {
+      throw Object.assign(new Error('The receipt is too long to render as one safe PNG.'), { code: 'IMAGE_RECEIPT_TOO_LONG' });
+    }
     canvas.width = WIDTH;
     canvas.height = height;
     context.fillStyle = '#ffffff';
@@ -272,12 +282,21 @@ export const renderCustomerMessageImage = async (payload, { canvasFactory, FileC
     }
 
     const blob = await canvasToBlob(canvas);
-    const filename = sanitizeImageFilename(`${built.model.title}-${selectDisplayReference(payload.reference, payload.sale, payload.payment, payload.layaway) || payload.customer?.name}`);
+    const safeFilename = sanitizeImageFilename(filename);
     const file = typeof FileCtor === 'function'
-      ? new FileCtor([blob], filename, { type: 'image/png' })
-      : Object.assign(blob, { name: filename, lastModified: Date.now() });
-    return { ok: true, blob, file, filename, mimeType: 'image/png', eventType };
+      ? new FileCtor([blob], safeFilename, { type: 'image/png' })
+      : Object.assign(blob, { name: safeFilename, lastModified: Date.now() });
+    return { ok: true, blob, file, filename: safeFilename, mimeType: 'image/png', eventType };
   } catch (error) {
     return { ok: false, code: error?.code || 'IMAGE_RENDER_FAILED', error, eventType };
   }
+};
+
+export const renderCustomerMessageImage = async (payload, { canvasFactory, FileCtor = globalThis.File, template = null } = {}) => {
+  const eventType = payload?.eventType || null;
+  const built = buildImageReceiptModel(payload, { template });
+  if (!built.ok) return { ok: false, code: built.code, error: new Error(built.code), eventType };
+  const reference = selectDisplayReference(payload.reference, payload.sale, payload.payment, payload.layaway);
+  const filename = `${built.model.title}-${reference || payload.customer?.name}`;
+  return renderReceiptModelImage(built.model, { canvasFactory, FileCtor, filename, eventType });
 };
