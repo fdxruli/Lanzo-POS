@@ -580,7 +580,8 @@ const boot = async () => {
         ...(kind === 'pending' ? { projectionStatus: 'PENDING' } : {}) });
     },
     async readLegacyReview(id) {
-      const actorHandle = actorRuntimeController.capture('pos');
+      let actorHandle = null;
+      try { actorHandle = actorRuntimeController.capture('pos'); } catch { /* authority-loss probes remain readable */ }
       const row = await db.table(STORES.SALES).get(id);
       const active = useActiveOrders.getState().activeOrders.get(id);
       const intent = await db.table(STORES.FINANCIAL_INTENTS).where('idempotencyKey').equals('ecommerce:' + id.slice(5)).first();
@@ -593,7 +594,7 @@ const boot = async () => {
         intentStatus: intent?.status, dispatchCount: intent?.dispatchAttemptCount,
         receiptPayloadPresent: Boolean(intent?.responsePayload),
         checkoutAttempt: row?.checkoutAttemptId || null,
-        finalizerBindings: {
+        finalizerBindings: actorHandle ? {
           license: Boolean(row?.ecommerceLicenseIdentity && row.ecommerceLicenseIdentity === getEcommercePosContextIdentity()),
           actor: Boolean(row?.ecommerceConversionActorIdentity === actorHandle.actorKey
             && row?.checkoutActorKey === actorHandle.actorKey),
@@ -606,7 +607,7 @@ const boot = async () => {
             && row.checkoutAttemptId === row?.ecommerceCanonicalCheckoutAttemptId
             && row.ecommerceConversionAttemptId === active?.ecommerceConversionAttemptId),
           orderIdentity: Boolean(row?.id === id && row.origin === 'ecommerce' && row.ecommerceOrderId === id.slice(5))
-        },
+        } : null,
         leaseId: intent?.recoveryLeaseId || null, leaseUntil: intent?.recoveryLeaseUntil || null,
         projection: intent?.projectionStatus, saleStatus: row?.status, folio: row?.folio,
         operationId: intent?.responsePayload?.cloudSyncEnvelope?.operation?.operation_id,
