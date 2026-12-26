@@ -888,6 +888,21 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          # PR 747 predates the #745 fixture required by the base workflow.
+          # Preserve the candidate checkout and run the combined test in runner temp.
+          if [[ "${{ github.event.pull_request.number }}" = 747 && ! -f supabase/migrations/20261226180000_stats_business_insights_02.sql ]]; then
+            fixture=scripts/supabase/pharmacy_stage3_deferred_pg_regression.py
+            stats=supabase/migrations/20261226180000_stats_business_insights_02.sql
+            base=aeed9300439dacc2ed2c07b7034f9635eefa44a4
+            test "$(git rev-parse "HEAD:$fixture")" = 04eea219e73966af4d94e9e61b5b1544d7134557
+            git merge-base --is-ancestor "$base" "${{ github.event.pull_request.base.sha }}"
+            sandbox="$(mktemp -d "$RUNNER_TEMP/reporting-747.XXXXXX")"
+            git archive HEAD supabase/migrations supabase/tests/fixtures | tar -x -C "$sandbox"
+            git archive "$base" "$fixture" "$stats" | tar -x -C "$sandbox"
+            ln -s "$GITHUB_WORKSPACE/work" "$sandbox/work"
+            mkdir -p work
+            cd "$sandbox"
+          fi
           python3 scripts/supabase/pharmacy_stage3_deferred_pg_regression.py \
             --isolated-fixture --current-financial --far-001-reports --loy-reporting-01
       - name: Verify ecommerce reservation catalog events in isolated PostgreSQL 17
