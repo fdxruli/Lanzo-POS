@@ -50,3 +50,11 @@ export const isPharmacyReceiptDestination = (batch) => {
   return isActive === true && (status === undefined || status === 'active') && batch.trackStock !== false
     && Number(committedStock) <= Number(stock);
 };
+
+export const manufacturerKey = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+export const isCurrentReceiptDate = (batch, zone, now = new Date()) =>
+  ['valid', 'expires_today'].includes(getBatchExpiryStatus(batch, now, zone));
+
+export const strictTracked = (product) => product?.expirationMode === 'STRICT'
+  && product.trackStock !== false && product.batchManagement?.enabled === true;

@@ -21,6 +21,7 @@ import { getRecipeIngredientId } from '../../utils/ingredientConfiguration';
 import { findBarcodeConflictsInTable } from './barcodeDuplicates';
 import { getPharmacyClassification } from '../../utils/pharmacyClassification';
 import { isBatchArchived } from '../products/batchStatus';
+import { batchEditError, batchEditMessages } from '../products/batchEditPolicy';
 import { getActiveTenantDatabase, getActiveTenantRuntime } from './tenantRuntimeRouter';
 
 const barcodeImportContexts = new WeakMap();
@@ -755,44 +756,11 @@ export const productsRepository = {
                     }
                     normalizedBatchData.metadata = metadata;
                 }
-                if (pharmacy.recorded && pharmacy.kind === 'medicine') {
-                    const normalizeManufacturer = (value) => String(value || '').trim().toLowerCase();
-                    const originalManufacturer = normalizeManufacturer(
-                        existingBatch?.manufacturerBatchId || existingBatch?.manufacturer_batch_id
-                    );
-                    const nextManufacturer = normalizeManufacturer(
-                        normalizedBatchData.manufacturerBatchId || normalizedBatchData.manufacturer_batch_id
-                    );
-                    const wasArchived = isBatchArchived(existingBatch);
-                    const isReactivated = !normalizedBatchData.deletedAt && !normalizedBatchData.deleted_at
-                        && normalizedBatchData.isActive !== false && normalizedBatchData.status !== 'archived';
-                    if (wasArchived && isReactivated) {
-                        throw new DatabaseError('PHARMACY_ARCHIVED_BATCH_EXISTS',
-                            'Este lote ya está archivado. Revisa Lotes / historial; no se puede reactivar ni duplicar su identidad.');
-                    }
-                    if (existingBatch && originalManufacturer && originalManufacturer !== nextManufacturer) {
-                        throw new DatabaseError('PHARMACY_BATCH_IDENTITY_IMMUTABLE',
-                            'La identidad del lote de fabricante no se puede cambiar después de registrarla.');
-                    }
-                    if (normalizedBatchData.stock > Number(existingBatch?.stock || 0)) {
-                        throw new DatabaseError('PHARMACY_BATCH_STOCK_INCREASE_REQUIRES_DOCUMENTED_RECEIPT',
-                            'El lote se crea con cero unidades. Para aumentar existencias usa la recepción con comprobante.');
-                    }
-                    if (nextManufacturer) {
-                        const duplicate = await db.table(STORES.PRODUCT_BATCHES)
-                            .where('productId').equals(normalizedBatchData.productId).toArray();
-                        const conflict = duplicate.find((batch) => batch.id !== normalizedBatchData.id
-                            && normalizeManufacturer(batch.manufacturerBatchId || batch.manufacturer_batch_id) === nextManufacturer);
-                        if (conflict) {
-                            const archived = isBatchArchived(conflict);
-                            const code = archived ? 'PHARMACY_ARCHIVED_BATCH_EXISTS' : 'PHARMACY_EXISTING_BATCH_REQUIRED';
-                            const message = archived
-                                ? 'Este lote ya está archivado. Revisa Lotes / historial; no se puede reactivar ni duplicar su identidad.'
-                                : 'Ya existe un lote con este código de fabricante. Consulta Lotes / historial y selecciona el lote existente.';
-                            throw new DatabaseError(code, message);
-                        }
-                    }
-                }
+                const error = await batchEditError(product, existingBatch, normalizedBatchData,
+                    () => db.table(STORES.PRODUCT_BATCHES).where('productId').equals(normalizedBatchData.productId).toArray(),
+                    () => Dexie.waitFor(import('../../store/useAppStore').then(({ useAppStore }) =>
+                        useAppStore.getState().companyProfile?.timezone)));
+                if (error) throw new DatabaseError(error, batchEditMessages[error]);
 
                 // 1. Guardar el lote (Upsert)
                 // Nota: Aquí podrías agregar validación Zod para batchData si creas un batchSchema

@@ -95,10 +95,27 @@ try:
     sql(catalog[start:catalog.index("$$;", start) + 3])
     sql((migrations / "20261208234500_far_cost_authority_01.sql").read_text()
         + "\n" + (migrations / "20261226164442_pharmacy_batch_receipt_01.sql").read_text()
-        + "\n" + (migrations / "20261226170721_pharmacy_parent_cost_projection.sql").read_text()
+        + "\n" + (migrations / "20261226170721_pharmacy_parent_cost_projection.sql").read_text())
+    start = catalog.index("create or replace function private.normalize_pos_sku_key(")
+    sql(catalog[start:catalog.index("$$;", start) + 3])
+    calendar = (migrations / "20261207232757_20261207120000_cad_reliability_01.sql").read_text()
+    sql("alter table public.business_profiles add column timezone text, add column updated_at timestamptz;"
+        + calendar[calendar.index("create or replace function private.pos_cad_business_timezone"):
+                   calendar.index("do $verify_shelf_life_helpers$")])
+    sql(stage2_function("private.pharmacy_stage2_guard_batch_upsert")
+        + "\n" + stage2_function("public.pos_upsert_product_batch_unlimited", "$function$")
+        + "\n" + (migrations / "20261227120000_gen_batch_receipt_guards_01.sql").read_text()
         + "\n" + (fixtures / "pharmacy_parent_cost_cases.sql").read_text()
         + "\n" + (fixtures / "pharmacy_batch_receipt_cases.sql").read_text()
-        + "\n" + (fixtures / "pharmacy_far_cost_authority_cases.sql").read_text())
+        + "\n" + (fixtures / "pharmacy_far_cost_authority_cases.sql").read_text()
+        + "\n" + (fixtures / "generic_batch_receipt_cases.sql").read_text())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(sql, f"select public.generic_receive('race-{i}',null,1,90,'{code}');", check=False)
+                 for i, code in enumerate(['Lot  C', ' lot c '])]
+        results = [call.result() for call in calls]
+    assert sorted(result.returncode for result in results) == [0, 3], results
+    assert any("PHARMACY_EXISTING_BATCH_REQUIRED" in result.stderr for result in results), results
+    print("PASS concurrent generic receipts and batch guards")
     print("PASS isolated pharmacy multilot projection and cost authority scenarios")
     print(sql("""select proname,md5(prosrc) from pg_proc where pronamespace='private'::regnamespace
       and proname in ('far_001_add_inventory_entry','recalculate_pos_product_projection',

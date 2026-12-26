@@ -327,6 +327,16 @@ describe('product sync repeated cutover safety', () => {
     });
   });
 
+  it.each(['PHARMACY_EXPIRED_BATCH', 'BATCH_EXPIRY_CONFLICT', 'PHARMACY_EXISTING_BATCH_REQUIRED',
+    'PHARMACY_ARCHIVED_BATCH_EXISTS'])('releases a rejected generic receipt without stock projection for %s', async (code) => {
+    const op = { ...receiptOperation, payload: { cloudInventoryEntry: true,
+      entry: { productId: 'other', batchId: null } } };
+    mocks.addInventoryEntry.mockRejectedValueOnce({ code: 'P0001', message: code });
+    await expect(productSyncHandler.pushOperation(op)).resolves.toMatchObject({ success: false, code });
+    expect(mocks.markReceiptRejected).toHaveBeenCalledWith(op.idempotencyKey, code);
+    expect(mocks.applyCloudCatalog).not.toHaveBeenCalled();
+  });
+
   it('records a definitive validation rejection without applying a stock projection', async () => {
     mocks.addInventoryEntry.mockRejectedValueOnce({ code: 'P0001', message: 'BATCH_NOT_FOUND' });
     await expect(productSyncHandler.pushOperation(receiptOperation)).resolves.toMatchObject({

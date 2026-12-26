@@ -11,6 +11,7 @@ import { productLocalRepository } from '../../../../services/products/productLoc
 import { createApparelSkuCandidate, resolveProductRubroContext } from '../../../../services/products/apparelSku';
 import { CANONICAL_BUSINESS_TYPES } from '../../../../utils/businessType';
 import Logger from '../../../../services/Logger';
+import { requiresDocumentedReceipt } from '../../../../services/products/batchEditPolicy';
 import { getPharmacyClassification } from '../../../../utils/pharmacyClassification';
 
 const DEFAULT_FORM_VALUES = {
@@ -32,8 +33,7 @@ const DEFAULT_FORM_VALUES = {
 
 const getInitialStockValue = (product, batchToEdit = null) => {
   if (batchToEdit) return batchToEdit.stock ?? '';
-  const pharmacy = getPharmacyClassification(product);
-  return pharmacy.recorded && pharmacy.kind === 'medicine' ? '0' : '';
+  return requiresDocumentedReceipt(product) ? '0' : '';
 };
 
 /**
@@ -231,6 +231,11 @@ export function useBatchFormController({
       }
 
       const { nStock, nCost } = validation.parsed;
+      if (requiresDocumentedReceipt(product) && getPharmacyClassification(product).kind === 'other'
+        && nStock > Number(batchToEdit?.stock ?? 0)) {
+        showMessageModal('Crea el lote en cero. Para recibir unidades usa Agregar existencia.');
+        return false;
+      }
       const batchId = isEditing ? batchToEdit.id : generateID('batch');
       const totalCosto = nCost * nStock;
       const currentProductPrice = Number(product?.price ?? 0);

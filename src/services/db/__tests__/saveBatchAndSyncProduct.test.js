@@ -138,6 +138,20 @@ describe('productsRepository.saveBatchAndSyncProduct', () => {
     expect(db.table).not.toHaveBeenCalledWith(STORES.INVENTORY_MOVEMENTS);
   });
 
+  it('separa identidad y recepción para other STRICT', async () => {
+    const { productsRepository } = await import('../products');
+    Object.assign(state.product, { expirationMode: 'STRICT', batchManagement: { enabled: true }, trackStock: true });
+    state.product.metadata.pharmacy = { kind: 'other' };
+    const lot = { id: 'empty', productId: state.product.id, stock: 0, manufacturerBatchId: 'A  B',
+      expiryDate: '2099-01-01', isActive: false, status: 'inactive' };
+    const save = (patch) => productsRepository.saveBatchAndSyncProduct({ ...lot, ...patch });
+    await save({});
+    await expect(save({ stock: 1 })).rejects.toMatchObject({ code: 'PHARMACY_BATCH_STOCK_INCREASE_REQUIRES_DOCUMENTED_RECEIPT' });
+    await expect(save({ id: 'dup', manufacturerBatchId: ' a b ' })).rejects.toMatchObject({ code: 'PHARMACY_EXISTING_BATCH_REQUIRED' });
+    expect(state.batches).toHaveLength(1);
+    expect(state.batches[0].stock).toBe(0);
+  });
+
   it('permite una identidad medicinal en cero, pero no la convierte en una recepción', async () => {
     const { productsRepository } = await import('../products');
     const { db, STORES } = await import('../dexie');

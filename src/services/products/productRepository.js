@@ -37,6 +37,7 @@ import {
   requiresConfirmedMedicineClassification,
   PHARMACY_CLASSIFICATION_REQUIRED_FOR_ACTIVATION
 } from '../../utils/pharmacyClassification';
+import { batchEditError, batchEditMessages as PHARMACY_BATCH_ERROR_MESSAGES, requiresDocumentedReceipt } from './batchEditPolicy';
 import { isBatchArchived } from './batchStatus';
 import { hasBatchChangedSinceSnapshot } from './batchEditSnapshot';
 import { notifyProductsChanged } from './productEvents';
@@ -374,12 +375,6 @@ const saveConflictIfNeeded = async ({ operation, response, localPayload }) => {
     source: 'productRepository'
   });
 };
-
-const PHARMACY_BATCH_ERROR_MESSAGES = Object.freeze({
-  PHARMACY_EXISTING_BATCH_REQUIRED: 'Ya existe un lote con este código de fabricante. Consulta Lotes / historial y selecciona el lote existente.',
-  PHARMACY_ARCHIVED_BATCH_EXISTS: 'Este lote ya está archivado. Revisa Lotes / historial; no se puede reactivar ni duplicar su identidad.',
-  PHARMACY_BATCH_IDENTITY_IMMUTABLE: 'La identidad del lote de fabricante no se puede cambiar después de registrarla.'
-});
 
 const getPharmacyBatchErrorCode = (error) => {
   const candidates = [error?.code, error?.message, error?.details, error?.hint, error?.response?.code]
@@ -797,14 +792,16 @@ export const productRepository = {
     });
     assertPreparationContext();
     const pharmacy = getPharmacyClassification(prepared.product);
-    if (!prepared.editing && pharmacy.recorded && pharmacy.kind === 'medicine' && (
+    if (!prepared.editing && requiresDocumentedReceipt(prepared.product) && (
       Number(prepared.product.stock || 0) > 0 ||
       prepared.batches.some((batch) => Number(batch.stock || 0) > 0)
     )) {
       return {
         success: false,
         code: 'PHARMACY_INITIAL_STOCK_REQUIRES_DOCUMENTED_RECEIPT',
-        message: 'Guarda el medicamento con existencia cero y registra la recepción con comprobante.'
+        message: pharmacy.kind === 'medicine'
+          ? 'Guarda el medicamento con existencia cero y registra la recepción con comprobante.'
+          : 'Guarda el producto en cero y usa Agregar existencia para recibir unidades.'
       };
     }
     const operation = prepared.editing ? 'updated' : 'created';
@@ -1244,37 +1241,11 @@ export const productRepository = {
     assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
     const currentBatch = existingBatch || (batchData.id ? await productLocalRepository.getBatchSnapshotById(batchData.id) : null);
     assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
-    const pharmacy = getPharmacyClassification(parent || {});
-    if (pharmacy.recorded && pharmacy.kind === 'medicine') {
-      const original = currentBatch;
-      const originalManufacturer = String(original?.manufacturerBatchId || '').trim().toLowerCase();
-      const nextManufacturer = String(batchData.manufacturerBatchId || '').trim().toLowerCase();
-      const wasArchived = isBatchArchived(original);
-      const isReactivated = (batchData.deletedAt === undefined || batchData.deletedAt === null)
-        && (batchData.deleted_at === undefined || batchData.deleted_at === null)
-        && batchData.isActive !== false && batchData.status !== 'archived';
-      if (wasArchived && isReactivated) return pharmacyBatchFailure('PHARMACY_ARCHIVED_BATCH_EXISTS');
-      if (original && originalManufacturer && originalManufacturer !== nextManufacturer) {
-        return pharmacyBatchFailure('PHARMACY_BATCH_IDENTITY_IMMUTABLE');
-      }
-      if (nextManufacturer) {
-        const batches = await productLocalRepository.getBatchesByProductId(parent.id);
-        assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
-        const duplicate = batches.find((batch) => batch.id !== batchData.id
-          && String(batch.manufacturerBatchId || '').trim().toLowerCase() === nextManufacturer);
-        if (duplicate) return pharmacyBatchFailure(
-          isBatchArchived(duplicate)
-            ? 'PHARMACY_ARCHIVED_BATCH_EXISTS' : 'PHARMACY_EXISTING_BATCH_REQUIRED'
-        );
-      }
-      if (Number(batchData.stock || 0) > Number(original?.stock || 0)) {
-        return {
-          success: false,
-          code: 'PHARMACY_BATCH_STOCK_INCREASE_REQUIRES_DOCUMENTED_RECEIPT',
-          message: 'El lote se crea con cero unidades. Para aumentar existencias usa la recepción con comprobante.'
-        };
-      }
-    }
+    const error = await batchEditError(parent, currentBatch, { ...currentBatch, ...batchData },
+      () => productLocalRepository.getBatchesByProductId(batchData.productId),
+      () => useAppStore.getState().companyProfile?.timezone);
+    assertProductInventoryMutationCurrent(actorHandle, { inventory: true });
+    if (error) return pharmacyBatchFailure(error);
     const mode = getMode();
     const skuKey = normalizeSkuKey(batchData.sku);
     const skuChanged = skuKey !== normalizeSkuKey(currentBatch?.skuKey || currentBatch?.sku_key || currentBatch?.sku);

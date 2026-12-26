@@ -7,7 +7,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { assertLocalTenantSyncAccess } from '../tenant/localTenantGuard';
 import { getPharmacyClassification, isSpecialPharmacyProduct } from '../../utils/pharmacyClassification';
 import { projectBatchCost, requiresVariant, hasVariantAttributes } from '../products/batchCostProjection';
-import { isBatchArchived, isPharmacyReceiptDestination } from '../products/batchStatus';
+import { manufacturerKey, isCurrentReceiptDate, isBatchArchived, isPharmacyReceiptDestination } from '../products/batchStatus';
 import { PRODUCT_CLOUD_SYNC_BADGE_STATUS, resolveProductCloudSyncBadge } from '../products/productConstants';
 import { canAddInventoryEntry, hasInventoryRecipe } from './inventoryEntryEligibility';
 import { notifyProductsChanged } from '../products/productEvents';
@@ -56,10 +56,6 @@ const expiryDay = (value) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
   const parsed = new Date(`${day}T00:00:00.000Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day ? day : null;
-};
-const localToday = () => {
-  const now = new Date();
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 };
 const payloadHash = (payload) => JSON.stringify(payload);
 const assertInventoryMutationCurrent = (actorHandle) => (
@@ -318,13 +314,17 @@ export const addInventoryEntry = async ({
       if (target && productHasVariants && !hasVariantAttributes(target)) throw domainError('VARIANT_NOT_FOUND');
       if (!target) {
         if (productHasVariants) throw domainError('VARIANT_REQUIRED');
-        if (pharmacyMedicine) {
-          const manufacturer = String(entry.manufacturerBatchId || '').trim().toLowerCase();
-          if (!manufacturer || !expiryDay(entry.expiryDate)) throw domainError('PHARMACY_BATCH_IDENTITY_REQUIRED');
+        if (pharmacyMedicine || manufacturerKey(entry.manufacturerBatchId)) {
+          const manufacturer = manufacturerKey(entry.manufacturerBatchId);
+          if (pharmacyMedicine && (!manufacturer || !expiryDay(entry.expiryDate))) throw domainError('PHARMACY_BATCH_IDENTITY_REQUIRED');
           const matchingManufacturer = batches.find((batch) =>
             !(cloudReceipt && batch.rejectedLegacyInventory)
-            && String(batch.manufacturerBatchId || '').trim().toLowerCase() === manufacturer
+            && manufacturerKey(batch.manufacturerBatchId) === manufacturer
           );
+          if (matchingManufacturer && !pharmacyMedicine && !isBatchArchived(matchingManufacturer)
+            && expiryDay(matchingManufacturer.expiryDate) !== expiryDay(entry.expiryDate)) {
+            throw domainError('BATCH_EXPIRY_CONFLICT');
+          }
           if (matchingManufacturer) throw domainError(
             isBatchArchived(matchingManufacturer)
               ? 'PHARMACY_ARCHIVED_BATCH_EXISTS' : 'PHARMACY_EXISTING_BATCH_REQUIRED'
@@ -332,6 +332,12 @@ export const addInventoryEntry = async ({
         }
         target = makeNewBatch({ product, operationId: resolvedOperationId, entry, timestamp });
         newTarget = true;
+      }
+      if ((pharmacyMedicine || isStrict(product)) && target.expiryDate) {
+        if (!pharmacyMedicine && isBatchArchived(target)) throw domainError('PHARMACY_ARCHIVED_BATCH_EXISTS');
+        if (!isCurrentReceiptDate(target, useAppStore.getState().companyProfile?.timezone)) {
+          throw domainError('PHARMACY_EXPIRED_BATCH');
+        }
       }
       if (pharmacyMedicine) {
         if (!isPharmacyReceiptDestination(target)) {
@@ -341,7 +347,7 @@ export const addInventoryEntry = async ({
         if (!String(target.manufacturerBatchId || '').trim() || !expiry) {
           throw domainError('PHARMACY_BATCH_IDENTITY_REQUIRED');
         }
-        if (expiry < localToday()) throw domainError('PHARMACY_EXPIRED_BATCH');
+
         const receipt = entry.metadata?.pharmacyReceipt;
         const receiptManufacturer = String(receipt?.manufacturerBatchId || '').trim().toLowerCase();
         const receiptExpiry = expiryDay(receipt?.expiryDate);
@@ -351,8 +357,8 @@ export const addInventoryEntry = async ({
           throw domainError('PHARMACY_RECEIPT_BATCH_MISMATCH');
         }
       }
-      if (isStrict(product) && (!target.manufacturerBatchId || !target.expiryDate)) {
-        throw domainError(!target.manufacturerBatchId ? 'STRICT_MANUFACTURER_BATCH_REQUIRED' : 'STRICT_EXPIRY_REQUIRED');
+      if (isStrict(product) && (!manufacturerKey(target.manufacturerBatchId) || !target.expiryDate)) {
+        throw domainError(!manufacturerKey(target.manufacturerBatchId) ? 'STRICT_MANUFACTURER_BATCH_REQUIRED' : 'STRICT_EXPIRY_REQUIRED');
       }
 
       const previousBatchStock = asNumber(target.stock, 0);
@@ -370,7 +376,7 @@ export const addInventoryEntry = async ({
         supplier: entry.supplier || target.supplier || null,
         isActive: true,
         status: 'active',
-        ...(pharmacyMedicine ? { trackStock: true, activeStockStatus: 1 } : {}),
+        ...(pharmacyMedicine || isStrict(product) ? { trackStock: true, activeStockStatus: 1 } : {}),
         updatedAt: timestamp
       };
       if (!cloudConfirmation) {
@@ -597,6 +603,7 @@ export const inventoryEntryErrors = Object.freeze({
   PHARMACY_BATCH_IDENTITY_REQUIRED: 'Registra un lote de fabricante y una caducidad válidos.',
   PHARMACY_EXISTING_BATCH_REQUIRED: 'Ya existe este lote de fabricante: selecciónalo para registrar otra recepción.',
   PHARMACY_ARCHIVED_BATCH_EXISTS: 'Este lote de fabricante ya existe archivado. Revisa su estado en Lotes / historial antes de registrar una recepción; no crees otro lote con la misma identidad.',
+  BATCH_EXPIRY_CONFLICT: 'Este lote de fabricante ya existe con otra caducidad. Revisa el historial.',
   PHARMACY_EXPIRED_BATCH: 'No se pueden recibir lotes vencidos como existencia vendible.',
   PHARMACY_CLOUD_SESSION_REQUIRED: 'Inicia una sesión autorizada para registrar existencias en Nube.',
   PHARMACY_CLOUD_OFFLINE: 'Conéctate a internet para confirmar la recepción.',
