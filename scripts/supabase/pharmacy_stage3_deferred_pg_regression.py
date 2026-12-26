@@ -772,6 +772,10 @@ try:
       assert [green[k] for k in keys] == [15,12,3,0,0,0], green
       assert scalar("SELECT sum(amount) FROM public.pos_cash_movements WHERE sale_id='financial-paid'") in ('12','12.00')
       print('LOY REPORT GREEN',json.dumps({k:green[k] for k in keys}),flush=True)
+      sql("UPDATE private.pos_loyalty_entries SET event_type='earn' WHERE idempotency_key='redeem-test'")
+      no_redemption=wallet_report()
+      assert no_redemption['initial_collected_total'] is None and no_redemption['wallet_applied_total'] is None and no_redemption['originated_credit_total'] is None
+      sql("UPDATE private.pos_loyalty_entries SET event_type='redeem' WHERE idempotency_key='redeem-test'")
       # Traditional v1 consumers continue to receive money, without a wallet component.
       sql("UPDATE private.pos_loyalty_entries SET event_type='earn' WHERE idempotency_key='redeem-test'; UPDATE public.pos_sale_payments SET method='card' WHERE id='loy-report-wallet'")
       traditional=wallet_report()
