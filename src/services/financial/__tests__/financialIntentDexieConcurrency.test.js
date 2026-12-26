@@ -1371,6 +1371,15 @@ it.each([false, true])('retains protected BLOCKED evidence across reopen without
   await db.open();
   expect(countCommercialOrders(new Map([[orderId, order]]))).toBe(0);
   expect(await refresh()).toHaveLength(0);
+  const expectedReviews = [{ id: orderId, attempt: attemptId, intent: intent.id }];
+  await expect(refreshPersistedActorCheckoutOwnership({ tenant, expectedReviews })).resolves.toEqual([]);
+  const stale = [{ ...expectedReviews[0], attempt: 'another-attempt' }];
+  await expect(refreshPersistedActorCheckoutOwnership({ tenant, expectedReviews: stale }))
+    .rejects.toThrow('CHECKOUT_REVIEW_UNVERIFIED');
+  const unavailable = vi.spyOn(intents, 'get').mockRejectedValueOnce(new Error('unavailable'));
+  await expect(refreshPersistedActorCheckoutOwnership({ tenant, expectedReviews }))
+    .rejects.toThrow('CHECKOUT_REVIEW_UNVERIFIED');
+  unavailable.mockRestore();
   expect(await sales.get(orderId)).toEqual(order);
   expect(await intents.get(intent.id)).toEqual(row);
   expect(executeCalls()).toHaveLength(0);

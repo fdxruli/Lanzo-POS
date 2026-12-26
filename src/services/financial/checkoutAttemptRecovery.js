@@ -83,8 +83,8 @@ export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolea
 export const matchesParkedDirectEvidence = (order, intent, tenant) => (
   isQuiescentDirectCheckoutReview(order, intent, tenant)
   || (isCheckoutPendingReview(order)
-    && order.checkoutContinuityVersion === undefined
-    && order.checkoutDirectReviewHashV1 === undefined
+    && [undefined, null].includes(order.checkoutContinuityVersion)
+    && [undefined, null].includes(order.checkoutDirectReviewHashV1)
     && order.checkoutTenantOpaqueId === tenant?.opaqueId
     && order.checkoutTenantDatabaseName === tenant?.databaseName
     && intent?.status === 'BLOCKED' && intent.lastReceiptStatus === 'BLOCKED'
@@ -413,7 +413,8 @@ export const releaseCheckoutWithoutIntent = async ({ db, stores, orderId, attemp
     actorHandle.assertCurrent('pos');
     const order = await sales.get(orderId);
     if (!ownsDurableCheckout(order, attemptId, actorHandle)) return { outcome: 'unresolved' };
-    if (order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) return { outcome: 'pending' };
+    if (order.checkoutParkedAttemptId || order.checkoutDirectReviewHashV1
+      || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) return { outcome: 'pending' };
     if ((await checkoutIntentsForOrder(intents, orderId)).length) return { outcome: 'pending' };
     actorHandle.assertCurrent('pos');
     await sales.update(orderId, clearedCheckoutAttempt);
@@ -429,6 +430,7 @@ export const bindCheckoutFinancialIntent = async ({ sales, intent, binding, acto
   if (order?.ecommerceFinancialReviewFence || order?.ecommerceFinancialReviewPersistencePending === true
       || !ownsDurableCheckout(order, binding.attemptId, actorHandle)
       || intent.requestPayload?.sale?.local_sale_id !== binding.orderId
+      || order.checkoutParkedAttemptId || order.checkoutDirectReviewHashV1
       || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) {
     throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
   }

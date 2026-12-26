@@ -86,7 +86,7 @@ export const configureActorOperationalPersistence = ({
   return true;
 };
 
-export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null, expectedReviews = [], assertCurrent } = {}) => {
+export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null, expectedReviews = [], assertCurrent, verificationId } = {}) => {
   if (!operationalDb || !operationalStores?.SALES) {
     throw new ActorRuntimeError(ACTOR_RUNTIME_ERROR_CODES.CONTEXT_LOCKED, {
       reason: 'actor_operational_persistence_not_configured'
@@ -131,7 +131,8 @@ export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null, ex
         return { locks, idle };
       });
       const writing = getPendingActorOperations().some(op => op.tenantOpaqueId === tenant.opaqueId
-        && ['sales.processSale', 'activeOrders.lockOrderForCheckout', 'financialIntent.recover'].includes(op.label));
+        && op.id !== verificationId
+        && ['sales.processSale', 'activeOrders.lockOrderForCheckout', 'financialIntent.recover', 'checkout.verify'].includes(op.label));
       confirmed = snapshot.locks.filter(order => snapshot.idle.has(order.id));
       activeSales = writing ? snapshot.locks : snapshot.locks.filter(order => !snapshot.idle.has(order.id));
     } catch { /* Keep ownership for every original lock on unverifiable evidence. */ }
