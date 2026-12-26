@@ -72,6 +72,19 @@ describe('scoped official statistics repository', () => {
     expect(mocks.save).not.toHaveBeenCalled();
   });
 
+  it('requests the Cloud aggregate with adjacent ranges, preserves actor context, and never reads a cache', async () => {
+    const previousRange = { previousDateFrom: '2026-11-24T06:00:00.000Z', previousDateTo: range.dateFrom };
+    await reportsRepository.getSalesFinalBusinessInsights({ ...range, ...previousRange, scope: 'mine' }, scoped);
+    expect(mocks.rpc).toHaveBeenCalledWith('pos_get_sales_final_business_insights', expect.objectContaining({
+      p_scope: 'mine', p_date_from: range.dateFrom, p_date_to: range.dateTo,
+      p_previous_date_from: previousRange.previousDateFrom,
+      p_previous_date_to: previousRange.previousDateTo
+    }));
+    expect(mocks.snapshot).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.local).not.toHaveBeenCalled();
+  });
+
   it.each(['getSalesFinalOverview', 'getSalesFinalHistory'])('partitions %s request cache by business, session, scope, range and customer', async (method) => {
     const filters = { ...range, licenseKey: 'test-license', scope: 'license', requestContextKey: scoped.cacheContextKey };
     const variants = [
@@ -88,7 +101,7 @@ describe('scoped official statistics repository', () => {
     expect(keys.every((key) => !key.includes(scoped.cacheContextKey))).toBe(true);
   });
 
-  it.each(['getOverviewReport', 'getSalesFinalHistory'])('rejects errors for %s without local fallback or a persisted snapshot', async (method) => {
+  it.each(['getOverviewReport', 'getSalesFinalHistory', 'getSalesFinalBusinessInsights'])('rejects errors for %s without local fallback or a persisted snapshot', async (method) => {
     mocks.rpc.mockResolvedValue({ data: null, error: new Error('CLOUD_READ_FAILED') });
     mocks.snapshot.mockResolvedValue({ payload: { success: true, overview: { net_sales_total: 999 } } });
     await expect(reportsRepository[method]({ ...range, scope: 'license' }, scoped)).rejects.toThrow('CLOUD_READ_FAILED');

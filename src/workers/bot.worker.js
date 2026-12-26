@@ -37,7 +37,7 @@ self.onmessage = async ({ data }) => {
     } else if (type === 'COMPUTE_END' && computation) {
       const value = computation.operation === 'financial'
         ? { ...computation.accumulator.result(), hasIncompleteItems: computation.incomplete }
-        : computation.operation === 'stock' ? computation.accumulator : [...computation.accumulator.values()].sort((a, b) => b.quantity - a.quantity).slice(0, 5);
+        : computation.operation === 'stock' ? computation.accumulator : [...computation.accumulator.values()].filter(row => row.quantity !== null).sort((a, b) => b.quantity - a.quantity).slice(0, 5);
       computation = null;
       self.postMessage({ id, type: 'RESULT', value });
     } else {

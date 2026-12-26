@@ -65,7 +65,7 @@ const isPharmacyBatchCostSnapshot = (item = {}) => (
     Array.isArray(item.batchesUsed) && item.batchesUsed.length > 0)
 );
 
-const exactPhysicalNumber = (value) => (
+export const exactPhysicalNumber = (value) => (
   typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : Number.NaN
 );
 const hasCompletePharmacyBatchCost = (item, amount) => {

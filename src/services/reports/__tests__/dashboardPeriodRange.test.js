@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CLOUD_STATS_PERIODS, buildCloudStatsRange, cloudReportMatchesRange, describeCloudStatsRange
+  CLOUD_STATS_PERIODS, buildCloudStatsRange, buildPreviousCloudStatsRange,
+  cloudReportMatchesRange, countBusinessCalendarDays, describeCloudStatsRange
 } from '../dashboardPeriodRange';
 
 describe('Períodos Dashboard Cloud', () => {
@@ -51,5 +52,20 @@ describe('Períodos Dashboard Cloud', () => {
   it('keeps business calendar days correct through a DST boundary', () => {
     const requested = buildCloudStatsRange('today', new Date('2026-03-08T12:00:00.000Z'), 'America/New_York');
     expect(requested).toEqual({ dateFrom: '2026-03-08T05:00:00.000Z', dateTo: '2026-03-09T04:00:00.000Z' });
+  });
+
+  it('builds an equal prior period using the business calendar across daylight saving time', () => {
+    const current = buildCloudStatsRange('last7', new Date('2026-03-09T12:00:00.000Z'), 'America/New_York');
+    expect(countBusinessCalendarDays(current, 'America/New_York')).toBe(7);
+    expect(current).toEqual({ dateFrom: '2026-03-03T05:00:00.000Z', dateTo: '2026-03-10T04:00:00.000Z' });
+    expect(buildPreviousCloudStatsRange(current, 'America/New_York')).toEqual({
+      dateFrom: '2026-02-24T05:00:00.000Z',
+      dateTo: '2026-03-03T05:00:00.000Z'
+    });
+  });
+
+  it('returns no comparison range for an invalid current period', () => {
+    expect(buildPreviousCloudStatsRange(null, 'UTC')).toBeNull();
+    expect(buildPreviousCloudStatsRange({ dateFrom: '2026-12-02', dateTo: '2026-12-02' }, 'UTC')).toBeNull();
   });
 });
