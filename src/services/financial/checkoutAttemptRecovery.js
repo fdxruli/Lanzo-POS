@@ -18,6 +18,12 @@ export const isDirectCheckoutDraft = order => Boolean(order
   && order.reservationAuthority !== 'cloud'
   && !(order.items || []).some(item => item?.inventoryReservation?.source === 'table'));
 
+// Session snapshots redact the parked marker. Treat a linked locked draft
+// as private even before the authoritative SALES row has been read.
+export const isLinkedDirectDraft = order => isDirectCheckoutDraft(order)
+  && Boolean(order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey
+    || order.checkoutParkedAttemptId || order.checkoutDirectReviewHashV1);
+
 // Only the verified, dispatched direct checkout can vacate a cart slot.
 export const isCheckoutPendingReview = order => Boolean(
   order?.isLockedForCheckout === true && isDirectCheckoutDraft(order)
@@ -28,8 +34,8 @@ export const isCheckoutPendingReview = order => Boolean(
 // Keep another cashier's protected draft out of the editable/visible session,
 // without deleting the durable row or its provisional inventory claims.
 export const isForeignDirectCheckoutReview = (order, actorKey) => (
-  order?.checkoutContinuityVersion === 1 && isCheckoutPendingReview(order)
-  && order.checkoutActorKey !== actorKey
+  isCheckoutPendingReview(order)
+  && (!present(actorKey) || order.checkoutActorKey !== actorKey)
 );
 
 // One durable identity/status classifier shared by parking and handoff.
@@ -76,6 +82,20 @@ export const isQuiescentDirectCheckoutReview = (order, intent, tenant) => Boolea
   && intent?.requestHash === order.checkoutDirectReviewHashV1
   && hasBoundDispatchedDirectReview(order, intent)
   && checkoutLeaseAllowsParking(intent)
+);
+
+// Pre-R1 parking stored only the attempt marker. Never downgrade a partial
+// modern marker to legacy. This proves inactivity only, never a rollback.
+export const matchesParkedDirectEvidence = (order, intent, tenant) => (
+  isQuiescentDirectCheckoutReview(order, intent, tenant)
+  || (isCheckoutPendingReview(order)
+    && [undefined, null].includes(order.checkoutContinuityVersion)
+    && [undefined, null].includes(order.checkoutDirectReviewHashV1)
+    && order.checkoutTenantOpaqueId === tenant?.opaqueId
+    && order.checkoutTenantDatabaseName === tenant?.databaseName
+    && intent?.status === 'BLOCKED' && intent.lastReceiptStatus === 'BLOCKED'
+    && hasBoundDispatchedDirectReview(order, intent)
+    && checkoutLeaseAllowsParking(intent))
 );
 
 // Cloud preparation has independent remote, conversion and local checkout
@@ -399,7 +419,8 @@ export const releaseCheckoutWithoutIntent = async ({ db, stores, orderId, attemp
     actorHandle.assertCurrent('pos');
     const order = await sales.get(orderId);
     if (!ownsDurableCheckout(order, attemptId, actorHandle)) return { outcome: 'unresolved' };
-    if (order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) return { outcome: 'pending' };
+    if (order.checkoutParkedAttemptId || order.checkoutDirectReviewHashV1
+      || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) return { outcome: 'pending' };
     if ((await checkoutIntentsForOrder(intents, orderId)).length) return { outcome: 'pending' };
     actorHandle.assertCurrent('pos');
     await sales.update(orderId, clearedCheckoutAttempt);
@@ -415,6 +436,7 @@ export const bindCheckoutFinancialIntent = async ({ sales, intent, binding, acto
   if (order?.ecommerceFinancialReviewFence || order?.ecommerceFinancialReviewPersistencePending === true
       || !ownsDurableCheckout(order, binding.attemptId, actorHandle)
       || intent.requestPayload?.sale?.local_sale_id !== binding.orderId
+      || order.checkoutParkedAttemptId || order.checkoutDirectReviewHashV1
       || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) {
     throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
   }

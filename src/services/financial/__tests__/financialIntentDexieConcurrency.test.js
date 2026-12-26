@@ -110,7 +110,7 @@ import { createActorRuntimeController } from '../../auth/actorRuntimeController'
 import { classifyCheckoutLease, checkoutIntentsForOrder, isParkedCloudEcommerceReview, isQuiescentDirectCheckoutReview, countCommercialOrders } from '../checkoutAttemptRecovery';
 import { parkCloudEcommerceReview } from '../cloudEcommerceReviewParking';
 import { recoverFinancialIntent } from '../financialIntentRecovery';
-import { getPendingActorOperations, assertActorSessionCanClose } from '../../auth/actorOperationalHandoff';
+import { configureActorOperationalPersistence, refreshPersistedActorCheckoutOwnership, getPendingActorOperations, assertActorSessionCanClose } from '../../auth/actorOperationalHandoff';
 import {
   bindPreparedCloudEcommerceFinancialIntent,
   FINANCIAL_INTENT_STATUS,
@@ -1347,4 +1347,56 @@ it('R1.4 requires a canonical expiry and a valid clock', () => {
     expect(classifyCheckoutLease({ ...lease, recoveryLeaseId: value })).toBe('INVALID');
     expect(classifyCheckoutLease({ ...lease, recoveryLeaseUntil: value })).toBe('INVALID');
   }
+});
+
+it.each([false, true])('retains protected BLOCKED evidence across reopen without owning checkout (modern=%s)', async modern => {
+  const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('protected-k');
+  const db = runtime.database;
+  const sales = db.table('sales');
+  const intents = db.table('financial_intents');
+  const tenant = runtime.handle.tenant;
+  configureActorOperationalPersistence({ db, salesStore: 'sales' });
+  const refresh = () => refreshPersistedActorCheckoutOwnership({ tenant });
+  await intents.update(intent.id, {
+    status: 'BLOCKED', lastReceiptStatus: 'BLOCKED', dispatchAttemptCount: 1,
+    firstDispatchAt: '2026-01-01T00:00:00Z', lastDispatchAt: '2026-01-01T00:00:00Z'
+  });
+  await sales.update(orderId, { checkoutActorGeneration: runtime.handle.generation });
+  expect(await refresh()).toHaveLength(1);
+  await sales.update(orderId, { checkoutParkedAttemptId: attemptId,
+    ...(modern ? { checkoutContinuityVersion: 1, checkoutDirectReviewHashV1: intent.requestHash } : {}) });
+  const order = await sales.get(orderId);
+  const row = await intents.get(intent.id);
+  db.close();
+  await db.open();
+  expect(countCommercialOrders(new Map([[orderId, order]]))).toBe(0);
+  expect(await refresh()).toHaveLength(0);
+  const expectedReviews = [{ id: orderId, attempt: attemptId, intent: intent.id }];
+  await expect(refreshPersistedActorCheckoutOwnership({ tenant, expectedReviews })).resolves.toEqual([]);
+  const stale = [{ ...expectedReviews[0], attempt: 'another-attempt' }];
+  await expect(refreshPersistedActorCheckoutOwnership({ tenant, expectedReviews: stale }))
+    .rejects.toThrow('CHECKOUT_REVIEW_UNVERIFIED');
+  const unavailable = vi.spyOn(intents, 'get').mockRejectedValueOnce(new Error('unavailable'));
+  await expect(refreshPersistedActorCheckoutOwnership({ tenant, expectedReviews }))
+    .rejects.toThrow('CHECKOUT_REVIEW_UNVERIFIED');
+  unavailable.mockRestore();
+  expect(await sales.get(orderId)).toEqual(order);
+  expect(await intents.get(intent.id)).toEqual(row);
+  expect(executeCalls()).toHaveLength(0);
+  for (const change of [
+    { originDeviceRef: 'other' }, { cashSessionId: 'other' }, { canonicalRequest: {} },
+    { requestHash: 'sha256:' + '0'.repeat(64) }, { recoveryLeaseId: 'partial' },
+    { recoveryLeaseId: 'live', recoveryLeaseUntil: new Date(Date.now() + 60000).toISOString() }
+  ]) {
+    await intents.put({ ...row, ...change });
+    expect(await refresh()).toHaveLength(1);
+  }
+  await intents.put(row);
+  await intents.add({ ...row, id: 'duplicate', idempotencyKey: 'duplicate-k' });
+  expect(await refresh()).toHaveLength(1);
+  await intents.delete('duplicate');
+  await sales.update(orderId, { checkoutContinuityVersion: 1, checkoutDirectReviewHashV1: null });
+  expect(await refresh()).toHaveLength(1);
+  await sales.put(order);
+  expect(await refresh()).toHaveLength(0);
 });

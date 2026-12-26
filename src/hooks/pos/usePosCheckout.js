@@ -72,7 +72,28 @@ const samePresentationOwner = (a, b) => Boolean(a && b && [
     'deviceRef', 'tenantId', 'tenantDatabase', 'tenantGeneration'
 ].every(key => a[key] === b[key]));
 
-const DIRECT_REVIEW_MESSAGE = 'El intento FIN01 sigue protegido. No repitas el cobro. Puedes iniciar otra venta independiente.';
+const hasDirectEvidenceMismatch = (order, intents, handle) => {
+    if (!isDirectCheckoutDraft(order) || !order.isLockedForCheckout) return false;
+    const bound = order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey
+        || order.checkoutParkedAttemptId || order.checkoutDirectReviewHashV1;
+    if (!bound) return intents.length > 0;
+    const [intent] = intents;
+    return intents.length !== 1 || !ownsDurableCheckout(order, order.checkoutAttemptId, handle)
+        || order.checkoutFinancialIntentId !== intent.id
+        || order.checkoutFinancialIdempotencyKey !== intent.idempotencyKey
+        || (order.checkoutParkedAttemptId && order.checkoutParkedAttemptId !== order.checkoutAttemptId)
+        || (order.checkoutDirectReviewHashV1 && order.checkoutDirectReviewHashV1 !== intent.requestHash);
+};
+
+const directReviewMessage = status => {
+    if (status === 'BLOCKED') {
+        return 'El pedido está apartado y protegido. Falta un recibo de cobro o de reversión. Conserva la referencia para revisión con soporte. No repitas el cobro. Puedes iniciar otra venta independiente.';
+    }
+    const outcome = status === 'COMPLETED'
+        ? 'Cobro confirmado en Cloud. Falta verificar la actualización local.'
+        : 'El resultado sigue sin confirmarse.';
+    return outcome + ' El pedido está apartado y protegido. No repitas el cobro. Puedes iniciar otra venta independiente.';
+};
 
 const hasCheckoutWriter = (actorHandle, verificationId) => getPendingActorOperations().some(operation =>
     operation.id !== verificationId && operation.actorKey === actorHandle.actorKey
@@ -109,7 +130,7 @@ const parkDurablePendingCloudCheckout = async (snapshot, result, mode, verificat
             || (await checkoutIntentsForOrder(intents, orderId)).length !== 1) return null;
         // Preserve the old explicit BLOCKED verification; other classifications
         // are only accepted for checkouts created under this release.
-        if (historical ? intent.status !== 'BLOCKED' || intent.lastReceiptStatus !== 'BLOCKED'
+        if (historical ? !checkoutLeaseAllowsParking(intent) || intent.status !== 'BLOCKED' || intent.lastReceiptStatus !== 'BLOCKED'
             : order.checkoutContinuityVersion !== 1
               || (currentFailure && intent.originActorSessionId !== actorHandle.sessionId)
               || (prospective && !checkoutLeaseAllowsParking(intent))) return null;
@@ -137,23 +158,24 @@ const parkDurablePendingCloudCheckout = async (snapshot, result, mode, verificat
             || current.intent.operationType !== intent.operationType
             || current.intent.originActorSessionId !== intent.originActorSessionId
             || current.intent.cashSessionId !== intent.cashSessionId || current.intent.cashStationId !== intent.cashStationId
-            || (!historical && (current.intent.status !== intent.status
+            || (current.intent.status !== intent.status
                 || current.intent.lastReceiptStatus !== intent.lastReceiptStatus
                 || current.intent.dispatchAttemptCount !== intent.dispatchAttemptCount
                 || current.intent.firstDispatchAt !== intent.firstDispatchAt
                 || current.intent.lastDispatchAt !== intent.lastDispatchAt
                 || current.intent.recoveryLeaseId !== intent.recoveryLeaseId
                 || current.intent.recoveryLeaseUntil !== intent.recoveryLeaseUntil
-                || canonicalJsonV1(current.intent.responsePayload ?? null) !== canonicalJsonV1(intent.responsePayload ?? null)))
+                || canonicalJsonV1(current.intent.responsePayload ?? null) !== canonicalJsonV1(intent.responsePayload ?? null))
             || canonicalJsonV1(current.intent.canonicalRequest) !== canonicalJsonV1(canonicalRequest)
             || canonicalJsonV1(current.intent.requestPayload) !== canonicalJsonV1(intent.requestPayload)) return null;
         assertFinancialIntentRecoveryAuthority(current.intent, actorHandle);
-        if (prospective && hasCheckoutWriter(actorHandle, verificationId)) return null;
+        if (!currentFailure && hasCheckoutWriter(actorHandle, verificationId)) return null;
         const marker = { checkoutParkedAttemptId: checkoutAttemptId, ...(!historical ? { checkoutDirectReviewHashV1: requestHash } : {}) };
-        if (await sales.update(orderId, marker) !== 1) return null;
-        if (prospective && hasCheckoutWriter(actorHandle, verificationId)) throw new Error('CHECKOUT_PROCESSING');
+        if (current.order.checkoutParkedAttemptId !== checkoutAttemptId
+            && await sales.update(orderId, marker) !== 1) return null;
+        if (!currentFailure && hasCheckoutWriter(actorHandle, verificationId)) throw new Error('CHECKOUT_PROCESSING');
         actorHandle.assertCurrent('pos');
-        return { ...current.order, ...marker };
+        return { order: { ...current.order, ...marker }, status: current.intent.status };
     });
 };
 
@@ -1325,7 +1347,9 @@ export function usePosCheckout({
             return { success: false, code: 'CHECKOUT_PROCESSING' };
         }
         return runTrackedActorOperationWithHandle(actorHandle, 'checkout.verify', async ({ id }) => {
-        const refreshOwnership = () => refreshPersistedActorCheckoutOwnership({ tenant: actorHandle.tenant });
+        const refreshOwnership = () => refreshPersistedActorCheckoutOwnership({
+            tenant: actorHandle.tenant, verificationId: id, assertCurrent: () => actorHandle.assertCurrent('pos')
+        });
         const complete = async (sale) => {
             actorHandle.assertCurrent('pos');
             const logs = await db.table(STORES.TRANSACTION_LOG).filter(log => log?.saleId === orderId).toArray();
@@ -1375,6 +1399,10 @@ export function usePosCheckout({
             const intents = await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), orderId);
             actorHandle.assertCurrent('pos');
             const intent = intents.length === 1 ? intents[0] : null;
+            if (hasDirectEvidenceMismatch(durableOrder, intents, actorHandle)) {
+                showMessageModal('La identidad o la evidencia del intento no coincide. Conserva la referencia para revisión con soporte. No repitas el cobro.', null, { type: 'warning' });
+                return { success: false, code: 'CHECKOUT_EVIDENCE_MISMATCH' };
+            }
             let recoveryIntent = intent;
             let recoveryOutcome = null;
             if (intent
@@ -1416,9 +1444,9 @@ export function usePosCheckout({
             const prospective = durableOrder?.checkoutContinuityVersion === 1;
             if (intent && (prospective ? !durableOrder.checkoutParkedAttemptId
                 : intent.status === 'BLOCKED' && intent.lastReceiptStatus === 'BLOCKED')) {
-                const parked = await parkDurablePendingCloudCheckout({
+                const { order: parked, status: parkedStatus } = await parkDurablePendingCloudCheckout({
                     orderId, checkoutAttemptId: durableOrder?.checkoutAttemptId, origin: durableOrder?.origin
-                }, null, prospective ? 'prospective' : 'historical', id);
+                }, null, prospective ? 'prospective' : 'historical', id) || {};
                 if (parked) {
                     actorHandle.assertCurrent('pos');
                     const snapshot = checkoutSnapshotRef.current;
@@ -1427,8 +1455,8 @@ export function usePosCheckout({
                         checkoutSnapshotRef.current = null;
                     }
                     reflectDirectCheckoutParking(parked);
-                    if (prospective) await refreshOwnership();
-                    showMessageModal(DIRECT_REVIEW_MESSAGE, null, { type: 'warning' });
+                    await refreshOwnership();
+                    showMessageModal(directReviewMessage(parkedStatus), null, { type: 'warning' });
                     return { success: false, code: 'CHECKOUT_BLOCKED_REQUIRES_REVIEW', financialStatus: intent.status, commerciallyParked: true };
                 }
             }
@@ -2233,7 +2261,7 @@ export function usePosCheckout({
             if (snapshot.origin === 'ecommerce' || !snapshot.presentationFinancialStarted
                 || checkoutSnapshotRef.current !== snapshot || isSuccess) return false;
             try {
-                const parked = await parkDurablePendingCloudCheckout(snapshot, result, 'current');
+                const { order: parked, status: parkedStatus } = await parkDurablePendingCloudCheckout(snapshot, result, 'current') || {};
                 if (!parked || checkoutSnapshotRef.current !== snapshot) return false;
                 snapshot.localCommitUncertain = true;
                 snapshot.commitUncertainCode = 'CHECKOUT_BLOCKED_REQUIRES_REVIEW';
@@ -2243,7 +2271,7 @@ export function usePosCheckout({
                 try {
                     await refreshPersistedActorCheckoutOwnership({ tenant: snapshot.presentationHandle.tenant });
                 } catch { /* Keep the actor restart fence if storage is unavailable. */ }
-                showMessageModal(DIRECT_REVIEW_MESSAGE, null, { type: 'warning' });
+                showMessageModal(directReviewMessage(parkedStatus), null, { type: 'warning' });
                 return true;
             } catch (error) {
                 console.warn('[Checkout recovery] No se pudo apartar la revisión FIN01:', error?.code || error?.message);

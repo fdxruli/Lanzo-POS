@@ -26,6 +26,111 @@ describe('PosApplicationBootstrap cold administrative import', () => {
     vi.resetModules();
   });
 
+  it('runs the installed bootstrap guard against FIN01 before SKIP_WAITING and controllerchange reload', async () => {
+    const { loadPosReadyRuntime } = await import('../PosApplicationBootstrap');
+    const sw = await import('../../../pwa/adminServiceWorker');
+    const safety = await import('../../../pwa/adminUpdateSafety');
+    const handoff = await import('../../../services/auth/actorOperationalHandoff');
+    const { actorRuntimeController, createActorRuntimeController } = await import('../../../services/auth/actorRuntimeController');
+    const { financialRequestHashV1 } = await import('../../../services/financial/financialCanonicalV1');
+    const database = new Dexie('bootstrap-guard-' + crypto.randomUUID());
+    database.version(1).stores({ sales: 'id,status', financial_intents: 'id,operationType' });
+    await database.open();
+    const tenant = { opaqueId: 'qa', databaseName: database.name, generation: 1 };
+    const authority = createActorRuntimeController({ getTenantAuthority: () => tenant });
+    authority.beginAuthentication({ actorType: 'staff' });
+    authority.grant({ actorType: 'staff', actorId: 'next', sessionId: 'new', deviceRef: 'device', permissions: ['pos'] });
+    const handle = authority.capture();
+    const actorKey = 'staff:original';
+    const operationType = 'sale.cashier_inventory';
+    const request = { sale: { local_sale_id: 'held' }, items: [], payments: [] };
+    const sale = {
+      id: 'held', status: 'open', checkoutDraft: true, isLockedForCheckout: true, checkoutRecoveryVersion: 1,
+      checkoutAttemptId: 'a', checkoutParkedAttemptId: 'a', checkoutFinancialIntentId: 'i',
+      checkoutFinancialIdempotencyKey: 'k', checkoutActorKey: actorKey, checkoutActorGeneration: 1,
+      checkoutDeviceRef: 'device', checkoutTenantOpaqueId: tenant.opaqueId, checkoutTenantDatabaseName: tenant.databaseName
+    };
+    const intent = {
+      id: 'i', idempotencyKey: 'k', ledgerVersion: 1, requestContractVersion: 1, operationType,
+      requestPayload: request, ...await financialRequestHashV1({ operationType, request, actorKey }),
+      originActorKey: actorKey, originActorGeneration: 1, originActorSessionId: 'original', originDeviceRef: 'device',
+      originTenantOpaqueId: tenant.opaqueId, originTenantDatabaseName: tenant.databaseName,
+      status: 'BLOCKED', lastReceiptStatus: 'BLOCKED', dispatchAttemptCount: 1,
+      firstDispatchAt: '2026-01-01T00:00:00Z', lastDispatchAt: '2026-01-01T00:00:00Z'
+    };
+    const waiting = { postMessage: vi.fn() };
+    const worker = Object.assign(new EventTarget(), {
+      controller: {}, register: async () => Object.assign(new EventTarget(), { waiting })
+    });
+    const reload = vi.fn();
+    try {
+      const sync = await import('../../../services/sync/posSyncBootstrapAutoCoordinator');
+      vi.spyOn(sync, 'startPosSyncAutoBootstrap').mockImplementation(() => {});
+      const runtime = await loadPosReadyRuntime();
+      runtime.activate();
+      vi.spyOn(actorRuntimeController, 'getState').mockImplementation(authority.getState);
+      vi.spyOn(actorRuntimeController, 'capture').mockImplementation(authority.capture);
+      handoff.configureActorOperationalPersistence({ db: database, salesStore: 'sales' });
+      await sw.startAdminServiceWorker({ navigatorTarget: { serviceWorker: worker },
+        windowTarget: { location: { reload }, setTimeout, clearTimeout } });
+      await database.sales.put(sale);
+      await database.financial_intents.put(intent);
+      // The signed-in cashier cannot see the original review in the cart.
+      expect(safety.getAdminParkedCheckouts()).toEqual([]);
+      const blocked = async () => {
+        await expect(sw.activateAdminServiceWorkerUpdate()).rejects.toMatchObject({ code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
+        expect(waiting.postMessage).not.toHaveBeenCalled();
+      };
+      for (const change of [
+        { requestHash: 'sha256:' + '0'.repeat(64) }, { originDeviceRef: 'different' }, { status: 'PREPARED' },
+        { recoveryLeaseId: 'live', recoveryLeaseUntil: new Date(Date.now() + 60000).toISOString() }
+      ]) {
+        await database.financial_intents.put({ ...intent, ...change });
+        await blocked();
+      }
+      await database.financial_intents.put(intent);
+      await database.financial_intents.add({ ...intent, id: 'second', idempotencyKey: 'second' });
+      await blocked();
+      await database.financial_intents.delete('second');
+      await database.sales.update(sale.id, { checkoutAttemptId: 'different' });
+      await blocked();
+      await database.sales.update(sale.id, { isLockedForCheckout: false });
+      await blocked();
+      await database.sales.put(sale);
+      vi.spyOn(database.table('sales'), 'filter').mockImplementationOnce(() => { throw new Error('storage offline'); });
+      await blocked();
+      safety.setAdminUpdateCartStateReader(() => ({ parkedCheckouts: [{ id: 'held', attempt: 'stale', intent: 'i' }] }));
+      await blocked();
+      safety.setAdminUpdateCartStateReader(null);
+      await handoff.runTrackedActorOperationWithHandle(handle, 'sales.processSale', blocked);
+      let finish, writing;
+      const pending = new Promise(resolve => { finish = resolve; });
+      const get = database.financial_intents.get.bind(database.financial_intents);
+      vi.spyOn(database.table('financial_intents'), 'get').mockImplementationOnce(key => {
+        writing = handoff.runTrackedActorOperationWithHandle(handle, 'sales.processSale', () => pending);
+        return get(key);
+      });
+      try { await blocked(); expect(writing).toBeDefined(); } finally { finish(); await writing; }
+      const activating = sw.activateAdminServiceWorkerUpdate();
+      await vi.waitFor(() => expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
+      await database.financial_intents.update('i', { recoveryLeaseId: 'partial' });
+      worker.controller = waiting;
+      worker.dispatchEvent(new Event('controllerchange'));
+      await expect(activating).resolves.toBe(false);
+      expect(sw.getAdminServiceWorkerState().reloadDeferred).toBe(true);
+      expect(reload).not.toHaveBeenCalled();
+      await database.financial_intents.put(intent);
+      waiting.state = 'activated';
+      await expect(sw.activateAdminServiceWorkerUpdate()).resolves.toBe(true);
+      expect(reload).toHaveBeenCalledOnce();
+      expect(await database.sales.toArray()).toEqual([sale]);
+      expect(await database.financial_intents.toArray()).toEqual([intent]);
+    } finally {
+      sw.resetAdminServiceWorkerForTests();
+      await database.delete();
+    }
+  }, 90000);
+
   it('loads the production App path while READY is locked before tenant identity, without opening a database', async () => {
     vi.resetModules();
     const open = vi.spyOn(Dexie.prototype, 'open');
