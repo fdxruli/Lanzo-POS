@@ -94,6 +94,32 @@ describe('administrative Service Worker coordinator', () => {
     expect(listener).toHaveBeenCalled();
   });
 
+  it('checks persistence again after activation and fences a writer starting during verification', async () => {
+    const harness = createHarness({ controlled: true });
+    const waiting = { postMessage: vi.fn() };
+    harness.registration.waiting = waiting;
+    await startAdminServiceWorker(harness);
+    let writing = false;
+    const verify = vi.fn(async () => true)
+      .mockResolvedValueOnce(false)
+      .mockImplementationOnce(async () => { writing = true; return true; })
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('storage unavailable'));
+    setAdminServiceWorkerReloadGuard(() => !writing, verify);
+    const blocked = { code: 'ADMIN_UPDATE_OPERATION_ACTIVE' };
+    await expect(activateAdminServiceWorkerUpdate()).rejects.toMatchObject(blocked);
+    await expect(activateAdminServiceWorkerUpdate()).rejects.toMatchObject(blocked);
+    expect(waiting.postMessage).not.toHaveBeenCalled();
+    writing = false;
+    const activation = activateAdminServiceWorkerUpdate();
+    await vi.waitFor(() => expect(waiting.postMessage).toHaveBeenCalledOnce());
+    harness.serviceWorker.controller = waiting;
+    harness.serviceWorker.dispatch('controllerchange');
+    await expect(activation).rejects.toMatchObject(blocked);
+    expect(harness.windowTarget.location.reload).not.toHaveBeenCalled();
+    expect(getAdminServiceWorkerState().reloadDeferred).toBe(true);
+  });
+
   it('sends SKIP_WAITING once and reloads at most once after controllerchange', async () => {
     const harness = createHarness({ controlled: true });
     setAdminServiceWorkerReloadGuard(() => true);

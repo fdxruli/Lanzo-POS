@@ -1022,11 +1022,24 @@ describe('PublicStorePage', () => {
       .mockResolvedValueOnce({ ...catalogResult, catalogRevision: 7 })
       .mockReturnValueOnce(pendingRefresh.promise);
 
-    renderPage();
-    expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+    const offlineListeners = new Set();
+    const { addEventListener, removeEventListener } = window;
+    const addSpy = vi.spyOn(window, 'addEventListener').mockImplementation((type, listener, options) => {
+      addEventListener.call(window, type, listener, options);
+      if (type === 'offline') offlineListeners.add(listener);
+    });
+    const removeSpy = vi.spyOn(window, 'removeEventListener').mockImplementation((type, listener, options) => {
+      removeEventListener.call(window, type, listener, options);
+      if (type === 'offline') offlineListeners.delete(listener);
+    });
 
-    vi.useFakeTimers();
     try {
+      renderPage();
+      expect(await screen.findByRole('heading', { name: 'Alitas BBQ' })).toBeInTheDocument();
+      // The cached heading can render before the connectivity effect subscribes.
+      await waitFor(() => expect(offlineListeners.size).toBeGreaterThan(0));
+
+      vi.useFakeTimers();
       fireEvent.offline(window);
       expect(screen.getByText(/Sin conexión/)).toBeInTheDocument();
 
@@ -1060,7 +1073,16 @@ describe('PublicStorePage', () => {
         expect.objectContaining({ offset: 0, catalogRevision: 7, cacheStrategy: 'cache-first' })
       );
     } finally {
-      vi.useRealTimers();
+      try {
+        if (vi.isFakeTimers()) {
+          vi.clearAllTimers();
+          vi.useRealTimers();
+        }
+        cleanup();
+      } finally {
+        removeSpy.mockRestore();
+        addSpy.mockRestore();
+      }
     }
   });
 

@@ -29,6 +29,8 @@ const ADMIN_SHELL_GLOB_PATTERNS = Object.freeze([
   'assets/actorRuntimeController-*.js',
   'assets/actorAccessPolicy-*.js',
   'assets/useActorAccess-*.js',
+  // Recheck parked checkout evidence during offline actor handoff.
+  'assets/financialCanonicalV1-*.js',
   'assets/financialReceiptClassifier-*.js',
   'assets/PosApplicationBootstrap-*.{js,css}',
   'assets/vendor_react-*.js',

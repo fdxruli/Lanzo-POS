@@ -155,7 +155,7 @@ create table public.pos_sale_items (
   primary key (license_id, id)
 );
 create table public.pos_idempotency_keys (
-  license_id uuid, idempotency_key text, request_hash text, status text, response_payload jsonb,
+  license_id uuid, idempotency_key text, request_hash text, status text, response_payload jsonb, operation_type text, entity_id text,
   primary key (license_id, idempotency_key)
 );
 create table public.pos_sync_events (id text default gen_random_uuid()::text, server_version integer);
@@ -178,7 +178,7 @@ returns boolean language sql as $$ select coalesce(($1.batch_management->>'enabl
 create function private.insert_pos_idempotency_processing(uuid,text,text,text,text,text)
 returns boolean language sql as $$
   with created as (
-    insert into public.pos_idempotency_keys values ($1,$2,$6,'processing',null)
+    insert into public.pos_idempotency_keys values ($1,$2,$6,'processing',null,$3,$5)
     on conflict do nothing returning true
   ) select exists(select 1 from created)
 $$;
