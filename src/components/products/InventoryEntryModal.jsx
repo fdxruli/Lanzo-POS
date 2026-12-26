@@ -11,7 +11,7 @@ import { getPharmacyClassification, isSpecialPharmacyProduct } from '../../utils
 import { productCloudRepository } from '../../services/products/productCloudRepository';
 import { useAppStore } from '../../store/useAppStore';
 import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled, isPharmacyCloudAuthorityRequired } from '../../services/sync/syncConstants';
-import { isBatchArchived } from '../../services/products/batchStatus';
+import { isBatchArchived, isPharmacyReceiptDestination } from '../../services/products/batchStatus';
 import { isBatchExpiredForSale } from '../../services/products/fefoUtils';
 import { PRODUCT_CLOUD_SYNC_BADGE_STATUS, resolveProductCloudSyncBadge } from '../../services/products/productConstants';
 import { getInventoryReceiptProvenanceLabel } from './inventoryReceiptPresentation';
@@ -177,10 +177,12 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
         .then((items) => {
           if (!active) return;
           const expiryProduct = { expirationMode: productExpirationMode };
-          const usable = items.filter((item) => !isBatchArchived(item)
-            && (!medicine || !isBatchExpiredForSale(item, expiryProduct)));
-          setArchivedBatches(items.filter((item) => isBatchArchived(item)
-            || (medicine && isBatchExpiredForSale(item, expiryProduct))));
+          const available = (item) => medicine
+            ? isPharmacyReceiptDestination(item) && item.manufacturerBatchId?.trim()
+              && item.expiryDate && !isBatchExpiredForSale(item, expiryProduct)
+            : !isBatchArchived(item);
+          const usable = items.filter(available);
+          setArchivedBatches(items.filter((item) => !available(item)));
           setBatches(usable);
           if (!medicine && usable.length === 1) setBatchSelection(usable[0].id);
           setLoadedBatchScope(batchScope);
@@ -321,7 +323,7 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
             </p>}
           </div>}
           {medicine && archivedBatches.length > 0 && <div className="ui-alert ui-alert--info" role="status">
-            {archivedBatches.length} lote(s) archivado(s) o vencido(s) no disponible(s) para recepción. Revisa Lotes / historial antes de registrar uno nuevo con la misma identidad.
+            {archivedBatches.length} lote(s) no disponible(s) para recepción. Verifica estado, compromisos, número y caducidad. Revisa Lotes / historial antes de registrar uno nuevo con la misma identidad.
           </div>}
           {batchManaged && newBatchChosen && (medicine || product?.expirationMode === 'STRICT') && <>
             <div className="form-group"><label htmlFor="inventory-entry-manufacturer">Lote del fabricante *</label>

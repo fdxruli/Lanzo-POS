@@ -89,7 +89,13 @@ try:
         and 'farmacia'::public.business_category=any(b.business_type))
     $$;""")
     sql((fixtures / "pharmacy_far_cost_checkout_dependencies.sql").read_text())
+    # Exercise the real parent projection for receipts and cost assertions.
+    catalog = (migrations / "20260624013300_fase2_productos_catalogo_cloud.sql").read_text()
+    start = catalog.index("create or replace function private.recalculate_pos_product_projection(")
+    sql(catalog[start:catalog.index("$$;", start) + 3])
     sql((migrations / "20261208234500_far_cost_authority_01.sql").read_text()
+        + "\n" + (migrations / "20261226164442_pharmacy_batch_receipt_01.sql").read_text()
+        + "\n" + (fixtures / "pharmacy_batch_receipt_cases.sql").read_text()
         + "\n" + (fixtures / "pharmacy_far_cost_authority_cases.sql").read_text())
     print("PASS isolated pharmacy cost authority scenarios")
 except subprocess.CalledProcessError as error:
