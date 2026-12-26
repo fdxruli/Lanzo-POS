@@ -30,6 +30,45 @@ export const buildCloudStatsRange = (key, now = new Date(), timeZone = null) => 
   return { dateFrom: start.toISOString(), dateTo: end.toISOString() };
 };
 
+const businessDaySerial = (instant, timeZone = null) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timeZone || 'UTC',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(instant);
+  const part = (type) => Number(parts.find((entry) => entry.type === type)?.value);
+  const year = part('year');
+  const month = part('month');
+  const day = part('day');
+  return Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day)
+    ? Date.UTC(year, month - 1, day) / 86_400_000
+    : Number.NaN;
+};
+
+export const countBusinessCalendarDays = (requestedRange, timeZone = null) => {
+  const from = new Date(requestedRange?.dateFrom || '');
+  const to = new Date(requestedRange?.dateTo || '');
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || to <= from) return 0;
+  const dayCount = businessDaySerial(to, timeZone) - businessDaySerial(from, timeZone);
+  return Number.isInteger(dayCount) && dayCount > 0 ? dayCount : 0;
+};
+
+export const buildPreviousCloudStatsRange = (requestedRange, timeZone = null) => {
+  const from = new Date(requestedRange?.dateFrom || '');
+  const to = new Date(requestedRange?.dateTo || '');
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || to <= from) return null;
+
+  const dayCount = countBusinessCalendarDays(requestedRange, timeZone);
+  if (dayCount <= 0) return null;
+
+  const previousEnd = startOfBusinessDay(from, timeZone);
+  const previousStart = addBusinessCalendarDays(previousEnd, -dayCount, timeZone);
+  if (!previousStart || !previousEnd) return null;
+
+  return { dateFrom: previousStart.toISOString(), dateTo: previousEnd.toISOString() };
+};
+
 export const cloudReportMatchesRange = (report, requestedRange) => {
   const range = report?.dateRange || report?.date_range || report?.raw?.date_range || {};
   const from = range.date_from || range.start || range.from || range.dateFrom;

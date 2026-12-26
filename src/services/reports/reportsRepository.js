@@ -25,6 +25,7 @@ const REPORT_TYPES = Object.freeze({
   OVERVIEW: 'overview',
   SALES_FINAL_OVERVIEW: 'sales_final_overview',
   SALES_FINAL_HISTORY: 'sales_final_history',
+  SALES_FINAL_BUSINESS_INSIGHTS: 'sales_final_business_insights',
   SALES_PROFIT: 'sales_profit',
   CASH: 'cash',
   CUSTOMER_CREDIT: 'customer_credit',
@@ -241,6 +242,12 @@ const normalizeSalesProfitFilters = (filters = {}) => ({
   categoryId: filters.categoryId || filters.category_id || null,
   limit: Math.max(Number(filters.limit) || 100, 1),
   offset: Math.max(Number(filters.offset) || 0, 0)
+});
+
+const normalizeBusinessInsightsFilters = (filters = {}) => ({
+  ...normalizeOverviewFilters(filters),
+  previousDateFrom: filters.previousDateFrom || filters.previous_date_from || null,
+  previousDateTo: filters.previousDateTo || filters.previous_date_to || null
 });
 
 const normalizeCashFilters = (filters = {}) => ({
@@ -523,6 +530,31 @@ export const reportsRepository = {
       cacheWarning: 'Último snapshot cloud final de historial. Puede estar desactualizado.',
       cloudErrorCacheWarning: 'No se pudo cargar historial cloud final. Mostrando el último snapshot guardado.',
       cloudErrorLocalWarning: 'No se pudo cargar historial cloud final y no hay snapshot previo. Se muestra historial local no oficial de este dispositivo.'
+    });
+  },
+
+  async getSalesFinalBusinessInsights(filters = {}, { cacheContextKey = null } = {}) {
+    const mode = getMode();
+    if (!mode.cloudSalesFinal || !cacheContextKey) {
+      throw new Error('REPORT_OFFICIAL_CONTEXT_REQUIRED');
+    }
+    const cloudFilters = normalizeBusinessInsightsFilters(filters);
+    return withCacheFallback({
+      reportType: REPORT_TYPES.SALES_FINAL_BUSINESS_INSIGHTS,
+      filters: cloudFilters,
+      cacheContext: { licenseKey: mode.licenseKey, actorContext: cacheContextKey },
+      // Rankings and comparisons require one complete, current, actor-bound
+      // PostgreSQL aggregation. Never substitute a local or paged history.
+      cacheEnabled: false,
+      allowLocalFallback: false,
+      reportMode: mode,
+      loader: () => callCloudReport('getSalesFinalBusinessInsights', {
+        licenseKey: mode.licenseKey,
+        ...cloudFilters,
+        requestContextKey: cacheContextKey
+      }),
+      mapper: mapCloudFinalReport,
+      localFallback: async () => { throw new Error('REPORT_OFFICIAL_CONTEXT_REQUIRED'); }
     });
   },
 

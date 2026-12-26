@@ -16,6 +16,31 @@
   margin-bottom: 1rem;
 }
 
+.top-customers-header > small {
+  display: block;
+  margin-top: 0.45rem;
+}
+
+.top-customers-coverage {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--warning-color, #d97706);
+  border-radius: 8px;
+  color: var(--text-dark);
+  background: var(--warning-background-color, var(--light-background));
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.top-customers-coverage svg {
+  flex: 0 0 auto;
+  color: var(--warning-color, #d97706);
+  margin-top: 1px;
+}
+
 .top-customers-title {
   display: flex;
   align-items: center;
@@ -120,6 +145,10 @@
 .top-customer-stat-total {
   font-weight: 700;
   color: var(--primary-color);
+}
+
+.top-customer-item:not(.top-customer-gold) .top-customer-stat-total {
+  color: var(--text-dark);
 }
 
 .top-customer-divider {
