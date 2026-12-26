@@ -6,7 +6,8 @@ import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled, isPharmacyCloudAu
 import { useAppStore } from '../../store/useAppStore';
 import { assertLocalTenantSyncAccess } from '../tenant/localTenantGuard';
 import { getPharmacyClassification, isSpecialPharmacyProduct } from '../../utils/pharmacyClassification';
-import { isBatchArchived } from '../products/batchStatus';
+import { projectBatchCost, requiresVariant, hasVariantAttributes } from '../products/batchCostProjection';
+import { isBatchArchived, isPharmacyReceiptDestination } from '../products/batchStatus';
 import { PRODUCT_CLOUD_SYNC_BADGE_STATUS, resolveProductCloudSyncBadge } from '../products/productConstants';
 import { canAddInventoryEntry, hasInventoryRecipe } from './inventoryEntryEligibility';
 import { notifyProductsChanged } from '../products/productEvents';
@@ -39,7 +40,6 @@ const normalizeQuantity = (value, code = 'INVALID_QUANTITY') => {
 };
 
 const usesBatches = (product) => product?.batchManagement?.enabled === true;
-const hasVariantAttributes = (batch) => batch?.attributes && Object.keys(batch.attributes).length > 0;
 const isStrict = (product) => String(product?.expirationMode || '').toUpperCase() === 'STRICT';
 const isPharmacyMedicine = (product) => {
   const pharmacy = getPharmacyClassification(product);
@@ -74,14 +74,12 @@ const buildProjection = ({ product, batches, timestamp }) => {
   ));
   const stock = activeBatches.reduce((sum, batch) => sum + Math.max(0, asNumber(batch.stock, 0)), 0);
   const committedStock = batches.reduce((sum, batch) => sum + Math.max(0, asNumber(batch.committedStock ?? batch.committed_stock, 0)), 0);
-  const variants = activeBatches.some(hasVariantAttributes);
-  const incompleteCost = activeBatches.some((batch) => batch.stock > 0 && (batch.cost ?? null) === null);
   const inventoryValue = activeBatches.reduce((sum, batch) => sum + (Math.max(0, asNumber(batch.stock, 0)) * Math.max(0, asNumber(batch.cost, 0))), 0);
   return {
     ...product,
     stock,
     committedStock,
-    cost: variants || stock <= 0 || incompleteCost ? product.cost : Number((inventoryValue / stock).toFixed(4)),
+    cost: projectBatchCost(product, batches, stock, inventoryValue),
     hasBatches: true,
     updatedAt: timestamp
   };
@@ -310,7 +308,7 @@ export const addInventoryEntry = async ({
     if (usesBatches(product)) {
       const batches = await batchTable.where('productId').equals(product.id).toArray();
       const requestedBatchId = entry.batchId;
-      const productHasVariants = batches.some(hasVariantAttributes);
+      const productHasVariants = requiresVariant(product, batches);
       if (productHasVariants && !requestedBatchId) throw domainError('VARIANT_REQUIRED');
 
       target = requestedBatchId ? await batchTable.get(requestedBatchId) : null;
@@ -336,7 +334,7 @@ export const addInventoryEntry = async ({
         newTarget = true;
       }
       if (pharmacyMedicine) {
-        if (isBatchArchived(target)) {
+        if (!isPharmacyReceiptDestination(target)) {
           throw domainError('BATCH_NOT_FOUND');
         }
         const expiry = expiryDay(target.expiryDate);
@@ -372,6 +370,7 @@ export const addInventoryEntry = async ({
         supplier: entry.supplier || target.supplier || null,
         isActive: true,
         status: 'active',
+        ...(pharmacyMedicine ? { trackStock: true, activeStockStatus: 1 } : {}),
         updatedAt: timestamp
       };
       if (!cloudConfirmation) {
@@ -605,5 +604,5 @@ export const inventoryEntryErrors = Object.freeze({
   PHARMACY_GENERAL_STOCK_SYNC_PENDING: 'Hay una entrada de inventario pendiente de confirmar en Nube. Espera a que se sincronice antes de cobrar este producto.',
   PHARMACY_RECEIPT_PENDING: 'Hay una recepción pendiente de verificar. Consulta su estado antes de confirmar otra.',
   PHARMACY_PRODUCT_NOT_SYNCED: 'Este medicamento aún no está disponible en Nube. Completa o verifica la sincronización del producto antes de recibir mercancía.',
-  BATCH_NOT_FOUND: 'El lote seleccionado no está disponible.'
+  BATCH_NOT_FOUND: 'El lote ya no está disponible. Actualiza Lotes y revisa su estado y existencias comprometidas.'
 });

@@ -18,6 +18,8 @@ export const subscribeAdminUpdateActivity = (listener) => {
 export function setAdminUpdateCartStateReader(reader) {
   readCartState = typeof reader === 'function' ? reader : null;
 }
+export const getAdminParkedCheckouts = () => readCartState?.().parkedCheckouts || [];
+
 export function getAdminUpdateCartState() {
   if (!readCartState) return { hasOpenCart: false, checkoutLocked: false };
   try {

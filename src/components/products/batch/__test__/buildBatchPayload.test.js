@@ -1,7 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildBatchPayload } from '../utils/buildBatchPayload';
 
+import { batchToCloudPayload } from '../../../../services/products/productMapper';
+
 describe('buildBatchPayload', () => {
+  it('serializes an empty lot without JSON null or blank dimensions', () => {
+    const batch = buildBatchPayload({
+      product: { id: 'medicine' }, batchId: 'empty', features: { hasVariants: true },
+      values: { attribute1: '', attribute2: '', manufacturerBatchId: 'M10' },
+      parsed: { nStock: 0, nPrice: 10, nCost: 5 }
+    });
+    expect(batchToCloudPayload(batch)).toMatchObject({
+      attributes: {}, status: 'inactive', is_active: false, committed_stock: 0, active_stock_status: 0
+    });
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });

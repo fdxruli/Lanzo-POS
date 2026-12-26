@@ -1,3 +1,4 @@
+import { projectBatchCost } from '../products/batchCostProjection';
 import { db, STORES } from './dexie';
 import Dexie from 'dexie';
 import {
@@ -347,16 +348,11 @@ export const productsRepository = {
         let totalCommittedStock = 0;
         let totalValue = 0;
         let inventoryValue = 0;
-        let isVariantProduct = false;
 
         for (const batch of normalizedBatches) {
           await db.table(STORES.PRODUCT_BATCHES).put(batch);
 
           totalCommittedStock += getCommittedStock(batch);
-
-          if (batch.attributes && Object.keys(batch.attributes).length > 0) {
-            isVariantProduct = true;
-          }
 
           if (batch.isActive && Number(batch.stock) > 0) {
             totalStock += Number(batch.stock) || 0;
@@ -370,9 +366,7 @@ export const productsRepository = {
             ...validatedProduct,
             stock: normalizeStock(totalStock),
             committedStock: normalizeStock(totalCommittedStock),
-            cost: isVariantProduct
-              ? validatedProduct.cost
-              : (totalStock > 0 ? Number((totalValue / totalStock).toFixed(4)) : validatedProduct.cost),
+            cost: projectBatchCost(validatedProduct, normalizedBatches, totalStock, totalValue),
             hasBatches: true,
             updatedAt: now
           };
@@ -815,14 +809,7 @@ export const productsRepository = {
                 let totalStock = 0;
                 let totalCommittedStock = 0;
                 let totalValue = 0; // Acumulador para el Costo Promedio Ponderado
-                let isVariantProduct = false;
-
                 for (const batch of allBatches) {
-                    // 3.1 Detección de Variante: Si el lote tiene atributos (ej. talla, color), el producto es multiprecio.
-                    if (batch.attributes && Object.keys(batch.attributes).length > 0) {
-                        isVariantProduct = true;
-                    }
-
                     totalCommittedStock += getCommittedStock(batch);
 
                     if (batch.isActive && Number(batch.stock) > 0) {
@@ -836,29 +823,13 @@ export const productsRepository = {
 
                 // 4. Actualizar el Producto Padre
                 if (product) {
-                    let newCost = product.cost;
-                    let newPrice = product.price;
-
-                    if (isVariantProduct) {
-                        // CASO A: ES UNA VARIANTE (Ej. Ropa, Zapatos)
-                        // Regla: El padre solo actúa como contenedor de stock. 
-                        // NO sobreescribimos su precio ni costo, porque cada variante (lote) tiene el suyo propio
-                        // y el POS ya los resuelve correctamente vía `searchProductBySKU`.
-                        newCost = product.cost;
-                        newPrice = product.price;
-                    } else {
-                        // CASO B: ES UN LOTE NORMAL (Ej. Caducidades, Insumos)
-                        // Regla: Aplicamos Costo Promedio Ponderado (Fórmula Contable Estándar)
-                        if (totalStock > 0) {
-                            newCost = Number((totalValue / totalStock).toFixed(4));
-                        } else {
-                            newCost = Number(normalizedBatchData.cost) || 0; // Fallback a la compra actual si el inventario estaba en 0
-                        }
-
-                        // El precio del producto padre es soberano.
-                        // Solo se actualiza si el payload del lote trae una bandera explícita.
-                        newPrice = normalizedBatchData.updateGlobalPrice === true ? Number(normalizedBatchData.price) : product.price;
-                    }
+                    const newCost = projectBatchCost(product, allBatches, totalStock, totalValue,
+                        Number(normalizedBatchData.cost) || 0);
+                    // Preserve the existing explicit price update policy independently of cost.
+                    const hasAttributes = allBatches.some((batch) =>
+                        batch.attributes && Object.keys(batch.attributes).length > 0);
+                    const newPrice = !hasAttributes && normalizedBatchData.updateGlobalPrice === true
+                        ? Number(normalizedBatchData.price) : product.price;
 
                     const normalizedProduct = normalizeProductComplexFields(product);
                     const updatedProduct = {

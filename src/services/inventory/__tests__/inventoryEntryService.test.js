@@ -102,6 +102,22 @@ describe('inventoryEntryService', () => {
       .rejects.toMatchObject({ code: 'IDEMPOTENCY_PAYLOAD_MISMATCH' });
   });
 
+  it('requires a real Apparel dimension and rejects auxiliary attributes as a selection', async () => {
+    await db.table(STORES.MENU).put(product({ rubroContext: 'apparel', batchManagement: { enabled: true } }));
+    const batch = { productId: 'product-1', stock: 0, isActive: true };
+    await db.table(STORES.PRODUCT_BATCHES).bulkPut([
+      { ...batch, id: 'shirt', attributes: { talla: 'M', color: 'Azul' } },
+      { ...batch, id: 'other', attributes: { pao: '12M' } }
+    ]);
+    const entry = { productId: 'product-1', quantity: 1, baseQuantity: 1 };
+    await expect(addInventoryEntry({ ...entry, operationId: 'missing' }))
+      .rejects.toMatchObject({ code: 'VARIANT_REQUIRED' });
+    await expect(addInventoryEntry({ ...entry, operationId: 'invalid', batchId: 'other' }))
+      .rejects.toMatchObject({ code: 'VARIANT_NOT_FOUND' });
+    await expect(addInventoryEntry({ ...entry, operationId: 'valid', batchId: 'shirt' }))
+      .resolves.toMatchObject({ success: true });
+  });
+
   it('updates only the selected batch and recalculates the parent projection', async () => {
     await db.table(STORES.MENU).put(product({ stock: 15, batchManagement: { enabled: true } }));
     await db.table(STORES.PRODUCT_BATCHES).bulkPut([
@@ -178,6 +194,35 @@ describe('pharmacy stage 2 - local reception', () => {
   });
   afterEach(() => { closeTestTenantRuntime(); });
 
+  it('matches Cloud multilot cost, confirmed zero and unknown acquisition evidence', async () => {
+    const products = db.table(STORES.MENU);
+    const batches = db.table(STORES.PRODUCT_BATCHES);
+    await products.put(medicine({ cost: 80 }));
+    await batches.put({
+      id: 'd04-a', productId: 'product-1', manufacturerBatchId: 'A', expiryDate: '2099-01-01',
+      stock: 0, isActive: false, status: 'inactive', trackStock: false, attributes: null,
+      metadata: { farCostAuthorityV1: { state: 'unknown', unitCost: null, hasAcquisitionHistory: false } }
+    });
+    const receive = (key, lot, quantity, unitCost, state, batchId = null) => {
+      const entry = pharmacyEntry({
+        operationId: key, invoice: key, manufacturerBatchId: lot, expiryDate: '2099-01-01', quantity, batchId
+      });
+      entry.metadata.farCostRequestV1 = { state, reason: 'Documented donation' };
+      return addInventoryEntry({ ...entry, unitCost });
+    };
+    for (let i = 0; i < 2; i++) await receive('d04-first', 'A', 3, 90, 'positive', 'd04-a');
+    expect(await products.get('product-1')).toMatchObject({ stock: 3, cost: 90 });
+    await batches.update('d04-a', { attributes: { pao: '12M' }, committedStock: 1 });
+    await products.update('product-1', { cost: 80 });
+    for (let i = 0; i < 2; i++) await receive('d04-second', 'B', 2, 70, 'positive');
+    expect(await products.get('product-1')).toMatchObject({ stock: 5, cost: 82, committedStock: 1 });
+    expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(2);
+    await receive('d04-zero', 'C', 5, 0, 'zero_confirmed');
+    expect(await products.get('product-1')).toMatchObject({ stock: 10, cost: 41 });
+    await receive('d04-unknown', 'A', 1, null, 'unknown', 'd04-a');
+    expect(await products.get('product-1')).toMatchObject({ stock: 11, cost: 41 });
+  });
+
   it('stores separate documentary evidence for two receipts of the same lot and no duplicate on retry', async () => {
     await db.table(STORES.MENU).put(medicine());
     const first = pharmacyEntry({
@@ -210,7 +255,8 @@ describe('pharmacy stage 2 - local reception', () => {
     await db.table(STORES.MENU).put(medicine());
     await db.table(STORES.PRODUCT_BATCHES).put({
       id: 'empty-medical-lot', productId: 'product-1', stock: 0, isActive: false,
-      status: 'inactive', manufacturerBatchId: 'AMX-QA-EMPTY', expiryDate: '2027-10-31'
+      status: 'inactive', trackStock: false, committedStock: 0, activeStockStatus: 0,
+      attributes: { pao: '12M' }, manufacturerBatchId: 'AMX-QA-EMPTY', expiryDate: '2027-10-31'
     });
     const received = await addInventoryEntry({
       operationId: 'pharma-empty-identity-receipt', productId: 'product-1', batchId: 'empty-medical-lot',
@@ -224,7 +270,8 @@ describe('pharmacy stage 2 - local reception', () => {
 
     expect(received).toMatchObject({ success: true, previousStock: 0, newStock: 4 });
     expect(await db.table(STORES.PRODUCT_BATCHES).get('empty-medical-lot')).toMatchObject({
-      stock: 4, isActive: true, status: 'active', manufacturerBatchId: 'AMX-QA-EMPTY'
+      stock: 4, isActive: true, status: 'active', trackStock: true, activeStockStatus: 1,
+      manufacturerBatchId: 'AMX-QA-EMPTY'
     });
     expect((await db.table(STORES.MENU).get('product-1')).stock).toBe(4);
     expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(1);
