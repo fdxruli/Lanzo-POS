@@ -513,7 +513,7 @@ export const batchToCloudPayload = (batch = {}) => ({
   alert_type: batch.alertType ?? batch.alert_type ?? null,
   manufacturer_batch_id: optionalText(batch.manufacturerBatchId ?? batch.manufacturer_batch_id),
   supplier: optionalText(batch.supplier),
-  attributes: batch.attributes ?? null,
+  attributes: isRecord(batch.attributes) ? batch.attributes : {},
   location: optionalText(batch.location),
   notes: optionalText(batch.notes),
   update_global_price: batch.updateGlobalPrice === true || batch.update_global_price === true,

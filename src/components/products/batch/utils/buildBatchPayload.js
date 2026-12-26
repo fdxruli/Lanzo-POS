@@ -69,7 +69,7 @@ export function buildBatchPayload({
     }
   }
 
-  const attributes = features?.hasVariants
+  const attributes = features?.hasVariants && ([values.attribute1, values.attribute2].some((value) => String(value ?? '').trim()))
     ? {
       talla: values.attribute1,
       color: values.attribute2,
@@ -89,6 +89,7 @@ export function buildBatchPayload({
     notes: values.notes || null,
     trackStock: nStock > 0,
     isActive: nStock > 0,
+    ...(!isEditing && nStock === 0 ? { status: 'inactive', activeStockStatus: 0 } : {}),
     createdAt: isEditing ? batchToEdit.createdAt : new Date().toISOString(),
     expiryDate: finalExpiryDate,
     alertTargetDate: finalExpiryDate || null,

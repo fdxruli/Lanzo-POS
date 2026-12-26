@@ -153,6 +153,8 @@ try {
   await page.evaluate(records => window.qa.persistFixture(records), businessFixture);
   const browserSession = JSON.stringify({ state: 'authorized', businessId: 'qa-business', actor: 'qa-fixture' });
   await page.evaluate(value => localStorage.setItem('qa-auth-session', value), browserSession);
+  await page.evaluate(() => window.qa.seedReview());
+  const originalReview = await page.evaluate(() => window.qa.inspectReview());
   const originalFixture = await readFixture(page);
   assert.deepEqual(originalFixture, canonicalFixture(businessFixture));
   assert.equal((await check(page)).status, 'current');
@@ -209,6 +211,11 @@ try {
   assert.equal(pendingReadWasAborted, true);
   page = await open(context);
   await page.waitForFunction(() => navigator.serviceWorker.controller);
+  const restored = await page.evaluate(() => window.qa.inspectReview());
+  assert.deepEqual(restored, { ...originalReview, owners: 0 });
+  record('FIN01: protected review preserved across worker replacement', {
+    previousOwners: originalReview.owners, currentOwners: restored.owners, dispatchCount: restored.intents[0].dispatchAttemptCount
+  });
   const recoveredOldBundle = await workerBuilds(page);
   assert.equal(recoveredOldBundle.runningBundle, builds.B.buildId);
   assert.equal(recoveredOldBundle.activeServiceWorker, builds.B.buildId);
@@ -249,6 +256,7 @@ try {
   assert.equal((await check(page)).status, 'offline');
   assert.deepEqual(await readFixture(page), originalFixture);
   await page.screenshot({ path: resolve(output, 'mobile-offline.png') });
+  assert.deepEqual(await page.evaluate(() => window.qa.inspectReview()), restored);
   record('D: offline cached fixture shell and local records', { offline: true, businessFixturePreserved: true });
   await context.setOffline(false);
   await context.close();

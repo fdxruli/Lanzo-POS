@@ -22,7 +22,7 @@ export const isDirectUnitCartItem = (item) => Boolean(
 const keyOf = (item) => {
   if (!isDirectUnitCartItem(item)) return null;
   const productId = getCartProductId(item) || item.id;
-  return productId == null ? null : String(productId);
+  return productId === null || productId === undefined ? null : String(productId);
 };
 
 const quantity = (value) => {
@@ -63,7 +63,7 @@ const stockSnapshot = (productKey, item, catalog) => {
   // Cart line quantity is a request, never a substitute for missing physical stock.
   // getOperationalStockSnapshot accepts quantity for other record types, so fail
   // closed here unless the catalog/cart snapshot explicitly includes stock.
-  if (stock?.stock == null || stock.stock === '') {
+  if (stock?.stock === null || stock?.stock === undefined || stock.stock === '') {
     return { physical: null, committed: null, available: null };
   }
   const snapshot = getOperationalStockSnapshot(stock);
@@ -133,7 +133,11 @@ export const evaluateProvisionalCartChange = ({
     if (snapshot.available === null || after > snapshot.available) {
       return stockFailure(product, snapshot, after);
     }
-    const shortfall = normalizeStock(after + otherTotal - snapshot.available);
+    const held = state.protectedStock?.('unit:' + productKey) || 0;
+    if (held && after + held > snapshot.available) {
+      return { success: false, code: 'LOCAL_SOURCE_CHECKOUT_LOCKED', product, productKey, requested: after - before, ...snapshot };
+    }
+    const shortfall = normalizeStock(after + otherTotal + held - snapshot.available);
     if (shortfall <= 0) continue;
     if (!others.length) return stockFailure(product, snapshot, after);
 
@@ -198,13 +202,14 @@ export const validateCartCheckoutPriority = ({
     const earlier = claimsFor(state, key, orderId).filter((claim) => (
       compareClaims(claim, { orderId, priority: ownPriority }) < 0
     ));
-    const earlierQuantity = normalizeStock(earlier.reduce((sum, claim) => sum + claim.quantity, 0));
+    const held = state.protectedStock?.('unit:' + key) || 0;
+    const earlierQuantity = normalizeStock(earlier.reduce((sum, claim) => sum + claim.quantity, held));
     if (earlierQuantity > 0 && ownQuantity + earlierQuantity > available) {
       return {
         success: false,
         code: 'LOCAL_PRIORITY_CHECKOUT_BLOCKED',
         product: targetItems[0], available, ownQuantity, earlierQuantity,
-        origin: earlier[0].order.tableData || earlier[0].order.name || earlier[0].orderId
+        origin: held ? 'Cobro protegido' : earlier[0].order.tableData || earlier[0].order.name || earlier[0].orderId
       };
     }
   }

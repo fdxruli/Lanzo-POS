@@ -1,4 +1,6 @@
 import {
+  getAdminParkedCheckouts,
+  getAdminUpdateCartState,
   getAdminUpdateDraftBlockReason,
   hasAdminUpdateWrites,
   subscribeAdminUpdateActivity
@@ -121,7 +123,7 @@ export const loadPosReadyRuntime = async () => {
     { evaluateSettingsAccess },
     { storageManager },
     { setAdminServiceWorkerReloadGuard },
-    { getActorCheckoutOwnerships, getPendingActorOperations }
+    { getActorCheckoutOwnerships, getPendingActorOperations, refreshPersistedActorCheckoutOwnership }
   ] = await Promise.all([
     import('../../App.jsx'),
     import('react-router-dom'),
@@ -146,7 +148,7 @@ export const loadPosReadyRuntime = async () => {
   const getReadyRuntimeRestartBlockReason = () => {
     const state = useAppStore.getState();
     if (state._isInitializing) return 'business_operation_active';
-    if (getActorCheckoutOwnerships().length > 0) return 'checkout_active';
+    if (getAdminUpdateCartState().checkoutLocked || getActorCheckoutOwnerships().length > 0) return 'checkout_active';
     if (getPendingActorOperations().length > 0) return 'business_operation_active';
     if (state.isBackupLoading) return 'backup_active';
     if (hasAdminUpdateWrites()) return 'write_active';
@@ -204,7 +206,7 @@ export const loadPosReadyRuntime = async () => {
     activate: () => {
       setAdminServiceWorkerReloadGuard(() => {
         const appBlocker = getReadyRuntimeRestartBlockReason();
-        if (appBlocker === 'checkout_active') return 'Termina o cancela el cobro en curso antes de actualizar.';
+        if (appBlocker === 'checkout_active') return 'Hay un cobro activo o sin verificar. Espera antes de actualizar y no repitas el pago.';
         if (appBlocker === 'business_operation_active') return 'Espera a que termine la operación en curso antes de actualizar.';
         if (appBlocker === 'backup_active') return 'Espera a que termine el respaldo o la restauración antes de actualizar.';
         if (appBlocker === 'write_active') return 'Estamos guardando información. Intenta actualizar en unos momentos.';
@@ -214,6 +216,18 @@ export const loadPosReadyRuntime = async () => {
         }
         if (appBlocker === 'sync_active') return 'Espera a que termine la sincronización antes de actualizar.';
         return appBlocker === 'draft_active' ? getAdminUpdateDraftBlockReason() || true : true;
+      }, async () => {
+        const actor = actorRuntimeController.getState();
+        if (actor.status !== 'granted') return actor.status === 'locked' && !getAdminParkedCheckouts().length;
+        if (!actor.tenant?.opaqueId || !actor.tenant.databaseName || hasAdminUpdateWrites()
+          || getPendingActorOperations().length) return false;
+        const handle = actorRuntimeController.capture();
+        await refreshPersistedActorCheckoutOwnership({
+          tenant: actor.tenant, expectedReviews: getAdminParkedCheckouts(),
+          assertCurrent: () => handle.assertCurrent()
+        });
+        handle.assertCurrent();
+        return true;
       });
       installDevConsoleCapture();
       installDevConsolePreferences({

@@ -131,6 +131,14 @@ describe('durable checkout recovery transaction', () => {
     }
   });
 
+  it('never treats orphaned parking evidence as an unsent or available checkout', async () => {
+    await sales.update(orderId, { checkoutParkedAttemptId: attemptId });
+    expect(await release()).toEqual({ outcome: 'pending' });
+    await expect(allocate()).rejects.toThrow('CHECKOUT_FINANCIAL_BINDING_STALE');
+    expect(await intents.count()).toBe(0);
+    expect((await sales.get(orderId)).isLockedForCheckout).toBe(true);
+  });
+
   it('recovers a confirmed-in-UI attempt before FIN01 allocation and fences late allocation', async () => {
     expect(await release()).toEqual({ outcome: 'released' });
     expect(await sales.get(orderId)).toMatchObject({ isLockedForCheckout: false, checkoutAttemptId: null, items: [{ id: 'product-a', quantity: 1 }] });

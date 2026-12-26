@@ -33,3 +33,20 @@ export const isSellablePharmacyBatch = (batch, product, now, businessTimeZone = 
   return expiryStatus === 'valid' || expiryStatus === 'expires_today'
     || (expiryStatus === 'missing' && mode !== 'STRICT');
 };
+
+// An empty identity can receive stock even when the manager disabled tracking.
+// Older local records may omit status and committedStock.
+export const isPharmacyReceiptDestination = (batch) => {
+  if (!batch || isBatchArchived(batch)) return false;
+  const { stock, status, isActive, committedStock = batch.committed_stock ?? 0 } = batch;
+  if (![stock, committedStock].every((value) =>
+    (typeof value === 'number' || (typeof value === 'string' && value.trim()))
+    && Number.isFinite(Number(value)) && Number(value) >= 0)) return false;
+  if (isActive === false) {
+    return (status === undefined || status === 'inactive')
+      && Number(stock) === 0 && Number(committedStock) === 0
+      && (batch.activeStockStatus === undefined || batch.activeStockStatus === 0);
+  }
+  return isActive === true && (status === undefined || status === 'active') && batch.trackStock !== false
+    && Number(committedStock) <= Number(stock);
+};
