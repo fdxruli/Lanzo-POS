@@ -611,7 +611,8 @@ function LicenseSettingsContent({ settingsAccess }) {
         if (await showConfirmModal(confirmMessage, { title: 'Cerrar sesión Admin', confirmButtonText: 'Sí, cerrar sesión' })) {
             try {
                 actorHandle.assertCurrent('license');
-                logoutAdmin();
+                const result = await logoutAdmin();
+                if (result?.success === false) showMessageModal(result.message, null, { type: 'warning' });
             } catch {
                 // The actor changed while the confirmation was open.
             }

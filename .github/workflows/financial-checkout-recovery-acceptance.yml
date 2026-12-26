@@ -5,6 +5,7 @@ on:
       - '.github/workflows/financial-checkout-recovery-acceptance.yml'
       - 'src/components/pos/**'
       - 'scripts/qa/financial-checkout/**'
+      - 'scripts/qa/pwa-updates/**'
       - 'supabase/tests/fixtures/loy-r3/**'
       - 'src/hooks/pos/**'
       - 'src/services/financial/**'
@@ -145,7 +146,7 @@ jobs:
 
   postgres-fixture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:17.6
@@ -370,6 +371,10 @@ jobs:
           test "$(sha256sum "$migration" | cut -d ' ' -f 1)" = "$expected_migration_sha"
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" pos_ecom_free_cash_browser
           "$PSQL_BIN" -d "$PGDATABASE" -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/supabase/migrations/20261221120000_ecommerce_free_local_confirmation.sql"
+          # Clone before the Cloud browser seeds or mutates its own fixture.
+          for variant in inbox lost projection lost_expired lost_active lost_invalid finlost projection_hold projection_replace projection_attempt projection_authority projection_expired projection_pending finverify_green finpwa_recovery; do
+            docker exec "$POSTGRES_SERVICE" createdb -U postgres -T "$PGDATABASE" "pos_ecom_r21_$variant"
+          done
           # The preceding isolated PostgreSQL fixture already installed v2 in
           # pos_ecom_cloud_browser from this exact candidate; verify it below.
           v2_contract="$($PSQL_BIN -d "$PGDATABASE" -qAt -c "select
@@ -387,6 +392,207 @@ jobs:
           export LOY_CLOUD_FRONTEND_SHA="$CANDIDATE"
           node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           node --input-type=module -e 'import { readFileSync } from "node:fs"; const e=JSON.parse(readFileSync(process.env.LOY_R4_INTEGRATION_EVIDENCE+"/cloud-authority-browser.json","utf8")); if(e.status!=="PASS"||e.candidate!==process.env.CANDIDATE||e.backendContractSha!==process.env.LOY_CLOUD_BACKEND_CONTRACT_SHA) process.exit(1)'
+      - name: Accept legacy reconciliation, lost reply and deferred projection in separate databases
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_CLOUD_AUTHORITY_ONLY: 'true'
+          ZOMBIE_R21: 'true'
+        run: |
+          set -euo pipefail
+          for variant in inbox lost projection; do
+            export PGDATABASE="pos_ecom_r21_$variant"
+            export LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/r21/$variant"
+            export ZOMBIE_LOST_REPLY=false ZOMBIE_PROJECTION=false
+            case "$variant" in
+              lost) export ZOMBIE_LOST_REPLY=true ;;
+              projection) export ZOMBIE_PROJECTION=true ;;
+            esac
+            node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+            node --input-type=module - "$variant" <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const variant = process.argv[2];
+          const data = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-${variant}.json`));
+          assert.equal(data.candidate, process.env.CANDIDATE);
+          assert.equal(data.status, 'PASS');
+          assert.ok(data.steps.some(step => step.variant === variant && step.status === 'PASS'));
+          JS
+          done
+      - name: Accept Z737 lease, receipt and operational recovery
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_CLOUD_AUTHORITY_ONLY: 'true'
+          ZOMBIE_R21: 'true'
+        run: |
+          set -euo pipefail
+          for variant in lost_expired lost_active lost_invalid finlost projection_hold projection_replace projection_attempt projection_authority projection_expired projection_pending; do
+            export PGDATABASE="pos_ecom_r21_$variant"
+            export LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/r21/$variant"
+            export ZOMBIE_LOST_REPLY=false ZOMBIE_PROJECTION=false Z737_FIN_LOST=false Z737_HOLD_OPERATIONS=false Z737_REPLACE_LEASE=false Z737_REPLACE_ATTEMPT=false Z737_LOSE_AUTHORITY=false Z737_PROJECTION_EXPIRED=false Z737_PROJECTION_PENDING=false Z737_LEASE_CLASS=''
+            case "$variant" in
+              lost_*) export ZOMBIE_LOST_REPLY=true Z737_LEASE_CLASS="${variant#lost_}" ;;
+              finlost) export Z737_FIN_LOST=true ;;
+              projection_hold) export ZOMBIE_PROJECTION=true Z737_HOLD_OPERATIONS=true ;;
+              projection_replace) export ZOMBIE_PROJECTION=true Z737_HOLD_OPERATIONS=true Z737_REPLACE_LEASE=true ;;
+              projection_attempt) export ZOMBIE_PROJECTION=true Z737_HOLD_OPERATIONS=true Z737_REPLACE_ATTEMPT=true ;;
+              projection_authority) export ZOMBIE_PROJECTION=true Z737_HOLD_OPERATIONS=true Z737_LOSE_AUTHORITY=true ;;
+              projection_expired) export ZOMBIE_PROJECTION=true Z737_PROJECTION_EXPIRED=true ;;
+              projection_pending) export ZOMBIE_PROJECTION=true Z737_PROJECTION_PENDING=true ;;
+            esac
+            node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+            node --input-type=module - "$variant" <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const variant = process.argv[2];
+          const data = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-${variant}.json`));
+          assert.equal(data.candidate, process.env.CANDIDATE);
+          assert.equal(data.status, 'PASS');
+          const required = variant === 'finlost' ? 'FIN01 response lost before reconciliation by another terminal'
+            : variant === 'projection_replace' ? 'replaced lease survives stale projection owner'
+              : variant === 'projection_attempt' ? 'replaced attempt rejects stale projection owner'
+                : variant === 'projection_authority' ? 'lost authority rejects stale projection owner'
+              : variant === 'projection_hold' ? 'operational protection released after recovery'
+                : ['lost_active', 'lost_invalid'].includes(variant) ? 'active or malformed lease remains protected'
+                  : 'R2.1 legacy completion';
+          assert.ok(data.steps.some(step => step.name === required && step.status === 'PASS'));
+          JS
+          done
+      - name: Verify positive receipt recovery from Verify FIN01 in Chromium on disposable PostgreSQL
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_CLOUD_AUTHORITY_ONLY: 'true'
+          ZOMBIE_R21: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -x "$PSQL_BIN"
+          export ZOMBIE_LOST_REPLY=false ZOMBIE_PROJECTION=false Z737_FIN_LOST=false Z737_FIN_VERIFY=true
+          export Z737_HOLD_OPERATIONS=false Z737_REPLACE_LEASE=false Z737_REPLACE_ATTEMPT=false Z737_LOSE_AUTHORITY=false
+          export Z737_PROJECTION_EXPIRED=false Z737_PROJECTION_PENDING=false Z737_LEASE_CLASS=''
+          export PGDATABASE=pos_ecom_r21_finverify_green
+          export LOY_R4_INTEGRATION_EVIDENCE="$RUNNER_TEMP/r21/finverify-green"
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const data = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-finverify.json`));
+          assert.equal(data.candidate, process.env.CANDIDATE);
+          assert.equal(data.status, 'PASS');
+          assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Verificar FIN01'
+            && step.status === 'PASS'));
+          assert.equal(data.receiptRecovery.route, 'Verificar FIN01');
+          assert.equal(data.receiptRecovery.financialDispatches, 1);
+          assert.equal(data.receiptRecovery.remoteCompleted, true);
+          assert.ok(data.receiptRecovery.receiptReadsAfterRecovery > data.receiptRecovery.receiptReadsBeforeRecovery);
+          JS
+      - name: Prove receipt recovery across main and candidate PWA builds
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: pos_ecom_r21_finpwa_recovery
+          PSQL_BIN: ${{ runner.temp }}/checkout-fixture-psql
+          LOY_R4_INTEGRATION_EVIDENCE: ${{ runner.temp }}/r21/finpwa
+          LOY_CLOUD_AUTHORITY_ONLY: 'true'
+          ZOMBIE_R21: 'true'
+          Z737_PWA_RECOVERY: 'true'
+          UPDATE_QA_BASELINE_REF: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -n "$BASE_SHA"
+          test -x "$PSQL_BIN"
+          node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const data = JSON.parse(readFileSync(`${process.env.LOY_R4_INTEGRATION_EVIDENCE}/r21-finpwa.json`));
+          assert.equal(data.candidate, process.env.CANDIDATE);
+          assert.equal(data.status, 'PASS');
+          assert.equal(data.pwa.builds.A.commit, process.env.BASE_SHA);
+          assert.equal(data.pwa.builds.B.commit, process.env.CANDIDATE);
+          assert.equal(data.pwa.sameOrigin, true);
+          assert.equal(data.pwa.sameContext, true);
+          assert.equal(data.pwa.sameIndexedDb, true);
+          const buildARed = data.steps.find(step => step.name === 'Build A RED: Reintentar confirmación bypasses receipt-only recovery');
+          assert.ok(buildARed);
+          assert.equal(buildARed.projectedLocalSale, true);
+          assert.equal(buildARed.receiptLocallyPending, true);
+          assert.equal(buildARed.tabRemovedWithoutReceipt, true);
+          assert.equal(buildARed.receiptReadsAdded, 0);
+          assert.equal(buildARed.mountPreflightIsolated, true);
+          assert.equal(buildARed.retryRemoteCompleted, true);
+          assert.equal(buildARed.oldFinalizerRemovedClonedTab, true);
+          assert.equal(buildARed.tabRetainedInAtoBContext, true);
+          assert.equal(buildARed.actorOwnershipRetainedInAtoBContext, true);
+          assert.equal(buildARed.projection.receiptStatus, 'COMPLETED');
+          assert.match(buildARed.projection.receiptOperationId, /^[0-9a-f-]{36}$/);
+          assert.equal(buildARed.projection.saleId,
+            data.steps.find(step => step.name === 'FIN01 pending receipt recovery from Build B after safe reopen')
+              ?.pwa?.originalIdentityBeforeAndAfter?.posSaleUuid);
+          assert.equal(buildARed.projection.saleStatus, 'closed');
+          assert.equal(buildARed.projection.conversionStatus, 'completed');
+          assert.equal(buildARed.projection.activeStatus, 'confirmation_pending');
+          assert.equal(buildARed.projection.intentStatus, 'PENDING_RECEIPT');
+          assert.equal(buildARed.projection.financialDispatchCount, 1);
+          assert.equal(buildARed.projection.operationProjectedThroughProductionProjector, true);
+          assert.ok(data.steps.some(step => step.name === 'PWA negative control: active FIN01 dispatch blocks worker activation'));
+          assert.ok(data.steps.some(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01'));
+          assert.ok(data.steps.some(step => step.name === 'FIN01 pending receipt recovery from Build B after safe reopen'));
+          const candidateRetry = data.steps.find(step => step.name === 'Candidate Build B Reintentar confirmación uses positive FIN01 receipt-only recovery');
+          assert.ok(candidateRetry);
+          assert.equal(candidateRetry.route, 'Reintentar confirmación');
+          assert.equal(candidateRetry.buildId, data.pwa.builds.B.buildId);
+          assert.equal(candidateRetry.remoteCompleted, true);
+          assert.equal(candidateRetry.projectedLocalSale, true);
+          assert.equal(candidateRetry.receiptLocallyPending, true);
+          assert.equal(candidateRetry.mountPreflightIsolated, true);
+          assert.equal(candidateRetry.financialDispatches, 1);
+          assert.ok(candidateRetry.receiptReadsAfterRecovery > candidateRetry.receiptReadsBeforeRecovery);
+          assert.match(candidateRetry.receiptOperationId, /^[0-9a-f-]{36}$/);
+          assert.equal(candidateRetry.receiptOperationId, buildARed.projection.receiptOperationId);
+          assert.equal(candidateRetry.durableAfterReload, true);
+          assert.equal(candidateRetry.tabActiveAfterReload, false);
+          assert.equal(candidateRetry.actorOwnershipPresentAfterReload, false);
+          assert.equal(candidateRetry.commercialCountAfterReload, 0);
+          assert.ok(candidateRetry.folio);
+          assert.match(candidateRetry.operationId, /^[0-9a-f-]{36}$/);
+          assert.equal(candidateRetry.originalIdentityRetained, true);
+          assert.equal(candidateRetry.effectsIntact, true);
+          assert.equal(data.receiptRecovery.financialDispatches, 1);
+          assert.ok(data.receiptRecovery.receiptReadsAfterRecovery > data.receiptRecovery.receiptReadsBeforeRecovery);
+          assert.equal(data.receiptRecovery.durableAfterReload, true);
+          assert.equal(data.receiptRecovery.activeAfterReload, false);
+          assert.equal(data.receiptRecovery.actorOwnershipReleased, true);
+          assert.equal(data.receiptRecovery.commercialCountAfterReload, 0);
+          assert.equal(data.receiptRecovery.intentStatusAfterReload, 'COMPLETED');
+          assert.equal(data.receiptRecovery.saleStatusAfterReload, 'closed');
+          assert.equal(data.receiptRecovery.receiptRetainedAfterReload, true);
+          assert.deepEqual(data.steps.find(step => step.name === 'PWA A→B safe reopen: same Chromium context and durable pending FIN01')
+            .financialControl?.financialEffects, { sales: 1, payments: 1, cash: 1, inventory: 1 });
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checkout-pos-ecom-r21-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/r21/*/r21-*.json
+            ${{ runner.temp }}/r21/*/*.png
+          if-no-files-found: error
       - name: Checkout the pre-PR-639 BASE for the retained bootstrap reproduction
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
@@ -410,6 +616,8 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/node_modules" loy-pre639-base/node_modules
           cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-pre639-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-pre639-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
+          mkdir -p loy-pre639-base/scripts/qa/pwa-updates
+          cp scripts/qa/pwa-updates/build-pair.mjs loy-pre639-base/scripts/qa/pwa-updates/build-pair.mjs
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r6_causal_base
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
           cd loy-pre639-base
@@ -439,6 +647,8 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/node_modules" loy-r7-historical-base/node_modules
           cp scripts/qa/financial-checkout/ecommerce-pos/browser.mjs loy-r7-historical-base/scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
           cp scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx loy-r7-historical-base/scripts/qa/financial-checkout/ecommerce-pos/fixture.jsx
+          mkdir -p loy-r7-historical-base/scripts/qa/pwa-updates
+          cp scripts/qa/pwa-updates/build-pair.mjs loy-r7-historical-base/scripts/qa/pwa-updates/build-pair.mjs
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_r7_causal_base
           export FINANCIAL_QA_CHROMIUM="$(node --input-type=module -e 'const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT); process.stdout.write(chromium.executablePath());')"
           cd loy-r7-historical-base

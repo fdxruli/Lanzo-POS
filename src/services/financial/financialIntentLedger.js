@@ -6,6 +6,7 @@ import {
   matchesCloudEcommerceIntent,
   clearedCheckoutAttempt,
   isCheckoutSaleIntent,
+  classifyCheckoutLease,
   ownsDurableCheckout
 } from './checkoutAttemptRecovery';
 import { checkoutDispatchSaleIds, requiresCheckoutDispatchReview } from './checkoutFinancialDispatchPolicy';
@@ -525,7 +526,7 @@ const updateFinancialIntentForRecoveryInternal = async (
 export const updateFinancialIntentForRecovery = (intentId, changes, handle, options) =>
   updateFinancialIntentForRecoveryInternal(intentId, changes, handle, options);
 
-export const claimFinancialIntentRecovery = async ({ intentId, actorHandle, leaseMs = 30_000, currentTime = null } = {}) => {
+export const claimFinancialIntentRecovery = async ({ intentId, actorHandle, leaseMs = 30_000, currentTime = null, strictCheckoutLease = false } = {}) => {
   const table = db.table(STORES.FINANCIAL_INTENTS);
   const safeLeaseMs = Math.min(Math.max(Number(leaseMs) || 30_000, 1_000), 120_000);
   const leaseId = secureKey();
@@ -541,6 +542,11 @@ export const claimFinancialIntentRecovery = async ({ intentId, actorHandle, leas
       allowLegacyNullDevice: isProjectionOnlyIntent(row)
     });
     const claimTime = effectiveCurrentTime(currentTime);
+    if (strictCheckoutLease && !['ABSENT', 'EXPIRED'].includes(classifyCheckoutLease(row, claimTime))) {
+      const error = new Error('FINANCIAL_RECOVERY_LEASE_HELD');
+      error.code = error.message;
+      throw error;
+    }
     if (row.recoveryLeaseId && !leaseExpired(row, claimTime)) {
       const error = new Error('FINANCIAL_RECOVERY_LEASE_HELD');
       error.code = 'FINANCIAL_RECOVERY_LEASE_HELD';
@@ -738,7 +744,8 @@ export const runFinancialProjectionUnderLease = async ({
   recoveryLeaseId = null,
   project,
   leaseMs,
-  currentTime = null
+  currentTime = null,
+  strictCheckoutLease = false
 } = {}) => {
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent?.();
@@ -771,7 +778,8 @@ export const runFinancialProjectionUnderLease = async ({
       intentId,
       actorHandle: handle,
       leaseMs,
-      currentTime
+      currentTime,
+      strictCheckoutLease
     });
     ownedLeaseId = claim.recoveryLeaseId;
   }
@@ -789,9 +797,19 @@ export const runFinancialProjectionUnderLease = async ({
       return { intentId, outcome: 'projection_not_required' };
     }
 
+    // The row can be replaced after claim acquisition and before this second
+    // read. Revalidate the executor's immutable lease before handing control to
+    // a projector; never let the reread supply a replacement owner's identity.
+    await assertSuppliedProjectionLease({
+      intentId,
+      actorHandle: handle,
+      recoveryLeaseId: ownedLeaseId,
+      currentTime
+    });
+
     try {
       handle.assertCurrent?.();
-      const result = await project({ intent, actorHandle: handle });
+      const result = await project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId });
       handle.assertCurrent?.();
       await updateFinancialIntentForRecovery(intentId, {
         projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,

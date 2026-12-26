@@ -22,6 +22,7 @@ const store = vi.hoisted(() => ({
   protectHistoricalReview: vi.fn(),
   restoreHistoricalReview: vi.fn(),
   reconcileFinancialSale: vi.fn(),
+  finalizeReconciled: vi.fn(),
   inspectFinancialState: vi.fn(),
   queryCatalogProduct: vi.fn(),
   verifyCash: vi.fn(),
@@ -67,6 +68,7 @@ vi.mock('../../services/ecommerce/ecommerceHistoricalReviewProtection', () => ({
 
 vi.mock('../../services/ecommerce/ecommercePosConversionService', () => ({
   inspectEcommercePosOrderFinancialState: store.inspectFinancialState,
+  finalizeReconciledEcommerceSale: store.finalizeReconciled,
   reconcileEcommercePosFinancialSaleRemote: store.reconcileFinancialSale
 }));
 
@@ -247,6 +249,7 @@ beforeEach(() => {
   store.protectHistoricalReview.mockReset();
   store.restoreHistoricalReview.mockReset();
   store.reconcileFinancialSale.mockReset();
+  store.finalizeReconciled.mockReset().mockResolvedValue({ success: true });
   store.protectHistoricalReview.mockResolvedValue({ success: true, generation: 'review-generation-1' });
   store.restoreHistoricalReview.mockResolvedValue({ success: true });
   store.reconcileFinancialSale.mockResolvedValue({
@@ -511,10 +514,17 @@ describe('EcommerceOrdersPage', () => {
     expect(screen.queryByRole('button', { name: 'Liberar borrador' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Marcar como listo' })).not.toBeInTheDocument();
 
+    store.finalizeReconciled.mockResolvedValueOnce({ success: false, code: 'ECOMMERCE_LOCAL_FINALIZATION_PENDING' });
     fireEvent.click(screen.getByRole('button', { name: 'Conciliar venta existente' }));
     await waitFor(() => expect(store.reconcileFinancialSale).toHaveBeenCalledWith({
       orderId, licenseDetails: store.state.licenseDetails
     }));
+    await waitFor(() => expect(store.finalizeReconciled).toHaveBeenCalledWith(expect.objectContaining({
+      orderId, convertedSaleId: `ecom-${orderId}`, saleFolio: 'V-000066'
+    })));
+    await waitFor(() => expect(store.showMessageModal).toHaveBeenCalledWith(
+      expect.stringContaining('Falta verificar el cierre'), null, { type: 'warning' }
+    ));
     expect(store.showConfirmModal).toHaveBeenCalledWith(
       expect.stringContaining('no crea una venta, cobra, mueve inventario ni cambia el folio'),
       expect.objectContaining({ confirmButtonText: 'Conciliar sin volver a cobrar' })
