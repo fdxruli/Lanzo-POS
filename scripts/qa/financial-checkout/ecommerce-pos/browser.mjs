@@ -2594,7 +2594,7 @@ try {
 
             let originalReceipt = null;
             let receiptHash = null;
-            let receiptOperation = null;
+            let receiptOperationId = null;
             if (expectsHistoricalRed) {
               assert.equal(receiptReadsAfterRetry, receiptReadsBeforeRetry,
                 'The pinned pre-Z737 build must reproduce the historical receipt bypass');
@@ -2618,14 +2618,14 @@ try {
                   && call.response.payload.result?.sale?.id === pwaOriginalIdentity.posSaleUuid
                   && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
               assert.ok(originalReceipt, `${buildLabel} Retry must read the exact original FIN01 receipt`);
-              const receiptOperationId = originalReceipt.response.operation?.operation_id
+              receiptOperationId = originalReceipt.response.operation?.operation_id
                 || originalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
                 || originalReceipt.response.payload.result?.cloudSyncEnvelope?.operation?.operation_id || null;
-              receiptOperation = originalReceipt.response.payload.cloudSyncEnvelope?.operation
-                || originalReceipt.response.payload.result?.cloudSyncEnvelope?.operation;
               assert.equal(receiptOperationId, pwaOriginalIdentity.operationId);
-              assert.equal(receiptOperation?.request_hash, pwaOriginalIdentity.requestHash);
-              assert.equal(receiptOperation?.idempotency_key, pwaOriginalIdentity.idempotencyKey);
+              assert.equal(originalReceipt.response.operation?.operation_type
+                || originalReceipt.response.payload.operation_type, 'sale.cashier_inventory');
+              assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity,
+                `${buildLabel} Retry must retain the original SQL attempt, request hash and idempotency key`);
               receiptHash = createHash('sha256').update(canonicalJsonV1(originalReceipt.response.payload.result)).digest('hex');
               assert.equal(afterRetry.active, false);
               assert.equal(afterRetry.durable, 'completed');
@@ -2687,8 +2687,8 @@ try {
               commercialCountAfterReload: afterReload.commercialCount,
               financialDispatches: financialDispatchesBeforeRetry,
               originalIdentityRetained: true, effectsIntact: true, originalIdentity: pwaOriginalIdentity,
-              ...(receiptOperation ? { receiptOperationId: receiptOperation.operation_id,
-                requestHash: receiptOperation.request_hash, idempotencyKey: receiptOperation.idempotency_key,
+              ...(originalReceipt ? { receiptOperationId,
+                requestHash: pwaOriginalIdentity.requestHash, idempotencyKey: pwaOriginalIdentity.idempotencyKey,
                 saleId: originalReceipt.response.payload.result.sale.id,
                 folio: originalReceipt.response.payload.result.sale.folio, receiptHash } : {}),
               visible, screenshot: screenshotName
@@ -2914,14 +2914,12 @@ try {
           const candidateReceiptOperationId = candidateOriginalReceipt.response.operation?.operation_id
             || candidateOriginalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
             || candidateOriginalReceipt.response.payload.result?.cloudSyncEnvelope?.operation?.operation_id || null;
-          const candidateReceiptOperation = candidateOriginalReceipt.response.payload.cloudSyncEnvelope?.operation
-            || candidateOriginalReceipt.response.payload.result?.cloudSyncEnvelope?.operation;
           assert.equal(candidateReceiptOperationId, pwaOriginalIdentity.operationId,
             'candidate Retry must retain the original receipt operation identity');
-          assert.equal(candidateReceiptOperation?.request_hash, pwaOriginalIdentity.requestHash,
-            'candidate Retry must retain the original FIN01 request hash');
-          assert.equal(candidateReceiptOperation?.idempotency_key, pwaOriginalIdentity.idempotencyKey,
-            'candidate Retry must retain the original FIN01 idempotency key');
+          assert.equal(candidateOriginalReceipt.response.operation?.operation_type
+            || candidateOriginalReceipt.response.payload.operation_type, 'sale.cashier_inventory');
+          assert.deepEqual(readOriginalIdentity(), candidateIdentityBefore,
+            'candidate Retry must retain the original SQL attempt, request hash and idempotency key');
           const candidateRecovered = await local();
           assert.equal(candidateRecovered.active, false);
           assert.equal(candidateRecovered.actorOwnershipPresent, false);
@@ -2963,8 +2961,8 @@ try {
             receiptPendingAtRead: candidateReceiptPendingAtRead,
             financialDispatches: candidateDispatchesBefore,
             receiptOperationId: candidateReceiptOperationId,
-            requestHash: candidateReceiptOperation.request_hash,
-            idempotencyKey: candidateReceiptOperation.idempotency_key,
+            requestHash: candidateIdentityBefore.requestHash,
+            idempotencyKey: candidateIdentityBefore.idempotencyKey,
             saleId: candidateOriginalReceipt.response.payload.result.sale.id,
             receiptHash: candidateRetryAfterReload.receiptContent,
             durableAfterReload: candidateRetryAfterReload.intentStatus === 'COMPLETED',
