@@ -86,8 +86,9 @@ Conservar capturas con fecha, negocio/tenant visible, actor y plan. Para una ope
 ### Estado del candidato SALES-HISTORY-RECEIPT-01
 
 - **Estado QA:** implementación candidata en revisión; APP-BUG-018 no está cerrado en producción.
-- **Base/branch:** `fc5a0ec2cdf02c273dd1eced70f8448da670d285` → `feat/sales-history-receipt-01`.
+- **Base/branch:** `origin/main` `9f195e8850290889eaa845f7fe7cf3f7dfb975e7` → `feat/sales-history-receipt-01` (rebasada sobre main con #739/#740/#742 ya integrados; el diff del PR no añade esos cambios).
 - **Evidencia disponible:** matriz de procedencia en [SALES-HISTORY-RECEIPT-01-DIAGNOSTIC.md](./SALES-HISTORY-RECEIPT-01-DIAGNOSTIC.md); [tabla de aceptación](./evidence/sales-history-receipt-01/ACCEPTANCE.md); capturas, PNG y smoke offline de shell con datos sintéticos en [evidence/sales-history-receipt-01](./evidence/sales-history-receipt-01/).
+- **Revisión PR #741:** correcciones focales de pagos, partidas y carrera de estado están cubiertas por pruebas; el build PWA update sintético sobre `9f195e8` encuentra BASE 6,656,789 B y candidata final 6,714,435 B frente al límite 6,675,000 B. El test oficial falla por 39,435 B. El PR permanece en borrador y el dictamen es **NO-GO** hasta corregir el precaché y completar QA autorizado.
 - **Límites:** la pasada Chromium valida el diálogo con un adaptador local sintético y no equivale a tenant QA real. Falta recorrido Free Local con Dexie/caché instalada y servidor detenido, y contrato aislado Pro para Staff mine/auditor license/aislamiento de dos negocios. El diálogo nativo Guardar como PDF y el menú nativo Web Share requieren validación en un navegador/plataforma que los ofrezca.
 - **Criterio de cierre:** no cerrar este bug hasta completar la matriz de plan/autoridad con tenant QA, revisar exportaciones con operador y obtener la validación Pro; los mocks sintéticos no sustituyen esas pruebas.
 

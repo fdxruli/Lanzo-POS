@@ -169,7 +169,23 @@ describe('HistoricalSaleReceiptDialog', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Descargar para compartir' }));
-    expect(downloadCustomerMessageImage).toHaveBeenCalledOnce();
+    await waitFor(() => expect(downloadCustomerMessageImage).toHaveBeenCalledOnce());
+  });
+
+  it('blocks the download when the authorized sale changes after the PNG was prepared', async () => {
+    const assertCurrent = vi.fn().mockResolvedValue(true);
+    renderDialog({ service: { resolve: vi.fn().mockResolvedValue(receiptResult(assertCurrent)) } });
+    expect(await screen.findByText('Total comercial original')).toBeVisible();
+    await waitFor(() => expect(assertCurrent).toHaveBeenCalledTimes(2));
+    assertCurrent.mockRejectedValueOnce(Object.assign(new Error('RECEIPT_SALE_STATUS_CHANGED'), {
+      code: 'RECEIPT_SALE_STATUS_CHANGED'
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Descargar imagen/i }));
+    expect(await screen.findByText(/cambió\. No se descargó/i)).toBeVisible();
+    expect(await screen.findByText(/Vuelve al historial y abre de nuevo el registro vigente/i)).toBeVisible();
+    expect(downloadCustomerMessageImage).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /Descargar imagen/i })).toBeDisabled();
   });
 
   it('treats native share cancellation as a user choice without triggering a download', async () => {
@@ -181,5 +197,23 @@ describe('HistoricalSaleReceiptDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: /Compartir/i }));
     expect(await screen.findByText('Compartir se canceló.')).toBeVisible();
     expect(downloadCustomerMessageImage).not.toHaveBeenCalled();
+  });
+
+  it('does not relabel an already completed share when the sale changes afterward', async () => {
+    const assertCurrent = vi.fn().mockResolvedValue(true);
+    shareCustomerMessageImage.mockImplementationOnce(async () => {
+      assertCurrent.mockRejectedValueOnce(Object.assign(new Error('RECEIPT_SALE_STATUS_CHANGED'), {
+        code: 'RECEIPT_SALE_STATUS_CHANGED'
+      }));
+      return { status: 'shared', code: null };
+    });
+    renderDialog({ service: { resolve: vi.fn().mockResolvedValue(receiptResult(assertCurrent)) } });
+    expect(await screen.findByText('Total comercial original')).toBeVisible();
+    await waitFor(() => expect(assertCurrent).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByRole('button', { name: /Compartir/i }));
+    expect(await screen.findByText('Comprobante compartido.')).toBeVisible();
+    expect(assertCurrent).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(/No se compartió/i)).not.toBeInTheDocument();
   });
 });

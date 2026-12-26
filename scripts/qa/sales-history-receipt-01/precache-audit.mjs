@@ -2,23 +2,29 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const [baseArgument, candidateArgument, outputArgument] = process.argv.slice(2);
-if (!baseArgument || !candidateArgument || !outputArgument) {
-  throw new Error('Usage: node precache-audit.mjs <base-dist> <candidate-dist> <output-json>');
+const [baseArgument, candidateArgument, outputArgument, baseCommitArgument] = process.argv.slice(2);
+if (!baseArgument || !candidateArgument || !outputArgument || !/^[a-f0-9]{40}$/i.test(baseCommitArgument || '')) {
+  throw new Error('Usage: node precache-audit.mjs <base-dist> <candidate-dist> <output-json> <base-commit-sha>');
 }
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const readPrecache = async (directory) => {
   const worker = await readFile(path.join(directory, 'sw.js'), 'utf8');
-  const urls = [...new Set([...worker.matchAll(/"url":"([^"]+)"/g)].map((match) => match[1]))];
-  const files = await Promise.all(urls.map(async (url) => ({
+  // Keep the same extraction as adminPwaArchitecture.test.js. That test
+  // separately asserts that the generated worker has no duplicate URLs.
+  const urls = Array.from(worker.matchAll(/[,{](?:url|"url"):"([^"]+)"/g), (match) => match[1]);
+  const uniqueUrls = [...new Set(urls)];
+  if (urls.length !== uniqueUrls.length) {
+    throw new Error(`Duplicate Service Worker precache URLs in ${directory}`);
+  }
+  const files = await Promise.all(uniqueUrls.map(async (url) => ({
     url,
-    bytes: (await stat(path.join(directory, url.replace(/^\//, '')))).size,
+    bytes: (await stat(path.join(path.resolve(directory), url))).size,
   })));
   const scripts = files.filter((file) => file.url.endsWith('.js'));
   const largestScript = [...scripts].sort((left, right) => right.bytes - left.bytes)[0] || null;
   return {
-    directory,
+    directory: path.resolve(directory),
     entries: files.length,
     totalBytes: files.reduce((sum, file) => sum + file.bytes, 0),
     scripts: scripts.length,
@@ -44,7 +50,7 @@ const logicalChanges = [...new Set([...baseNames.keys(), ...candidateNames.keys(
 const budgetBytes = 6_675_000;
 const workboxPerFileBytes = 3 * 1024 * 1024;
 const result = {
-  baseCommit: 'fc5a0ec2cdf02c273dd1eced70f8448da670d285',
+  baseCommit: baseCommitArgument,
   limits: {
     totalBytes: budgetBytes,
     workboxPerFileBytes,

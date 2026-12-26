@@ -1,6 +1,6 @@
 # SALES-HISTORY-RECEIPT-01 — diagnóstico de procedencia
 
-Fecha de revisión del código: 2026-12-26. Base revisada: `fc5a0ec2cdf02c273dd1eced70f8448da670d285`.
+Fecha de revisión del código: 2026-12-26. BASE inicial conocida: `fc5a0ec2cdf02c273dd1eced70f8448da670d285`. Main avanzó después con #740, #739 y #742; la BASE vigente y usada para la revalidación es `9f195e8850290889eaa845f7fe7cf3f7dfb975e7`.
 
 ## Dictamen de fase A
 
@@ -72,3 +72,26 @@ Contrato local mínimo sintético: `{id, status:'closed', timestamp, total, paym
 - El RPC histórico es final y tenant-scoped; Staff con Reports usa `mine`; solo la política local de auditoría pide `license`, y el servidor valida actor/scope. El adaptador no usa una consulta directa por `saleId` ni rutas amplias.
 - No se certifica el contrato de una instancia QA Pro ni el aislamiento real entre licencias aquí. Tampoco se certifica el menú nativo de compartir ni el arranque offline de una instalación Free real todavía. Se reportan como evidencia pendiente, no como PASS.
 - Hace falta autorización explícita para ampliar el RPC/SQL o autoridad si el producto exige recibo Cloud completo con unidad, variante/modificadores, precios unitarios, impuestos, snapshots históricos de negocio/zona o ledger/recompensas del monedero. Este trabajo no los inventa ni los persiste.
+
+## Revisión independiente del PR #741
+
+Base y refs para la revalidación actual: `origin/main`=`9f195e8850290889eaa845f7fe7cf3f7dfb975e7`; HEAD rebasado antes de estos fixes=`3523b047ab7249b125805d8a1b11d7141fc7ba11`; rama local=`feat/sales-history-receipt-01`. Desde la revalidación anterior, main incorporó #739 (estadísticas/conciliación de monedero) y #742 (attestation FAR-001); también contiene #740 (recordatorios de Caja). Esos cambios permanecen heredados de la base y no se mezclan en el diff de este PR: no hay solapamiento con el servicio/dialogo de recibos ni cambios de SQL/RPC/políticas en la rama. La rama se rebasó sobre `9f195e8` sin conflicto.
+
+| Hallazgo | RED reproducido en HEAD | Corrección y evidencia GREEN | Estado de cierre |
+|---|---|---|---|
+| 741-01 · presupuesto PWA | El `dist/sw.js` de HEAD supera 6,675,000 B. Los logs de Actions del HEAD anterior reportaron 6,700,344 B en POS boot y 6,700,419 B en PWA update. El reporte anterior de ~3.9 MB se generó sin las variables sintéticas de Supabase de los workflows. | Con el entorno exacto de `pwa-update-validation.yml` sobre `9f195e8`, BASE pesa 6,656,789 B y candidata final 6,714,435 B: delta +57,646 B, margen BASE +18,211 B y exceso candidato 39,435 B. El test oficial falla en esa aserción; el límite y recursos de precaché no se cambiaron ni excluyeron. | **FAIL / NO-GO.** Falta reducir el cierre offline sin eliminar funcionalidad. El nuevo diálogo y servicio aparecen en el chunk `App`; la precarga conserva 40 entradas y las mismas rutas lógicas. |
+| 741-02 · contradicción de pagos | `payments=[cash 15]` con `amountPaid=10` se podía presentar a la vez como $15 efectivo y $10 aplicado. Un pago inicial negativo también se podía tratar como ausencia. | El adaptador detecta aliases incompatibles/inválidos, valida efectivo aplicado/recibido/cambio, concilia el desglose completo con el pago inicial y valida agregados cuando todos los medios tienen evidencia. Devuelve `RECEIPT_PAYMENT_FINANCIAL_CONFLICT`, `canExport:false`; fixtures de efectivo 15/20/5, tarjeta/transferencia, crédito, Wallet 15=12+3 y recompensa acreditada $0.24 pasaron. | **GREEN en pruebas locales.** Sin validación Pro real ni evidencia Cloud de recompensa; no se infiere recompensa. |
+| 741-03 · partidas y totales | Una línea de $200 con subtotal/total $15 permitía exportar. | `Money` valida cantidad × precio aplicado × subtotal de línea cuando el snapshot lo permite, descuentos por línea, suma de líneas, descuento global y total; el redondeo de split se omite de esa comprobación cuando el snapshot expone su ajuste. Contradicción devuelve `RECEIPT_LINE_FINANCIAL_CONFLICT`, `canExport:false`. Se cubren fracciones, descuentos de línea + global y omisiones Cloud. | **GREEN en pruebas locales** para contratos cubiertos. RPC Cloud no entrega unidad/precio/modificadores/impuesto; se omiten y advierten, no se consultan catálogos. |
+| 741-04 · vigencia y carrera | El PNG podía basarse en una lectura previa de la misma venta aunque esta cambiara a cancelada antes de exportar. | Free relee exactamente la fila Dexie; Pro relee el historial final con el mismo `mine`/`license`, `strictOfficial`, caché descartada y coincidencia exacta. Se vuelve a formar el modelo antes de exportar; cambio de estado/contenido descarta PNG y actualiza el diálogo a no disponible. La UI conserva el resultado real si el usuario completa compartir y la venta cambia después. | **GREEN automatizado** con repositorios sintéticos e inyección del estado cambiado. Carrera real entre terminales Pro queda **BLOCKED** por falta de tenant QA aislado. |
+
+### Explicación de la diferencia de precaché
+
+El script auxiliar anterior no medía un inventario distinto por lógica: el build de 3,901,724 B se compiló sin las dos variables sintéticas que activan el grafo completo de producción. Con `pwa-update-validation.yml` sobre `9f195e8`, BASE y candidata tienen 40 URLs y 32 JavaScript. El comparador y el test oficial leen el mismo `dist/sw.js`: 6,656,789 B en BASE y 6,714,435 B en candidata. El chunk mayor candidato es `assets/App-d5XRVvuy.js`, 2,917,073 B; conserva 228,655 B bajo el límite Workbox de 3 MiB. El límite total oficial se excede por 39,435 B.
+
+### Pruebas que siguen bloqueadas
+
+- Free offline con actor/tenant sintético, venta durable en Dexie, PWA instalada, servidor detenido y recuperación del recibo tras recarga.
+- Pro con owner, Staff `mine`, auditor `license`, Staff sin Reports, dos tenants, error de red/caché y cancelación concurrente real.
+- Comparación integral de almacenamiento antes/después de los gestos con instrumentación del recorrido real y cero escritores comerciales.
+- Diálogo nativo Guardar como PDF y Web Share de archivos en plataforma que los soporte.
+- Smoke POS/Store con actor/tenant QA. Chromium recorrió la interfaz con fixture en memoria y no certifica persistencia/autorización real.

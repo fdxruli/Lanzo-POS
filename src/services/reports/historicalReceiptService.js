@@ -10,6 +10,7 @@ import { reportsRepository } from './reportsRepository';
 import { Money } from '../../utils/moneyMath';
 import { formatBusinessInstant } from '../../utils/businessTime';
 import { normalizeMoney, getPaymentMethodDisplayLabel } from '../customerMessaging/normalizers';
+import { normalizeRestaurantSplitPaymentMethod } from '../sales/paymentMethodContract';
 import {
   getSaleEcommerceOrderCode,
   getSaleOperationalFolio,
@@ -28,15 +29,34 @@ const RECEIPT_TITLES = Object.freeze({
 const hasValue = (value) => value !== undefined && value !== null
   && !(typeof value === 'string' && value.trim() === '');
 
-const firstEvidence = (row = {}, keys = [], evidenceKey = null) => {
+const FINANCIAL_EVIDENCE_KEYS = new Set([
+  'totalKnown', 'initialPaidKnown', 'initialCreditKnown', 'receivedAmountKnown', 'changeAmountKnown',
+  'subtotalKnown', 'discountKnown', 'taxKnown', 'loyaltyEarnedAmountKnown'
+]);
+const ITEM_FINANCIAL_EVIDENCE_KEYS = new Set([
+  'quantityKnown', 'unitPriceKnown', 'lineSubtotalKnown', 'lineTotalKnown', 'discountKnown', 'taxKnown'
+]);
+const isEmptyString = (value) => typeof value === 'string' && value.trim() === '';
+
+const firstEvidence = (row = {}, keys = [], evidenceKey = null, allowEmptyFinancialString = false) => {
   const evidence = row?.historicalReceiptEvidence;
-  if (evidence && evidenceKey && evidence[evidenceKey] === false) return { known: false, value: null, field: null };
+  if (evidence && evidenceKey && evidence[evidenceKey] === false) {
+    if (FINANCIAL_EVIDENCE_KEYS.has(evidenceKey) || allowEmptyFinancialString) {
+      const emptyField = keys.find((key) => Object.hasOwn(row, key) && isEmptyString(row[key]));
+      if (emptyField) return { known: true, value: '', field: emptyField };
+    }
+    return { known: false, value: null, field: null };
+  }
   const original = evidenceKey ? evidence?.historicalReceiptRawValues?.[evidenceKey] : null;
   if (original && Object.hasOwn(original, 'value')) {
     return { known: true, value: original.value, field: original.field };
   }
   for (const key of keys) {
     if (hasValue(row?.[key])) return { known: true, value: row[key], field: key };
+    if ((FINANCIAL_EVIDENCE_KEYS.has(evidenceKey) || allowEmptyFinancialString)
+      && Object.hasOwn(row, key) && isEmptyString(row[key])) {
+      return { known: true, value: '', field: key };
+    }
   }
   return { known: false, value: null, field: null };
 };
@@ -46,6 +66,35 @@ const normalizeExactMoney = (value, { allowNegative = false } = {}) => {
   if (!normalized.ok) return null;
   if (!allowNegative && normalized.amount.lt(0)) return null;
   return { exact: normalized.exact, amount: normalized.amount };
+};
+
+const hasConflictingMoneyAliases = (record = {}, keys = []) => {
+  const values = keys.filter((key) => Object.hasOwn(record, key)
+    && record[key] !== null && record[key] !== undefined).map((key) => {
+    const value = record[key] && typeof record[key] === 'object' && !Array.isArray(record[key])
+      ? record[key].amount
+      : record[key];
+    return normalizeExactMoney(value);
+  });
+  return values.length > 1 && (values.some((value) => !value)
+    || values.slice(1).some((value) => !value.amount.eq(values[0].amount)));
+};
+
+const hasConflictingPaymentMethodAliases = (payment = {}) => {
+  const methods = ['method', 'paymentMethod', 'payment_method']
+    .filter((key) => hasValue(payment[key]))
+    .map((key) => normalizePaymentMethod(payment[key]).key);
+  return methods.length > 1 && (methods.some((method) => !method) || new Set(methods).size > 1);
+};
+
+const financialDiagnosticCode = (reason) => {
+  if (/partida|subtotal comercial|descuento asignado|descuentos de partidas/i.test(String(reason || ''))) {
+    return 'RECEIPT_LINE_FINANCIAL_CONFLICT';
+  }
+  if (/pago|medio|recibido|cambio|cr[eé]dito|importe aplicado|total comercial/i.test(String(reason || ''))) {
+    return 'RECEIPT_PAYMENT_FINANCIAL_CONFLICT';
+  }
+  return 'RECEIPT_FINANCIAL_CONFLICT';
 };
 
 const groupInteger = (value) => value.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -168,13 +217,22 @@ const getReferenceEvidence = (sale = {}, sourceMode) => {
 
 const getItemField = (item = {}, keys = [], evidenceKey) => {
   const evidence = item.historicalReceiptEvidence;
-  if (evidence && evidenceKey && evidence[evidenceKey] === false) return { known: false, value: null, field: null };
+  if (evidence && evidenceKey && evidence[evidenceKey] === false) {
+    if (ITEM_FINANCIAL_EVIDENCE_KEYS.has(evidenceKey)) {
+      const emptyField = keys.find((key) => Object.hasOwn(item, key) && isEmptyString(item[key]));
+      if (emptyField) return { known: true, value: '', field: emptyField };
+    }
+    return { known: false, value: null, field: null };
+  }
   const original = evidenceKey ? evidence?.historicalReceiptRawValues?.[evidenceKey] : null;
   if (original && Object.hasOwn(original, 'value')) {
     return { known: true, value: original.value, field: original.field };
   }
   for (const key of keys) {
     if (hasValue(item?.[key])) return { known: true, value: item[key], field: key };
+    if (ITEM_FINANCIAL_EVIDENCE_KEYS.has(evidenceKey) && Object.hasOwn(item, key) && isEmptyString(item[key])) {
+      return { known: true, value: '', field: key };
+    }
   }
   return { known: false, value: null, field: null };
 };
@@ -196,14 +254,20 @@ const normalizeSaleItem = (item = {}, index = 0) => {
   const name = getItemField(item, ['name', 'product_name', 'productName', 'description'], 'nameKnown');
   const quantity = getItemField(item, ['quantity', 'qty'], 'quantityKnown');
   const unitPrice = getItemField(item,
-    ['unitPrice', 'unit_price', 'price', 'priceSnapshot', 'price_snapshot'], 'unitPriceKnown');
-  const total = getItemField(item, ['total', 'line_total', 'lineTotal', 'subtotal'], 'lineTotalKnown');
+    ['appliedUnitPrice', 'applied_unit_price', 'unitPrice', 'unit_price', 'price', 'priceSnapshot', 'price_snapshot'], 'unitPriceKnown');
+  const lineSubtotal = getItemField(item,
+    ['lineSubtotal', 'line_subtotal', 'exactTotal', 'exact_total'], 'lineSubtotalKnown');
+  const total = getItemField(item, ['lineTotal', 'line_total', 'total', 'subtotal'], 'lineTotalKnown');
   const discount = getItemField(item, ['discountAmount', 'discount_amount', 'discount'], 'discountKnown');
   const tax = getItemField(item, ['taxAmount', 'tax_amount', 'tax'], 'taxKnown');
   const normalizedQuantity = quantity.known ? normalizeExactMoney(quantity.value) : null;
   const normalizedUnitPrice = unitPrice.known ? normalizeExactMoney(unitPrice.value) : null;
+  const normalizedLineSubtotal = lineSubtotal.known ? normalizeExactMoney(lineSubtotal.value) : null;
   const normalizedTotal = total.known ? normalizeExactMoney(total.value) : null;
-  const normalizedDiscount = discount.known ? normalizeExactMoney(discount.value) : null;
+  const discountValue = discount.value && typeof discount.value === 'object' && !Array.isArray(discount.value)
+    ? discount.value.amount
+    : discount.value;
+  const normalizedDiscount = discount.known ? normalizeExactMoney(discountValue) : null;
   const normalizedTax = tax.known ? normalizeExactMoney(tax.value) : null;
   const unit = getItemField(item,
     ['unitSnapshot', 'unit_snapshot', 'unitLabel', 'unit_label', 'unit', 'unitName', 'unit_name'], 'unitKnown');
@@ -216,9 +280,24 @@ const normalizeSaleItem = (item = {}, index = 0) => {
 
   if (quantity.known && (!normalizedQuantity || normalizedQuantity.amount.lte(0))) fieldErrors.push('cantidad');
   if (unitPrice.known && !normalizedUnitPrice) fieldErrors.push('precio unitario');
+  if (lineSubtotal.known && !normalizedLineSubtotal) fieldErrors.push('subtotal de partida');
   if (total.known && !normalizedTotal) fieldErrors.push('importe de partida');
   if (discount.known && !normalizedDiscount) fieldErrors.push('descuento');
   if (tax.known && !normalizedTax) fieldErrors.push('impuesto');
+  if (hasConflictingMoneyAliases(item, ['quantity', 'qty'])) fieldErrors.push('aliases de cantidad');
+  if (hasConflictingMoneyAliases(item, ['lineTotal', 'line_total', 'total'])) fieldErrors.push('aliases de importe de partida');
+  if (hasConflictingMoneyAliases(item, ['lineSubtotal', 'line_subtotal', 'exactTotal', 'exact_total'])) {
+    fieldErrors.push('aliases de subtotal de partida');
+  }
+  if (hasConflictingMoneyAliases(item, ['discountAmount', 'discount_amount', 'discount'])) fieldErrors.push('aliases de descuento');
+  if (hasConflictingMoneyAliases(item, ['taxAmount', 'tax_amount', 'tax'])) fieldErrors.push('aliases de impuesto');
+  if (quantity.known && unitPrice.known && lineSubtotal.known && normalizedQuantity && normalizedUnitPrice
+    && normalizedLineSubtotal && !hasValue(item.splitRoundingAdjustment ?? item.split_rounding_adjustment)) {
+    const expectedLineSubtotal = Money.multiply(normalizedQuantity.amount, normalizedUnitPrice.amount).round(2);
+    if (Money.toCents(expectedLineSubtotal) !== Money.toCents(normalizedLineSubtotal.amount)) {
+      fieldErrors.push('cantidad, precio aplicado y subtotal de partida');
+    }
+  }
 
   return {
     key: `line-${index + 1}`,
@@ -228,6 +307,7 @@ const normalizeSaleItem = (item = {}, index = 0) => {
     variant: variant.known && typeof variant.value === 'string' ? variant.value.trim() : null,
     modifiers,
     unitPrice: normalizedUnitPrice?.exact ?? null,
+    lineSubtotal: normalizedLineSubtotal?.exact ?? null,
     total: normalizedTotal?.exact ?? null,
     discount: normalizedDiscount?.exact ?? null,
     tax: normalizedTax?.exact ?? null,
@@ -235,6 +315,7 @@ const normalizeSaleItem = (item = {}, index = 0) => {
       name: name.known,
       quantity: quantity.known,
       unitPrice: unitPrice.known,
+      lineSubtotal: lineSubtotal.known,
       total: total.known,
       discount: discount.known,
       tax: tax.known
@@ -245,6 +326,7 @@ const normalizeSaleItem = (item = {}, index = 0) => {
       unit: unit.field,
       variant: variant.field,
       unitPrice: unitPrice.field,
+      lineSubtotal: lineSubtotal.field,
       total: total.field,
       discount: discount.field,
       tax: tax.field,
@@ -257,38 +339,63 @@ const normalizeSaleItem = (item = {}, index = 0) => {
 const normalizePaymentMethod = (value) => {
   const key = String(value ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (key === 'loyalty_wallet' || key === 'monedero') return { key: 'loyalty_wallet', label: 'Monedero aplicado' };
-  return { key, label: getPaymentMethodDisplayLabel(value, value) };
+  const canonical = normalizeRestaurantSplitPaymentMethod(value);
+  if (!canonical) return { key: '', label: 'No especificado' };
+  return { key: canonical, label: getPaymentMethodDisplayLabel(value, value) };
 };
 
 const normalizeSalePayments = (sale = {}) => {
-  const paymentEvidence = firstEvidence(sale, ['payments', 'sale_payments'], 'paymentsKnown');
-  if (!paymentEvidence.known || !Array.isArray(paymentEvidence.value)) {
-    return { known: false, field: paymentEvidence.field, entries: [], error: null, appliedTotal: null };
+  const nestedPayments = sale.paymentDetails?.payments || sale.payment_details?.payments;
+  const paymentEvidence = firstEvidence(sale,
+    ['payments', 'sale_payments', 'paymentBreakdown', 'payment_breakdown'], 'paymentsKnown');
+  const resolvedPaymentEvidence = !paymentEvidence.known && Array.isArray(nestedPayments)
+    ? { known: true, value: nestedPayments, field: 'paymentDetails.payments' }
+    : paymentEvidence;
+  if (!resolvedPaymentEvidence.known || !Array.isArray(resolvedPaymentEvidence.value)) {
+    return { known: false, field: resolvedPaymentEvidence.field, entries: [], error: null, appliedTotal: null };
   }
 
   const entries = [];
   let appliedTotal = Money.init(0);
-  for (const [index, payment] of paymentEvidence.value.entries()) {
+  let nonCreditAppliedTotal = Money.init(0);
+  for (const [index, payment] of resolvedPaymentEvidence.value.entries()) {
     const methodEvidence = firstEvidence(payment, ['method', 'paymentMethod', 'payment_method']);
     const method = normalizePaymentMethod(methodEvidence.value);
-    const amountEvidence = firstEvidence(payment, ['amount', 'total']);
+    const amountEvidence = firstEvidence(payment, ['amount', 'total'], null, true);
     const amount = amountEvidence.known ? normalizeExactMoney(amountEvidence.value) : null;
-    if (!method.key || method.label === 'No especificado' || !amount) {
-      return { known: true, field: paymentEvidence.field, entries: [], error: 'Hay un medio de pago sin método o importe histórico válido.', appliedTotal: null };
+    if (hasConflictingMoneyAliases(payment, ['amount', 'total'])) {
+      return { known: true, field: resolvedPaymentEvidence.field, entries: [], error: 'Los alias del importe aplicado contienen valores contradictorios o inválidos.', appliedTotal: null, nonCreditAppliedTotal: null };
+    }
+    if (hasConflictingMoneyAliases(payment, ['receivedAmount', 'received_amount'])
+      || hasConflictingMoneyAliases(payment, ['changeAmount', 'change_amount'])) {
+      return { known: true, field: resolvedPaymentEvidence.field, entries: [], error: 'Los alias del recibido o cambio contienen valores contradictorios o inválidos.', appliedTotal: null, nonCreditAppliedTotal: null };
+    }
+    if (hasConflictingPaymentMethodAliases(payment)) {
+      return { known: true, field: resolvedPaymentEvidence.field, entries: [], error: 'Los alias del método de pago contienen valores contradictorios o inválidos.', appliedTotal: null, nonCreditAppliedTotal: null };
+    }
+    if (!method.key || method.key === 'mixed' || method.label === 'No especificado' || !amount) {
+      return { known: true, field: resolvedPaymentEvidence.field, entries: [], error: 'Hay un medio de pago sin método o importe histórico válido.', appliedTotal: null, nonCreditAppliedTotal: null };
     }
 
-    const receivedEvidence = firstEvidence(payment, ['receivedAmount', 'received_amount']);
-    const changeEvidence = firstEvidence(payment, ['changeAmount', 'change_amount']);
+    const receivedEvidence = firstEvidence(payment, ['receivedAmount', 'received_amount'], null, true);
+    const changeEvidence = firstEvidence(payment, ['changeAmount', 'change_amount'], null, true);
     const received = receivedEvidence.known ? normalizeExactMoney(receivedEvidence.value) : null;
     const change = changeEvidence.known ? normalizeExactMoney(changeEvidence.value) : null;
     if ((receivedEvidence.known && !received) || (changeEvidence.known && !change)) {
-      return { known: true, field: paymentEvidence.field, entries: [], error: 'El recibido o cambio contiene un valor histórico inválido.', appliedTotal: null };
+      return { known: true, field: resolvedPaymentEvidence.field, entries: [], error: 'El recibido o cambio contiene un valor histórico inválido.', appliedTotal: null, nonCreditAppliedTotal: null };
     }
-    if (received && change && !received.amount.minus(change.amount).eq(amount.amount)) {
-      return { known: true, field: paymentEvidence.field, entries: [], error: 'Recibido, cambio e importe aplicado no concilian en el registro original.', appliedTotal: null };
+    if (method.key === 'cash' && received && received.amount.lt(amount.amount)) {
+      return { known: true, field: resolvedPaymentEvidence.field, entries: [], error: 'El efectivo recibido es menor que el importe aplicado.', appliedTotal: null, nonCreditAppliedTotal: null };
+    }
+    if (method.key === 'cash' && received && change && !received.amount.minus(change.amount).eq(amount.amount)) {
+      return { known: true, field: resolvedPaymentEvidence.field, entries: [], error: 'Recibido, cambio e importe aplicado no concilian en el registro original.', appliedTotal: null, nonCreditAppliedTotal: null };
+    }
+    if (method.key !== 'cash' && ((received && !received.amount.eq(amount.amount)) || (change && !change.amount.eq(0)))) {
+      return { known: true, field: resolvedPaymentEvidence.field, entries: [], error: 'El recibido o cambio no concilia con el medio de pago registrado.', appliedTotal: null, nonCreditAppliedTotal: null };
     }
 
     appliedTotal = appliedTotal.plus(amount.amount);
+    if (method.key !== 'credit') nonCreditAppliedTotal = nonCreditAppliedTotal.plus(amount.amount);
     entries.push({
       key: `payment-${index + 1}`,
       method: method.label,
@@ -307,11 +414,134 @@ const normalizeSalePayments = (sale = {}) => {
 
   return {
     known: true,
-    field: paymentEvidence.field,
+    field: resolvedPaymentEvidence.field,
     entries,
     error: null,
-    appliedTotal: Money.toExactString(appliedTotal)
+    appliedTotal: Money.toExactString(appliedTotal),
+    nonCreditAppliedTotal: Money.toExactString(nonCreditAppliedTotal)
   };
+};
+
+const normalizeFinancialEvidence = (evidence) => {
+  if (!evidence?.known) return null;
+  const value = evidence.value && typeof evidence.value === 'object' && !Array.isArray(evidence.value)
+    ? evidence.value.amount
+    : evidence.value;
+  return normalizeExactMoney(value);
+};
+
+const sumExactMoney = (values) => values.reduce(
+  (sum, value) => sum.plus(Money.init(value)),
+  Money.init(0)
+);
+
+const readLineDiscountSnapshot = (sale = {}) => {
+  const candidates = [
+    ['lineDiscountTotal', sale.lineDiscountTotal],
+    ['line_discount_total', sale.line_discount_total],
+    ['metadata.lineDiscountTotal', sale.metadata?.lineDiscountTotal],
+    ['metadata.line_discount_total', sale.metadata?.line_discount_total]
+  ];
+  const selected = candidates.find(([, value]) => hasValue(value));
+  return selected
+    ? { known: true, value: selected[1], field: selected[0] }
+    : { known: false, value: null, field: null };
+};
+
+const validateSaleFinancialConsistency = ({
+  sale = {},
+  items = [],
+  subtotalEvidence,
+  discountEvidence,
+  taxEvidence,
+  totalEvidence
+} = {}) => {
+  let error = null;
+  const warnings = [];
+  const subtotal = normalizeFinancialEvidence(subtotalEvidence);
+  const discount = normalizeFinancialEvidence(discountEvidence);
+  const tax = normalizeFinancialEvidence(taxEvidence);
+  const total = normalizeFinancialEvidence(totalEvidence);
+  const lineDiscountEvidence = readLineDiscountSnapshot(sale);
+  const lineDiscount = normalizeFinancialEvidence(lineDiscountEvidence);
+  const lineItemsComplete = items.length > 0 && items.every((item) => item.total !== null && item.fieldErrors.length === 0);
+  const itemDiscountsComplete = lineItemsComplete && items.every((item) => item.known.discount && item.discount !== null);
+  const itemDiscountTotal = itemDiscountsComplete
+    ? sumExactMoney(items.map((item) => item.discount))
+    : null;
+
+  if (lineDiscountEvidence.known && !lineDiscount) {
+    error ||= 'El descuento asignado a partidas contiene un importe histórico inválido.';
+  }
+  if (lineDiscount && discount && lineDiscount.amount.gt(discount.amount)) {
+    error ||= 'El descuento de partidas supera el descuento total registrado.';
+  }
+  if (itemDiscountTotal && lineDiscount && !itemDiscountTotal.eq(lineDiscount.amount)) {
+    error ||= 'Los descuentos de partidas contradicen el total de descuentos asignado a partidas.';
+  }
+
+  if (items.length && subtotal) {
+    let lineGrossTotal = null;
+    if (items.every((item) => item.lineSubtotal !== null && item.fieldErrors.length === 0)) {
+      lineGrossTotal = sumExactMoney(items.map((item) => item.lineSubtotal));
+      for (const item of items) {
+        if (item.total === null || !item.known.discount || item.discount === null) continue;
+        const expectedLineTotal = Money.init(item.lineSubtotal).minus(item.discount).round(2);
+        if (Money.toCents(expectedLineTotal) !== Money.toCents(item.total)) {
+          error ||= 'El subtotal, descuento e importe de una partida no concilian en el registro original.';
+        }
+      }
+      if (discount?.amount.eq(0) && items.some((item) => (
+        item.total !== null && (!item.known.discount || item.discount === null)
+        && Money.toCents(item.lineSubtotal) !== Money.toCents(item.total)
+      ))) {
+        error ||= 'El subtotal e importe de una partida no concilian con el descuento total explícito de cero.';
+      }
+    } else if (lineItemsComplete && itemDiscountTotal) {
+      lineGrossTotal = sumExactMoney(items.map((item) => Money.init(item.total).plus(item.discount)));
+    } else if (lineItemsComplete && lineDiscount && lineDiscount.amount.eq(0)) {
+      lineGrossTotal = sumExactMoney(items.map((item) => item.total));
+    } else if (lineItemsComplete && discount?.amount.eq(0)) {
+      lineGrossTotal = sumExactMoney(items.map((item) => item.total));
+    }
+    if (lineGrossTotal && Money.toCents(lineGrossTotal) !== Money.toCents(subtotal.amount)) {
+      error ||= 'El subtotal comercial no concilia con las partidas históricas completas.';
+    }
+  }
+
+  const ecommerce = isEcommerceSale(sale);
+  if (ecommerce) {
+    const acceptedSubtotal = normalizeExactMoney(sale.metadata?.ecommerceAcceptedSubtotal);
+    const acceptedDiscount = normalizeExactMoney(sale.metadata?.ecommerceAcceptedDiscountTotal);
+    const deliveryFee = normalizeExactMoney(sale.metadata?.ecommerceAcceptedDeliveryFee);
+    const acceptedTax = normalizeExactMoney(sale.metadata?.ecommerceAcceptedTaxTotal);
+    if (acceptedSubtotal && acceptedDiscount && deliveryFee && acceptedTax && total) {
+      const expectedTotal = acceptedSubtotal.amount.minus(acceptedDiscount.amount)
+        .plus(deliveryFee.amount).plus(acceptedTax.amount);
+      if (subtotal && Money.toCents(acceptedSubtotal.amount) !== Money.toCents(subtotal.amount)) {
+        error ||= 'El subtotal ecommerce aceptado contradice el snapshot de la venta.';
+      }
+      if (discount && Money.toCents(acceptedDiscount.amount) !== Money.toCents(discount.amount)) {
+        error ||= 'El descuento ecommerce aceptado contradice el snapshot de la venta.';
+      }
+      if (Money.toCents(expectedTotal) !== Money.toCents(total.amount)) {
+        error ||= 'Subtotal, descuento, entrega e impuestos ecommerce no concilian con el total original.';
+      }
+    } else if (sale.metadata?.origin === 'ecommerce') {
+      warnings.push('El snapshot ecommerce no incluye todos los componentes históricos necesarios para validar subtotal, descuento, entrega e impuestos.');
+    }
+  } else if (subtotal && discount && total) {
+    if (tax?.amount.gt(0)) {
+      warnings.push('El registro incluye impuestos, pero no acredita si se agregaron al total o ya están incluidos; no se recalculó el total.');
+    } else {
+      const expectedTotal = subtotal.amount.minus(discount.amount);
+      if (Money.toCents(expectedTotal) !== Money.toCents(total.amount)) {
+        error ||= 'Subtotal y descuento no concilian con el total comercial original.';
+      }
+    }
+  }
+
+  return { error, warnings };
 };
 
 const normalizeSaleStatus = (sale = {}) => {
@@ -473,7 +703,7 @@ export const buildHistoricalReceiptModel = ({
   const paymentMethodKey = paymentMethodEvidence.known
     ? normalizePaymentMethod(paymentMethodEvidence.value).key
     : '';
-  if (!initialCredit && total && paidInitially && ['credit', 'mixed_credit', 'partial_credit', 'customer_credit', 'fiado', 'credito', 'crédito'].includes(paymentMethodKey)) {
+  if (!creditEvidence.known && !initialCredit && total && paidInitially && ['credit', 'mixed_credit', 'partial_credit', 'customer_credit', 'fiado', 'credito', 'crédito'].includes(paymentMethodKey)) {
     const derived = total.amount.minus(paidInitially.amount);
     if (derived.gte(0)) initialCredit = { amount: derived, exact: Money.toExactString(derived) };
   }
@@ -485,6 +715,29 @@ export const buildHistoricalReceiptModel = ({
   const paymentRowsIncludeCredit = paymentRows.entries.some((payment) => payment.methodKey === 'credit');
   const paymentRowsIncludeCreditWallet = paymentRows.entries.some((payment) => payment.methodKey === 'loyalty_wallet');
   let financialConflict = paymentRows.error;
+  if (hasConflictingMoneyAliases(sale, [
+    'initialAmountPaid', 'initial_amount_paid', 'amountPaid', 'amount_paid', 'abono', 'paid_total'
+  ])) {
+    financialConflict ||= 'Los alias del pago inicial contienen importes históricos contradictorios o inválidos.';
+  }
+  if (hasConflictingMoneyAliases(sale, ['total', 'net_total', 'net_sales_total'])) {
+    financialConflict ||= 'Los alias del total comercial contienen importes históricos contradictorios o inválidos.';
+  }
+  if (hasConflictingMoneyAliases(sale, [
+    'initialCreditAmount', 'initial_credit_amount', 'originalBalanceDue', 'original_balance_due'
+  ])) {
+    financialConflict ||= 'Los alias del crédito inicial contienen importes históricos contradictorios o inválidos.';
+  }
+  if (hasConflictingMoneyAliases(sale, ['receivedAmount', 'received_amount'])
+    || hasConflictingMoneyAliases(sale, ['changeAmount', 'change_amount'])) {
+    financialConflict ||= 'Los alias del recibido o cambio contienen importes históricos contradictorios o inválidos.';
+  }
+  if (paidEvidence.known && !paidInitially) {
+    financialConflict ||= 'El pago inicial registrado contiene un importe histórico inválido.';
+  }
+  if (creditEvidence.known && !initialCredit) {
+    financialConflict ||= 'El crédito inicial registrado contiene un importe histórico inválido.';
+  }
   if (items.some((item) => item.fieldErrors.length)) {
     financialConflict ||= 'Una o más partidas contienen cantidades o importes inválidos.';
   }
@@ -501,6 +754,21 @@ export const buildHistoricalReceiptModel = ({
   if (total && paidInitially && initialCredit
     && !paidInitially.amount.plus(initialCredit.amount).eq(total.amount)) {
     financialConflict ||= 'Pago inicial y crédito originado no concilian con el total comercial original.';
+  }
+  if (paymentRows.entries.length && paidInitially && paymentRows.nonCreditAppliedTotal !== null
+    && !Money.init(paymentRows.nonCreditAppliedTotal).eq(paidInitially.amount)) {
+    financialConflict ||= 'Los pagos aplicados contradicen el importe aplicado inicial registrado.';
+  }
+  if (paymentRows.entries.length) {
+    const tenders = paymentRows.entries.filter((payment) => payment.methodKey !== 'credit');
+    if (received && tenders.every((payment) => payment.receivedAmount !== null)
+      && !sumExactMoney(tenders.map((payment) => payment.receivedAmount)).eq(received.amount)) {
+      financialConflict ||= 'El recibido total contradice el recibido de los medios originales.';
+    }
+    if (change && tenders.every((payment) => payment.changeAmount !== null)
+      && !sumExactMoney(tenders.map((payment) => payment.changeAmount)).eq(change.amount)) {
+      financialConflict ||= 'El cambio total contradice el cambio de los medios originales.';
+    }
   }
   if (paymentRows.entries.length && total) {
     const applied = Money.init(paymentRows.appliedTotal);
@@ -525,6 +793,15 @@ export const buildHistoricalReceiptModel = ({
   const subtotalEvidence = firstEvidence(sale, ['subtotal', 'grossSubtotal', 'gross_subtotal'], 'subtotalKnown');
   const discountEvidence = firstEvidence(sale, ['discount', 'discountTotal', 'discount_total'], 'discountKnown');
   const taxEvidence = firstEvidence(sale, ['taxTotal', 'tax_total'], 'taxKnown');
+  const financialConsistency = validateSaleFinancialConsistency({
+    sale,
+    items,
+    subtotalEvidence,
+    discountEvidence,
+    taxEvidence,
+    totalEvidence
+  });
+  financialConflict ||= financialConsistency.error;
   const loyaltyRewardEvidence = firstEvidence(sale,
     ['loyaltyEarnedAmount', 'loyalty_earned_amount'], 'loyaltyEarnedAmountKnown');
   const loyaltyReward = loyaltyRewardEvidence.known ? normalizeExactMoney(loyaltyRewardEvidence.value) : null;
@@ -538,7 +815,7 @@ export const buildHistoricalReceiptModel = ({
     ['Impuestos registrados', taxEvidence]
   ]) {
     if (!evidence.known) continue;
-    const amount = normalizeExactMoney(evidence.value);
+    const amount = normalizeFinancialEvidence(evidence);
     if (!amount) financialConflict ||= `${label} contiene un valor histórico inválido.`;
     else financialFields.push(fieldDisplay(label, amount.exact, currency));
   }
@@ -598,6 +875,7 @@ export const buildHistoricalReceiptModel = ({
   };
   if (financialConflict) return {
     state: 'unavailable', canExport: false, title: RECEIPT_TITLES.unavailable,
+    code: financialDiagnosticCode(financialConflict),
     reason: financialConflict, warnings, model: null
   };
 
@@ -629,6 +907,7 @@ export const buildHistoricalReceiptModel = ({
   if (paymentRowsIncludeCreditWallet && !loyaltyRewardEvidence.known) {
     addWarning(warnings, 'La recompensa de monedero no está acreditada en esta fuente y no se calculó.');
   }
+  financialConsistency.warnings.forEach((warning) => addWarning(warnings, warning));
   if (paymentMethodKey.includes('credit') || paymentMethodKey === 'fiado' || paymentMethodKey === 'credito' || paymentMethodKey === 'crédito') {
     addWarning(warnings, 'El saldo actual de crédito no se incluye; abonos posteriores no modifican este comprobante original.');
   }
@@ -764,7 +1043,7 @@ export const createHistoricalReceiptService = ({
       message: 'La venta seleccionada no tiene una identidad durable.', model: null
     };
 
-    const assertCurrent = () => {
+    const assertContextCurrent = () => {
       actorHandle.assertCurrent('reports');
       const current = getContext();
       if (current.contextKey !== contextKey
@@ -775,29 +1054,28 @@ export const createHistoricalReceiptService = ({
       return current;
     };
 
-    try {
-      assertCurrent();
-      let resolvedSale = null;
-      let modelSourceMode = mode;
-      const stale = source?.stale === true || mode === 'cache';
-
-      if (stale) {
-        resolvedSale = selectedSale;
-        modelSourceMode = 'cache';
-      } else if (mode === 'local' && source?.final !== true) {
+    const stale = source?.stale === true || mode === 'cache';
+    const readAuthorizedSale = async () => {
+      if (stale) return { sale: selectedSale, sourceMode: 'cache' };
+      if (mode === 'local' && source?.final !== true) {
         const localRows = await localSales.getSalesByIds([selectedId]);
-        assertCurrent();
-        const matches = (Array.isArray(localRows) ? localRows : []).filter((row) => String(row?.id || '') === String(selectedId));
+        assertContextCurrent();
+        const matches = (Array.isArray(localRows) ? localRows : [])
+          .filter((row) => String(row?.id || '') === String(selectedId));
         if (matches.length !== 1) return {
-          status: 'unavailable', code: 'LOCAL_SALE_NOT_FOUND',
-          message: 'La venta ya no está disponible en el almacenamiento local de este dispositivo.', model: null
+          denied: {
+            status: 'unavailable', code: 'LOCAL_SALE_NOT_FOUND',
+            message: 'La venta ya no está disponible en el almacenamiento local de este dispositivo.', model: null
+          }
         };
-        resolvedSale = matches[0];
-        modelSourceMode = 'local';
-      } else if (mode === 'cloud_final' && source?.final === true) {
+        return { sale: matches[0], sourceMode: 'local' };
+      }
+      if (mode === 'cloud_final' && source?.final === true) {
         if (!['mine', 'license'].includes(capturedContext.scope)) return {
-          status: 'not_authorized', code: 'REPORT_SCOPE_INVALID',
-          message: 'El alcance actual del historial no está autorizado.', model: null
+          denied: {
+            status: 'not_authorized', code: 'REPORT_SCOPE_INVALID',
+            message: 'El alcance actual del historial no está autorizado.', model: null
+          }
         };
         const report = await cloudReports.getSalesFinalHistory({
           scope: capturedContext.scope,
@@ -809,31 +1087,41 @@ export const createHistoricalReceiptService = ({
           strictOfficial: true,
           discardCachedResponse: true
         });
-        assertCurrent();
+        assertContextCurrent();
         const reportSource = report?.source || {};
         if (report?.success !== true || reportSource.mode !== 'cloud_final' || reportSource.stale === true
-          || report.scope !== capturedContext.scope) {
-          return {
+          || report.scope !== capturedContext.scope) return {
+          denied: {
             status: 'not_authorized', code: 'CLOUD_FINAL_HISTORY_NOT_VERIFIED',
             message: 'No se pudo acreditar una lectura Cloud final vigente con el alcance actual.', model: null
-          };
-        }
-        const rows = report?.rows || report?.sales || [];
-        const matches = (Array.isArray(rows) ? rows : []).filter((row) => String(getResolvedId(row, 'cloud_final') || '') === String(selectedId));
-        if (matches.length !== 1) return {
-          status: 'not_authorized', code: 'CLOUD_SALE_NOT_VISIBLE',
-          message: 'La venta no está disponible en el historial final autorizado actual.', model: null
+          }
         };
-        resolvedSale = matches[0];
-        modelSourceMode = 'cloud_final';
-      } else {
-        return {
+        const rows = report?.rows || report?.sales || [];
+        const matches = (Array.isArray(rows) ? rows : [])
+          .filter((row) => String(getResolvedId(row, 'cloud_final') || '') === String(selectedId));
+        if (matches.length !== 1) return {
+          denied: {
+            status: 'not_authorized', code: 'CLOUD_SALE_NOT_VISIBLE',
+            message: 'La venta no está disponible en el historial final autorizado actual.', model: null
+          }
+        };
+        return { sale: matches[0], sourceMode: 'cloud_final' };
+      }
+      return {
+        denied: {
           status: 'unavailable', code: 'HISTORY_SOURCE_NOT_AUTHORIZED',
           message: 'El origen de esta fila no permite recuperar un comprobante histórico.', model: null
-        };
-      }
+        }
+      };
+    };
 
-      assertCurrent();
+    try {
+      assertContextCurrent();
+      const resolved = await readAuthorizedSale();
+      if (resolved.denied) return resolved.denied;
+      const resolvedSale = resolved.sale;
+      const modelSourceMode = resolved.sourceMode;
+      assertContextCurrent();
       const result = buildHistoricalReceiptModel({
         sale: resolvedSale,
         sourceMode: modelSourceMode,
@@ -842,8 +1130,31 @@ export const createHistoricalReceiptService = ({
         businessName: capturedContext.businessName,
         businessTimezone: capturedContext.businessTimezone
       });
-      assertCurrent();
-      return { ...result, status: result.state, assertCurrent, contextKey, saleId: String(selectedId) };
+      assertContextCurrent();
+      const initialRender = result.model?.imageModel ? JSON.stringify(result.model.imageModel) : null;
+      const validateForExport = async () => {
+        assertContextCurrent();
+        const latest = await readAuthorizedSale();
+        assertContextCurrent();
+        if (latest.denied) {
+          throw Object.assign(new Error('RECEIPT_SALE_STATUS_CHANGED'), { code: 'RECEIPT_SALE_STATUS_CHANGED' });
+        }
+        const currentResult = buildHistoricalReceiptModel({
+          sale: latest.sale,
+          sourceMode: latest.sourceMode,
+          stale: false,
+          businessName: capturedContext.businessName,
+          businessTimezone: capturedContext.businessTimezone
+        });
+        if (!currentResult.model?.canExport) {
+          throw Object.assign(new Error('RECEIPT_SALE_STATUS_CHANGED'), { code: 'RECEIPT_SALE_STATUS_CHANGED' });
+        }
+        if (JSON.stringify(currentResult.model.imageModel) !== initialRender) {
+          throw Object.assign(new Error('RECEIPT_SALE_CHANGED'), { code: 'RECEIPT_SALE_CHANGED' });
+        }
+        return true;
+      };
+      return { ...result, status: result.state, assertCurrent: validateForExport, contextKey, saleId: String(selectedId) };
     } catch (error) {
       if (isActorError(error) || error?.code === 'RECEIPT_CONTEXT_CHANGED') return {
         status: 'not_authorized', code: error?.code || 'RECEIPT_CONTEXT_CHANGED',

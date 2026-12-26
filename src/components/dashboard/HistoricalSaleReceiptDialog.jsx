@@ -120,7 +120,7 @@ export default function HistoricalSaleReceiptDialog({
       try {
         const resolved = await service.resolve({ selectedSale, source: requestSource, contextKey });
         if (!isRequestCurrent()) return;
-        if (resolved?.assertCurrent) resolved.assertCurrent();
+        if (resolved?.assertCurrent) await resolved.assertCurrent();
         setResult(resolved);
         setResultBinding(currentRequestKey);
         setLoading(false);
@@ -133,7 +133,7 @@ export default function HistoricalSaleReceiptDialog({
           maxHeight: 16000
         });
         if (!isRequestCurrent()) return;
-        if (resolved?.assertCurrent) resolved.assertCurrent();
+        if (resolved?.assertCurrent) await resolved.assertCurrent();
         setImageResult(rendered);
         setImageBinding(currentRequestKey);
         setRenderingImage(false);
@@ -171,23 +171,47 @@ export default function HistoricalSaleReceiptDialog({
     };
   }, [isOpen, selectedSale, contextKey, sourceKey, service, retryCount]);
 
-  const assertCurrent = () => {
+  const assertSelectionCurrent = () => {
     const current = resultRef.current;
     const currentSourceMode = sourceRef.current?.mode;
     if (!current?.model?.canExport || !selectionCheckRef.current?.(getSaleId(selectedSale, currentSourceMode), contextKey, currentSourceMode, selectedSale)) {
       throw new Error('RECEIPT_CONTEXT_CHANGED');
     }
-    current.assertCurrent?.();
+    return current;
   };
 
-  const handlePrint = () => {
+  const assertCurrent = async () => {
+    const current = assertSelectionCurrent();
+    try {
+      await current.assertCurrent?.();
+    } catch (error) {
+      if (String(error?.code || '').startsWith('RECEIPT_SALE_')) {
+        setImageResult(null);
+        setImageBinding(null);
+        setResult((current) => current ? {
+          ...current,
+          state: 'unavailable',
+          status: 'unavailable',
+          code: error.code,
+          title: 'Comprobante no disponible',
+          reason: 'La venta cambió desde la consulta. Vuelve al historial y abre de nuevo el registro vigente.',
+          canExport: false,
+          model: null
+        } : current);
+      }
+      throw error;
+    }
+    assertSelectionCurrent();
+  };
+
+  const handlePrint = async () => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
     setPerformingAction(true);
     let popup = null;
     try {
-      assertCurrent();
-      const html = buildHistoricalReceiptPrintHtml(resultRef.current.model);
+      const current = assertSelectionCurrent();
+      const html = buildHistoricalReceiptPrintHtml(current.model);
       if (!html || typeof windowRef?.open !== 'function') throw new Error('PRINT_UNAVAILABLE');
       popup = windowRef.open('', '_blank');
       if (!popup) {
@@ -196,15 +220,16 @@ export default function HistoricalSaleReceiptDialog({
         setPerformingAction(false);
         return;
       }
+      await assertCurrent();
       popup.opener = null;
       popup.document.open();
       popup.document.write(html);
       popup.document.close();
       printPopupRef.current = popup;
-      printTimerRef.current = globalThis.setTimeout(() => {
+      printTimerRef.current = globalThis.setTimeout(async () => {
         printTimerRef.current = null;
         try {
-          assertCurrent();
+          await assertCurrent();
           popup.focus();
           popup.print();
         } catch {
@@ -226,12 +251,12 @@ export default function HistoricalSaleReceiptDialog({
     }
   };
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
     setPerformingAction(true);
     try {
-      assertCurrent();
+      await assertCurrent();
       const currentImage = imageRef.current;
       if (!currentImage?.ok) throw new Error('IMAGE_NOT_READY');
       const downloaded = downloadCustomerMessageImage(currentImage);
@@ -254,14 +279,13 @@ export default function HistoricalSaleReceiptDialog({
     actionLockRef.current = true;
     setPerformingAction(true);
     try {
-      assertCurrent();
+      await assertCurrent();
       const currentImage = imageRef.current;
       if (!currentImage?.ok) throw new Error('IMAGE_NOT_READY');
       const shared = await shareCustomerMessageImage(currentImage, {
         fallbackDownload: false,
         canShareErrorAsUnsupported: true
       });
-      assertCurrent();
       if (shared.status === 'cancelled') setMessage(SHARE_COPY.cancelled);
       else if (shared.status === 'unsupported') setMessage(SHARE_COPY.unsupported);
       else if (shared.status === 'failed') setMessage(SHARE_COPY.failed);

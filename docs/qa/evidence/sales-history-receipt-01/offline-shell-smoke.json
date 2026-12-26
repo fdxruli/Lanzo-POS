@@ -7,12 +7,12 @@
       "workbox-precache-v2-http://127.0.0.1:5180/",
       "lanzo-admin-upgrade-bridge-v1"
     ],
-    "rootText": "Lanzo POS\n\nCentro de recuperación\n\nNo pudimos mostrar esta sección\n\nOcurrió un problema inesperado. Puedes recuperar esta sección sin reiniciar todo Lanzo POS.\n"
+    "rootText": "LANZO POS\nTu negocio, bajo control\nVende, organiza y controla tu negocio.\n\nGestiona ventas, caja, inventario, clientes y reportes desde un solo lugar.\n\nVentas\nR"
   },
   "afterOffline": {
     "url": "http://127.0.0.1:5180/",
     "title": "Lanzo POS",
-    "rootText": "Comprobando la base local...\n\nLanzo está verificando que la base local pueda abrirse de forma segura.",
+    "rootText": "Preparando Lanzo POS...\n\nLa base local está lista. Estamos cargando el entorno administrativo.",
     "rootChildren": 1
   },
   "pageErrors": [],

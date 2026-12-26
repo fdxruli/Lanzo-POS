@@ -77,12 +77,17 @@ const historicalReceiptRawValues = (row = {}, items = []) => {
     discountKnown: ['discount', 'discountTotal', 'discount_total'],
     taxKnown: ['taxTotal', 'tax_total'],
     loyaltyEarnedAmountKnown: ['loyaltyEarnedAmount', 'loyalty_earned_amount'],
-    paymentsKnown: ['payments', 'sale_payments']
+    paymentsKnown: ['payments', 'sale_payments', 'paymentBreakdown', 'payment_breakdown']
   };
   const rawValues = {};
   Object.entries(fields).forEach(([evidenceKey, keys]) => {
     const original = firstHistoricalValue(row, keys);
     if (original) rawValues[evidenceKey] = original;
+    else if (evidenceKey === 'paymentsKnown' && Array.isArray(row.paymentDetails?.payments)) {
+      rawValues[evidenceKey] = { field: 'paymentDetails.payments', value: row.paymentDetails.payments };
+    } else if (evidenceKey === 'paymentsKnown' && Array.isArray(row.payment_details?.payments)) {
+      rawValues[evidenceKey] = { field: 'payment_details.payments', value: row.payment_details.payments };
+    }
   });
   const originalItems = firstHistoricalValue(row, ['items', 'sale_items']);
   if (originalItems) rawValues.itemsKnown = { field: originalItems.field, value: items };
@@ -92,8 +97,9 @@ const historicalReceiptRawValues = (row = {}, items = []) => {
 const buildHistoricalReceiptItemEvidence = (item = {}) => ({
   nameKnown: hasHistoricalValue(item, ['name', 'product_name', 'productName', 'description']),
   quantityKnown: hasHistoricalValue(item, ['quantity', 'qty']),
-  unitPriceKnown: hasHistoricalValue(item, ['unitPrice', 'unit_price', 'price', 'priceSnapshot', 'price_snapshot']),
-  lineTotalKnown: hasHistoricalValue(item, ['total', 'line_total', 'lineTotal', 'subtotal']),
+  unitPriceKnown: hasHistoricalValue(item, ['appliedUnitPrice', 'applied_unit_price', 'unitPrice', 'unit_price', 'price', 'priceSnapshot', 'price_snapshot']),
+  lineSubtotalKnown: hasHistoricalValue(item, ['lineSubtotal', 'line_subtotal', 'exactTotal', 'exact_total']),
+  lineTotalKnown: hasHistoricalValue(item, ['lineTotal', 'line_total', 'total', 'subtotal']),
   discountKnown: hasHistoricalValue(item, ['discountAmount', 'discount_amount', 'discount']),
   taxKnown: hasHistoricalValue(item, ['taxAmount', 'tax_amount', 'tax']),
   unitKnown: hasHistoricalValue(item, ['unitSnapshot', 'unit_snapshot', 'unitLabel', 'unit_label', 'unit', 'unitName', 'unit_name']),
@@ -102,8 +108,9 @@ const buildHistoricalReceiptItemEvidence = (item = {}) => ({
   historicalReceiptRawValues: Object.fromEntries(Object.entries({
     nameKnown: ['name', 'product_name', 'productName', 'description'],
     quantityKnown: ['quantity', 'qty'],
-    unitPriceKnown: ['unitPrice', 'unit_price', 'price', 'priceSnapshot', 'price_snapshot'],
-    lineTotalKnown: ['total', 'line_total', 'lineTotal', 'subtotal'],
+    unitPriceKnown: ['appliedUnitPrice', 'applied_unit_price', 'unitPrice', 'unit_price', 'price', 'priceSnapshot', 'price_snapshot'],
+    lineSubtotalKnown: ['lineSubtotal', 'line_subtotal', 'exactTotal', 'exact_total'],
+    lineTotalKnown: ['lineTotal', 'line_total', 'total', 'subtotal'],
     discountKnown: ['discountAmount', 'discount_amount', 'discount'],
     taxKnown: ['taxAmount', 'tax_amount', 'tax'],
     unitKnown: ['unitSnapshot', 'unit_snapshot', 'unitLabel', 'unit_label', 'unit', 'unitName', 'unit_name'],
@@ -131,7 +138,9 @@ const buildHistoricalReceiptEvidence = (row = {}, items = []) => ({
   ]),
   itemsKnown: Array.isArray(row.items) || Array.isArray(row.sale_items),
   itemCountKnown: hasHistoricalValue(row, ['itemsCount', 'items_count']),
-  paymentsKnown: Array.isArray(row.payments) || Array.isArray(row.sale_payments),
+  paymentsKnown: Array.isArray(row.payments) || Array.isArray(row.sale_payments)
+    || Array.isArray(row.paymentBreakdown) || Array.isArray(row.payment_breakdown)
+    || Array.isArray(row.paymentDetails?.payments) || Array.isArray(row.payment_details?.payments),
   paymentMethodKnown: hasHistoricalValue(row, ['paymentMethod', 'payment_method']),
   initialPaidKnown: hasHistoricalValue(row, [
     'initialAmountPaid', 'initial_amount_paid', 'amountPaid', 'amount_paid', 'abono', 'paid_total'

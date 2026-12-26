@@ -21,6 +21,7 @@ const localSale = (overrides = {}) => ({
   discount: '0.00',
   taxTotal: '0.00',
   paymentMethod: 'mixed',
+  amountPaid: '15.00',
   items: [{ name: 'Producto histórico', quantity: '1.5', unit: 'kg', unitPrice: '10.00', total: '15.00' }],
   payments: [
     { method: 'cash', amount: '12.00', receivedAmount: '15.00', changeAmount: '3.00' },
@@ -82,12 +83,22 @@ describe('historical receipt model', () => {
     expect(omitted.model.total.exact).toBe('15');
   });
 
+  it('does not mutate the durable sale snapshot while normalizing financial values', () => {
+    const sale = localSale({
+      payments: [{ method: 'cash', amount: '15.00', receivedAmount: '20.00', changeAmount: '5.00' }]
+    });
+    const before = structuredClone(sale);
+    buildHistoricalReceiptModel({ sale, businessTimezone: authorizedContext.businessTimezone });
+    expect(sale).toEqual(before);
+  });
+
   it('keeps initial credit independent from later balance changes and distinguishes zero initial payment', () => {
     const credit = buildHistoricalReceiptModel({
       sale: localSale({
         paymentMethod: 'fiado',
         payments: [{ method: 'credit', amount: '15.00' }],
         initialAmountPaid: '0.00',
+        amountPaid: '0.00',
         initialCreditAmount: '15.00',
         saldoPendiente: '0.00'
       }),
@@ -98,6 +109,7 @@ describe('historical receipt model', () => {
         paymentMethod: 'credit',
         payments: [{ method: 'cash', amount: '5.00' }, { method: 'credit', amount: '10.00' }],
         initialAmountPaid: '5.00',
+        amountPaid: '5.00',
         initialCreditAmount: '10.00',
         saldoPendiente: '0.00'
       }),
@@ -126,6 +138,210 @@ describe('historical receipt model', () => {
     expect(paymentConflict.canExport).toBe(false);
     expect(lineConflict.state).toBe('unavailable');
     expect(lineConflict.canExport).toBe(false);
+  });
+
+  it('blocks a payment breakdown that contradicts the recorded initial applied amount', () => {
+    const result = buildHistoricalReceiptModel({
+      sale: localSale({
+        payments: [{ method: 'cash', amount: '15.00', receivedAmount: '15.00', changeAmount: '0.00' }],
+        amountPaid: '10.00'
+      }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+
+    expect(result.state).toBe('unavailable');
+    expect(result.canExport).toBe(false);
+    expect(result.code).toBe('RECEIPT_PAYMENT_FINANCIAL_CONFLICT');
+    expect(result.reason).toContain('importe aplicado');
+  });
+
+  it('keeps an incomplete legacy payment breakdown partial without inventing a tender', () => {
+    const result = buildHistoricalReceiptModel({
+      sale: localSale({ paymentMethod: 'mixed', amountPaid: '10.00', payments: undefined }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+
+    expect(result.canExport).toBe(true);
+    expect(result.model.paymentMethods).toEqual([]);
+    expect(result.model.imageModel.rows).toContainEqual(expect.objectContaining({
+      label: 'Medio de pago registrado', value: 'Mixto'
+    }));
+    expect(result.model.warnings.join(' ')).toContain('desglose de medios de pago');
+  });
+
+  it('blocks conflicting payment method aliases and conflicting tender aggregates', () => {
+    const methodConflict = buildHistoricalReceiptModel({
+      sale: localSale({ payments: [{ method: 'cash', paymentMethod: 'card', amount: '15.00' }] }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+    const receivedConflict = buildHistoricalReceiptModel({
+      sale: localSale({
+        amountPaid: '15.00',
+        receivedAmount: '21.00',
+        changeAmount: '5.00',
+        payments: [{ method: 'cash', amount: '15.00', receivedAmount: '20.00', changeAmount: '5.00' }]
+      }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+
+    expect(methodConflict.canExport).toBe(false);
+    expect(methodConflict.code).toBe('RECEIPT_PAYMENT_FINANCIAL_CONFLICT');
+    expect(receivedConflict.canExport).toBe(false);
+    expect(receivedConflict.reason).toContain('recibido total');
+  });
+
+  it('keeps cash received and change separate from the applied amount', () => {
+    const result = buildHistoricalReceiptModel({
+      sale: localSale({
+        amountPaid: '15.00',
+        payments: [{ method: 'cash', amount: '15.00', receivedAmount: '20.00', changeAmount: '5.00' }]
+      }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+
+    expect(result.canExport).toBe(true);
+    expect(result.model.paymentMethods[0]).toMatchObject({ amount: '15', receivedAmount: '20', changeAmount: '5' });
+    expect(result.model.imageModel.rows).toContainEqual(expect.objectContaining({ label: 'Dinero recibido', value: '$20.00' }));
+    expect(result.model.imageModel.rows).toContainEqual(expect.objectContaining({ label: 'Cambio entregado', value: '$5.00' }));
+  });
+
+  it('accepts canonical card and transfer aliases and a mixed initial credit without changing the sale total', () => {
+    for (const method of ['card', 'tarjeta', 'transfer', 'spei']) {
+      const result = buildHistoricalReceiptModel({
+        sale: localSale({
+          amountPaid: '15.00',
+          paymentMethod: method,
+          payments: [{ payment_method: method, total: '15.00' }]
+        }),
+        businessTimezone: authorizedContext.businessTimezone
+      });
+      expect(result.canExport).toBe(true);
+      expect(result.model.total.exact).toBe('15');
+    }
+
+    const partialCredit = buildHistoricalReceiptModel({
+      sale: localSale({
+        paymentMethod: 'fiado',
+        initialAmountPaid: '5.00',
+        amountPaid: '5.00',
+        initialCreditAmount: '10.00',
+        paymentBreakdown: [{ method: 'efectivo', amount: '5.00' }],
+        payments: undefined
+      }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+    expect(partialCredit.canExport).toBe(true);
+    expect(partialCredit.model.total.exact).toBe('15');
+    expect(partialCredit.model.financialFields).toContainEqual(expect.objectContaining({
+      label: 'Crédito originado al vender', exact: '10'
+    }));
+
+    const conflictingCredit = buildHistoricalReceiptModel({
+      sale: localSale({
+        paymentMethod: 'fiado',
+        initialAmountPaid: '5.00',
+        amountPaid: '5.00',
+        initialCreditAmount: '11.00',
+        payments: [{ method: 'cash', amount: '5.00' }]
+      }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+    expect(conflictingCredit.canExport).toBe(false);
+    expect(conflictingCredit.reason).toContain('no concilian');
+  });
+
+  it('blocks sale-level totals that contradict a complete original line snapshot', () => {
+    const result = buildHistoricalReceiptModel({
+      sale: localSale({
+        subtotal: '15.00',
+        discountTotal: '0.00',
+        taxTotal: '0.00',
+        total: '15.00',
+        items: [{ name: 'Artículo sintético', quantity: '1', unitPrice: '200.00', total: '200.00' }],
+        payments: [{ method: 'cash', amount: '15.00', receivedAmount: '15.00', changeAmount: '0.00' }]
+      }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+
+    expect(result.state).toBe('unavailable');
+    expect(result.canExport).toBe(false);
+    expect(result.code).toBe('RECEIPT_LINE_FINANCIAL_CONFLICT');
+    expect(result.reason).toContain('partidas');
+  });
+
+  it('reconciles line discounts and fractional quantities from stored amounts only', () => {
+    const result = buildHistoricalReceiptModel({
+      sale: localSale({
+        subtotal: '15.00',
+        discount: '1.50',
+        discountTotal: '1.50',
+        lineDiscountTotal: '1.50',
+        total: '13.50',
+        amountPaid: '13.50',
+        payments: [{ method: 'tarjeta', amount: '13.50' }],
+        items: [{
+          name: 'Presentación con descuento',
+          quantity: '1.5',
+          unitPrice: '10.00',
+          lineSubtotal: '15.00',
+          lineTotal: '13.50',
+          discountAmount: '1.50',
+          variantName: 'Tamaño histórico'
+        }]
+      }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+
+    expect(result.canExport).toBe(true);
+    expect(result.model.items[0]).toMatchObject({ quantity: '1.5', total: '13.5', discount: '1.5', variant: 'Tamaño histórico' });
+    expect(result.model.total.exact).toBe('13.5');
+  });
+
+  it('blocks an applied unit price that contradicts its stored fractional line subtotal', () => {
+    const result = buildHistoricalReceiptModel({
+      sale: localSale({
+        items: [{ name: 'Fracción sintética', quantity: '1.5', unitPrice: '10.00', lineSubtotal: '14.99', lineTotal: '14.99' }]
+      }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+
+    expect(result.canExport).toBe(false);
+    expect(result.code).toBe('RECEIPT_LINE_FINANCIAL_CONFLICT');
+  });
+
+  it('reconciles both line and sale discounts without applying either twice', () => {
+    const result = buildHistoricalReceiptModel({
+      sale: localSale({
+        subtotal: '15.00',
+        discount: '2.50',
+        discountTotal: '2.50',
+        lineDiscountTotal: '1.50',
+        total: '12.50',
+        amountPaid: '12.50',
+        payments: [{ method: 'card', amount: '12.50' }],
+        items: [{
+          name: 'Descuento combinado', quantity: '1.5', unitPrice: '10.00', lineSubtotal: '15.00',
+          lineTotal: '13.50', discountAmount: '1.50'
+        }]
+      }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+
+    expect(result.canExport).toBe(true);
+    expect(result.model.total.exact).toBe('12.5');
+    expect(result.model.items[0].total).toBe('13.5');
+    expect(result.model.items[0].discount).toBe('1.5');
+  });
+
+  it('treats an explicit invalid initial payment as a conflict rather than as missing evidence', () => {
+    const result = buildHistoricalReceiptModel({
+      sale: localSale({ abono: '-1.00' }),
+      businessTimezone: authorizedContext.businessTimezone
+    });
+
+    expect(result.state).toBe('unavailable');
+    expect(result.canExport).toBe(false);
+    expect(result.reason).toContain('contradictorios o inválidos');
   });
 
   it('does not accept UUID versions 4 or 7, durable IDs, or internal aliases as commercial folios', () => {
@@ -165,6 +381,7 @@ describe('historical receipt model', () => {
         splitLabel: 'Mesa A',
         total: '12.00',
         subtotal: '12.00',
+        amountPaid: '12.00',
         loyaltyEarnedAmount: undefined,
         items: [{ name: 'Producto hijo', quantity: '1', unitPrice: '12.00', total: '12.00' }],
         payments: [{ method: 'cash', amount: '12.00' }]
@@ -219,6 +436,99 @@ describe('historical receipt authorized adapter', () => {
     expect(localSales.getSalesByIds).toHaveBeenCalledExactlyOnceWith([sale.id]);
     expect(cloudReports.getSalesFinalHistory).not.toHaveBeenCalled();
     expect(Object.keys(localSales)).toEqual(['getSalesByIds']);
+  });
+
+  it('revalidates the durable sale status before an export after the same sale is canceled', async () => {
+    const sale = localSale();
+    const localSales = { getSalesByIds: vi.fn(async () => [sale]) };
+    const service = createHistoricalReceiptService({
+      authority: authority(),
+      getContext: () => authorizedContext,
+      localSales,
+      cloudReports: { getSalesFinalHistory: vi.fn() }
+    });
+    const result = await service.resolve({
+      selectedSale: { id: sale.id },
+      source: { mode: 'local', final: false },
+      contextKey: authorizedContext.contextKey
+    });
+
+    expect(result.model.canExport).toBe(true);
+    sale.status = 'cancelled';
+    await expect(result.assertCurrent()).rejects.toMatchObject({ code: 'RECEIPT_SALE_STATUS_CHANGED' });
+    expect(localSales.getSalesByIds).toHaveBeenCalledTimes(2);
+  });
+
+  it('revalidates Cloud status through the same authorized final-history scope before an export', async () => {
+    let status = 'closed';
+    const cloudReports = {
+      getSalesFinalHistory: vi.fn(async () => ({
+        success: true,
+        rows: [reportsMapper.normalizeSalesFinalHistoryPayload({ rows: [{
+          id: 'cloud-sale-race-18', source_mode: 'cloud_committed', status,
+          sold_at: '2026-06-12T18:30:00Z', total: '15.00', amount_paid: '15.00',
+          payments: [{ method: 'cash', amount: '15.00' }]
+        }] }).rows[0]],
+        scope: 'mine',
+        source: { mode: 'cloud_final', stale: false }
+      }))
+    };
+    const service = createHistoricalReceiptService({
+      authority: authority(),
+      getContext: () => authorizedContext,
+      localSales: { getSalesByIds: vi.fn() },
+      cloudReports
+    });
+    const result = await service.resolve({
+      selectedSale: { cloudSaleId: 'cloud-sale-race-18' },
+      source: { mode: 'cloud_final', final: true },
+      contextKey: authorizedContext.contextKey
+    });
+
+    expect(result.model.canExport).toBe(true);
+    status = 'cancelled';
+    await expect(result.assertCurrent()).rejects.toMatchObject({ code: 'RECEIPT_SALE_STATUS_CHANGED' });
+    expect(cloudReports.getSalesFinalHistory).toHaveBeenCalledTimes(2);
+    expect(cloudReports.getSalesFinalHistory).toHaveBeenLastCalledWith(
+      { scope: 'mine', search: 'cloud-sale-race-18', limit: 10, offset: 0 },
+      expect.objectContaining({ strictOfficial: true, discardCachedResponse: true })
+    );
+  });
+
+  it('discards a Free Local response across A to B to A actor generations', async () => {
+    let generation = 1;
+    let releaseRead;
+    const localSales = {
+      getSalesByIds: vi.fn(() => new Promise((resolve) => { releaseRead = resolve; }))
+    };
+    const service = createHistoricalReceiptService({
+      authority: {
+        capture: vi.fn(() => {
+          const captured = generation;
+          return {
+            assertCurrent: () => {
+              if (captured !== generation) throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
+            }
+          };
+        })
+      },
+      getContext: () => authorizedContext,
+      localSales,
+      cloudReports: { getSalesFinalHistory: vi.fn() }
+    });
+    const pending = service.resolve({
+      selectedSale: { id: 'sale-a-to-b-to-a' },
+      source: { mode: 'local', final: false },
+      contextKey: authorizedContext.contextKey
+    });
+    expect(localSales.getSalesByIds).toHaveBeenCalledOnce();
+    generation = 2;
+    generation = 3;
+    releaseRead([localSale({ id: 'sale-a-to-b-to-a' })]);
+
+    const result = await pending;
+    expect(result.status).toBe('not_authorized');
+    expect(result.model).toBeNull();
   });
 
   it('re-reads Pro Cloud only through the current authorized final-history scope and rejects a changed context', async () => {
