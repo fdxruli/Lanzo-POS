@@ -105,6 +105,21 @@ describe('productsRepository.saveBatchAndSyncProduct', () => {
     expect(state.product.batchManagement).toBeUndefined();
   });
 
+  it.each([
+    [{ pao: '12M' }, 'farmacia', 82],
+    [{ talla: 'L', color: 'Azul' }, 'apparel', 80]
+  ])('projects the catalog cost for %j without changing price', async (attributes, rubroContext, cost) => {
+    const { productsRepository } = await import('../products');
+    Object.assign(state.product, { cost: 80, rubroContext });
+    const base = { productId: state.product.id, isActive: true, price: 130 };
+    state.batches = [
+      { ...base, id: 'A', stock: 3, cost: 90, attributes },
+      { ...base, id: 'B', stock: 2, cost: 70 }
+    ];
+    await productsRepository.saveBatchAndSyncProduct(state.batches[0]);
+    expect(state.product).toMatchObject({ cost, stock: 5, price: 30 });
+  });
+
   it('registra un lote general vacío sin aumentar el stock ni escribir movimientos', async () => {
     const { productsRepository } = await import('../products');
     const { db, STORES } = await import('../dexie');

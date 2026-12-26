@@ -140,7 +140,8 @@ describe('Free/Local pharmacy receipt from the product action', () => {
   it('selects a zero-stock medicine identity for a documented local receipt', async () => {
     await db.table(STORES.PRODUCT_BATCHES).put({
       id: 'empty-ui-batch', productId: 'medicine-vi', stock: 0, isActive: false,
-      status: 'inactive', manufacturerBatchId: 'VI-UI-EMPTY-001', expiryDate: '2027-12-31'
+      status: 'inactive', committedStock: 0, trackStock: false, attributes: null,
+      manufacturerBatchId: 'VI-UI-EMPTY-001', expiryDate: '2027-12-31'
     });
     render(<ProductList products={[{
       id: 'medicine-vi', name: 'Medicamento VI', stock: 0, cost: 5, price: 20,
@@ -161,7 +162,7 @@ describe('Free/Local pharmacy receipt from the product action', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar recepción' }));
 
     await waitFor(async () => {
-      expect(await db.table(STORES.PRODUCT_BATCHES).get('empty-ui-batch')).toMatchObject({ stock: 3, isActive: true });
+      expect(await db.table(STORES.PRODUCT_BATCHES).get('empty-ui-batch')).toMatchObject({ stock: 3, isActive: true, trackStock: true });
     });
     expect((await db.table(STORES.MENU).get('medicine-vi')).stock).toBe(3);
     expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(1);
