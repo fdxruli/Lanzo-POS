@@ -53,6 +53,19 @@ const cloudSale = (overrides = {}) => ({
 });
 
 describe('getCloudFinalDashboardMetrics', () => {
+  it('keeps wallet separate from money and distinguishes absent and incomplete evidence', () => {
+    const overview = { financial_coverage_version: 1, net_sales_total: 15,
+      initial_collected_total: 12, later_collected_total: 0, originated_credit_total: 0,
+      current_debt_scope: 'license', current_debt_total: 0, wallet_applied_total: 3 };
+    const result = getCloudFinalDashboardMetrics(cloudReport(overview));
+    expect(result).toMatchObject({ collected: { status: 'complete', value: 12 },
+      walletApplied: { status: 'complete', value: 3 }, creditGenerated: { status: 'complete', value: 0 },
+      pendingDebt: { status: 'complete', value: 0 } });
+    expect(getCloudFinalDashboardMetrics(cloudReport({ ...overview, wallet_applied_total: null })).walletApplied.status).toBe('incomplete');
+    delete overview.wallet_applied_total;
+    expect(getCloudFinalDashboardMetrics(cloudReport(overview)).walletApplied.status).toBe('unavailable');
+  });
+
   it('uses authorized final coverage through cancellations and never conflates later payments with credit origin', () => {
     const report = cloudReport({
       net_sales_total: 280, cancelled_sales_count: 1, cash_reversal_total: -25,
