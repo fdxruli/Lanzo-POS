@@ -2568,8 +2568,13 @@ try {
               .filter(call => call.ecommerceOrderId === oid).length;
             allowPositiveRemoteState = true;
             await isolatedPage.getByRole('button', { name: 'Reintentar confirmación' }).click();
-            await waitFor(async () => !(await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
-              `${buildLabel} manual Retry finalization`);
+            try {
+              await waitFor(async () => !(await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
+                `${buildLabel} manual Retry finalization`);
+            } catch (error) {
+              const stalledState = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+              throw new Error(`${error.message}: ${JSON.stringify(stalledState)}`);
+            }
             const retryRemoteState = callsFor('ecommerce_get_pos_conversion_state').slice(remoteStateCallsBeforeRetry)
               .findLast(call => call.sqlDispatched === true && call.response?.conversionStatus === 'completed');
             assert.ok(retryRemoteState, `${buildLabel} Retry must observe positive completed conversion state`);

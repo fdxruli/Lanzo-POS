@@ -580,6 +580,7 @@ const boot = async () => {
         ...(kind === 'pending' ? { projectionStatus: 'PENDING' } : {}) });
     },
     async readLegacyReview(id) {
+      const actorHandle = actorRuntimeController.capture('pos');
       const row = await db.table(STORES.SALES).get(id);
       const active = useActiveOrders.getState().activeOrders.get(id);
       const intent = await db.table(STORES.FINANCIAL_INTENTS).where('idempotencyKey').equals('ecommerce:' + id.slice(5)).first();
@@ -592,6 +593,20 @@ const boot = async () => {
         intentStatus: intent?.status, dispatchCount: intent?.dispatchAttemptCount,
         receiptPayloadPresent: Boolean(intent?.responsePayload),
         checkoutAttempt: row?.checkoutAttemptId || null,
+        finalizerBindings: {
+          license: Boolean(row?.ecommerceLicenseIdentity && row.ecommerceLicenseIdentity === getEcommercePosContextIdentity()),
+          actor: Boolean(row?.ecommerceConversionActorIdentity === actorHandle.actorKey
+            && row?.checkoutActorKey === actorHandle.actorKey),
+          device: Boolean(row?.deviceId === actorHandle.deviceRef
+            && (!row?.checkoutDeviceRef || row.checkoutDeviceRef === actorHandle.deviceRef)),
+          tenant: Boolean(row?.checkoutTenantOpaqueId === actorHandle.tenant?.opaqueId
+            && row?.checkoutTenantDatabaseName === actorHandle.tenant?.databaseName),
+          claim: Boolean(row?.ecommerceClaimToken && row.ecommerceClaimToken === active?.ecommerceClaimToken),
+          attempts: Boolean(row?.checkoutAttemptId && row.checkoutAttemptId === active?.checkoutAttemptId
+            && row.checkoutAttemptId === row?.ecommerceCanonicalCheckoutAttemptId
+            && row.ecommerceConversionAttemptId === active?.ecommerceConversionAttemptId),
+          orderIdentity: Boolean(row?.id === id && row.origin === 'ecommerce' && row.ecommerceOrderId === id.slice(5))
+        },
         leaseId: intent?.recoveryLeaseId || null, leaseUntil: intent?.recoveryLeaseUntil || null,
         projection: intent?.projectionStatus, saleStatus: row?.status, folio: row?.folio,
         operationId: intent?.responsePayload?.cloudSyncEnvelope?.operation?.operation_id,
