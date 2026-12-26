@@ -9,7 +9,8 @@ Evidence: work/pharmacy-stage3[-current]-results.json. Container removed on exit
 import subprocess, json, datetime, sys, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-LOY_REPORTING_01 = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports', '--loy-reporting-01']
+STATS_BUSINESS_ONLY_02 = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports', '--loy-reporting-01', '--stats-business-only-02']
+LOY_REPORTING_01 = STATS_BUSINESS_ONLY_02 or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports', '--loy-reporting-01']
 LOY_00_3_ONLY = sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports', '--loy-00-3-only']
 FINANCIAL_REPORTS = LOY_REPORTING_01 or LOY_00_3_ONLY or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001-reports']
 FAR_001 = FINANCIAL_REPORTS or sys.argv[1:] == ['--isolated-fixture', '--current-financial', '--far-001']
@@ -903,6 +904,102 @@ try:
       sql("UPDATE public.business_profiles SET business_type=ARRAY['abarrotes'::public.business_category] WHERE license_id="+lit(L))
       other_rubro=report(credit_start,customer_id='loy-credit-test')['overview']
       assert other_rubro['net_sales_total']==20 and 'wallet_applied_total' not in other_rubro and 'financial_coverage_version' not in other_rubro, other_rubro
+      if STATS_BUSINESS_ONLY_02:
+       sql("ALTER TABLE public.business_profiles ADD COLUMN IF NOT EXISTS timezone text NOT NULL DEFAULT 'America/Mexico_City';")
+       cad_migration = Path('supabase/migrations/20261207232757_20261207120000_cad_reliability_01.sql').read_text()
+       timezone_start = cad_migration.index('create or replace function private.pos_cad_business_timezone(')
+       timezone_end = cad_migration.index('$timezone$;', timezone_start) + len('$timezone$;')
+       sql(cad_migration[timezone_start:timezone_end] + "\nrevoke all on function private.pos_cad_business_timezone(uuid) from public,anon,authenticated,service_role;")
+       stats_migration = Path('supabase/migrations/20261226110000_stats_business_insights_02.sql')
+       sql(stats_migration.read_text())
+       timezone = scalar("SELECT private.pos_cad_business_timezone("+lit(L)+"::uuid)")
+       tz = lit(timezone)
+       current_start = scalar("SELECT ((DATE '2099-01-10'::timestamp) AT TIME ZONE "+tz+")")
+       current_to = scalar("SELECT ((DATE '2099-01-18'::timestamp) AT TIME ZONE "+tz+")")
+       previous_start = scalar("SELECT ((DATE '2099-01-02'::timestamp) AT TIME ZONE "+tz+")")
+       sql("INSERT INTO public.pos_customers(id,license_id,name) VALUES "
+           "('stats-c1',"+lit(L)+",'Synthetic Customer One'),('stats-c2',"+lit(L)+",'Synthetic Customer Two');")
+       sql("INSERT INTO public.pos_sales(id,license_id,source_mode,status,staff_user_id,device_id,customer_id,customer_name,subtotal,discount_total,total,sold_at,cash_session_id) VALUES "
+           "('stats-a',"+lit(L)+",'cloud_committed','closed',NULL,'00000000-0000-0000-0000-00000000000a','stats-c1','Synthetic Customer One',100,10,90,"+lit(current_start)+"::timestamptz+interval '2 days','stats-cash'),"
+           "('stats-b',"+lit(L)+",'cloud_committed','closed',NULL,'00000000-0000-0000-0000-00000000000a','stats-c1','Synthetic Customer One',50,0,50,"+lit(current_start)+"::timestamptz+interval '3 days','stats-cash'),"
+           "('stats-unknown-discount',"+lit(L)+",'cloud_committed','closed',NULL,'00000000-0000-0000-0000-00000000000a','stats-c2','Synthetic Customer Two',60,50,10,"+lit(current_start)+"::timestamptz+interval '4 days','stats-cash'),"
+           "('stats-unknown-link',"+lit(L)+",'cloud_committed','closed',NULL,'00000000-0000-0000-0000-00000000000a','stats-missing','Unknown snapshot',1000,0,1000,"+lit(current_start)+"::timestamptz+interval '4 days','stats-cash'),"
+           "('stats-general',"+lit(L)+",'cloud_committed','closed',NULL,'00000000-0000-0000-0000-00000000000a','general','Cliente General',15,0,15,"+lit(current_start)+"::timestamptz+interval '5 days','stats-cash'),"
+           "('stats-staff',"+lit(L)+",'cloud_committed','closed','00000000-0000-0000-0000-0000000000ab','00000000-0000-0000-0000-00000000000b','stats-c1','Synthetic Customer One',30,0,30,"+lit(current_start)+"::timestamptz+interval '6 days','stats-cash'),"
+           "('stats-tie',"+lit(L)+",'cloud_committed','closed',NULL,'00000000-0000-0000-0000-00000000000a','stats-c1','Synthetic Customer One',2,0.01,1.99,"+lit(current_start)+"::timestamptz+interval '6 days','stats-cash'),"
+           "('stats-open',"+lit(L)+",'cloud_committed','open',NULL,'00000000-0000-0000-0000-00000000000a','stats-c1','Synthetic Customer One',999,0,999,"+lit(current_start)+"::timestamptz+interval '4 days','stats-cash'),"
+           "('stats-cancelled',"+lit(L)+",'cloud_committed','cancelled',NULL,'00000000-0000-0000-0000-00000000000a','stats-c1','Synthetic Customer One',999,0,999,"+lit(current_start)+"::timestamptz+interval '4 days','stats-cash'),"
+           "('stats-shadow',"+lit(L)+",'shadow','closed',NULL,'00000000-0000-0000-0000-00000000000a','stats-c1','Synthetic Customer One',999,0,999,"+lit(current_start)+"::timestamptz+interval '4 days','stats-cash'),"
+           "('stats-previous',"+lit(L)+",'cloud_committed','closed',NULL,'00000000-0000-0000-0000-00000000000a','stats-c2','Synthetic Customer Two',50,0,50,"+lit(previous_start)+"::timestamptz+interval '2 days','stats-cash');")
+       sql("UPDATE public.pos_sales SET cancelled_at=sold_at WHERE id='stats-cancelled';"
+           "INSERT INTO public.pos_sale_items(id,license_id,sale_id,product_id,product_name,quantity,unit_price,discount_amount,line_total) VALUES "
+           "('stats-a-p1',"+lit(L)+",'stats-a','stats-p1','Snapshot Product One',2.5,24,0,60),"
+           "('stats-a-p2',"+lit(L)+",'stats-a','stats-p2','Snapshot Product Two',1,40,0,40),"
+           "('stats-b-p1',"+lit(L)+",'stats-b','stats-p1','Snapshot Product One',0.5,100,0,50),"
+           "('stats-unknown-p2',"+lit(L)+",'stats-unknown-discount','stats-p2','Snapshot Product Two',0.25,80,0,20),"
+           "('stats-missing-p3',"+lit(L)+",'stats-unknown-link','stats-p3','Snapshot Product Three',1,1000,0,1000),"
+           "('stats-general-p3',"+lit(L)+",'stats-general','stats-p3','Snapshot Product Three',1,15,0,15),"
+           "('stats-staff-p2',"+lit(L)+",'stats-staff','stats-p2','Snapshot Product Two',1,30,0,30),"
+           "('stats-tie-a',"+lit(L)+",'stats-tie','stats-p4','Snapshot Product Four',1,1,0,1),"
+           "('stats-tie-b',"+lit(L)+",'stats-tie','stats-p5','Snapshot Product Five',1,1,0,1),"
+           "('stats-open-p1',"+lit(L)+",'stats-open','stats-p1','Snapshot Product One',99,10,0,999),"
+           "('stats-cancelled-p1',"+lit(L)+",'stats-cancelled','stats-p1','Snapshot Product One',99,10,0,999),"
+           "('stats-shadow-p1',"+lit(L)+",'stats-shadow','stats-p1','Snapshot Product One',99,10,0,999),"
+           "('stats-previous-p3',"+lit(L)+",'stats-previous','stats-p3','Snapshot Product Three',1.5,50/1.5,0,50);")
+       def business_report(start, end, previous_from, previous_end, actor=endpoints, scope='license'):
+        args = actor+',p_date_from=>'+lit(start)+',p_date_to=>'+lit(end)
+        args += ',p_previous_date_from=>'+lit(previous_from)+',p_previous_date_to=>'+lit(previous_end)+',p_scope=>'+lit(scope)
+        response = sql('SET ROLE anon; SELECT public.pos_get_sales_final_business_insights('+args+');',user='authenticator')
+        return json.loads(response.stdout.strip().splitlines()[-1])
+
+       business = business_report(current_start,current_to,previous_start,current_start)
+       assert business['success'] is True and business['scope'] == 'license', business
+       assert business['current_period']['net_sales_total'] == 1196.99 and business['current_period']['sales_count'] == 7, business['current_period']
+       assert business['current_period']['unknown_amount_sales'] == 0, business['current_period']
+       assert business['previous_period'] == {'net_sales_total': 50, 'sales_count': 1, 'unknown_amount_sales': 0}, business['previous_period']
+       assert len(business['current_period']['daily']) == 8
+       assert sum(row['sales_count'] for row in business['current_period']['daily']) == 7
+       assert sum(row['unknown_amount_sales'] for row in business['current_period']['daily']) == 0
+       product_coverage = business['rankings']['product_coverage']
+       assert product_coverage['complete_for_quantity'] is True and product_coverage['complete_for_revenue'] is False, product_coverage
+       assert product_coverage['unknown_revenue_sales'] == 1
+       product_quantity = business['rankings']['products_by_quantity']
+       assert product_quantity[0]['product_id'] == 'stats-p1' and product_quantity[0]['quantity'] == 3, product_quantity
+       product_revenue = business['rankings']['products_by_revenue']
+       p1 = next(row for row in product_revenue if row['product_id'] == 'stats-p1')
+       assert p1['net_sales_total'] == 104
+       assert all(row['product_id'] != 'stats-p2' for row in product_revenue)
+       tie_revenue = {row['product_id']: row['net_sales_total'] for row in product_revenue if row['product_id'] in ('stats-p4','stats-p5')}
+       assert tie_revenue == {'stats-p4': 0.99, 'stats-p5': 1}, tie_revenue
+       customer_coverage = business['rankings']['customer_coverage']
+       assert customer_coverage['complete'] is False and customer_coverage['unknown_customer_sales'] == 1
+       assert customer_coverage['unknown_amount_sales'] == 0, customer_coverage
+       customers = business['rankings']['top_customers']
+       c1 = next(row for row in customers if row['customer_id'] == 'stats-c1')
+       assert c1['purchases'] == 4 and c1['net_sales_total'] == 171.99
+       assert all(row['customer_id'] != 'general' for row in customers)
+
+       staff_actor = "'lab-license-a','lab-device-b','lab-device-token-b','lab-staff-session'"
+       staff_business = business_report(current_start,current_to,previous_start,current_start,staff_actor,'mine')
+       assert staff_business['current_period']['net_sales_total'] == 30 and staff_business['current_period']['sales_count'] == 1, staff_business
+       denied = sql('SET ROLE anon; SELECT public.pos_get_sales_final_business_insights('+staff_actor
+                    +',p_date_from=>'+lit(current_start)+',p_date_to=>'+lit(current_to)
+                    +',p_previous_date_from=>'+lit(previous_start)+',p_previous_date_to=>'+lit(current_start)
+                    +",p_scope=>'license');",check=False,user='authenticator')
+       assert denied.returncode != 0 or 'REPORT_SCOPE_DENIED' in denied.stderr or 'REPORTS_PERMISSION_DENIED' in denied.stderr or 'success": false' in denied.stdout, denied.stdout+denied.stderr
+       foreign = sql('SET ROLE anon; SELECT public.pos_get_sales_final_business_insights('
+                     +endpoints.replace('lab-license-a','lab-license-b')+",p_date_from=>"+lit(current_start)
+                     +",p_date_to=>"+lit(current_to)+",p_previous_date_from=>"+lit(previous_start)
+                     +",p_previous_date_to=>"+lit(current_start)+",p_scope=>'license');",check=False,user='authenticator')
+       assert foreign.returncode != 0 or 'success": false' in foreign.stdout, foreign.stdout+foreign.stderr
+       mismatch = sql('SET ROLE anon; SELECT public.pos_get_sales_final_business_insights('+endpoints
+                      +",p_date_from=>"+lit(current_start)+",p_date_to=>"+lit(current_to)
+                      +",p_previous_date_from=>"+lit(previous_start)+",p_previous_date_to=>"+lit(previous_start)
+                      +",p_scope=>'license');",check=False,user='authenticator')
+       assert mismatch.returncode != 0 and 'REPORT_COMPARISON_RANGE_MISMATCH' in mismatch.stderr, mismatch.stderr
+       assert scalar("SELECT has_function_privilege('anon','public.pos_get_sales_final_business_insights_unlimited(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,timestamptz,timestamptz)','EXECUTE')") == 'f'
+       assert scalar("SELECT has_function_privilege('authenticated','public.pos_get_sales_final_business_insights(text,text,text,text,timestamptz,timestamptz,text,uuid,uuid,text,text,text,text,timestamptz,timestamptz)','EXECUTE')") == 't'
+       print('STATS-BUSINESS-ONLY-02 isolated RPC: periods, discounts, product/customer coverage, owner/staff scope, tenant and ACL PASS',flush=True)
       print('LOY REPORT combinations, discrepancies, customer, cancellation and ACL PASS',flush=True)
       raise SystemExit(0)
      assert float(scalar("SELECT total_cost FROM public.pos_inventory_movements WHERE sale_id='financial-paid'")) == 8
