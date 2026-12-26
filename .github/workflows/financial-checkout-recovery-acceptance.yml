@@ -544,9 +544,9 @@ jobs:
           assert.equal(data.pwa.builds.A.commit, process.env.BASE_SHA);
           assert.equal(data.pwa.builds.B.commit, process.env.CANDIDATE);
           assert.equal(data.pwa.builds.HISTORICAL.commit, process.env.PRE_Z737_HISTORICAL_SHA);
-          assert.equal(data.pwa.historicalContract.preZ737Commit, process.env.PRE_Z737_HISTORICAL_SHA);
-          assert.equal(data.pwa.historicalContract.z737FixCommit, process.env.Z737_RECEIPT_FIX_SHA);
-          assert.equal(data.pwa.historicalContract.verifiedDirectParent, true);
+          assert.equal(data.pwa.builds.historicalContract.preZ737Commit, process.env.PRE_Z737_HISTORICAL_SHA);
+          assert.equal(data.pwa.builds.historicalContract.z737FixCommit, process.env.Z737_RECEIPT_FIX_SHA);
+          assert.equal(data.pwa.builds.historicalContract.verifiedDirectParent, true);
           assert.equal(data.pwa.sameOrigin, true);
           assert.equal(data.pwa.sameContext, true);
           assert.equal(data.pwa.sameIndexedDb, true);
@@ -567,10 +567,12 @@ jobs:
           assert.equal(mainGreen.commercialCountAfterReload, 0);
           assert.equal(mainGreen.financialDispatches, 1);
           assert.equal(mainGreen.originalIdentityRetained, true);
+          assert.equal(mainGreen.requestIdentityValidBeforeRetry, true);
+          assert.equal(mainGreen.sameRequestIdentityAfterRetry, true);
+          assert.equal(mainGreen.sameRequestIdentityAfterReload, true);
           assert.equal(mainGreen.effectsIntact, true);
           assert.equal(mainGreen.receiptOperationId, mainGreen.originalIdentity.operationId);
-          assert.equal(mainGreen.requestHash, mainGreen.originalIdentity.requestHash);
-          assert.equal(mainGreen.idempotencyKey, mainGreen.originalIdentity.idempotencyKey);
+          assert.match(mainGreen.identityCorrelation, /^[0-9a-f]{64}$/);
           assert.equal(mainGreen.saleId, mainGreen.originalIdentity.posSaleUuid);
           assert.equal(mainGreen.folio, mainGreen.originalIdentity.folio);
           assert.match(mainGreen.receiptHash, /^[0-9a-f]{64}$/);
@@ -596,6 +598,9 @@ jobs:
           assert.equal(historicalRed.commercialCountAfterReload, 0);
           assert.equal(historicalRed.financialDispatches, 1);
           assert.equal(historicalRed.originalIdentityRetained, true);
+          assert.equal(historicalRed.sameRequestIdentityAfterRetry, true);
+          assert.equal(historicalRed.sameRequestIdentityAfterReload, true);
+          assert.equal(historicalRed.identityCorrelation, mainGreen.identityCorrelation);
           assert.equal(historicalRed.effectsIntact, true);
           assert.deepEqual(historicalRed.originalIdentity, mainGreen.originalIdentity);
 
@@ -605,6 +610,8 @@ jobs:
           assert.equal(upgrade.waitingBuildId, null);
           assert.equal(upgrade.localDbRetained, true);
           assert.equal(upgrade.originalIdentityRetained, true);
+          assert.equal(upgrade.sameRequestIdentityAfterUpgrade, true);
+          assert.equal(upgrade.identityCorrelation, mainGreen.identityCorrelation);
           assert.ok(upgrade.financialControl?.updateBlocked);
           assert.ok(step('PWA negative control: active FIN01 dispatch blocks worker activation'));
           const recovered = step('FIN01 pending receipt recovery from Build B after safe reopen');
@@ -617,7 +624,8 @@ jobs:
           assert.equal(recovered.pwa.projection.intentStatus, 'PENDING_RECEIPT');
           assert.equal(recovered.pwa.projection.financialDispatchCount, 1);
           assert.equal(recovered.pwa.projection.operationProjectedThroughProductionProjector, true);
-          assert.equal(recovered.pwa.originalIdentityBeforeAndAfter.requestHash, mainGreen.originalIdentity.requestHash);
+          assert.equal(recovered.pwa.sameRequestIdentityAfterUpgrade, true);
+          assert.equal(recovered.pwa.identityCorrelation, mainGreen.identityCorrelation);
           const candidateRetry = step('Candidate Build B Reintentar confirmación uses positive FIN01 receipt-only recovery');
           assert.equal(candidateRetry.route, 'Reintentar confirmación');
           assert.equal(candidateRetry.buildId, data.pwa.builds.B.buildId);
@@ -634,8 +642,10 @@ jobs:
           assert.deepEqual(candidateRetry.originalIdentity, mainGreen.originalIdentity);
           assert.equal(candidateRetry.receiptOperationId, mainGreen.receiptOperationId);
           assert.equal(candidateRetry.receiptHash, mainGreen.receiptHash);
-          assert.equal(candidateRetry.requestHash, candidateRetry.originalIdentity.requestHash);
-          assert.equal(candidateRetry.idempotencyKey, candidateRetry.originalIdentity.idempotencyKey);
+          assert.equal(candidateRetry.requestIdentityValidBeforeRetry, true);
+          assert.equal(candidateRetry.sameRequestIdentityAfterRetry, true);
+          assert.equal(candidateRetry.sameRequestIdentityAfterReload, true);
+          assert.equal(candidateRetry.identityCorrelation, mainGreen.identityCorrelation);
           assert.equal(candidateRetry.saleId, candidateRetry.originalIdentity.posSaleUuid);
           assert.equal(candidateRetry.folio, candidateRetry.originalIdentity.folio);
           assert.match(candidateRetry.receiptHash, /^[0-9a-f]{64}$/);

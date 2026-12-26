@@ -2463,6 +2463,10 @@ try {
           'idempotencyKey',(select idempotency_key from public.pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'),
           'operationId',(select id from public.pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'),
           'operationStatus',(select status from public.pos_financial_operations where idempotency_key='ecommerce:${oid}'))` ]));
+          const identityCorrelation = identity => createHash('sha256').update(canonicalJsonV1({
+            operationId: identity.operationId, requestHash: identity.requestHash,
+            idempotencyKey: identity.idempotencyKey, posSaleUuid: identity.posSaleUuid, folio: identity.folio
+          })).digest('hex');
         const bDevice = 'ef030000-0000-4000-8000-000000000811';
         const bSession = 'ef030000-0000-4000-8000-000000000812';
         psql(['-c', `insert into public.license_devices(id,license_id,device_fingerprint,security_token,is_active,device_mode,device_role)
@@ -2511,6 +2515,10 @@ try {
           assert.deepEqual(effects(), before, 'receipt projection must not add a financial dispatch or duplicate effects');
           pwaOriginalIdentity = readOriginalIdentity();
           assert.equal(pwaOriginalIdentity.remoteSaleUuid, id);
+          assert.match(pwaOriginalIdentity.requestHash, /^sha256:[a-f0-9]{64}$/i);
+          assert.equal(pwaOriginalIdentity.idempotencyKey, `ecommerce:${oid}`);
+          assert.equal(pwaOriginalIdentity.operationStatus, 'completed');
+          const pwaIdentityCorrelation = identityCorrelation(pwaOriginalIdentity);
           const projectedPending = await local();
           assert.ok(projectedPending.active && projectedPending.locked && projectedPending.actorOwnershipPresent);
           assert.equal(projectedPending.saleStatus, 'closed');
@@ -2589,7 +2597,8 @@ try {
             assert.equal(retryDispatchCount, financialDispatchesBeforeRetry,
               `${buildLabel} Retry must not issue a second financial dispatch`);
             assert.deepEqual(effects(), before, `${buildLabel} local recovery must not mutate SQL financial effects`);
-            assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity,
+            const originalIdentityAfterRetry = readOriginalIdentity();
+            assert.deepEqual(originalIdentityAfterRetry, pwaOriginalIdentity,
               `${buildLabel} recovery must preserve the original attempt, folio, request hash and operation ID`);
 
             let originalReceipt = null;
@@ -2647,7 +2656,8 @@ try {
             assert.equal(afterReload.active, false);
             assert.equal(afterReload.actorOwnershipPresent, false);
             assert.equal(afterReload.commercialCount, 0);
-            assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity);
+            const originalIdentityAfterReload = readOriginalIdentity();
+            assert.deepEqual(originalIdentityAfterReload, pwaOriginalIdentity);
             assert.deepEqual(effects(), before);
             assert.equal(callsFor('pos_execute_financial_operation_v2')
               .filter(call => call.ecommerceOrderId === oid).length, financialDispatchesBeforeRetry);
@@ -2687,8 +2697,9 @@ try {
               commercialCountAfterReload: afterReload.commercialCount,
               financialDispatches: financialDispatchesBeforeRetry,
               originalIdentityRetained: true, effectsIntact: true, originalIdentity: pwaOriginalIdentity,
+              requestIdentityValidBeforeRetry: true, sameRequestIdentityAfterRetry: true,
+              sameRequestIdentityAfterReload: true, identityCorrelation: pwaIdentityCorrelation,
               ...(originalReceipt ? { receiptOperationId,
-                requestHash: pwaOriginalIdentity.requestHash, idempotencyKey: pwaOriginalIdentity.idempotencyKey,
                 saleId: originalReceipt.response.payload.result.sale.id,
                 folio: originalReceipt.response.payload.result.sale.folio, receiptHash } : {}),
               visible, screenshot: screenshotName
@@ -2796,6 +2807,7 @@ try {
           evidence.steps.push({ name: 'PWA A→B safe reopen: same Chromium context and durable pending FIN01', status: 'PASS',
             activeBuildId: reopened.activeBuildId, runningBuildId: reopened.runningBuildId,
             waitingBuildId: reopened.waitingBuildId, localDbRetained: true, originalIdentityRetained: true,
+            sameRequestIdentityAfterUpgrade: true, identityCorrelation: pwaIdentityCorrelation,
             financialControl: pwaFinancialControl });
 
           // Exercise Build B's explicit Retry in the same Chromium context and
@@ -2853,6 +2865,8 @@ try {
           assert.equal(candidatePending.receiptPayloadPresent, false);
           assert.equal(candidatePending.saleStatus, 'closed');
           const candidateIdentityBefore = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityBefore, pwaOriginalIdentity,
+            'candidate Build B must retain the exact SQL operation, request hash and idempotency key from A');
           const candidateReceiptReadsBefore = callsFor('pos_get_financial_operation_receipt_v2').length;
           const candidateRemoteStateCallsBefore = callsFor('ecommerce_get_pos_conversion_state').length;
           const candidateDispatchesBefore = callsFor('pos_execute_financial_operation_v2')
@@ -2918,7 +2932,8 @@ try {
             'candidate Retry must retain the original receipt operation identity');
           assert.equal(candidateOriginalReceipt.response.operation?.operation_type
             || candidateOriginalReceipt.response.payload.operation_type, 'sale.cashier_inventory');
-          assert.deepEqual(readOriginalIdentity(), candidateIdentityBefore,
+          const candidateIdentityAfterRetry = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityAfterRetry, candidateIdentityBefore,
             'candidate Retry must retain the original SQL attempt, request hash and idempotency key');
           const candidateRecovered = await local();
           assert.equal(candidateRecovered.active, false);
@@ -2933,7 +2948,8 @@ try {
             createHash('sha256').update(canonicalJsonV1(candidateOriginalReceipt.response.payload.result)).digest('hex'));
           assert.equal(callsFor('pos_execute_financial_operation_v2')
             .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
-          assert.deepEqual(readOriginalIdentity(), candidateIdentityBefore);
+          const candidateIdentityAfterProjection = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityAfterProjection, candidateIdentityBefore);
           assert.deepEqual(effects(), before);
           await context.unroute(`${origin}/qa-rpc`, candidateRetryRoute);
           await page.reload();
@@ -2947,7 +2963,8 @@ try {
           assert.equal(candidateRetryAfterReload.intentStatus, 'COMPLETED');
           assert.equal(candidateRetryAfterReload.folio, candidateRecovered.folio);
           assert.equal(candidateRetryAfterReload.operationId, candidateRecovered.operationId);
-          assert.deepEqual(readOriginalIdentity(), candidateIdentityBefore);
+          const candidateIdentityAfterReload = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityAfterReload, candidateIdentityBefore);
           assert.deepEqual(effects(), before);
           assert.equal(callsFor('pos_execute_financial_operation_v2')
             .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
@@ -2961,8 +2978,10 @@ try {
             receiptPendingAtRead: candidateReceiptPendingAtRead,
             financialDispatches: candidateDispatchesBefore,
             receiptOperationId: candidateReceiptOperationId,
-            requestHash: candidateIdentityBefore.requestHash,
-            idempotencyKey: candidateIdentityBefore.idempotencyKey,
+            requestIdentityValidBeforeRetry: true,
+            sameRequestIdentityAfterRetry: true,
+            sameRequestIdentityAfterReload: true,
+            identityCorrelation: identityCorrelation(candidateIdentityBefore),
             saleId: candidateOriginalReceipt.response.payload.result.sale.id,
             receiptHash: candidateRetryAfterReload.receiptContent,
             durableAfterReload: candidateRetryAfterReload.intentStatus === 'COMPLETED',
@@ -3105,6 +3124,7 @@ try {
           pending, before, after, reload, unavailable, contradictory, independent,
           ...(pwaRecovery ? { pwa: { builds: pwaBuildInfo, financialControl: pwaFinancialControl,
             originalIdentityBeforeAndAfter: pwaOriginalIdentity, projection: pwaProjectionEvidence,
+            sameRequestIdentityAfterUpgrade: true, identityCorrelation: pwaIdentityCorrelation,
             recoveredOriginalOrderAfterSafeReopen: true } } : {})
         });
         break causalScenario;
