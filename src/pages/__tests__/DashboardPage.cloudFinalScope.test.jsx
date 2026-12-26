@@ -15,6 +15,7 @@ const harness = vi.hoisted(() => ({
   historyRequests: [],
   getOverviewReport: vi.fn(),
   getSalesFinalHistory: vi.fn(),
+  getSalesFinalBusinessInsights: vi.fn(),
   reportMode: { cloudSalesFinal: true, cloudReports: true, online: true },
   features: { activeRubros: [], hasWaste: false },
   loadStats: vi.fn(async () => {}),
@@ -53,7 +54,8 @@ vi.mock('../../services/reports/reportsRepository', () => ({
   reportsRepository: {
     getReportMode: () => harness.reportMode,
     getOverviewReport: harness.getOverviewReport,
-    getSalesFinalHistory: harness.getSalesFinalHistory
+    getSalesFinalHistory: harness.getSalesFinalHistory,
+    getSalesFinalBusinessInsights: harness.getSalesFinalBusinessInsights
   }
 }));
 vi.mock('../../services/Logger', () => ({ default: { error: vi.fn(), warn: vi.fn(), log: vi.fn() } }));
@@ -165,6 +167,13 @@ const renderDashboard = (actor, initialEntry = '/ventas?tab=stats') => {
       hasMore: filters.offset === 0
     };
   });
+  harness.getSalesFinalBusinessInsights.mockImplementation(async (filters) => ({
+    success: true,
+    scope: filters.scope,
+    dateRange: { date_from: filters.dateFrom, date_to: filters.dateTo },
+    previous_date_range: { date_from: filters.previousDateFrom, date_to: filters.previousDateTo },
+    source: { mode: 'cloud_final', final: true, stale: false }
+  }));
 
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>

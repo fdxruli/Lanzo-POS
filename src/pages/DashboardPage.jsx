@@ -44,7 +44,11 @@ import { classifyActorAuthorityError } from '../services/auth/actorAuthorityErro
 import { useActorRuntimeSnapshot } from '../services/auth/useActorRuntimeSnapshot';
 import { readAIReportUiState, writeAIReportUiState } from '../utils/aiReportUiState';
 import { getLicenseKeyFromDetails } from '../services/sync/syncConstants';
-import { buildCloudStatsRange, cloudReportMatchesRange } from '../services/reports/dashboardPeriodRange';
+import {
+  buildCloudStatsRange,
+  buildPreviousCloudStatsRange,
+  cloudReportMatchesRange
+} from '../services/reports/dashboardPeriodRange';
 import { hasSalesActorPermission, canAuditSalesReports } from '../services/auth/salesPermissionPolicy';
 import { salesCloudCancellationService } from '../services/salesCloud/salesCloudCancellationService';
 import { isCloudCommittedSale, isCloudSaleCancelled } from '../services/salesCloud/salesCloudCancellationMapper';
@@ -75,6 +79,7 @@ export default function DashboardPage() {
     wasteLogs: [],
     menu: [],
     overviewReport: null,
+    businessInsightsReport: null,
     reportSource: null,
     statsRequestedRange: null,
     statsCompletedRequestContext: null,
@@ -260,6 +265,9 @@ export default function DashboardPage() {
     const statsRequestedRange = shouldLoadFinalHistory
       ? buildCloudStatsRange(cloudStatsPeriod, new Date(), companyProfile?.timezone)
       : null;
+    const previousStatsRange = shouldLoadFinalHistory
+      ? buildPreviousCloudStatsRange(statsRequestedRange, companyProfile?.timezone)
+      : null;
     // Track completion separately from the report payload: a rejected request
     // has no overview to carry its context, but must still finish loading.
     const requestedStatsContext = {
@@ -268,6 +276,8 @@ export default function DashboardPage() {
       loadKey: statsLoadKey,
       dateFrom: statsRequestedRange?.dateFrom || null,
       dateTo: statsRequestedRange?.dateTo || null,
+      previousDateFrom: previousStatsRange?.dateFrom || null,
+      previousDateTo: previousStatsRange?.dateTo || null,
       contextKey: salesHistoryContextKey,
       cacheContextKey: statsCacheContextKey
     };
@@ -275,13 +285,14 @@ export default function DashboardPage() {
       ...current,
       isLoading: true,
       statsRequestedRange,
+      businessInsightsReport: null,
       creditHistoryReport: null,
       creditHistoryAttempted: false,
       usesRepositorySalesHistory: shouldLoadFinalHistory
     }));
 
     try {
-      const [localReportResult, cloudOverviewResult] = await Promise.allSettled([
+      const [localReportResult, cloudOverviewResult, businessInsightsResult] = await Promise.allSettled([
         reportingService.getDashboardReport({
           rangoFechas: null,
           rubros: features.activeRubros,
@@ -298,7 +309,15 @@ export default function DashboardPage() {
             customerId: null
           }, shouldLoadFinalHistory
             ? { cacheContextKey: statsCacheContextKey, strictOfficial: true }
-            : {})
+            : {}),
+        shouldLoadFinalHistory && Boolean(salesActorIdentity) && cloudStatsOnline && previousStatsRange
+          ? reportsRepository.getSalesFinalBusinessInsights({
+            scope: cloudStatsScope,
+            ...statsRequestedRange,
+            previousDateFrom: previousStatsRange.dateFrom,
+            previousDateTo: previousStatsRange.dateTo
+          }, { cacheContextKey: statsCacheContextKey })
+          : Promise.resolve(null)
       ]);
 
       if (requestId !== reportRequestRef.current) return;
@@ -307,6 +326,9 @@ export default function DashboardPage() {
         : { sales: [], wasteLogs: [], menu: [] };
       const overviewPayload = cloudOverviewResult.status === 'fulfilled'
         ? cloudOverviewResult.value
+        : null;
+      const businessInsightsPayload = businessInsightsResult.status === 'fulfilled'
+        ? businessInsightsResult.value
         : null;
       const reportDateRange = overviewPayload?.dateRange
         || overviewPayload?.date_range
@@ -321,6 +343,9 @@ export default function DashboardPage() {
       };
       const overviewReport = overviewPayload
         ? { ...overviewPayload, statsRequestContext }
+        : null;
+      const businessInsightsReport = businessInsightsPayload
+        ? { ...businessInsightsPayload, statsRequestContext }
         : null;
       const shouldLoadCreditHistory = shouldLoadFinalHistory
         && Boolean(salesActorIdentity)
@@ -364,6 +389,9 @@ export default function DashboardPage() {
       if (creditHistoryResult.status === 'rejected') {
         Logger.warn('No se pudo cargar historial Cloud para conciliar crédito:', creditHistoryResult.reason);
       }
+      if (businessInsightsResult.status === 'rejected') {
+        Logger.warn('No se pudo cargar agregación Cloud de evolución y rankings:', businessInsightsResult.reason);
+      }
 
       if (requestId !== reportRequestRef.current) return;
       setReportingData((current) => ({
@@ -372,6 +400,7 @@ export default function DashboardPage() {
         wasteLogs: localReport.wasteLogs || [],
         menu: localReport.menu || [],
         overviewReport,
+        businessInsightsReport,
         reportSource: overviewReport?.source || null,
         statsRequestedRange,
         statsCompletedRequestContext: statsRequestContext,
@@ -387,6 +416,7 @@ export default function DashboardPage() {
       setReportingData((current) => ({
         ...current,
         overviewReport: null,
+        businessInsightsReport: null,
         reportSource: null,
         statsCompletedRequestContext: requestedStatsContext,
         creditHistoryReport: null,
@@ -723,6 +753,9 @@ export default function DashboardPage() {
   const currentCloudStatsRange = statsIsCloudFinal
     ? buildCloudStatsRange(cloudStatsPeriod, new Date(), companyProfile?.timezone)
     : null;
+  const currentCloudStatsPreviousRange = statsIsCloudFinal
+    ? buildPreviousCloudStatsRange(currentCloudStatsRange, companyProfile?.timezone)
+    : null;
   const currentCloudStatsRequest = reportingData.statsCompletedRequestContext || {};
   const cloudStatsRequestMatchesCurrent = Boolean(
     !statsIsCloudFinal
@@ -797,12 +830,14 @@ export default function DashboardPage() {
           {statsIsCloudFinal ? (
             <CloudFinalStatsGrid
               reportData={scopedOverviewReport}
+              businessInsightsReport={cloudStatsContextReady ? reportingData.businessInsightsReport : null}
               reportSource={scopedReportSource}
               creditHistoryReport={cloudStatsContextReady ? reportingData.creditHistoryReport : null}
               scope={cloudStatsScope}
               period={cloudStatsPeriod}
               onPeriodChange={setCloudStatsPeriod}
               requestedRange={currentCloudStatsRange}
+              previousRange={currentCloudStatsPreviousRange}
               businessTimezone={companyProfile?.timezone || null}
               isLoading={cloudStatsIsLoading}
               statsCustomerContextKey={salesHistoryContextKey}

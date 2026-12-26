@@ -2,17 +2,27 @@ import {
   Activity,
   AlertTriangle,
   DollarSign,
+  Calendar,
   ShoppingBag,
   Ticket,
   TrendingUp
 } from 'lucide-react';
 import './StatsGrid.css';
-import { CLOUD_STATS_PERIODS, cloudReportMatchesRange, describeCloudStatsRange } from '../../services/reports/dashboardPeriodRange';
+import './statsBusinessInsights.css';
+import {
+  CLOUD_STATS_PERIODS,
+  cloudReportMatchesRange,
+  countBusinessCalendarDays,
+  describeCloudStatsRange
+} from '../../services/reports/dashboardPeriodRange';
 import {
   getCloudFinalDashboardMetrics,
   isCloudFinalSource
 } from '../../services/reports/cloudFinalDashboardMetrics';
 import { Money } from '../../utils/moneyMath';
+import { AreaTrendChart } from './TrendChart';
+import TopProducts from './TopProducts';
+import TopCustomers from './TopCustomers';
 
 const currencyFormatter = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
 const numberFormatter = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1 });
@@ -90,6 +100,77 @@ const readOptionalMoney = (overview, keys) => {
   return metric.has ? formatCurrency(metric.value) : 'Sin dato';
 };
 
+const readPeriod = (report, kind) => report?.[`${kind}_period`] || report?.[`${kind}Period`] || null;
+
+const normalizeCloudProductRows = (rows = []) => (Array.isArray(rows) ? rows : [])
+  .map((row = {}) => {
+    const productId = String(row.product_id ?? row.productId ?? row.id ?? '').trim();
+    const variantId = String(row.variant_id ?? row.variantId ?? '').trim();
+    const id = productId && variantId ? `${productId}::variant:${variantId}` : productId;
+    const name = String(row.product_name ?? row.productName ?? row.name ?? '').trim();
+    const quantity = readMetric(row, ['quantity', 'units_sold', 'unitsSold']);
+    const revenue = readMetric(row, ['net_sales_total', 'netSalesTotal', 'revenue']);
+    if (!id || !name) return null;
+    return {
+      id,
+      name,
+      quantity: quantity.has ? quantity.value : null,
+      revenue: revenue.has ? revenue.value : null,
+      hasUnknownRevenueAttribution: !revenue.has,
+      image: null
+    };
+  })
+  .filter(Boolean);
+
+const normalizeCloudProductRanking = (rankings = {}) => {
+  const coverage = rankings.product_coverage || rankings.productCoverage || {};
+  return {
+    byQuantity: normalizeCloudProductRows(rankings.products_by_quantity || rankings.productsByQuantity),
+    byRevenue: normalizeCloudProductRows(rankings.products_by_revenue || rankings.productsByRevenue),
+    coverage: {
+      completeForQuantity: coverage.complete_for_quantity === true || coverage.completeForQuantity === true,
+      completeForRevenue: coverage.complete_for_revenue === true || coverage.completeForRevenue === true,
+      unknownQuantityLines: Number(coverage.unknown_quantity_lines ?? coverage.unknownQuantityLines ?? 0),
+      unknownRevenueSales: Number(coverage.unknown_revenue_sales ?? coverage.unknownRevenueSales ?? 0),
+      unidentifiedProductLines: Number(coverage.unidentified_product_lines ?? coverage.unidentifiedProductLines ?? 0),
+      salesWithoutItems: Number(coverage.sales_without_items ?? coverage.salesWithoutItems ?? 0),
+      missingProductNameLines: Number(coverage.missing_product_name_lines ?? coverage.missingProductNameLines ?? 0)
+    }
+  };
+};
+
+const normalizeCloudCustomerRanking = (rankings = {}) => {
+  const coverage = rankings.customer_coverage || rankings.customerCoverage || {};
+  const rows = rankings.top_customers || rankings.topCustomers || [];
+  return {
+    rows: (Array.isArray(rows) ? rows : []).map((row = {}) => ({
+      customerId: String(row.customer_id ?? row.customerId ?? '').trim(),
+      name: String(row.customer_name ?? row.customerName ?? row.name ?? '').trim(),
+      orders: Number(row.purchases ?? row.orders ?? 0),
+      totalSpent: Number(row.net_sales_total ?? row.netSalesTotal ?? row.totalSpent),
+      knownAmountOrders: Number(row.purchases ?? row.orders ?? 0),
+      unknownAmountOrders: Number(row.unknown_amount_sales ?? row.unknownAmountSales ?? 0),
+      hasPartialAmount: Number(row.unknown_amount_sales ?? row.unknownAmountSales ?? 0) > 0
+    })).filter((row) => row.customerId && row.name && Number.isFinite(row.totalSpent)),
+    coverage: {
+      complete: coverage.complete === true,
+      unknownAmountSales: Number(coverage.unknown_amount_sales ?? coverage.unknownAmountSales ?? 0),
+      missingCustomerIdentitySales: Number(coverage.unknown_customer_sales ?? coverage.unknownCustomerSales ?? 0),
+      ambiguousCustomerSales: Number(coverage.ambiguous_customer_sales ?? coverage.ambiguousCustomerSales ?? 0)
+    }
+  };
+};
+
+const formatBusinessDayKey = (value) => {
+  const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return match ? `${match[3]}/${match[2]}` : String(value || '');
+};
+
+const formatTrend = (current, previous) => {
+  if (!Number.isFinite(current) || !Number.isFinite(previous) || previous <= 0) return null;
+  return ((current - previous) / previous) * 100;
+};
+
 export default function CloudFinalStatsGrid({
   reportData = null,
   reportSource = null,
@@ -98,9 +179,11 @@ export default function CloudFinalStatsGrid({
   period = 'today',
   onPeriodChange = () => {},
   requestedRange = null,
+  previousRange = null,
   businessTimezone = null,
   isLoading = false,
-  statsCustomerContextKey = null
+  statsCustomerContextKey = null,
+  businessInsightsReport = null
 }) {
   const reportFailed = reportData?.success === false;
   const source = reportSource || reportData?.source || {};
@@ -128,6 +211,96 @@ export default function CloudFinalStatsGrid({
     customerId: null,
     expectedContextKey: statsCustomerContextKey
   });
+  const businessSource = businessInsightsReport?.source || {};
+  const businessRequestContext = businessInsightsReport?.statsRequestContext || {};
+  const businessScope = businessInsightsReport?.scope || businessInsightsReport?.raw?.scope || null;
+  const businessPreviousRange = businessInsightsReport?.previous_date_range
+    || businessInsightsReport?.previousDateRange
+    || null;
+  const currentPeriodCandidate = readPeriod(businessInsightsReport, 'current');
+  const previousPeriodCandidate = readPeriod(businessInsightsReport, 'previous');
+  const currentPeriodSales = readMetric(currentPeriodCandidate, ['net_sales_total', 'netSalesTotal']);
+  const currentPeriodCount = readMetric(currentPeriodCandidate, ['sales_count', 'salesCount']);
+  const currentPeriodUnknownAmounts = readMetric(currentPeriodCandidate, ['unknown_amount_sales', 'unknownAmountSales']);
+  const previousPeriodUnknownAmounts = readMetric(previousPeriodCandidate, ['unknown_amount_sales', 'unknownAmountSales']);
+  const currentOverviewSales = metrics.netSales;
+  const currentOverviewCount = readMetric(finalOverview, ['net_sales_count', 'netSalesCount']);
+  const businessContextMatches = Boolean(statsCustomerContextKey
+    && businessRequestContext.customerId === null
+    && businessRequestContext.scope === scope
+    && businessRequestContext.contextKey === statsCustomerContextKey
+    && businessRequestContext.cacheContextKey === statsCustomerContextKey
+    && businessRequestContext.dateFrom === requestedRange?.dateFrom
+    && businessRequestContext.dateTo === requestedRange?.dateTo
+    && businessRequestContext.previousDateFrom === previousRange?.dateFrom
+    && businessRequestContext.previousDateTo === previousRange?.dateTo);
+  const businessInsightsVerified = Boolean(!isLoading
+    && businessInsightsReport?.success !== false
+    && businessSource.mode === 'cloud_final'
+    && businessSource.stale === false
+    && isCloudFinalSource(businessSource)
+    && businessScope === scope
+    && cloudReportMatchesRange(businessInsightsReport, requestedRange)
+    && previousRange
+    && cloudReportMatchesRange({ dateRange: businessPreviousRange }, previousRange)
+    && businessContextMatches
+    && currentPeriodCandidate
+    && previousPeriodCandidate
+    && currentPeriodSales.has
+    && currentPeriodCount.has
+    && currentPeriodUnknownAmounts.has
+    && previousPeriodUnknownAmounts.has
+    && currentOverviewSales.status === 'complete'
+    && currentOverviewCount.has
+    && Money.toCents(currentPeriodSales.value) === Money.toCents(currentOverviewSales.value)
+    && currentPeriodCount.value === currentOverviewCount.value
+    && (businessInsightsReport?.rankings || businessInsightsReport?.raw?.rankings));
+  const verifiedBusinessInsights = businessInsightsVerified ? businessInsightsReport : null;
+  const currentPeriod = verifiedBusinessInsights ? readPeriod(verifiedBusinessInsights, 'current') : null;
+  const previousPeriod = verifiedBusinessInsights ? readPeriod(verifiedBusinessInsights, 'previous') : null;
+  const dailyRows = Array.isArray(currentPeriod?.daily) ? currentPeriod.daily : [];
+  const dailyMetrics = dailyRows.map((row = {}) => ({
+    name: formatBusinessDayKey(row.period || row.day),
+    revenue: readMetric(row, ['value', 'net_sales_total', 'netSalesTotal']),
+    salesCount: readMetric(row, ['sales_count', 'salesCount']),
+    unknownAmounts: readMetric(row, ['unknown_amount_sales', 'unknownAmountSales'])
+  }));
+  const dailySalesCount = dailyMetrics.reduce((total, row) => total + (row.salesCount.has ? row.salesCount.value : 0), 0);
+  const dailyNetSalesCents = dailyMetrics.reduce((total, row) => total + (row.revenue.has ? Money.toCents(row.revenue.value) : 0), 0);
+  const dailyDataComplete = Boolean(verifiedBusinessInsights
+    && currentPeriodUnknownAmounts.value === 0
+    && dailyMetrics.length === countBusinessCalendarDays(requestedRange, businessTimezone)
+    && dailyMetrics.every((row) => row.revenue.has && row.salesCount.has
+      && row.unknownAmounts.has && row.unknownAmounts.value === 0)
+    && dailySalesCount === currentPeriodCount.value
+    && dailyNetSalesCents === Money.toCents(currentPeriodSales.value));
+  const dailySales = dailyDataComplete ? dailyMetrics.map((row) => ({
+    name: row.name,
+    value: row.revenue.value,
+    salesCount: row.salesCount.value
+  })) : [];
+  const previousSales = readMetric(previousPeriod, ['net_sales_total', 'netSalesTotal']);
+  const previousSalesCount = readMetric(previousPeriod, ['sales_count', 'salesCount']);
+  const salesTrend = verifiedBusinessInsights && previousSales.has
+    && currentPeriodUnknownAmounts.value === 0 && previousPeriodUnknownAmounts.value === 0
+    ? formatTrend(currentPeriodSales.value, previousSales.value)
+    : null;
+  const currentTicket = currentPeriodCount.has && currentPeriodCount.value > 0
+    ? Money.toNumber(Money.divide(currentPeriodSales.value, currentPeriodCount.value))
+    : null;
+  const previousTicket = previousSales.has && previousSalesCount.has && previousSalesCount.value > 0
+    ? Money.toNumber(Money.divide(previousSales.value, previousSalesCount.value))
+    : null;
+  const ticketTrend = currentTicket !== null && previousTicket !== null
+    && currentPeriodUnknownAmounts.value === 0 && previousPeriodUnknownAmounts.value === 0
+    ? formatTrend(currentTicket, previousTicket)
+    : null;
+  const busiestDay = dailyDataComplete
+    ? dailySales.reduce((best, row) => row.salesCount > (best?.salesCount || 0) ? row : best, null)
+    : null;
+  const rankings = verifiedBusinessInsights?.rankings || verifiedBusinessInsights?.raw?.rankings || {};
+  const productRanking = verifiedBusinessInsights ? normalizeCloudProductRanking(rankings) : null;
+  const customerRanking = verifiedBusinessInsights ? normalizeCloudCustomerRanking(rankings) : null;
   const initialTender = [
     ['Efectivo', readMetric(finalOverview, ['cash_sales_total', 'cashSalesTotal'])],
     ['Tarjeta', readMetric(finalOverview, ['card_sales_total', 'cardSalesTotal'])],
@@ -142,7 +315,7 @@ export default function CloudFinalStatsGrid({
   const cogs = readOptionalMoney(finalOverview, ['cogs_total', 'cogsTotal']);
   const profit = readMetric(finalOverview, ['gross_profit_total', 'grossProfitTotal']);
   const grossMargin = readMetric(finalOverview, ['gross_margin_percent', 'grossMarginPercent']);
-  const netSalesCount = readMetric(finalOverview, ['net_sales_count', 'netSalesCount']);
+  const netSalesCount = currentOverviewCount;
   const averageTicket = readMetric(finalOverview, ['average_ticket', 'averageTicket']);
   const profitStatus = readText(finalOverview, ['profit_status', 'profitStatus'], 'unknown');
   const sourceLabel = isLoading ? 'Actualizando' : verifiedReport
@@ -294,9 +467,9 @@ export default function CloudFinalStatsGrid({
         </div>
 
         <MetricCard
-          label="Ventas"
+          label="Número de ventas"
           value={isLoading ? 'Cargando' : !verifiedReport ? 'No disponible' : netSalesCount.has ? formatNumber(netSalesCount.value) : 'Sin dato'}
-          note="Ventas cerradas Cloud"
+          note="Ventas comerciales cerradas Cloud"
           icon={<ShoppingBag size={18} className="icon-muted" />}
         />
 
@@ -312,6 +485,46 @@ export default function CloudFinalStatsGrid({
         <MetricCard label="Costo de ventas" value={profitStatus === 'incomplete' ? 'Incompleto' : cogs}
           note={profitStatus === 'incomplete' ? 'Faltan costos verificables de unidades vendidas.' : 'Costo de productos vendidos'} />
       </div>
+
+      {!isLoading && verifiedReport && verifiedBusinessInsights && (
+        <div className="stats-insights-section stats-insights-section--top">
+          <section className="stats-insight-card stats-insight-card--full" aria-labelledby="cloud-sales-evolution-title">
+            <div className="insight-header">
+              <Calendar size={18} />
+              <h4 id="cloud-sales-evolution-title">Evolución de ventas netas</h4>
+            </div>
+            <div className="stats-cloud-comparison">
+              <span>Período anterior: {previousSales.has && previousPeriodUnknownAmounts.value === 0
+                ? formatCurrency(previousSales.value)
+                : 'Cobertura incompleta'}</span>
+              {salesTrend !== null && <strong className={salesTrend >= 0 ? 'positive' : 'negative'}>
+                {salesTrend >= 0 ? '+' : ''}{salesTrend.toFixed(1)}% vs. período anterior
+              </strong>}
+              {busiestDay && <span>Día de mayor actividad: {busiestDay.name} · {formatNumber(busiestDay.salesCount)} ventas</span>}
+              {ticketTrend !== null && <span>Ticket promedio: {ticketTrend >= 0 ? '+' : ''}{ticketTrend.toFixed(1)}% vs. período anterior</span>}
+            </div>
+            {dailyDataComplete
+              ? <AreaTrendChart data={dailySales} height={200} valueFormatter={formatCurrency} />
+              : <p className="text-muted" role="status">La evolución diaria no está disponible: hay importes sin acreditar o los días no concilian con el total oficial.</p>}
+            <small className="text-muted">Ventas netas confirmadas por fecha local del negocio. Comparación con el mismo número de días inmediatamente anterior.</small>
+          </section>
+
+          <section className="stats-insight-card stats-insight-card--full" aria-label="Productos más vendidos Cloud">
+            <TopProducts rankingData={productRanking} limit={5} />
+          </section>
+
+          <section className="stats-insight-card stats-insight-card--full" aria-label="Clientes con mayor importe Cloud">
+            <TopCustomers rankingData={customerRanking} limit={5} sourceLabel="Compras netas del período · Cloud oficial." />
+          </section>
+        </div>
+      )}
+
+      {!isLoading && verifiedReport && !verifiedBusinessInsights && (
+        <div className="financial-quality-warning financial-quality-warning--compact" role="status">
+          <AlertTriangle size={15} />
+          <span>El resumen financiero está confirmado. Evolución y rankings Cloud no disponibles: falta el agregado oficial completo para este período y alcance.</span>
+        </div>
+      )}
     </div>
   );
 }
