@@ -2618,8 +2618,12 @@ try {
                   && call.response.payload.result?.sale?.id === pwaOriginalIdentity.posSaleUuid
                   && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
               assert.ok(originalReceipt, `${buildLabel} Retry must read the exact original FIN01 receipt`);
-              receiptOperation = originalReceipt.response.payload.cloudSyncEnvelope?.operation;
-              assert.equal(receiptOperation?.operation_id, pwaOriginalIdentity.operationId);
+              const receiptOperationId = originalReceipt.response.operation?.operation_id
+                || originalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
+                || originalReceipt.response.payload.result?.cloudSyncEnvelope?.operation?.operation_id || null;
+              receiptOperation = originalReceipt.response.payload.cloudSyncEnvelope?.operation
+                || originalReceipt.response.payload.result?.cloudSyncEnvelope?.operation;
+              assert.equal(receiptOperationId, pwaOriginalIdentity.operationId);
               assert.equal(receiptOperation?.request_hash, pwaOriginalIdentity.requestHash);
               assert.equal(receiptOperation?.idempotency_key, pwaOriginalIdentity.idempotencyKey);
               receiptHash = createHash('sha256').update(canonicalJsonV1(originalReceipt.response.payload.result)).digest('hex');
