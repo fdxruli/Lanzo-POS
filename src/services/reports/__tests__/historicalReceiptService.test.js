@@ -35,6 +35,24 @@ const authorizedContext = { contextKey: 'ctx-admin-license-device-1', scope: 'mi
 const authority = () => ({ capture: vi.fn(() => ({ assertCurrent: vi.fn() })) });
 
 describe('historical receipt model', () => {
+  it.each(['cash', 'card', 'transfer'])('reconciles a single %s payment without a breakdown', paymentMethod => {
+    const receipt = amountPaid => buildHistoricalReceiptModel({ sale: localSale({
+      total: '15.00', paymentMethod, amountPaid, payments: undefined
+    }) });
+    expect(receipt('15.00').canExport).toBe(true);
+    expect(receipt(undefined)).toMatchObject({ state: 'partial', canExport: true });
+    expect(receipt('10.00')).toMatchObject({
+      state: 'unavailable', code: 'RECEIPT_PAYMENT_FINANCIAL_CONFLICT', canExport: false
+    });
+  });
+
+  it('allows a recorded initial payment plus financed balance without a breakdown', () => {
+    const sale = localSale({
+      total: '15.00', paymentMethod: 'credit', amountPaid: '5.00', initialCreditAmount: '10.00', payments: undefined
+    });
+    expect(buildHistoricalReceiptModel({ sale }).canExport).toBe(true);
+  });
+
   it('blocks underpaid cash without tenders but preserves missing evidence and credit', () => {
     const receipt = overrides => buildHistoricalReceiptModel({ sale: localSale({
       paymentMethod: 'cash', payments: undefined, amountPaid: '10', receivedAmount: '10', changeAmount: '0',

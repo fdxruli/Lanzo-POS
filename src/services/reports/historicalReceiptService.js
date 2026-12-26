@@ -763,9 +763,9 @@ export const buildHistoricalReceiptModel = ({
     && !paymentRows.entries.length) {
     financialConflict ||= 'Recibido, cambio y pago inicial no concilian en el registro original.';
   }
-  if (paymentMethodKey === 'cash' && !paymentRows.entries.length && !creditEvidence.known
+  if (['cash', 'card', 'transfer'].includes(paymentMethodKey) && !paymentRows.entries.length && !creditEvidence.known
     && total && paidInitially && !paidInitially.amount.eq(total.amount)) {
-    financialConflict ||= 'El pago inicial en efectivo no concilia con el total comercial original.';
+    financialConflict ||= 'El pago inicial no concilia con el total comercial original.';
   }
   if (total && paidInitially && initialCredit
     && !paidInitially.amount.plus(initialCredit.amount).eq(total.amount)) {
