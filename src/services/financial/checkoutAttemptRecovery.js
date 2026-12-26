@@ -29,7 +29,7 @@ export const isCheckoutPendingReview = order => Boolean(
 // without deleting the durable row or its provisional inventory claims.
 export const isForeignDirectCheckoutReview = (order, actorKey) => (
   isCheckoutPendingReview(order)
-  && order.checkoutActorKey !== actorKey
+  && (!present(actorKey) || order.checkoutActorKey !== actorKey)
 );
 
 // One durable identity/status classifier shared by parking and handoff.

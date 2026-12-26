@@ -161,28 +161,32 @@ describe('PosPageContent ecommerce discount surface', () => {
 });
 
 it('shows a protected direct checkout in restaurant mode without showing table tabs', async () => {
+  const actor = vi.spyOn(actorRuntimeController, 'getState').mockReturnValue({ actorKey: 'staff:original' });
   const pending = {
+    checkoutActorKey: 'staff:original',
     id: 'pending-direct', isSaved: false, checkoutDraft: true, isLockedForCheckout: true,
     checkoutAttemptId: 'attempt-a', checkoutParkedAttemptId: 'attempt-a',
     checkoutFinancialIntentId: 'intent-a', checkoutFinancialIdempotencyKey: 'key-a',
     items: [], total: 20
   };
-  mocks.activeState.activeOrders = new Map([
-    [pending.id, pending],
-    ['restaurant-order', { id: 'restaurant-order', tableData: 'Mesa de prueba', isSaved: true, items: [] }]
-  ]);
-  mocks.activeState.currentOrderId = 'restaurant-order';
-  render(<PosPageContent data={data} ui={ui} actions={actions} features={{ hasTables: true }} />);
-  const tab = await screen.findByRole('button', { name: /Cobro pendiente/i });
-  expect(screen.queryByRole('button', { name: /Mesa de prueba/i })).toBeNull();
-  fireEvent.click(tab);
-  expect(mocks.activeState.switchOrder).toHaveBeenCalledWith(pending.id);
+  try {
+    mocks.activeState.activeOrders = new Map([
+      [pending.id, pending],
+      ['restaurant-order', { id: 'restaurant-order', tableData: 'Mesa de prueba', isSaved: true, items: [] }]
+    ]);
+    mocks.activeState.currentOrderId = 'restaurant-order';
+    render(<PosPageContent data={data} ui={ui} actions={actions} features={{ hasTables: true }} />);
+    const tab = await screen.findByRole('button', { name: /Cobro pendiente/i });
+    expect(screen.queryByRole('button', { name: /Mesa de prueba/i })).toBeNull();
+    fireEvent.click(tab);
+    expect(mocks.activeState.switchOrder).toHaveBeenCalledWith(pending.id);
+  } finally { actor.mockRestore(); }
 });
 
-it('R1 a different cashier cannot see or switch to the original protected direct tab',async()=>{
+it.each([undefined, 1])('a different cashier cannot see a protected direct tab (version %s)',async checkoutContinuityVersion=>{
   const actor=vi.spyOn(actorRuntimeController,'getState').mockReturnValue({actorKey:'staff:current'});
   try{
-    const parked={id:'sal_foreign',isSaved:false,checkoutDraft:true,isLockedForCheckout:true,checkoutContinuityVersion:1,
+    const parked={id:'sal_foreign',isSaved:false,checkoutDraft:true,isLockedForCheckout:true,checkoutContinuityVersion,
       checkoutActorKey:'staff:original',checkoutAttemptId:'attempt-a',checkoutParkedAttemptId:'attempt-a',checkoutFinancialIntentId:'intent-a',
       checkoutFinancialIdempotencyKey:'key-a',items:[{id:'1',quantity:1}],total:99};
     const current={id:'sal_current',isSaved:false,items:[],total:0};
