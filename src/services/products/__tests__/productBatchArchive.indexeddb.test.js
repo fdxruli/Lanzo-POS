@@ -21,6 +21,7 @@ vi.mock('../../auth/productInventoryAuthority', () => ({
 }));
 vi.mock('../../tenant/localTenantGuard', () => ({
   runWithLocalTenantSyncLease: async (_identity, _options, operation) => operation(),
+  assertLocalTenantSyncAccess: vi.fn(),
   assertLocalTenantAccess: vi.fn()
 }));
 vi.mock('../productCatalogRecoveryLock', () => ({
@@ -103,6 +104,41 @@ beforeEach(async () => {
     { ...batch, id: 'local-batch-03', manufacturerBatchId: 'LOT-EXPIRED', notes: 'Vencido' }
   ]);
   mocks.pullCatalogSnapshot.mockImplementation(async (args) => snapshot(args));
+});
+
+it('retains a legacy batch increase and its cash evidence after a repeated rejection and restart', async () => {
+  const { syncOutboxService } = await vi.importActual('../../sync/syncOutboxService');
+  const licenseKey = mocks.license.license_key;
+  const operation = {
+    id: 'legacy-row', idempotencyKey: 'legacy-key', licenseKey, status: 'pending',
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    entityType: SYNC_ENTITY_TYPES.PRODUCT_BATCH, entityId: batchId, operation: SYNC_OPERATIONS.UPSERT,
+    payload: { batch: { ...batch, stock: 3, cost: 90 }, expectedVersion: 2, cashMovementId: 'cash-original' }
+  };
+  const response = {
+    success: false, code: 'VERSION_CONFLICT', idempotency_key: operation.idempotencyKey,
+    reason: 'PHARMACY_BATCH_STOCK_INCREASE_REQUIRES_DOCUMENTED_RECEIPT', message: 'Aumento retenido'
+  };
+  await db.table(POS_SYNC_STORES.OUTBOX).put(operation);
+  const claimed = await syncOutboxService.claimPendingOperation(operation, { licenseKey, isCurrent: () => true });
+  expect(productConflictService.isConflictResponse(response)).toBe(true);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await productConflictService.saveConflict({ operation: claimed, response });
+  }
+  await syncOutboxService.markConflict(operation.id, response, { licenseKey });
+  db.close();
+  await db.open();
+  expect(await syncOutboxService.getPendingOperations({ licenseKey })).toEqual([]);
+  expect(await db.table(POS_SYNC_STORES.OUTBOX).get(operation.id)).toMatchObject({
+    status: 'conflict', payload: operation.payload, idempotencyKey: operation.idempotencyKey, conflictPayload: response
+  });
+  expect(await db.table(POS_SYNC_STORES.CONFLICTS).toArray()).toEqual([expect.objectContaining({
+    conflictType: response.reason, localPayload: operation.payload, serverPayload: response,
+    metadata: expect.objectContaining({ outboxId: operation.id, idempotencyKey: operation.idempotencyKey })
+  })]);
+  expect((await db.table(stores.PRODUCT_BATCHES).get(batchId)).stock).toBe(0);
+  expect(await db.table(stores.INVENTORY_EVENTS).count()).toBe(0);
+  expect(mocks.enqueueOperation).not.toHaveBeenCalled();
 });
 
 describe('archiving a batch with Cloud enabled', () => {

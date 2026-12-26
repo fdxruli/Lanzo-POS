@@ -102,7 +102,8 @@ try:
     sql("alter table public.business_profiles add column timezone text, add column updated_at timestamptz;"
         + calendar[calendar.index("create or replace function private.pos_cad_business_timezone"):
                    calendar.index("do $verify_shelf_life_helpers$")])
-    sql(stage2_function("private.pharmacy_stage2_guard_batch_upsert")
+    sql(stage2_function("public.pos_upsert_product_batch", "$function$")
+        + "\n" + stage2_function("private.pharmacy_stage2_guard_batch_upsert")
         + "\n" + stage2_function("public.pos_upsert_product_batch_unlimited", "$function$")
         + "\n" + (migrations / "20261227120000_gen_batch_receipt_guards_01.sql").read_text()
         + "\n" + (fixtures / "pharmacy_parent_cost_cases.sql").read_text()

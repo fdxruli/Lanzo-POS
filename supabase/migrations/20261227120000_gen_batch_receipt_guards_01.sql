@@ -80,12 +80,38 @@ begin
   f := 'public.pos_upsert_product_batch_unlimited(text,text,text,text,jsonb,integer,text)'::regprocedure;
   select pg_get_functiondef(oid) into strict definition from pg_proc
     where oid=f and md5(prosrc)='000666c95cc8ca06697dd2ac1a3d1b85' and prosecdef;
+  -- Check the locked balance before the normal version conflict. A stale
+  -- expected version must not hide the reason or lose the original request.
+  -- Keep the existing idempotency claim/replay ahead of both checks.
+  patched := replace(definition,
+    $stock$  v_stock := greatest(coalesce(nullif(p_batch->>'stock', '')::numeric, v_existing.stock, 0), 0);$stock$,
+    '');
+  if patched=definition then raise exception 'Unexpected batch balance'; end if;
+  definition := replace(patched, '  if not v_is_create and p_expected_version', $body$
+  v_stock := greatest(coalesce(nullif(p_batch->>'stock', '')::numeric, v_existing.stock, 0), 0);
+  if v_stock>coalesce(v_existing.stock,0) and v_parent.expiration_mode='STRICT'
+     and v_parent.track_stock is not false and v_parent.metadata#>>'{pharmacy,kind}'='other'
+     and private.product_uses_batches(v_parent) then
+    -- VERSION_CONFLICT is terminal even in the previous PWA. Do not send
+    -- the submitted financial payload or a synthetic batch back as an ACK.
+    v_response := jsonb_build_object(
+      'success',false,'code','VERSION_CONFLICT',
+      'reason','PHARMACY_BATCH_STOCK_INCREASE_REQUIRES_DOCUMENTED_RECEIPT',
+      'message','Aumento retenido sin aplicar. Revisa recepción y caja antes de conciliar. No repitas la compra.',
+      'idempotency_key',p_idempotency_key,'server_version',v_existing.server_version,
+      'batch_id',v_batch_id,'product_id',v_product_id);
+    insert into public.pos_sync_conflicts
+      (license_id,entity_type,entity_id,conflict_type,local_payload,server_payload,actor_device_id,actor_staff_user_id)
+    values (v_license_id,'product_batch',v_batch_id,v_response->>'reason',
+      jsonb_build_object('batch',p_batch,'expectedVersion',p_expected_version,'idempotencyKey',p_idempotency_key),
+      v_response || jsonb_build_object('stock',coalesce(v_existing.stock,0)),v_device_id,v_staff_user_id);
+    perform private.complete_pos_idempotency(v_license_id,p_idempotency_key,v_response);
+    return v_response;
+  end if;
+  if not v_is_create and p_expected_version$body$);
+  if patched=definition then raise exception 'Unexpected batch version guard'; end if;
   patched := replace(definition, '  if v_parent.expiration_mode', $body$
   if private.product_uses_batches(v_parent) then
-    if v_parent.expiration_mode='STRICT' and v_parent.track_stock is not false
-       and v_parent.metadata#>>'{pharmacy,kind}'='other' and v_stock>coalesce(v_existing.stock,0) then
-      raise exception 'PHARMACY_BATCH_STOCK_INCREASE_REQUIRES_DOCUMENTED_RECEIPT';
-    end if;
     perform private.check_physical_batch_v1(v_parent,v_existing,
       coalesce(p_batch->>'manufacturer_batch_id',p_batch->>'manufacturerBatchId',v_existing.manufacturer_batch_id),
       coalesce(nullif(p_batch->>'expiry_date','')::timestamptz,nullif(p_batch->>'expiryDate','')::timestamptz,v_existing.expiry_date),
