@@ -251,13 +251,19 @@ describe('CajaPage progressive disclosure', () => {
   });
 
   it('labels the age notice as a review and routes it to the existing close confirmation', () => {
-    fx.cashAge = { level: 'important', label: 'Abierta hace 2 días', durationLabel: 'Abierta hace 2 días' };
+    fx.cashAge = {
+      level: 'important',
+      label: 'Abierta hace 2 días',
+      durationLabel: 'Abierta hace 2 días',
+      message: 'Turno abierto desde hace más de 24 horas',
+      detail: 'Este recordatorio se debe al tiempo que lleva abierto el turno. Por sí solo no indica un descuadre. Revisa tu corte cuando corresponda.'
+    };
     fx.hook = makeState({ isCloudCash: false, cajaActual: {
       id: 'cash-aged', actor_key: 'local:default', fecha_apertura: '2026-08-01T10:00:00.000Z', monto_inicial: '100'
     } });
     renderCajaPage();
 
-    expect(screen.getByText('El turno no se cerrará hasta confirmar.')).toBeVisible();
+    expect(screen.getByText(/Por sí solo no indica un descuadre/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Revisar corte' }));
     expect(screen.getByRole('dialog', { name: 'Corte de caja del propietario' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Abrir arqueo' })).not.toBeInTheDocument();

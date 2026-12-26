@@ -3,7 +3,8 @@ import {
   buildBusinessCashSummary,
   canShowBusinessCashSummary,
   getCashSessionAge,
-  getCashSessionStationLabel
+  getCashSessionStationLabel,
+  getUniqueOpenBusinessCashSessions
 } from './businessCashSummary';
 
 const session = (id, expected, overrides = {}) => ({
@@ -60,6 +61,22 @@ describe('buildBusinessCashSummary', () => {
   });
 });
 
+describe('getUniqueOpenBusinessCashSessions', () => {
+  it('deduplicates by the existing session identity rules without parsing cash amounts', () => {
+    const original = { id: 'cash-a', status: 'open', expected_cash_total: 'dato-invalido' };
+    const duplicate = { id: 'cash-a', status: 'open', expected_cash_total: '125.50' };
+    const current = { id: 'cash-b', status: 'open', expected_cash_total: 'dato-invalido' };
+    const sessions = getUniqueOpenBusinessCashSessions([
+      original,
+      duplicate,
+      current,
+      { id: 'cash-closed', status: 'closed', expected_cash_total: 'dato-invalido' }
+    ], current);
+
+    expect(sessions).toEqual([duplicate, current]);
+  });
+});
+
 describe('getCashSessionStationLabel', () => {
   it('uses a safe server-provided name and never falls back to technical identity', () => {
     expect(getCashSessionStationLabel({
@@ -96,6 +113,19 @@ describe('getCashSessionAge', () => {
     ['not-a-date', 'unknown']
   ])('classifies an opened session as %s', (openedAt, level) => {
     expect(getCashSessionAge(openedAt, now).level).toBe(level);
+  });
+
+  it.each([
+    [11 * 60 + 59, 'normal', null],
+    [12 * 60, 'warning', 'Turno abierto desde hace más de 12 horas'],
+    [23 * 60 + 59, 'warning', 'Turno abierto desde hace más de 12 horas'],
+    [24 * 60, 'important', 'Turno abierto desde hace más de 24 horas'],
+    [71 * 60 + 59, 'important', 'Turno abierto desde hace más de 24 horas'],
+    [72 * 60, 'review', 'Turno abierto desde hace 3 días o más']
+  ])('keeps the %s minute threshold at %s and returns age-only copy', (minutes, level, message) => {
+    const age = getCashSessionAge(new Date(now - minutes * 60_000).toISOString(), now);
+    expect(age.level).toBe(level);
+    if (message) expect(age.message).toBe(message);
   });
 
   it.each([

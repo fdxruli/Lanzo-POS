@@ -363,7 +363,7 @@
   background: var(--ui-bg-warning-soft);
   border-left: 3px solid var(--ui-border-warning);
 }
-.caja-page .caja-grid .business-cash-session--review { border-left-color: var(--ui-border-danger); }
+.caja-page .caja-grid .business-cash-session--review { border-left-color: var(--ui-border-warning); }
 .caja-page .caja-grid .business-cash-session-value {
   display: grid;
   align-content: start;
@@ -374,6 +374,7 @@
 }
 .caja-page .caja-grid .business-cash-session-value > span { min-width: 0; overflow-wrap: anywhere; }
 .caja-page .caja-grid .business-cash-session-value__label { color: var(--ui-text-muted); font-size: .76rem; }
+.caja-page .caja-grid .business-cash-age-explanation { grid-column: 1 / -1; margin: 0; color: var(--ui-text-secondary); font-size: .76rem; line-height: 1.45; overflow-wrap: anywhere; }
 .caja-page .caja-grid .business-cash-session-value > strong {
   font-size: 1.1rem;
   color: var(--ui-text-strong);

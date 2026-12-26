@@ -3,7 +3,7 @@ import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/CajaPage.jsx
 import { useState, useEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AlertTriangle, Clock3, LockKeyhole } from 'lucide-react';
+import { Clock3, LockKeyhole } from 'lucide-react';
 import { useCaja } from '../hooks/useCaja';
 import { actorRuntimeController } from '../services/auth/actorRuntimeController';
 import { useModal } from '../hooks/useModal';
@@ -253,14 +253,8 @@ const CajaLocalCashAgeNotice = ({
   const isAttentionTarget = Boolean(
     attentionSessionId && String(sessionId) === String(attentionSessionId)
   );
-  const heading = age.level === 'review'
-    ? 'Caja con revisión prioritaria'
-    : needsReview
-      ? 'Caja abierta que requiere revisión'
-      : 'Caja abierta por más de 12 horas';
-  const durationLabel = age.level === 'review'
-    ? age.label + ' · ' + age.durationLabel
-    : age.label;
+  const heading = age.message || age.label;
+  const durationLabel = age.durationLabel || age.label;
 
   return (
     <section
@@ -274,9 +268,9 @@ const CajaLocalCashAgeNotice = ({
       tabIndex={isAttentionTarget ? -1 : undefined}
     >
       <div className="caja-session-age-notice__copy">
-        <strong><AlertTriangle size={16} aria-hidden="true" />{heading}</strong>
-        <span><Clock3 size={14} aria-hidden="true" /> {durationLabel}</span>
-        <span>El turno no se cerrará hasta confirmar.</span>
+        <strong><Clock3 size={16} aria-hidden="true" />{heading}</strong>
+        <span>{durationLabel}</span>
+        {needsReview && <span>{age.detail}</span>}
       </div>
       {needsReview && (
         <button type="button" onClick={onReview} disabled={isReadOnly}>

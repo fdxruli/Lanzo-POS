@@ -624,7 +624,20 @@ let buildDirectories = { A: dist, B: dist };
 let pwaBuildInfo = null;
 if (pwaRecovery) {
   const baselineRef = process.env.UPDATE_QA_BASELINE_REF || 'origin/main';
+  const historicalRef = process.env.UPDATE_QA_HISTORICAL_REF;
+  const z737FixRef = process.env.UPDATE_QA_Z737_FIX_REF;
+  assert.ok(historicalRef, 'UPDATE_QA_HISTORICAL_REF must pin the isolated pre-Z737 RED build');
+  assert.ok(z737FixRef, 'UPDATE_QA_Z737_FIX_REF must identify the receipt-recovery fix');
   const baselineCommit = execFileSync('git', ['rev-parse', `${baselineRef}^{commit}`], { encoding: 'utf8' }).trim();
+  const historicalCommit = execFileSync('git', ['rev-parse', `${historicalRef}^{commit}`], { encoding: 'utf8' }).trim();
+  const z737FixCommit = execFileSync('git', ['rev-parse', `${z737FixRef}^{commit}`], { encoding: 'utf8' }).trim();
+  const z737FixParents = execFileSync('git', ['show', '-s', '--format=%P', z737FixCommit], { encoding: 'utf8' }).trim().split(/\s+/u);
+  assert.ok(z737FixParents.includes(historicalCommit),
+    'The pinned historical RED commit must be a direct parent of the Z737 receipt-recovery fix');
+  execFileSync('git', ['merge-base', '--is-ancestor', historicalCommit, baselineCommit], { stdio: 'ignore' });
+  execFileSync('git', ['merge-base', '--is-ancestor', z737FixCommit, baselineCommit], { stdio: 'ignore' });
+  assert.notEqual(historicalCommit, baselineCommit, 'The historical RED build must stay separate from current main');
+  assert.notEqual(historicalCommit, sha, 'The historical RED build must stay separate from the candidate');
   const baselineRoot = resolve(output, 'pwa-main-worktree');
   try { execFileSync('git', ['worktree', 'remove', '--force', baselineRoot], { stdio: 'ignore' }); } catch { /* no previous worktree */ }
   execFileSync('git', ['worktree', 'add', '--detach', baselineRoot, baselineCommit], { stdio: 'ignore' });
@@ -645,12 +658,38 @@ if (pwaRecovery) {
       buildRoot, resolve(pairOutput, label), true
     )
   });
-  buildDirectories = { A: pair.A.output, B: pair.B.output };
-  const aInfo = JSON.parse(await readFile(resolve(buildDirectories.A, 'build-info.json'), 'utf8'));
-  const bInfo = JSON.parse(await readFile(resolve(buildDirectories.B, 'build-info.json'), 'utf8'));
+  const historicalRoot = resolve(output, 'pwa-pre-z737-historical-worktree');
+  try { execFileSync('git', ['worktree', 'remove', '--force', historicalRoot], { stdio: 'ignore' }); } catch { /* no previous worktree */ }
+  execFileSync('git', ['worktree', 'add', '--detach', historicalRoot, historicalCommit], { stdio: 'ignore' });
+  await mkdir(resolve(historicalRoot, 'scripts/qa/financial-checkout/ecommerce-pos'), { recursive: true });
+  for (const filename of ['fixture.jsx', 'inventoryMovementHook.js']) {
+    await readFile(resolve(fixtureRoot, filename)).then(contents => writeFile(
+      resolve(historicalRoot, 'scripts/qa/financial-checkout/ecommerce-pos', filename), contents));
+  }
+  await symlink(resolve(root, 'node_modules'), resolve(historicalRoot, 'node_modules'), 'dir');
+  const historicalOutput = resolve(pairOutput, 'HISTORICAL');
+  const priorBuildCommit = process.env.VERCEL_GIT_COMMIT_SHA;
+  const priorDirectory = process.cwd();
+  let historicalBuildInfo;
+  try {
+    process.env.VERCEL_GIT_COMMIT_SHA = historicalCommit;
+    process.chdir(historicalRoot);
+    await build(buildOptionsFor(historicalRoot, historicalOutput, true));
+    historicalBuildInfo = JSON.parse(await readFile(resolve(historicalOutput, 'build-info.json'), 'utf8'));
+  } finally {
+    process.chdir(priorDirectory);
+    if (priorBuildCommit === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
+    else process.env.VERCEL_GIT_COMMIT_SHA = priorBuildCommit;
+    execFileSync('git', ['worktree', 'remove', '--force', historicalRoot], { stdio: 'ignore' });
+  }
+  const aInfo = JSON.parse(await readFile(resolve(pair.A.output, 'build-info.json'), 'utf8'));
+  const bInfo = JSON.parse(await readFile(resolve(pair.B.output, 'build-info.json'), 'utf8'));
   assert.equal(aInfo.commit, baselineCommit);
   assert.equal(bInfo.commit, sha);
-  pwaBuildInfo = { A: aInfo, B: bInfo };
+  assert.equal(historicalBuildInfo.commit, historicalCommit);
+  buildDirectories = { A: pair.A.output, B: pair.B.output, HISTORICAL: historicalOutput };
+  pwaBuildInfo = { A: aInfo, B: bInfo, HISTORICAL: historicalBuildInfo,
+    historicalContract: { z737FixCommit, preZ737Commit: historicalCommit, verifiedDirectParent: true } };
   await execFileSync('git', ['worktree', 'remove', '--force', baselineRoot], { stdio: 'ignore' });
 } else {
   await build(buildOptionsFor(root, dist, false));
@@ -693,7 +732,7 @@ server = createServer(async (request, response) => {
         return writeJson(response, { enabled: receiptContradictory });
       }
       if (payload.action === 'deployBuild' && pwaRecovery) {
-        if (!['A', 'B'].includes(payload.build)) return writeJson(response, { error: 'LOY_R3_BUILD_INVALID' }, 400);
+        if (!['A', 'B', 'HISTORICAL'].includes(payload.build)) return writeJson(response, { error: 'LOY_R3_BUILD_INVALID' }, 400);
         deployedBuild = payload.build;
         return writeJson(response, { deployedBuild });
       }
@@ -795,7 +834,8 @@ server = createServer(async (request, response) => {
     let contents;
     try { contents = await readFile(join(activeDist, file)); }
     catch (error) {
-      const fallback = pwaRecovery ? buildDirectories[deployedBuild === 'A' ? 'B' : 'A'] : null;
+      const fallbackLabel = deployedBuild === 'A' ? 'B' : deployedBuild === 'B' ? 'A' : null;
+      const fallback = fallbackLabel ? buildDirectories[fallbackLabel] : null;
       if (!fallback) throw error;
       contents = await readFile(join(fallback, file));
     }
@@ -2419,8 +2459,14 @@ try {
           'remoteSaleUuid',(select converted_sale_id from public.ecommerce_orders where id=${uuid(oid)}),
           'posSaleUuid',(select id from public.pos_sales where id=${sqlQuote(id)}),
           'folio',(select folio from public.pos_sales where id=${sqlQuote(id)}),
+          'requestHash',(select request_hash from public.pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'),
+          'idempotencyKey',(select idempotency_key from public.pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'),
           'operationId',(select id from public.pos_financial_operations where idempotency_key='ecommerce:${oid}' and status='completed'),
           'operationStatus',(select status from public.pos_financial_operations where idempotency_key='ecommerce:${oid}'))` ]));
+          const identityCorrelation = identity => createHash('sha256').update(canonicalJsonV1({
+            operationId: identity.operationId, requestHash: identity.requestHash,
+            idempotencyKey: identity.idempotencyKey, posSaleUuid: identity.posSaleUuid, folio: identity.folio
+          })).digest('hex');
         const bDevice = 'ef030000-0000-4000-8000-000000000811';
         const bSession = 'ef030000-0000-4000-8000-000000000812';
         psql(['-c', `insert into public.license_devices(id,license_id,device_fingerprint,security_token,is_active,device_mode,device_role)
@@ -2433,6 +2479,7 @@ try {
         assert.equal(reconciled.success, true, JSON.stringify(reconciled));
         assert.equal(reconciled.financialOperationId, before.operation);
         let pwaProjectionEvidence = null;
+        let pwaIdentityCorrelation = null;
         let unavailable = null;
         let contradictory = null;
         if (financialVerify || pwaRecovery) {
@@ -2469,101 +2516,216 @@ try {
           assert.deepEqual(effects(), before, 'receipt projection must not add a financial dispatch or duplicate effects');
           pwaOriginalIdentity = readOriginalIdentity();
           assert.equal(pwaOriginalIdentity.remoteSaleUuid, id);
+          assert.match(pwaOriginalIdentity.requestHash, /^sha256:[a-f0-9]{64}$/i);
+          assert.equal(pwaOriginalIdentity.idempotencyKey, `ecommerce:${oid}`);
+          assert.equal(pwaOriginalIdentity.operationStatus, 'completed');
+          pwaIdentityCorrelation = identityCorrelation(pwaOriginalIdentity);
           const projectedPending = await local();
           assert.ok(projectedPending.active && projectedPending.locked && projectedPending.actorOwnershipPresent);
           assert.equal(projectedPending.saleStatus, 'closed');
           assert.equal(projectedPending.intentStatus, 'PENDING_RECEIPT');
           const baselineSnapshot = await page.evaluate(id =>
             globalThis.loyR3POS.exportProjectedPendingReceiptPwaScenario(id), id);
-          // Exercise the defective A button in an isolated same-origin profile
-          // so its local removal cannot consume the A→B persistence specimen.
-          const baselineContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
-          await baselineContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
-          let baselineMountPreflightHeld = false;
-          let baselineAllowPositiveRemoteState = false;
-          await baselineContext.route(`${origin}/qa-rpc`, async route => {
-            let name = null;
-            try { name = JSON.parse(route.request().postData() || '{}').name; } catch { /* keep the request unchanged */ }
-            if (!baselineAllowPositiveRemoteState && name === 'ecommerce_get_pos_conversion_state') {
-              // Build A's automatic mount recovery races the real retry button.
-              // Hold isolated clone mount preflights so the user's click is the
-              // first recovery action tested against the completed remote
-              // conversion; the A→B IndexedDB specimen stays untouched.
-              baselineMountPreflightHeld = true;
-              await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({
-                transportFailure: true,
-                error: { code: 'QA_BUILD_A_MOUNT_PREFLIGHT_HELD', message: 'Isolated Build A mount preflight held until the manual retry RED.' }
-              }) });
-              return;
+          const exerciseIsolatedReceiptRetry = async ({ buildLabel, expectsHistoricalRed }) => {
+            await control({ action: 'deployBuild', build: buildLabel });
+            const sourceStorageState = await context.storageState({ indexedDB: true });
+            const isolatedContext = await browser.newContext({
+              viewport: { width: 1440, height: 1100 },
+              storageState: sourceStorageState
+            });
+            await isolatedContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+            let mountPreflightHeld = false;
+            let allowPositiveRemoteState = false;
+            let isolatedPage = null;
+            let receiptPendingAtRead = null;
+            await isolatedContext.route(`${origin}/qa-rpc`, async route => {
+              let name = null;
+              try { name = JSON.parse(route.request().postData() || '{}').name; } catch { /* keep the request unchanged */ }
+              if (!allowPositiveRemoteState && name === 'ecommerce_get_pos_conversion_state') {
+                mountPreflightHeld = true;
+                await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({
+                  transportFailure: true,
+                  error: { code: `QA_${buildLabel}_MOUNT_PREFLIGHT_HELD`, message: `Isolated ${buildLabel} mount preflight held until manual Retry.` }
+                }) });
+                return;
+              }
+              if (allowPositiveRemoteState && name === 'pos_get_financial_operation_receipt_v2') {
+                receiptPendingAtRead = await isolatedPage.evaluate(async id => {
+                  const state = await globalThis.loyR3POS.readLegacyReview(id);
+                  return { active: state.active, intentStatus: state.intentStatus, receiptPayloadPresent: state.receiptPayloadPresent };
+                }, id);
+              }
+              await route.continue();
+            });
+            await isolatedContext.route((url) => url.origin !== origin, route => route.abort());
+            isolatedPage = await isolatedContext.newPage();
+            await control({ action: 'blockFinancialReceipts', blocked: true });
+            await isolatedPage.goto(origin + '/');
+            await waitFor(() => isolatedPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+              `${buildLabel} isolated UI boot`);
+            assert.equal(await isolatedPage.evaluate(() => globalThis.loyR3POSError), undefined);
+            await isolatedPage.evaluate(snapshot => globalThis.loyR3POS.importProjectedPendingReceiptPwaScenario(snapshot), baselineSnapshot);
+            await waitFor(() => isolatedPage.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
+              `${buildLabel} retry button from isolated pending-receipt snapshot`);
+            await waitFor(() => mountPreflightHeld,
+              `${buildLabel} mount preflight held before manual Retry`);
+            const beforeRetry = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+            assert.ok(beforeRetry.active && beforeRetry.locked,
+              `${buildLabel} must retain the protected checkout before Retry: ${JSON.stringify(beforeRetry)}`);
+            assert.equal(beforeRetry.intentStatus, 'PENDING_RECEIPT');
+            assert.equal(beforeRetry.saleStatus, 'closed');
+            await control({ action: 'blockFinancialReceipts', blocked: false });
+            const receiptReadsBeforeRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
+            const remoteStateCallsBeforeRetry = callsFor('ecommerce_get_pos_conversion_state').length;
+            const financialDispatchesBeforeRetry = callsFor('pos_execute_financial_operation_v2')
+              .filter(call => call.ecommerceOrderId === oid).length;
+            allowPositiveRemoteState = true;
+            await isolatedPage.getByRole('button', { name: 'Reintentar confirmación' }).click();
+            try {
+              await waitFor(async () => !(await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
+                `${buildLabel} manual Retry finalization`);
+            } catch (error) {
+              const stalledState = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+              throw new Error(`${error.message}: ${JSON.stringify(stalledState)}`);
             }
-            await route.continue();
-          });
-          await baselineContext.route((url) => url.origin !== origin, route => route.abort());
-          const baselinePage = await baselineContext.newPage();
-          await control({ action: 'blockFinancialReceipts', blocked: true });
-          await baselinePage.goto(origin + '/');
-          await waitFor(() => baselinePage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
-            'isolated Build A baseline UI boot');
-          assert.equal(await baselinePage.evaluate(() => globalThis.loyR3POSError), undefined);
-          await baselinePage.evaluate(snapshot => globalThis.loyR3POS.importProjectedPendingReceiptPwaScenario(snapshot), baselineSnapshot);
-          await waitFor(() => baselinePage.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
-            'Build A retry confirmation button from cloned synthetic local snapshot');
-          await waitFor(() => baselineMountPreflightHeld,
-            'Build A automatic mount preflight is held before the manual retry button');
-          const baselineBeforeRetry = await baselinePage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
-          assert.ok(baselineBeforeRetry.active && baselineBeforeRetry.locked,
-            `Build A clone must retain its protected checkout before Retry: ${JSON.stringify({
-              active: baselineBeforeRetry.active,
-              locked: baselineBeforeRetry.locked,
-              actorOwnershipPresent: baselineBeforeRetry.actorOwnershipPresent,
-              intentStatus: baselineBeforeRetry.intentStatus,
-              saleStatus: baselineBeforeRetry.saleStatus
-            })}`);
-          assert.equal(baselineBeforeRetry.intentStatus, 'PENDING_RECEIPT');
-          assert.equal(baselineBeforeRetry.saleStatus, 'closed');
-          await control({ action: 'blockFinancialReceipts', blocked: false });
-          const receiptReadsBeforeRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
-          const remoteStateCallsBeforeRetry = callsFor('ecommerce_get_pos_conversion_state').length;
-          const financialDispatchesBeforeRetry = callsFor('pos_execute_financial_operation_v2')
-            .filter(call => call.ecommerceOrderId === oid).length;
-          baselineAllowPositiveRemoteState = true;
-          await baselinePage.getByRole('button', { name: 'Reintentar confirmación' }).click();
-          await waitFor(async () => !(await baselinePage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id)).active,
-            'Build A legacy finalizer closes its isolated local tab');
-          const retryRemoteState = callsFor('ecommerce_get_pos_conversion_state').slice(remoteStateCallsBeforeRetry)
-            .findLast(call => call.sqlDispatched === true && call.response?.conversionStatus === 'completed');
-          assert.ok(retryRemoteState, 'Build A Retry must observe the positively completed remote conversion');
-          const receiptReadsAfterRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
-          assert.equal(receiptReadsAfterRetry, receiptReadsBeforeRetry,
-            'Build A Retry must bypass the positive receipt-only recovery');
-          const oldBuildState = await baselinePage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
-          assert.equal(oldBuildState.active, false);
-          assert.equal(oldBuildState.intentStatus, 'PENDING_RECEIPT');
-          assert.equal(oldBuildState.actorOwnershipPresent, false);
-          assert.equal(oldBuildState.commercialCount, 0);
-          assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.ecommerceOrderId === oid).length,
-            financialDispatchesBeforeRetry, 'Build A Retry must not issue a second financial dispatch');
-          assert.deepEqual(effects(), before);
-          const baselineVisible = (await baselinePage.locator('body').innerText()).slice(-1800);
-          await baselinePage.screenshot({ path: join(output, 'r21-finpwa-build-a-red.png') });
-          await baselineContext.close();
+            const retryRemoteState = callsFor('ecommerce_get_pos_conversion_state').slice(remoteStateCallsBeforeRetry)
+              .findLast(call => call.sqlDispatched === true && call.response?.conversionStatus === 'completed');
+            assert.ok(retryRemoteState, `${buildLabel} Retry must observe positive completed conversion state`);
+            const receiptReadsAfterRetry = callsFor('pos_get_financial_operation_receipt_v2').length;
+            const afterRetry = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+            const retryDispatchCount = callsFor('pos_execute_financial_operation_v2')
+              .filter(call => call.ecommerceOrderId === oid).length;
+            assert.equal(retryDispatchCount, financialDispatchesBeforeRetry,
+              `${buildLabel} Retry must not issue a second financial dispatch`);
+            assert.deepEqual(effects(), before, `${buildLabel} local recovery must not mutate SQL financial effects`);
+            const originalIdentityAfterRetry = readOriginalIdentity();
+            assert.deepEqual(originalIdentityAfterRetry, pwaOriginalIdentity,
+              `${buildLabel} recovery must preserve the original attempt, folio, request hash and operation ID`);
+
+            let originalReceipt = null;
+            let receiptHash = null;
+            let receiptOperationId = null;
+            if (expectsHistoricalRed) {
+              assert.equal(receiptReadsAfterRetry, receiptReadsBeforeRetry,
+                'The pinned pre-Z737 build must reproduce the historical receipt bypass');
+              assert.equal(receiptPendingAtRead, null,
+                'The historical build must not query the completed receipt before removing the tab');
+              assert.equal(afterRetry.active, false);
+              assert.equal(afterRetry.intentStatus, 'PENDING_RECEIPT');
+              assert.equal(afterRetry.receiptPayloadPresent, false);
+              assert.equal(afterRetry.actorOwnershipPresent, false);
+              assert.equal(afterRetry.commercialCount, 0);
+            } else {
+              assert.ok(receiptReadsAfterRetry > receiptReadsBeforeRetry,
+                `${buildLabel} Retry must query the original positive FIN01 receipt before closing`);
+              assert.deepEqual(receiptPendingAtRead,
+                { active: true, intentStatus: 'PENDING_RECEIPT', receiptPayloadPresent: false },
+                `${buildLabel} must query the receipt while the original tab is still protected and pending`);
+              originalReceipt = callsFor('pos_get_financial_operation_receipt_v2')
+                .slice(receiptReadsBeforeRetry)
+                .findLast(call => call.sqlDispatched === true
+                  && call.response?.payload?.status === 'COMPLETED'
+                  && call.response.payload.result?.sale?.id === pwaOriginalIdentity.posSaleUuid
+                  && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
+              assert.ok(originalReceipt, `${buildLabel} Retry must read the exact original FIN01 receipt`);
+              receiptOperationId = originalReceipt.response.operation?.operation_id
+                || originalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
+                || originalReceipt.response.payload.result?.cloudSyncEnvelope?.operation?.operation_id || null;
+              assert.equal(receiptOperationId, pwaOriginalIdentity.operationId);
+              assert.equal(originalReceipt.response.operation?.operation_type
+                || originalReceipt.response.payload.operation_type, 'sale.cashier_inventory');
+              assert.deepEqual(readOriginalIdentity(), pwaOriginalIdentity,
+                `${buildLabel} Retry must retain the original SQL attempt, request hash and idempotency key`);
+              receiptHash = createHash('sha256').update(canonicalJsonV1(originalReceipt.response.payload.result)).digest('hex');
+              assert.equal(afterRetry.active, false);
+              assert.equal(afterRetry.durable, 'completed');
+              assert.equal(afterRetry.intentStatus, 'COMPLETED');
+              assert.equal(afterRetry.saleStatus, 'closed');
+              assert.equal(afterRetry.actorOwnershipPresent, false);
+              assert.equal(afterRetry.commercialCount, 0);
+              assert.equal(afterRetry.operationId, pwaOriginalIdentity.operationId);
+              assert.equal(afterRetry.folio, pwaOriginalIdentity.folio);
+              assert.equal(afterRetry.receiptContent, receiptHash);
+              assert.ok(afterRetry.receipt);
+            }
+
+            await isolatedPage.reload();
+            await waitFor(() => isolatedPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
+              `${buildLabel} durable Retry reload`);
+            assert.equal(await isolatedPage.evaluate(() => globalThis.loyR3POSError), undefined);
+            const afterReload = await isolatedPage.evaluate(id => globalThis.loyR3POS.readLegacyReview(id), id);
+            assert.equal(afterReload.active, false);
+            assert.equal(afterReload.actorOwnershipPresent, false);
+            assert.equal(afterReload.commercialCount, 0);
+            const originalIdentityAfterReload = readOriginalIdentity();
+            assert.deepEqual(originalIdentityAfterReload, pwaOriginalIdentity);
+            assert.deepEqual(effects(), before);
+            assert.equal(callsFor('pos_execute_financial_operation_v2')
+              .filter(call => call.ecommerceOrderId === oid).length, financialDispatchesBeforeRetry);
+            if (expectsHistoricalRed) {
+              assert.equal(afterReload.intentStatus, 'PENDING_RECEIPT');
+              assert.equal(afterReload.receiptPayloadPresent, false);
+              assert.equal(Boolean(afterReload.receipt), false);
+            } else {
+              assert.equal(afterReload.durable, 'completed');
+              assert.equal(afterReload.intentStatus, 'COMPLETED');
+              assert.equal(afterReload.saleStatus, 'closed');
+              assert.equal(afterReload.operationId, pwaOriginalIdentity.operationId);
+              assert.equal(afterReload.folio, pwaOriginalIdentity.folio);
+              assert.equal(afterReload.receiptContent, receiptHash);
+              assert.ok(afterReload.receipt);
+            }
+            const visible = (await isolatedPage.locator('body').innerText()).slice(-1800);
+            const screenshotName = expectsHistoricalRed ? 'r21-finpwa-historical-red.png'
+              : 'r21-finpwa-build-a-green.png';
+            await isolatedPage.screenshot({ path: join(output, screenshotName) });
+            await isolatedContext.close();
+            return {
+              role: expectsHistoricalRed ? 'HISTORICAL_RED' : 'GREEN_MAIN', buildLabel,
+              buildId: pwaBuildInfo[buildLabel].buildId, commit: pwaBuildInfo[buildLabel].commit,
+              projectedLocalSale: true, receiptLocallyPendingBeforeRetry: true,
+              mountPreflightIsolated: mountPreflightHeld, retryRemoteCompleted: true,
+              receiptReadsBeforeRetry, receiptReadsAfterRetry,
+              receiptReadsAdded: receiptReadsAfterRetry - receiptReadsBeforeRetry,
+              receiptPendingAtRead,
+              receiptBypassed: expectsHistoricalRed, tabRemovedAfterRetry: !afterRetry.active,
+              ...(expectsHistoricalRed
+                ? { historicalPendingPersistsAfterReload: afterReload.intentStatus === 'PENDING_RECEIPT'
+                  && !afterReload.receiptPayloadPresent && !afterReload.receipt }
+                : { receiptRecoveryDurableAfterReload: afterReload.intentStatus === 'COMPLETED'
+                  && Boolean(afterReload.receipt) }),
+              actorOwnershipReleasedAfterReload: !afterReload.actorOwnershipPresent,
+              commercialCountAfterReload: afterReload.commercialCount,
+              financialDispatches: financialDispatchesBeforeRetry,
+              originalIdentityRetained: true, effectsIntact: true, originalIdentity: pwaOriginalIdentity,
+              requestIdentityValidBeforeRetry: true, sameRequestIdentityAfterRetry: true,
+              sameRequestIdentityAfterReload: true, identityCorrelation: pwaIdentityCorrelation,
+              ...(originalReceipt ? { receiptOperationId,
+                saleId: originalReceipt.response.payload.result.sale.id,
+                folio: originalReceipt.response.payload.result.sale.folio, receiptHash } : {}),
+              visible, screenshot: screenshotName
+            };
+          };
+          const mainBuildAGreen = await exerciseIsolatedReceiptRetry({ buildLabel: 'A', expectsHistoricalRed: false });
+          evidence.steps.push({ name: 'Main Build A GREEN: Retry queries and durably applies original FIN01 receipt',
+            status: 'PASS', ...mainBuildAGreen });
           const mainBuildAState = await local();
           assert.ok(mainBuildAState.active && mainBuildAState.locked && mainBuildAState.actorOwnershipPresent);
           assert.equal(mainBuildAState.intentStatus, 'PENDING_RECEIPT');
           assert.equal(callsFor('pos_execute_financial_operation_v2').filter(call => call.ecommerceOrderId === oid).length, 1);
-          evidence.steps.push({
-            name: 'Build A RED: Reintentar confirmación bypasses receipt-only recovery',
-            status: 'PASS', buildId: pwaBuildInfo.A.buildId, remoteCompleted: true,
-            receiptLocallyPending: true, projectedLocalSale: true, tabRemovedWithoutReceipt: true,
-            receiptReadsAdded: receiptReadsAfterRetry - receiptReadsBeforeRetry, financialDispatches: 1,
-            mountPreflightIsolated: baselineMountPreflightHeld,
-            retryRemoteCompleted: true,
-            tabRetainedInAtoBContext: mainBuildAState.active,
-            oldFinalizerRemovedClonedTab: !oldBuildState.active,
-            actorOwnershipRetainedInAtoBContext: mainBuildAState.actorOwnershipPresent,
-            projection: pwaProjectionEvidence,
-            visible: baselineVisible
-          });
+
+          const historicalRed = await exerciseIsolatedReceiptRetry({ buildLabel: 'HISTORICAL', expectsHistoricalRed: true });
+          const historicalRedEvidence = {
+            revision: { role: 'PRE_Z737_HISTORICAL', sha: pwaBuildInfo.HISTORICAL.commit,
+              z737FixCommit: pwaBuildInfo.historicalContract.z737FixCommit,
+              verifiedDirectParentOfZ737Fix: pwaBuildInfo.historicalContract.verifiedDirectParent },
+            contract: 'Historical Retry observes completed conversion, bypasses the completed FIN01 receipt, then removes its local tab with the original receipt still pending.',
+            status: 'PASS', scenario: historicalRed
+          };
+          await writeFile(join(output, 'r21-finpwa-historical-red.json'), serializeSafeEvidence(historicalRedEvidence));
+          evidence.steps.push({ name: 'Historical pre-Z737 RED: exact pinned build bypasses completed FIN01 receipt',
+            status: 'PASS', ...historicalRed });
+          await control({ action: 'deployBuild', build: 'A' });
 
           const financialControlContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
           await financialControlContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
@@ -2646,6 +2808,7 @@ try {
           evidence.steps.push({ name: 'PWA A→B safe reopen: same Chromium context and durable pending FIN01', status: 'PASS',
             activeBuildId: reopened.activeBuildId, runningBuildId: reopened.runningBuildId,
             waitingBuildId: reopened.waitingBuildId, localDbRetained: true, originalIdentityRetained: true,
+            sameRequestIdentityAfterUpgrade: true, identityCorrelation: pwaIdentityCorrelation,
             financialControl: pwaFinancialControl });
 
           // Exercise Build B's explicit Retry in the same Chromium context and
@@ -2653,6 +2816,7 @@ try {
           // so the button click is the first positive recovery read.
           let candidateMountPreflightHeld = false;
           let candidateAllowPositiveRemoteState = false;
+          let candidateReceiptPendingAtRead = null;
           const candidateRetryRoute = async route => {
             let name = null;
             try { name = JSON.parse(route.request().postData() || '{}').name; } catch { /* leave request unchanged */ }
@@ -2663,6 +2827,12 @@ try {
                 error: { code: 'QA_BUILD_B_MOUNT_PREFLIGHT_HELD', message: 'Candidate mount preflight held until the manual retry.' }
               }) });
               return;
+            }
+            if (candidateAllowPositiveRemoteState && name === 'pos_get_financial_operation_receipt_v2') {
+              candidateReceiptPendingAtRead = await page.evaluate(async orderId => {
+                const state = await globalThis.loyR3POS.readLegacyReview(orderId);
+                return { active: state.active, intentStatus: state.intentStatus, receiptPayloadPresent: state.receiptPayloadPresent };
+              }, id);
             }
             await route.continue();
           };
@@ -2696,6 +2866,8 @@ try {
           assert.equal(candidatePending.receiptPayloadPresent, false);
           assert.equal(candidatePending.saleStatus, 'closed');
           const candidateIdentityBefore = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityBefore, pwaOriginalIdentity,
+            'candidate Build B must retain the exact SQL operation, request hash and idempotency key from A');
           const candidateReceiptReadsBefore = callsFor('pos_get_financial_operation_receipt_v2').length;
           const candidateRemoteStateCallsBefore = callsFor('ecommerce_get_pos_conversion_state').length;
           const candidateDispatchesBefore = callsFor('pos_execute_financial_operation_v2')
@@ -2751,11 +2923,19 @@ try {
               && call.response.payload.result?.sale?.id === id
               && call.response.payload.result?.sale?.folio === pwaOriginalIdentity.folio);
           assert.ok(candidateOriginalReceipt, 'candidate Retry must read the original positive FIN01 receipt');
+          assert.deepEqual(candidateReceiptPendingAtRead,
+            { active: true, intentStatus: 'PENDING_RECEIPT', receiptPayloadPresent: false },
+            'candidate Build B must query the receipt while the original tab is still protected and pending');
           const candidateReceiptOperationId = candidateOriginalReceipt.response.operation?.operation_id
             || candidateOriginalReceipt.response.payload.cloudSyncEnvelope?.operation?.operation_id
             || candidateOriginalReceipt.response.payload.result?.cloudSyncEnvelope?.operation?.operation_id || null;
           assert.equal(candidateReceiptOperationId, pwaOriginalIdentity.operationId,
             'candidate Retry must retain the original receipt operation identity');
+          assert.equal(candidateOriginalReceipt.response.operation?.operation_type
+            || candidateOriginalReceipt.response.payload.operation_type, 'sale.cashier_inventory');
+          const candidateIdentityAfterRetry = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityAfterRetry, candidateIdentityBefore,
+            'candidate Retry must retain the original SQL attempt, request hash and idempotency key');
           const candidateRecovered = await local();
           assert.equal(candidateRecovered.active, false);
           assert.equal(candidateRecovered.actorOwnershipPresent, false);
@@ -2769,7 +2949,8 @@ try {
             createHash('sha256').update(canonicalJsonV1(candidateOriginalReceipt.response.payload.result)).digest('hex'));
           assert.equal(callsFor('pos_execute_financial_operation_v2')
             .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
-          assert.deepEqual(readOriginalIdentity(), candidateIdentityBefore);
+          const candidateIdentityAfterProjection = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityAfterProjection, candidateIdentityBefore);
           assert.deepEqual(effects(), before);
           await context.unroute(`${origin}/qa-rpc`, candidateRetryRoute);
           await page.reload();
@@ -2783,7 +2964,8 @@ try {
           assert.equal(candidateRetryAfterReload.intentStatus, 'COMPLETED');
           assert.equal(candidateRetryAfterReload.folio, candidateRecovered.folio);
           assert.equal(candidateRetryAfterReload.operationId, candidateRecovered.operationId);
-          assert.deepEqual(readOriginalIdentity(), candidateIdentityBefore);
+          const candidateIdentityAfterReload = readOriginalIdentity();
+          assert.deepEqual(candidateIdentityAfterReload, candidateIdentityBefore);
           assert.deepEqual(effects(), before);
           assert.equal(callsFor('pos_execute_financial_operation_v2')
             .filter(call => call.ecommerceOrderId === oid).length, candidateDispatchesBefore);
@@ -2794,8 +2976,15 @@ try {
             mountPreflightIsolated: candidateMountPreflightHeld,
             receiptReadsBeforeRecovery: candidateReceiptReadsBefore,
             receiptReadsAfterRecovery: candidateReceiptReadsAfter,
+            receiptPendingAtRead: candidateReceiptPendingAtRead,
             financialDispatches: candidateDispatchesBefore,
             receiptOperationId: candidateReceiptOperationId,
+            requestIdentityValidBeforeRetry: true,
+            sameRequestIdentityAfterRetry: true,
+            sameRequestIdentityAfterReload: true,
+            identityCorrelation: identityCorrelation(candidateIdentityBefore),
+            saleId: candidateOriginalReceipt.response.payload.result.sale.id,
+            receiptHash: candidateRetryAfterReload.receiptContent,
             durableAfterReload: candidateRetryAfterReload.intentStatus === 'COMPLETED',
             tabActiveAfterReload: candidateRetryAfterReload.active,
             actorOwnershipPresentAfterReload: candidateRetryAfterReload.actorOwnershipPresent,
@@ -2803,6 +2992,7 @@ try {
             folio: candidateRetryAfterReload.folio,
             operationId: candidateRetryAfterReload.operationId,
             originalIdentityRetained: true,
+            originalIdentity: pwaOriginalIdentity,
             effectsIntact: true
           };
           evidence.steps.push({
@@ -2935,6 +3125,7 @@ try {
           pending, before, after, reload, unavailable, contradictory, independent,
           ...(pwaRecovery ? { pwa: { builds: pwaBuildInfo, financialControl: pwaFinancialControl,
             originalIdentityBeforeAndAfter: pwaOriginalIdentity, projection: pwaProjectionEvidence,
+            sameRequestIdentityAfterUpgrade: true, identityCorrelation: pwaIdentityCorrelation,
             recoveredOriginalOrderAfterSafeReopen: true } } : {})
         });
         break causalScenario;

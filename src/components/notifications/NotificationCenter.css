@@ -1596,8 +1596,8 @@
   overflow-wrap: anywhere;
 }
 
-.cash-session-age-attention[data-priority='review'] {
-  border-color: var(--ui-border-danger, var(--error-color));
+.cash-session-age-attention[data-priority='recommendation'] {
+  border-width: 2px;
 }
 
 .cash-session-age-attention__heading {
@@ -1639,6 +1639,41 @@
   color: var(--ui-text-secondary);
   font-size: 0.82rem;
   line-height: 1.45;
+}
+
+.cash-session-age-attention__session-details {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--ui-border-color);
+  border-radius: 9px;
+  background: var(--ui-bg-surface);
+}
+
+.cash-session-age-attention__session-details > div {
+  display: grid;
+  grid-template-columns: minmax(7.25rem, .72fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.cash-session-age-attention__session-details dt {
+  color: var(--ui-text-muted);
+  font-size: .72rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.cash-session-age-attention__session-details dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ui-text-primary);
+  font-size: .78rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .cash-session-age-attention__actions {

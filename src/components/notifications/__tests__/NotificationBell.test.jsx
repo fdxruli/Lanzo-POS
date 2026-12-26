@@ -5,7 +5,7 @@ import { getNotificationAuthorizationKey } from '../../../services/notifications
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = vi.hoisted(() => ({
@@ -158,12 +158,19 @@ const cloudLicense = () => ({
     ticker_mode: 'summary',
     notification_center: true,
     cloud_notifications: true,
+    cloud_pos_sync: true,
+    cloud_cash_sync: true,
     support_channel: 'in_app',
     support_center: true
   }
 });
 
-const renderBell = (props = {}) => {
+const LocationProbe = () => {
+  const location = useLocation();
+  return <output data-testid="router-location">{JSON.stringify({ pathname: location.pathname, state: location.state })}</output>;
+};
+
+const renderBell = (props = {}, extra = null) => {
   const snapshot = grantTestActor({
     actorType: store.state.currentDeviceRole,
     actorId: store.state.currentDeviceRole === 'staff' ? store.state.currentStaffUser?.id || 'staff-local' : 'admin-1',
@@ -173,6 +180,7 @@ const renderBell = (props = {}) => {
   return render(
   <MemoryRouter>
     <NotificationBell {...props} />
+    {extra}
   </MemoryRouter>
 );
 };
@@ -281,12 +289,114 @@ describe('NotificationBell', () => {
     renderBell();
 
     expect(screen.getByRole('button', {
-      name: /Abrir alertas locales, 1 incidencia activa; una agrupa 2 cajas abiertas antiguas/
+      name: /Abrir alertas locales, 1 alerta local activa; 2 turnos abiertos con recordatorio por antigüedad/
     })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Abrir alertas locales/ }));
-    expect(screen.getByText('Tienes 2 cajas abiertas que requieren revisión')).toBeInTheDocument();
-    expect(screen.getByText(/1 caja lleva 3 días o más abierta/)).toBeInTheDocument();
+    expect(screen.getByText('Hay 2 turnos abiertos con recordatorios de antigüedad')).toBeInTheDocument();
+    expect(screen.getByText(/1 turno abierto desde hace 3 días o más/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Revisar cajas' })).toBeInTheDocument();
+  });
+
+  it('labels a Cloud age reminder as administrative and keeps its grouped notification badge', () => {
+    store.state.licenseDetails = cloudLicense();
+    store.state.currentAdminUser = { ...store.state.currentAdminUser, is_owner: true };
+    cashAge.mode = { cloudEnabled: true, online: true, actor: { actorKey: 'admin:admin-1' } };
+    cashAge.attention = {
+      scopeKey: 'owner-cloud',
+      status: 'success',
+      isCloudCash: true,
+      sessions: [],
+      agedSessions: [{ session: { id: 'old-cloud-session' }, age: { level: 'important' } }],
+      pendingCount: 1,
+      reviewCount: 0
+    };
+
+    const view = renderBell({}, <LocationProbe />);
+
+    const bell = screen.getByRole('button', { name: /recordatorio de antigüedad de Caja/i });
+    expect(bell).not.toHaveAccessibleName(/incidencia de Caja/i);
+    expect(bell.querySelector('.notification-bell__badge')).toHaveAttribute(
+      'aria-label', '1 recordatorio por antigüedad de Caja'
+    );
+    expect(bell.querySelector('.notification-bell__warning-dot')).toHaveAttribute(
+      'aria-label', 'Recordatorio: hay turnos de Caja abiertos por antigüedad'
+    );
+    store.state.isNotificationCenterOpen = true;
+    view.rerender(<MemoryRouter><NotificationBell /><LocationProbe /></MemoryRouter>);
+    expect(screen.getByRole('heading', { name: 'Turno abierto desde hace más de 24 horas' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar cajas' }));
+    expect(JSON.parse(screen.getByTestId('router-location').textContent)).toEqual({
+      pathname: '/caja',
+      state: { cashSessionAttention: { section: 'negocio', sessionId: 'old-cloud-session' } }
+    });
+  });
+
+  it('keeps an age reminder separate from the existing cash reconciliation attention', () => {
+    store.state.currentAdminUser = { ...store.state.currentAdminUser, is_owner: true };
+    cashAge.attention = {
+      scopeKey: 'owner-local',
+      status: 'success',
+      isCloudCash: false,
+      sessions: [],
+      agedSessions: [{ session: { id: 'old-local-session' }, age: { level: 'important' } }],
+      pendingCount: 1,
+      reviewCount: 0
+    };
+    local.cashPending = {
+      eligible: true,
+      online: true,
+      status: 'ready',
+      pendingCount: 2,
+      isPostDowngrade: true,
+      downgradedAt: '2026-10-01T00:00:00.000Z',
+      scopeKey: 'LANZO-A:owner-a',
+      refresh: vi.fn()
+    };
+
+    renderBell();
+
+    const bell = screen.getByRole('button', { name: /recordatorio por antigüedad de Caja.*2 cajas pendientes de conciliación/i });
+    fireEvent.click(bell);
+    expect(screen.getByRole('heading', { name: 'Turno abierto desde hace más de 24 horas' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '2 cajas pendientes de revisión' })).toBeInTheDocument();
+  });
+
+  it('opens and closes a local age reminder without triggering cash or notification writes', () => {
+    store.state.currentAdminUser = { ...store.state.currentAdminUser, is_owner: true };
+    store.state.licenseDetails.features.local_inventory_alerts = false;
+    const refreshAge = vi.fn();
+    cashAge.attention = {
+      scopeKey: 'owner-local',
+      status: 'success',
+      isCloudCash: false,
+      sessions: [],
+      agedSessions: [{ session: { id: 'old-local-session' }, age: { level: 'important' } }],
+      pendingCount: 1,
+      reviewCount: 0,
+      refresh: refreshAge
+    };
+    local.cashPending = {
+      eligible: false,
+      online: true,
+      status: 'ready',
+      pendingCount: 0,
+      isPostDowngrade: false,
+      downgradedAt: null,
+      scopeKey: null,
+      refresh: local.refresh
+    };
+
+    renderBell();
+    fireEvent.click(screen.getByRole('button', { name: /Abrir alertas locales/ }));
+    const drawer = screen.getByRole('dialog');
+    expect(drawer).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Cerrar alertas locales' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(refreshAge).not.toHaveBeenCalled();
+    expect(local.refresh).not.toHaveBeenCalled();
+    expect(local.markSeen).not.toHaveBeenCalled();
+    expect(cashAttention.markRead).not.toHaveBeenCalled();
   });
 
   it('renders the dedicated local inventory bell for Free/Local', () => {
