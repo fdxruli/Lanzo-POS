@@ -34,6 +34,8 @@ on:
       - 'scripts/fin01/run-shadow-replication-tests.mjs'
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
       - 'scripts/supabase/run-loy-foundation-01-postgres.mjs'
+      - 'scripts/supabase/gen-batch-receipt-747-*'
+      - 'supabase/migrations/20261227120000_gen_batch_receipt_guards_01.sql'
       - 'scripts/supabase/loy-checkout-eligibility-731-*'
       - 'scripts/supabase/loy-reporting-01-*'
       - 'scripts/supabase/loy-qa-farmacia-pro-729-postgres.mjs'
@@ -123,6 +125,8 @@ jobs:
             src/workers/__tests__/backup.portability.test.js \
             src/services/salesCloud/__tests__/salesCloudFinancialRetry.integration.test.js \
             src/services/financial/__tests__
+      - name: Verify isolated generic batch release package without database access
+        run: node --test scripts/supabase/gen-batch-receipt-747-overlay.node-test.mjs
       - name: Verify wallet reporting release package guards
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
