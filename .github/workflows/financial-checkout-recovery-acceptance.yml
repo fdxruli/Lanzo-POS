@@ -128,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          node --test scripts/supabase/loy-reporting-01-overlay.test.mjs scripts/supabase/loy-checkout-eligibility-731-overlay.test.mjs
+          node --test scripts/supabase/loy-reporting-01-overlay.node-test.mjs scripts/supabase/loy-checkout-eligibility-731-overlay.test.mjs
       - name: Verify discount attribution and profitability consumers
         run: |
           npm exec -- vitest run --reporter=json --outputFile=acceptance/revenue-attribution.json \

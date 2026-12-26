@@ -245,7 +245,7 @@ jobs:
               "${release_root}/supabase/migrations" "${release_root}/snapshot.private.json" \
               "${release_root}/migration-list.before.txt" "${release_root}/catalog-probe.before.csv" "${EXPECTED_VERSIONS}"
           elif [ "${RELEASE_PACKAGE}" = loy_reporting_01 ]; then
-            node --test "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.test.mjs"
+            node --test "${GITHUB_WORKSPACE}/scripts/supabase/loy-reporting-01-overlay.node-test.mjs"
             supabase migration fetch --linked > "${release_root}/fetch.private.log" 2>&1
             supabase migration list --linked > "${release_root}/migration-list.before.txt"
             supabase db query --linked --output csv \
