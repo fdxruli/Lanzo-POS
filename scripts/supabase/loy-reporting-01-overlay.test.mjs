@@ -516,3 +516,16 @@ test('workflow validates the actual dispatch metadata before consuming a prior p
     '.path == ".github/workflows/supabase-production-migrations.yml"', '.repository.full_name == $repo'
   ]) assert.ok(guard.includes(required), `missing workflow metadata guard: ${required}`);
 });
+
+test('the disposable reporting regression runs on the exact HEAD even after an unrelated failure', () => {
+  const workflow = fs.readFileSync(new URL('../../.github/workflows/financial-checkout-recovery-acceptance.yml', import.meta.url), 'utf8');
+  const begin = workflow.indexOf('- name: Verify wallet reporting reconciliation in isolated PostgreSQL 17');
+  const end = workflow.indexOf('- name:', begin + 8);
+  assert.ok(begin >= 0 && end > begin);
+  const step = workflow.slice(begin, end);
+  assert.match(step, /if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/u);
+  assert.match(step, /git rev-parse HEAD/u);
+  assert.match(step, /--isolated-fixture --current-financial --far-001-reports --loy-reporting-01/u);
+  assert.doesNotMatch(step, /continue-on-error/u);
+  assert.ok(workflow.includes('--far-001-reports --loy-00-3-only'));
+});
