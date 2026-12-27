@@ -146,8 +146,52 @@ const sumCloudCustomerPaymentMovements = (movements = []) => {
 export const isCloudCashSession = (cashSession = {}, { isCloudCash = false } = {}) => Boolean(
   isCloudCash ||
   cashSession?.cloudCash ||
+  hasAmountValue(cashSession?.expected_cash_total) ||
   hasAmountValue(cashSession?.total_teorico_cloud)
 );
+
+const parseExpectedCashField = (value) => {
+  if (value === null || value === undefined || value === '') return { present: false, amount: null };
+  if (typeof value !== 'string' && typeof value !== 'number') return { present: true, amount: null };
+  const text = String(value).trim();
+  if (!text || !/^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) {
+    return { present: true, amount: null };
+  }
+  try {
+    return { present: true, amount: Money.init(text) };
+  } catch {
+    return { present: true, amount: null };
+  }
+};
+
+/**
+ * expected_cash_total is the Cloud authority. total_teorico_cloud is its
+ * local alias; when both are present they must describe the same snapshot.
+ */
+export const resolveExpectedCashAmount = (cashSession = {}) => {
+  const session = cashSession && typeof cashSession === 'object' ? cashSession : {};
+  if (session.expectedCashStatus === 'conflicting') {
+    return { status: 'conflicting', amount: null, reason: 'snapshots_disagree' };
+  }
+
+  const hasExpectedField = Object.prototype.hasOwnProperty.call(session, 'expected_cash_total');
+  const expected = parseExpectedCashField(session.expected_cash_total);
+  const alias = parseExpectedCashField(session.total_teorico_cloud);
+
+  if (hasExpectedField && !expected.present && alias.present) {
+    return { status: 'conflicting', amount: null, reason: 'authoritative_amount_missing' };
+  }
+  if ((expected.present && !expected.amount) || (alias.present && !alias.amount)) {
+    return { status: 'unavailable', amount: null, reason: 'invalid_amount' };
+  }
+  if (expected.amount && alias.amount && !expected.amount.eq(alias.amount)) {
+    return { status: 'conflicting', amount: null, reason: 'fields_disagree' };
+  }
+
+  const amount = expected.amount || alias.amount;
+  if (!amount) return { status: 'unavailable', amount: null, reason: 'missing_amount' };
+  return { status: 'available', amount: Money.toExactString(amount), reason: null };
+};
 
 export const buildCashSessionTotals = (cashSession = {}, salesTotals = zeroTotals, cashMovements = [], options = {}) => {
   const isCloud = isCloudCashSession(cashSession, options);
@@ -178,15 +222,21 @@ export const resolveCashSessionAmounts = (cashSession = {}, totals = zeroTotals,
   const salidasEfectivo = String(cashSession?.salidas_efectivo || '0');
   const fondoInicial = String(cashSession?.monto_inicial || '0');
 
-  if (isCloud && hasAmountValue(cashSession?.total_teorico_cloud)) {
+  if (isCloud) {
+    const expectedCash = resolveExpectedCashAmount(cashSession);
     return {
       fondoInicial,
       ventasContado,
       abonosFiado,
       entradasEfectivo,
       salidasEfectivo,
-      totalTeorico: String(cashSession.total_teorico_cloud),
-      source: 'cloud_aggregate'
+      totalTeorico: expectedCash.amount,
+      expectedCashStatus: expectedCash.status === 'available' ? 'confirmed' : expectedCash.status,
+      source: expectedCash.status === 'available'
+        ? 'cloud_aggregate'
+        : expectedCash.status === 'conflicting'
+          ? 'cloud_conflict'
+          : 'cloud_unavailable'
     };
   }
 
@@ -201,6 +251,7 @@ export const resolveCashSessionAmounts = (cashSession = {}, totals = zeroTotals,
       salidasEfectivo,
       totalTeorico: String(totals.reconciliation.theoreticalCash),
       source: 'local_reconciliation',
+      expectedCashStatus: 'projected',
       reconciliation: totals.reconciliation
     };
   }
@@ -217,7 +268,8 @@ export const resolveCashSessionAmounts = (cashSession = {}, totals = zeroTotals,
     entradasEfectivo,
     salidasEfectivo,
     totalTeorico: Money.toExactString(Money.subtract(ingresos, Money.init(salidasEfectivo))),
-    source: isCloud ? 'cloud_fallback' : 'local_projection'
+    source: 'local_projection',
+    expectedCashStatus: 'projected'
   };
 };
 

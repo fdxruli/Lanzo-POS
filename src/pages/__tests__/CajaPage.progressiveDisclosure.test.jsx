@@ -87,11 +87,19 @@ vi.mock('../../components/caja/sections', () => ({
       Efectivo del negocio
     </div>
   ),
-  CajaStaffAuditPanel: ({ listCashSessionsForAudit }) => {
+  CajaStaffAuditPanel: ({ listCashSessionsForAudit, isReadOnly }) => {
     React.useEffect(() => { listCashSessionsForAudit(); }, [listCashSessionsForAudit]);
-    return <div data-testid="staff-audit"><button type="button" onClick={listCashSessionsForAudit}>Actualizar</button></div>;
+    return <div data-testid="staff-audit" data-read-only={String(Boolean(isReadOnly))}>
+      <button type="button" onClick={listCashSessionsForAudit}>Actualizar</button>
+    </div>;
   },
-  CajaAdminCashAuditModal: () => null, CajaOpeningPanel: () => null,
+  CajaAdminCashAuditModal: () => null,
+  CajaOpeningPanel: ({ isReadOnly, onOpen }) => (
+    <div data-testid="cash-opening-panel">
+      Apertura de turno
+      <button type="button" onClick={onOpen} disabled={isReadOnly}>Confirmar y abrir turno</button>
+    </div>
+  ),
   CajaLegacyCashTransition: () => null, CajaPostDowngradeReconciliationPanel: () => null,
   FinancialDiagnosticsPanel: () => null
 }));
@@ -135,6 +143,95 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('CajaPage progressive disclosure', () => {
+  it('keeps the opening flow in Turno and makes History available without implying an active session', () => {
+    fx.hook = makeState({ estadoCaja: 'needs_opening', cajaActual: null });
+    renderCajaPage();
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Caja' })).toBeVisible();
+    expect(screen.getByText('Requiere apertura')).toBeVisible();
+    expect(tabLabels()).toEqual(['Turno', 'Historial']);
+    expect(screen.getByTestId('cash-opening-panel')).toBeVisible();
+    expect(screen.queryByRole('tab', { name: 'Movimientos' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('history-list')).not.toBeInTheDocument();
+
+    clickTab('Historial');
+    expect(screen.getByTestId('history-list')).toBeVisible();
+    clickTab('Turno');
+    expect(screen.getByTestId('cash-opening-panel')).toBeVisible();
+  });
+
+  it('keeps closed-state Negocio behind the existing business visibility check', async () => {
+    fx.business = true;
+    fx.hook = makeState({ estadoCaja: 'needs_opening', cajaActual: null, isCloudCash: true, actorKey: 'admin:one' });
+    renderCajaPage();
+
+    expect(tabLabels()).toEqual(['Turno', 'Historial', 'Negocio']);
+    expect(screen.queryByTestId('business-summary')).not.toBeInTheDocument();
+    clickTab('Negocio');
+    expect(screen.getByTestId('business-summary')).toBeVisible();
+    expect(screen.queryByTestId('staff-audit')).not.toBeInTheDocument();
+    expect(fx.audit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Auditoría de cajas'));
+    await waitFor(() => expect(screen.getByTestId('staff-audit')).toBeVisible());
+    expect(screen.getByTestId('staff-audit')).toHaveAttribute('data-read-only', 'false');
+    expect(fx.audit).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps authorized Cloud audit available in read-only closed Caja and loads it only after opening the section', async () => {
+    fx.business = true;
+    fx.hook = makeState({
+      estadoCaja: 'needs_opening', cajaActual: null, isCloudCash: true,
+      isCloudCashReadOnly: true, actorKey: 'admin:readonly'
+    });
+    renderCajaPage();
+
+    expect(screen.getByText('Solo consulta')).toBeVisible();
+    expect(tabLabels()).toEqual(['Turno', 'Historial', 'Auditoría']);
+    expect(screen.queryByRole('tab', { name: 'Negocio' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar y abrir turno' })).toBeDisabled();
+    expect(screen.queryByTestId('staff-audit')).not.toBeInTheDocument();
+    expect(fx.audit).not.toHaveBeenCalled();
+
+    clickTab('Auditoría');
+    await waitFor(() => expect(screen.getByTestId('staff-audit')).toBeVisible());
+    expect(screen.getByTestId('staff-audit')).toHaveAttribute('data-read-only', 'true');
+    expect(fx.audit).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not expose closed-state business or administrative audit sections to staff', () => {
+    fx.business = true;
+    fx.hook = makeState({
+      estadoCaja: 'needs_opening', cajaActual: null, isCloudCash: true,
+      isCloudCashReadOnly: true, isStaff: true, actorKey: 'staff:readonly'
+    });
+    renderCajaPage();
+
+    expect(tabLabels()).toEqual(['Turno', 'Historial']);
+    expect(screen.queryByRole('tab', { name: 'Negocio' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Auditoría' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('staff-audit')).not.toBeInTheDocument();
+    expect(fx.audit).not.toHaveBeenCalled();
+  });
+
+  it('labels an unverified opening state as verification pending', () => {
+    fx.hook = makeState({
+      estadoCaja: 'needs_opening', cajaActual: null, networkUnavailable: true, stateKnown: false
+    });
+    renderCajaPage();
+
+    expect(screen.getByText('Verificación pendiente')).toBeVisible();
+  });
+
+  it('keeps financial protection without exposing section navigation', () => {
+    fx.hook = makeState({ estadoCaja: 'financial_blocked', cajaActual: null });
+    renderCajaPage();
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Caja' })).toBeVisible();
+    expect(screen.getByText('Operaciones protegidas')).toBeVisible();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Movimientos' })).not.toBeInTheDocument();
+  });
+
   it.each([
     ['local', { isCloudCash: false }],
     ['cloud staff', { isCloudCash: true, isStaff: true, actorKey: 'staff:one' }]
@@ -229,6 +326,27 @@ describe('CajaPage progressive disclosure', () => {
     expect(screen.getByRole('tab', { name: 'Turno' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByTestId('business-summary')).not.toBeInTheDocument();
     expect(screen.queryByTestId('staff-audit')).not.toBeInTheDocument();
+  });
+
+  it('removes administrative audit from the closed navigation after an actor change', async () => {
+    fx.hook = makeState({
+      estadoCaja: 'needs_opening', cajaActual: null, isCloudCash: true,
+      isCloudCashReadOnly: true, actorKey: 'admin:one'
+    });
+    const view = renderCajaPage();
+    clickTab('Auditoría');
+    await waitFor(() => expect(screen.getByTestId('staff-audit')).toBeVisible());
+
+    fx.hook = makeState({
+      estadoCaja: 'needs_opening', cajaActual: null, isCloudCash: true,
+      isCloudCashReadOnly: true, isStaff: true, actorKey: 'staff:two'
+    });
+    view.rerender(<MemoryRouter><CajaPage /></MemoryRouter>);
+
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Auditoría' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('tab', { name: 'Negocio' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('staff-audit')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Turno' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('preserves primary action callbacks and read-only disablement', () => {

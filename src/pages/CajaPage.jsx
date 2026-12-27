@@ -78,6 +78,18 @@ const CASH_MOVEMENT_SYNC_PENDING_MESSAGE = 'El movimiento se confirmó, pero la 
 const CASH_MOVEMENT_REFRESH_PENDING_MESSAGE = 'El movimiento fue confirmado, pero Caja no pudo verificar el saldo actualizado. Mantén esta pantalla abierta y vuelve a verificar antes de otro movimiento.';
 const CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE = 'Caja conserva el bloqueo porque todavía no pudo vincular esta operación con un intent verificable. Revisa Diagnóstico financiero; no repitas el movimiento.';
 const CASH_MOVEMENT_RECOVERY_COMPLETE_MESSAGE = 'La recuperación financiera quedó confirmada y Caja verificó el saldo actualizado.';
+
+const CajaPageShell = ({ status, statusTone = 'info', sectionLabel = 'Contenido de Caja', children }) => (
+  <main className="ui-page caja-page" aria-label="Caja">
+    <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
+      <h1 className="caja-page__title">Caja</h1>
+      <span className={`ui-badge ui-badge--${statusTone} caja-page__status`}>{status}</span>
+    </header>
+    <section className="ui-section caja-grid" aria-label={sectionLabel}>
+      {children}
+    </section>
+  </main>
+);
 const CASH_MOVEMENT_REJECTED_MESSAGE = 'El intent confirmó que el movimiento fue rechazado. Caja verificó el saldo actualizado y puedes continuar.';
 const CASH_MOVEMENT_LOCKING_STATES = new Set([
   'checking_financial_intents',
@@ -502,9 +514,8 @@ export default function CajaPage() {
   // ============================================================
   const totalTeorico = useMemo(() => {
     if (!cajaActual) return 0;
-    return Money.toNumber(
-      resolveCashSessionAmounts(cajaActual, totalesTurno, { isCloudCash }).totalTeorico
-    );
+    const amount = resolveCashSessionAmounts(cajaActual, totalesTurno, { isCloudCash }).totalTeorico;
+    return amount === null || amount === undefined || amount === '' ? null : Money.toNumber(amount);
   }, [cajaActual, totalesTurno, isCloudCash]);
 
   const cashMovementScope = useMemo(() => {
@@ -1079,11 +1090,27 @@ export default function CajaPage() {
     cashActor,
     adminOpenSessions: adminCashSessions
   });
+  const showStandaloneStaffAudit = estadoCaja === 'needs_opening'
+    && showAdminAuditPanel
+    && !showBusinessCashSummary;
+  const staffAuditPanel = showAdminAuditPanel ? (
+    <CajaStaffAuditPanel
+      key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+      businessTimezone={businessTimezone}
+      adminCashSessions={adminCashSessions}
+      adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+      auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
+      listCashSessionsForAudit={listCashSessionsForAudit}
+      isReadOnly={isCloudCashReadOnly}
+      onReviewSession={(session) => setReviewCashSessionId(session.id)}
+    />
+  ) : null;
   const cajaSections = [
     { id: 'turno', label: 'Turno' },
-    { id: 'movimientos', label: 'Movimientos' },
+    ...(estadoCaja === 'open' && cajaActual ? [{ id: 'movimientos', label: 'Movimientos' }] : []),
     { id: 'historial', label: 'Historial' },
-    ...(showBusinessCashSummary ? [{ id: 'negocio', label: 'Negocio' }] : [])
+    ...(showBusinessCashSummary ? [{ id: 'negocio', label: 'Negocio' }] : []),
+    ...(showStandaloneStaffAudit ? [{ id: 'auditoria', label: 'Auditoría' }] : [])
   ];
   const cajaSectionContextKey = [
     cashActor?.actorKey || 'no-actor',
@@ -1854,27 +1881,35 @@ export default function CajaPage() {
   // ============================================================
   if (isLoading) {
     return (
-      <div className="ui-loading-state caja-loading" role="status" aria-live="polite">
-        <div className="ui-spinner spinner-loader"></div>
-        <p>Sincronizando caja inteligente...</p>
-      </div>
+      <CajaPageShell status="Sincronizando" statusTone="info">
+        <div className="ui-loading-state caja-loading" role="status" aria-live="polite">
+          <div className="ui-spinner spinner-loader"></div>
+          <p>Sincronizando caja inteligente...</p>
+        </div>
+      </CajaPageShell>
     );
   }
 
   if (estadoCaja === 'error') {
     return (
-      <div className="ui-error-state caja-loading" role="alert">
-        {networkUnavailable ? (
-          <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
-        ) : (
-          <>
-            <p>{error || 'No se pudo cargar el estado de caja.'}</p>
-            <button type="button" className="ui-button ui-button--primary btn btn-primary" onClick={sincronizarEstadoCaja}>
-              Reintentar
-            </button>
-          </>
-        )}
-      </div>
+      <CajaPageShell
+        status={networkUnavailable ? 'Verificación pendiente' : 'No disponible'}
+        statusTone={networkUnavailable ? 'warning' : 'danger'}
+        sectionLabel="Estado de Caja"
+      >
+        <div className="ui-error-state caja-loading" role="alert">
+          {networkUnavailable ? (
+            <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
+          ) : (
+            <>
+              <p>{error || 'No se pudo cargar el estado de caja.'}</p>
+              <button type="button" className="ui-button ui-button--primary btn btn-primary" onClick={sincronizarEstadoCaja}>
+                Reintentar
+              </button>
+            </>
+          )}
+        </div>
+      </CajaPageShell>
     );
   }
 
@@ -1884,17 +1919,11 @@ export default function CajaPage() {
     const authorityUnavailable = financialCode === 'CASH_AUTHORITY_UNAVAILABLE';
     const stationSession = aperturaPendiente?.stationOpenCashSession || null;
     return (
-      <main className="ui-page caja-page" aria-label="Caja">
-        {!networkUnavailable && (
-          <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
-            <div className="ui-section__actions">
-              <span className="ui-badge ui-badge--warning">
-                {handoffRequired ? 'Caja pendiente de cierre' : 'Estado financiero bloqueado'}
-              </span>
-            </div>
-          </header>
-        )}
-        <section className="ui-section caja-grid caja-grid--opening" role="main" aria-label="Resolución financiera">
+      <CajaPageShell
+        status={handoffRequired ? 'Pendiente de cierre' : networkUnavailable ? 'Solo consulta' : 'Operaciones protegidas'}
+        statusTone={handoffRequired || networkUnavailable ? 'warning' : 'danger'}
+        sectionLabel="Resolución financiera"
+      >
           <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
           {networkUnavailable ? (
             <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
@@ -1952,8 +1981,10 @@ export default function CajaPage() {
           {showAdminAuditPanel && (
             <CajaStaffAuditPanel
               key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
-                businessTimezone={businessTimezone}
+              businessTimezone={businessTimezone}
               adminCashSessions={adminCashSessions}
+              adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+              auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
               listCashSessionsForAudit={listCashSessionsForAudit}
               isReadOnly={isCloudCashReadOnly}
               onReviewSession={(session) => setReviewCashSessionId(session.id)}
@@ -1967,60 +1998,134 @@ export default function CajaPage() {
             isReadOnly={isCloudCashReadOnly}
             businessTimezone={businessTimezone}
           />
-        </section>
-      </main>
+      </CajaPageShell>
     );
   }
 
   if (estadoCaja === 'needs_opening') {
+    const openingHeaderStatus = isCloudCashReadOnly
+      ? { label: 'Solo consulta', tone: 'warning' }
+      : networkUnavailable || stateKnown === false
+        ? { label: 'Verificación pendiente', tone: 'info' }
+        : { label: 'Requiere apertura', tone: 'warning' };
+
     return (
-      <main className="ui-page caja-page" aria-label="Caja">
-        <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
-          <div className="ui-section__actions">
-            <span className="ui-badge ui-badge--warning">Requiere apertura</span>
-          </div>
-        </header>
-      <section className="ui-section caja-grid caja-grid--opening" role="main" aria-label="Apertura de Caja">
+      <CajaPageShell
+        status={openingHeaderStatus.label}
+        statusTone={openingHeaderStatus.tone}
+        sectionLabel="Gestión de Caja"
+      >
         <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
         {networkUnavailable && (
           <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
         )}
-        <CajaOpeningPanel
-          aperturaPendiente={aperturaPendiente}
-          onOpen={abrirCaja}
-          cashActor={cashActor}
-          isCloudCash={isCloudCash}
-          isReadOnly={isCloudCashReadOnly}
+        <CajaSectionTabs
+          sections={cajaSections}
+          activeSection={activeCajaSection}
+          onChange={handleSectionChange}
         />
+
+        <div
+          id="caja-section-turno"
+          role="tabpanel"
+          aria-labelledby="caja-tab-turno"
+          hidden={activeCajaSection !== 'turno'}
+          className="caja-section-panel caja-section-panel--turno"
+        >
+          <div className="caja-opening-layout">
+            <CajaOpeningPanel
+              aperturaPendiente={aperturaPendiente}
+              onOpen={abrirCaja}
+              cashActor={cashActor}
+              isCloudCash={isCloudCash}
+              isReadOnly={isCloudCashReadOnly}
+            />
+            <CajaLegacyCashTransition
+              sessions={legacyAdminCashSessions}
+              pendingAdoptions={legacyCashAdoptionRecoveries}
+              isReadOnly={isCloudCashReadOnly}
+              isAdopting={isLegacyCashAdoptionInFlight}
+              businessTimezone={businessTimezone}
+              onAdopt={handleAdoptLegacyCashSession}
+              onRecover={handleAdoptLegacyCashSession}
+              onReview={(session) => setReviewCashSessionId(session.id)}
+            />
+            <FinancialDiagnosticsPanel
+              enabled={Boolean(isCloudCash)}
+              onFinancialIntentUpdated={handleFinancialIntentUpdated}
+              onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
+            />
+          </div>
+        </div>
+
+        <div
+          id="caja-section-historial"
+          role="tabpanel"
+          aria-labelledby="caja-tab-historial"
+          hidden={activeCajaSection !== 'historial'}
+          className="caja-section-panel caja-section-panel--list"
+        >
+          {visibleVisitedSections.has('historial') && (
+            <CajaHistoryList
+              key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+              historial={historialCajas}
+              isCloudCash={isCloudCash}
+              isReadOnly={isCloudCashReadOnly}
+              readCashHistory={readCashHistory}
+              historyPreferenceScope={cashHistoryPreferenceScope}
+              businessTimezone={businessTimezone}
+            />
+          )}
+        </div>
+
         {showBusinessCashSummary && (
-          <CajaBusinessCashSummary
-            businessTimezone={businessTimezone}
-            adminOpenSessions={adminCashSessions}
-            cajaActual={cajaActual}
-            currentStationId={aperturaPendiente?.cashStationId || aperturaPendiente?.localStationKey}
-            currentStationIdentityVerified={aperturaPendiente?.cashStationIdentityVerified}
-            onReviewSession={(session) => setReviewCashSessionId(session.id)}
-            isReadOnly={isCloudCashReadOnly}
-            attentionSessionId={attentionSessionId}
-          />
+          <div
+            id="caja-section-negocio"
+            role="tabpanel"
+            aria-labelledby="caja-tab-negocio"
+            hidden={activeCajaSection !== 'negocio'}
+            className="caja-section-panel caja-section-panel--business"
+          >
+            {visibleVisitedSections.has('negocio') && (
+              <div className="caja-business-layout">
+                <CajaBusinessCashSummary
+                  businessTimezone={businessTimezone}
+                  adminOpenSessions={adminCashSessions}
+                  cajaActual={cajaActual}
+                  currentStationId={aperturaPendiente?.cashStationId || aperturaPendiente?.localStationKey}
+                  currentStationIdentityVerified={aperturaPendiente?.cashStationIdentityVerified}
+                  onReviewSession={(session) => setReviewCashSessionId(session.id)}
+                  isReadOnly={isCloudCashReadOnly}
+                  attentionSessionId={attentionSessionId}
+                />
+                {showAdminAuditPanel && (
+                  <details
+                    className="caja-disclosure caja-audit-disclosure"
+                    onToggle={(event) => {
+                      if (event.currentTarget.open) setHasOpenedStaffAudit(true);
+                    }}
+                  >
+                    <summary>Auditoría de cajas</summary>
+                    {hasOpenedStaffAudit && staffAuditPanel}
+                  </details>
+                )}
+              </div>
+            )}
+          </div>
         )}
-          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} pendingAdoptions={legacyCashAdoptionRecoveries} isReadOnly={isCloudCashReadOnly} isAdopting={isLegacyCashAdoptionInFlight} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onRecover={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
-        <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />
-        <FinancialDiagnosticsPanel
-          enabled={Boolean(isCloudCash)}
-          onFinancialIntentUpdated={handleFinancialIntentUpdated}
-          onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
-        />
-        {showAdminAuditPanel && (
-          <CajaStaffAuditPanel
-              key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
-            businessTimezone={businessTimezone}
-            adminCashSessions={adminCashSessions}
-            listCashSessionsForAudit={listCashSessionsForAudit}
-            isReadOnly={isCloudCashReadOnly}
-            onReviewSession={(session) => setReviewCashSessionId(session.id)}
-          />
+
+        {showStandaloneStaffAudit && (
+          <div
+            id="caja-section-auditoria"
+            role="tabpanel"
+            aria-labelledby="caja-tab-auditoria"
+            hidden={activeCajaSection !== 'auditoria'}
+            className="caja-section-panel caja-section-panel--list"
+          >
+            {visibleVisitedSections.has('auditoria') && staffAuditPanel}
+          </div>
         )}
+
         <CajaAdminCashAuditModal
           cashSessionId={reviewCashSessionId}
           onClose={handleAdminCashAuditClose}
@@ -2029,23 +2134,22 @@ export default function CajaPage() {
           isReadOnly={isCloudCashReadOnly}
           businessTimezone={businessTimezone}
         />
-      </section>
-      </main>
+      </CajaPageShell>
     );
   }
 
   // ============================================================
   // RENDER PRINCIPAL (progressive disclosure)
   return (
-    <main className="ui-page caja-page" aria-label="Caja">
-      {isCloudCashReadOnly && (
-        <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
-          <div className="ui-section__actions">
-            <span className="ui-badge ui-badge--warning">Solo consulta</span>
-          </div>
-        </header>
-      )}
-      <section className="ui-section caja-grid" role="main" aria-label="Gestion de Caja">
+    <CajaPageShell
+      status={isCloudCashReadOnly
+        ? 'Solo consulta'
+        : isCashMovementLocked || stateKnown === false
+          ? 'Verificación pendiente'
+          : estadoCaja === 'open' ? 'Turno activo' : 'Estado no disponible'}
+      statusTone={isCloudCashReadOnly || isCashMovementLocked || stateKnown === false || estadoCaja !== 'open' ? 'warning' : 'success'}
+      sectionLabel="Gestión de Caja"
+    >
         <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
         {networkUnavailable && (
           <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
@@ -2227,6 +2331,8 @@ export default function CajaPage() {
                         key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
                         businessTimezone={businessTimezone}
                         adminCashSessions={adminCashSessions}
+                        adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+                        auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
                         listCashSessionsForAudit={listCashSessionsForAudit}
                         isReadOnly={isCloudCashReadOnly}
                         onReviewSession={(session) => setReviewCashSessionId(session.id)}
@@ -2312,7 +2418,6 @@ export default function CajaPage() {
           maxCashThreshold={CAJA_CONFIG?.MAX_CASH_THRESHOLD}
           isDisabled={isBackupLoading}
         />
-      </section>
-    </main>
+    </CajaPageShell>
   );
 }

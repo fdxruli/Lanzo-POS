@@ -10,6 +10,39 @@ import {
   resolveCashSessionAmounts
 } from '../cajaProjection';
 
+describe('resolveCashSessionAmounts expected cash authority', () => {
+  it.each([
+    ['coherent Cloud aliases', { expected_cash_total: '7.00', total_teorico_cloud: '7' }, '7', 'cloud_aggregate'],
+    ['server field only', { expected_cash_total: '12.35' }, '12.35', 'cloud_aggregate'],
+    ['mapped Cloud alias only', { cloudCash: true, total_teorico_cloud: '12.35' }, '12.35', 'cloud_aggregate'],
+    ['legitimate zero', { expected_cash_total: 0, total_teorico_cloud: '0.00' }, '0', 'cloud_aggregate'],
+    ['contradictory aliases', { expected_cash_total: '7', total_teorico_cloud: '0' }, null, 'cloud_conflict'],
+    ['missing server value with stale alias', { expected_cash_total: null, total_teorico_cloud: '7' }, null, 'cloud_conflict'],
+    ['invalid value', { expected_cash_total: 'unknown' }, null, 'cloud_unavailable'],
+    ['missing value', {}, null, 'cloud_unavailable']
+  ])('resolves %s without manufacturing a Cloud balance', (_label, fields, expected, source) => {
+    const amounts = resolveCashSessionAmounts({ id: 'cloud-session', cloudCash: true, ...fields }, {
+      ventasContado: '70', abonosFiado: '5'
+    }, { isCloudCash: true });
+
+    expect(amounts.totalTeorico).toBe(expected);
+    expect(amounts.source).toBe(source);
+  });
+
+  it('keeps the Local reconciliation and projection paths intact', () => {
+    const session = {
+      id: 'local-session', monto_inicial: '100', ventas_efectivo: '20',
+      entradas_efectivo: '5', salidas_efectivo: '2'
+    };
+    expect(resolveCashSessionAmounts(session, { ventasContado: '20', abonosFiado: '0', reconciliation: { theoreticalCash: '123.45' } }, {
+      isCloudCash: false
+    })).toMatchObject({ totalTeorico: '123.45', source: 'local_reconciliation' });
+    expect(resolveCashSessionAmounts(session, { ventasContado: '20', abonosFiado: '0' }, {
+      isCloudCash: false
+    })).toMatchObject({ totalTeorico: '123', source: 'local_projection' });
+  });
+});
+
 describe('calculateCommercialTicketSummary', () => {
   it('counts each closed commercial sale once across payment methods and layaway conversion', () => {
     const summary = calculateCommercialTicketSummary([

@@ -60,7 +60,7 @@ const calculateTotal = (counts) => DENOMINATION_GROUPS.reduce(
 const CashDenominationCounter = ({
   value,
   onChange,
-  expectedAmount = '0',
+  expectedAmount = null,
   inputId,
   manualLabel = 'Efectivo contado',
   required = false,
@@ -96,7 +96,8 @@ const CashDenominationCounter = ({
   }, [resetKey]);
 
   const total = useMemo(() => calculateTotal(counts), [counts]);
-  const expected = useMemo(() => Money.init(expectedAmount || 0), [expectedAmount]);
+  const hasExpectedAmount = expectedAmount !== null && expectedAmount !== undefined && expectedAmount !== '';
+  const expected = useMemo(() => (hasExpectedAmount ? Money.init(expectedAmount) : null), [expectedAmount, hasExpectedAmount]);
   const hasDenominationCount = useMemo(
     () => Object.values(counts || {}).some((count) => count !== '' && count !== null && count !== undefined),
     [counts]
@@ -104,7 +105,7 @@ const CashDenominationCounter = ({
   const hasAssistedCount = hasDenominationCount || assistedZeroConfirmed;
   const assistedValue = hasDenominationCount ? Money.toExactString(total) : '0';
   const difference = useMemo(
-    () => (hasAssistedCount ? Money.subtract(total, expected) : null),
+    () => (hasAssistedCount && expected ? Money.subtract(total, expected) : null),
     [hasAssistedCount, total, expected]
   );
 

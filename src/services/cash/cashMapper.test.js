@@ -63,8 +63,50 @@ describe('cashMapper cloud opening contract', () => {
       ventas_efectivo: '40.00',
       loyalty_wallet_sales_total: '10.00',
       ventas_monedero: '10.00',
+      expected_cash_total: '90.00',
       total_teorico_cloud: '90.00'
     });
+  });
+
+  it('keeps an absent server expected amount unavailable instead of manufacturing a zero', () => {
+    const local = cloudCashSessionToLocal({
+      id: 'cash-missing-expected',
+      status: 'open',
+      opening_amount: '500',
+      cash_sales_total: '70',
+      cash_entries_total: '5',
+      cash_exits_total: '2'
+    }, {
+      id: 'cash-missing-expected',
+      expected_cash_total: '573',
+      total_teorico_cloud: '573',
+      cloudCash: true
+    });
+
+    expect(local.expected_cash_total).toBeNull();
+    expect(local.total_teorico_cloud).toBeNull();
+  });
+
+  it('does not map an older Cloud session over a newer cached server version', () => {
+    const current = cloudCashSessionToLocal({
+      id: 'cash-versioned', status: 'open', server_version: 8, expected_cash_total: '150.25'
+    });
+    const stale = cloudCashSessionToLocal({
+      id: 'cash-versioned', status: 'open', server_version: 7, expected_cash_total: '7.00'
+    }, current);
+
+    expect(stale).toBe(current);
+    expect(stale).toMatchObject({ expected_cash_total: '150.25', total_teorico_cloud: '150.25', serverVersion: 8 });
+  });
+
+  it('does not invent a Cloud update timestamp or server version when the response omits both', () => {
+    const local = cloudCashSessionToLocal({
+      id: 'cash-no-version', status: 'open', expected_cash_total: '0'
+    });
+
+    expect(local.expected_cash_total).toBe('0');
+    expect(local.serverVersion).toBeNull();
+    expect(local.cloudUpdatedAt).toBeNull();
   });
 
   it.each([

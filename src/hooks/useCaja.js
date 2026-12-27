@@ -660,7 +660,9 @@ export function useCaja({ executionScope = null } = {}) {
       cajaActual.abonos_fiado,
       cajaActual.entradas_efectivo,
       cajaActual.salidas_efectivo,
-      cajaActual.total_teorico_cloud
+      cajaActual.expected_cash_total,
+      cajaActual.total_teorico_cloud,
+      cajaActual.expectedCashStatus
     ].join('_');
 
     if (!forceRefresh
@@ -1054,7 +1056,29 @@ export function useCaja({ executionScope = null } = {}) {
     try {
       const montoFisicoSafe = Money.init(montoFisicoTotal);
       const fondoSiguienteSafe = Money.init(montoFondoSiguienteTurno);
-      const totalTeoricoBeforeClose = Money.init(await calcularTotalTeorico(true));
+      const rawTotalTeoricoBeforeClose = await calcularTotalTeorico(true);
+      let totalTeoricoBeforeClose = null;
+      if (rawTotalTeoricoBeforeClose !== null
+        && rawTotalTeoricoBeforeClose !== undefined
+        && rawTotalTeoricoBeforeClose !== '') {
+        try {
+          totalTeoricoBeforeClose = Money.init(rawTotalTeoricoBeforeClose);
+        } catch {
+          if (!isCloudCash) throw new Error('El total teórico local no es válido.');
+        }
+      }
+
+      if (isCloudCash && totalTeoricoBeforeClose === null) {
+        const error = new Error('No hay un efectivo esperado verificable para cerrar Caja.');
+        error.code = 'CASH_EXPECTED_AMOUNT_UNAVAILABLE';
+        return {
+          success: false,
+          definitive: true,
+          code: error.code,
+          message: error.message,
+          error
+        };
+      }
 
       if (montoFisicoSafe.lt(0) || fondoSiguienteSafe.lt(0)) {
         return { success: false, error: new Error('Los montos de auditoria no pueden ser negativos.') };
@@ -1075,7 +1099,13 @@ export function useCaja({ executionScope = null } = {}) {
         return { success: false, error: new Error(response.message || 'No se pudo cerrar caja.') };
       }
 
-      const diferencia = response.diferencia || response.cashSession?.diferencia || '0';
+      const responseExpectedCash = isCloudCash && response.cashSession
+        ? resolveCashSessionAmounts(response.cashSession, totalesTurno, { isCloudCash: true }).totalTeorico
+        : null;
+      const theoreticalForSummary = responseExpectedCash !== null && responseExpectedCash !== undefined
+        ? responseExpectedCash
+        : totalTeoricoBeforeClose;
+      const diferencia = response.diferencia ?? response.cashSession?.diferencia ?? null;
       const mode = cashRepository.getMode();
 
       if (isLocalCashMode(mode) && getCashOpeningPolicy() === CASH_OPENING_POLICY.AUTOMATIC && fondoSiguienteSafe.eq(0)) {
@@ -1097,9 +1127,15 @@ export function useCaja({ executionScope = null } = {}) {
             || cajaActual.responsible_name
             || 'Responsable no disponible',
           estacion: getCashSessionStationLabel(cajaActual),
-          teorico: Money.toExactString(totalTeoricoBeforeClose),
+          teorico: theoreticalForSummary === null || theoreticalForSummary === undefined
+            ? null
+            : Money.toExactString(theoreticalForSummary),
           contado: Money.toExactString(montoFisicoSafe),
-          diferencia: Money.toExactString(Money.init(diferencia ?? Money.subtract(montoFisicoSafe, totalTeoricoBeforeClose))),
+          diferencia: diferencia !== null && diferencia !== undefined
+            ? Money.toExactString(diferencia)
+            : theoreticalForSummary !== null && theoreticalForSummary !== undefined
+              ? Money.toExactString(Money.subtract(montoFisicoSafe, theoreticalForSummary))
+              : null,
           fondoSiguiente: Money.toExactString(fondoSiguienteSafe),
           comentarios: String(comentarios || '').trim()
         }
@@ -1108,7 +1144,7 @@ export function useCaja({ executionScope = null } = {}) {
       Logger.error('Error en cierre de caja', auditError);
       return { success: false, error: auditError };
     }
-  }, [cajaActual, calcularTotalTeorico, ensureMutableCloudCash, sincronizarEstadoCaja]);
+  }, [cajaActual, calcularTotalTeorico, ensureMutableCloudCash, isCloudCash, sincronizarEstadoCaja, totalesTurno]);
 
   const registrarAjusteCaja = useCallback(async (montoFisicoReal, comentario, { idempotencyKey = null } = {}) => {
     if (!cajaActual) {
@@ -1128,7 +1164,13 @@ export function useCaja({ executionScope = null } = {}) {
         return { success: false, definitive: true, code: error.code, error };
       }
 
-      const totalTeoricoSafe = Money.init(await calcularTotalTeorico(true));
+      const rawTotalTeorico = await calcularTotalTeorico(true);
+      if (rawTotalTeorico === null || rawTotalTeorico === undefined || rawTotalTeorico === '') {
+        const error = new Error('No hay un efectivo esperado verificable para calcular el ajuste.');
+        error.code = 'CASH_EXPECTED_AMOUNT_UNAVAILABLE';
+        return { success: false, definitive: true, code: error.code, error, message: error.message };
+      }
+      const totalTeoricoSafe = Money.init(rawTotalTeorico);
       const diferenciaSafe = Money.subtract(montoFisicoRealSafe, totalTeoricoSafe);
       if (diferenciaSafe.eq(0)) {
         return { success: true, noChange: true, diferencia: Money.toExactString(diferenciaSafe) };
@@ -1187,7 +1229,9 @@ export function useCaja({ executionScope = null } = {}) {
         : { status: 'unavailable', saleCount: null, totalAmount: null, averageAmount: null })
       : (totalesTurno?.commercialTicket || { status: 'unavailable', saleCount: null, totalAmount: null, averageAmount: null });
     const reconciliation = amounts.reconciliation || null;
-    const totalTeorico = Money.init(amounts.totalTeorico);
+    const totalTeorico = amounts.totalTeorico === null || amounts.totalTeorico === undefined
+      ? null
+      : Money.init(amounts.totalTeorico);
     const elapsedMs = Date.now() - new Date(cajaActual.fecha_apertura).getTime();
     const elapsedHours = Math.max(elapsedMs / (1000 * 60 * 60), 0.01);
     const totalIngresos = Money.add(
@@ -1206,7 +1250,8 @@ export function useCaja({ executionScope = null } = {}) {
         horas: (elapsedMs / (1000 * 60 * 60)).toFixed(2),
         minutos: Math.floor(elapsedMs / (1000 * 60))
       },
-      totalTeorico: Money.toExactString(totalTeorico),
+      totalTeorico: totalTeorico ? Money.toExactString(totalTeorico) : null,
+      expectedCashStatus: amounts.expectedCashStatus || 'projected',
       totalIngresos: Money.toExactString(totalIngresos),
       totalSalidas: Money.toExactString(totalSalidas),
       flujoNeto: Money.toExactString(Money.subtract(totalIngresos, totalSalidas)),
@@ -1222,7 +1267,7 @@ export function useCaja({ executionScope = null } = {}) {
       movimientosEntrada: movimientosCaja.filter((m) => ['entrada', 'ajuste_entrada'].includes(m.tipo)).length,
       movimientosSalida: movimientosCaja.filter((m) => ['salida', 'ajuste_salida'].includes(m.tipo)).length,
       alertas: {
-        excesoLiquidez: totalTeorico.gt(CAJA_CONFIG.MAX_CASH_THRESHOLD),
+        excesoLiquidez: totalTeorico ? totalTeorico.gt(CAJA_CONFIG.MAX_CASH_THRESHOLD) : null,
         salidasSignificativas: Money.init(amounts.salidasEfectivo).gt(Money.multiply(totalIngresos, 0.3))
       }
     };
@@ -1234,13 +1279,16 @@ export function useCaja({ executionScope = null } = {}) {
     try {
       const resumen = await obtenerResumenEstadistico();
       const fechaCorte = new Date().toISOString().split('T')[0];
+      const totalTeoricoLabel = resumen.totalTeorico === null || resumen.totalTeorico === undefined
+        ? 'No disponible'
+        : `$${Money.toNumber(resumen.totalTeorico).toFixed(2)}`;
       const headers = ['Concepto', 'Valor', 'Tipo', 'Notas', 'Origen', 'Tipo de referencia', 'ID de referencia', 'ID de apartado', 'ID de pago', 'Estado financiero'];
       const reconciliation = resumen.reconciliation || {};
       const rows = [
         ['Fecha Apertura', formatBusinessInstant(cajaActual.fecha_apertura, businessTimezone), 'info', ''],
         ['Responsable', cajaActual.responsable_apertura || cajaActual.responsibleName || '', 'info', ''],
         ['Estado', cajaActual.estado, 'info', ''],
-        ['Total Teórico Caja', `$${Money.toNumber(resumen.totalTeorico).toFixed(2)}`, 'total', ''],
+        ['Total Teórico Caja', totalTeoricoLabel, 'total', ''],
         ['Fondo Inicial', `$${Money.toNumber(resumen.fondoInicial).toFixed(2)}`, 'ingreso', ''],
         ['Ventas directas en efectivo', `$${Money.toNumber(reconciliation.directCashSales ?? resumen.ventasContado).toFixed(2)}`, 'ingreso', '', '', '', '', '', '', 'reconocida'],
         ['Apartados entregados', `$${Money.toNumber(reconciliation.layawayCompletedRevenue).toFixed(2)}`, 'venta reconocida', '', 'layaway_conversion', 'layaway', '', '', '', 'reconocida'],
@@ -1294,7 +1342,9 @@ export function useCaja({ executionScope = null } = {}) {
 
   const verificarExcesoLiquidez = useCallback(async () => {
     if (!cajaActual) return false;
-    const totalTeorico = Money.init(await calcularTotalTeorico());
+    const rawTotal = await calcularTotalTeorico();
+    if (rawTotal === null || rawTotal === undefined || rawTotal === '') return false;
+    const totalTeorico = Money.init(rawTotal);
     return totalTeorico.gt(CAJA_CONFIG.MAX_CASH_THRESHOLD);
   }, [cajaActual, calcularTotalTeorico]);
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   RefreshCw,
@@ -9,7 +9,9 @@ import {
 import { getCashStatusLabel } from './cashStatusLabel';
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
-import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+import { addBusinessCalendarDays, businessDateKeyToStart, getBusinessDateKey } from '../../../utils/businessTime';
+import { chooseCashSessionSnapshot, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+import { resolveExpectedCashAmount } from '../../../services/cajaProjection';
 import BusinessInstantValue from '../BusinessInstantValue';
 import { getCashClosingModeLabel } from './cashClosingPresentation';
 
@@ -72,20 +74,12 @@ const getDeviceLabel = (session = {}) => (
   null
 );
 
-const getExpectedCash = (session = {}) => (
-  session.total_teorico_cloud ??
-  session.expected_cash_total ??
-  session.detalle_cierre?.total_teorico ??
-  Money.toExactString(
-    Money.subtract(
-      Money.add(
-        Money.add(session.monto_inicial || 0, session.ventas_efectivo || 0),
-        Money.add(session.abonos_fiado || 0, session.entradas_efectivo || 0)
-      ),
-      session.salidas_efectivo || 0
-    )
-  )
-);
+const formatExpectedCash = (session = {}) => {
+  const expected = resolveExpectedCashAmount(session);
+  if (expected.status === 'conflicting') return 'Datos contradictorios';
+  if (expected.status !== 'available') return 'No disponible';
+  return formatCurrencyMXN(Money.toNumber(expected.amount), 'No disponible');
+};
 
 const getMovementCount = (session) => {
   const count = session.movements_count ??
@@ -104,13 +98,13 @@ const matchesStatusFilter = (session = {}, statusFilter) => {
   return sessionStatus === statusFilter;
 };
 
-const matchesDateFilter = (session = {}, dateFrom, dateTo) => {
+const matchesDateFilter = (session = {}, dateFrom, dateTo, timeZone) => {
   const openedAt = session.fecha_apertura || session.opened_at;
   if (!openedAt) return true;
-  const openedTime = new Date(openedAt).getTime();
-  if (Number.isNaN(openedTime)) return true;
-  if (dateFrom && openedTime < new Date(`${dateFrom}T00:00:00`).getTime()) return false;
-  if (dateTo && openedTime > new Date(`${dateTo}T23:59:59`).getTime()) return false;
+  const openedDate = getBusinessDateKey(openedAt, timeZone);
+  if (!openedDate) return true;
+  if (dateFrom && openedDate < dateFrom) return false;
+  if (dateTo && openedDate > dateTo) return false;
   return true;
 };
 
@@ -144,26 +138,42 @@ const matchesStaffFilter = (session, staffFilter) => {
 const CajaStaffAuditPanel = ({
   businessTimezone = null,
   adminCashSessions = [],
+  adminCashSessionsSource = 'cached',
+  auditContextKey = 'default',
   listCashSessionsForAudit,
   isReadOnly = false,
   onReviewSession = null
 }) => {
-  const [sessions, setSessions] = useState(adminCashSessions);
   const [status, setStatus] = useState('open');
   const [staffFilter, setStaffFilter] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [message, setMessage] = useState('');
-  const [lastUpdated, setLastUpdated] = useState(null);
   const [auditPage, setAuditPage] = useState(null);
+  const [auditResult, setAuditResult] = useState(null);
+  const [auditStatus, setAuditStatus] = useState('idle');
+  const requestSequenceRef = useRef(0);
+  const currentQueryKeyRef = useRef(null);
   const filterKey = JSON.stringify([status, staffFilter, dateFrom, dateTo]);
+  const queryKey = JSON.stringify([auditContextKey, isReadOnly, filterKey]);
+  currentQueryKeyRef.current = queryKey;
 
-  useEffect(() => {
-    if (adminCashSessions.length > 0 && sessions.length === 0) {
-      setSessions(adminCashSessions);
-    }
-  }, [adminCashSessions, sessions.length]);
+  const currentAuditResult = auditResult?.scopeKey === auditContextKey
+    && auditResult.filterKey === filterKey
+    ? auditResult
+    : null;
+  const sessions = useMemo(() => {
+    if (!currentAuditResult) return adminCashSessions;
+    const adminById = new Map(adminCashSessions.map((session) => [String(session.id || session.cash_session_id), session]));
+    return currentAuditResult.sessions.map((session) => {
+      const adminSession = adminById.get(String(session.id || session.cash_session_id));
+      if (!adminSession) return session;
+      if (currentAuditResult.source === 'cloud' && adminCashSessionsSource === 'cached') return session;
+      if (currentAuditResult.source !== 'cloud' && adminCashSessionsSource === 'cloud') return adminSession;
+      return chooseCashSessionSnapshot(session, adminSession);
+    });
+  }, [adminCashSessions, adminCashSessionsSource, currentAuditResult]);
 
   const staffOptions = useMemo(
     () => buildStaffOptions([...adminCashSessions, ...sessions]),
@@ -174,25 +184,41 @@ const CajaStaffAuditPanel = ({
     () => sessions.filter((session) => (
       matchesStatusFilter(session, status) &&
       matchesStaffFilter(session, staffFilter) &&
-      matchesDateFilter(session, dateFrom, dateTo)
+      matchesDateFilter(session, dateFrom, dateTo, businessTimezone)
     )),
-    [sessions, status, staffFilter, dateFrom, dateTo]
+    [sessions, status, staffFilter, dateFrom, dateTo, businessTimezone]
   );
 
   const refreshAudit = async (append = false) => {
-    if (!listCashSessionsForAudit || isRefreshing) return;
-    if (append && (auditPage?.nextOffset === null || auditPage?.nextOffset === undefined || auditPage.filterKey !== filterKey || isReadOnly)) return;
+    if (!listCashSessionsForAudit) return;
+    if (append && (auditPage?.nextOffset === null
+      || auditPage?.nextOffset === undefined
+      || auditPage.filterKey !== filterKey
+      || auditPage.scopeKey !== auditContextKey
+      || isReadOnly)) return;
+    const requestId = ++requestSequenceRef.current;
+    const requestQueryKey = queryKey;
+    const isCurrentRequest = () => (
+      requestId === requestSequenceRef.current
+      && requestQueryKey === currentQueryKeyRef.current
+    );
     setIsRefreshing(true);
+    setAuditStatus('loading');
     setMessage('');
     if (!append) setAuditPage(null);
 
     try {
       const selectedStaff = staffOptions.find((option) => option.value === staffFilter);
-      const upperBound = append ? auditPage.upperBound : dateTo || new Date().toISOString();
+      const startDateFrom = dateFrom ? businessDateKeyToStart(dateFrom, businessTimezone) : null;
+      const selectedDateToStart = dateTo ? businessDateKeyToStart(dateTo, businessTimezone) : null;
+      const selectedDateTo = selectedDateToStart
+        ? addBusinessCalendarDays(selectedDateToStart, 1, businessTimezone)?.toISOString() || null
+        : new Date().toISOString();
+      const upperBound = append ? auditPage.upperBound : selectedDateTo;
       const response = await listCashSessionsForAudit({
         status: status === 'all' ? null : status,
         staffUserId: selectedStaff?.staffUserId || null,
-        dateFrom: dateFrom || null,
+        dateFrom: startDateFrom?.toISOString() || null,
         dateTo: upperBound,
         limit: 100,
         offset: append ? auditPage.nextOffset : 0,
@@ -200,41 +226,71 @@ const CajaStaffAuditPanel = ({
         allowCache: false
       });
 
+      if (!isCurrentRequest()) return;
       if (response?.success === false) {
+        setAuditStatus('failed');
         setMessage(response.message || 'No se pudo cargar la auditoria de staff.');
         return;
       }
       const rows = response?.cashSessions || [];
-      const localOnly = response?.source === 'local' || response?.readOnly || isReadOnly;
-      if (append && (localOnly || rows.some((row) => sessions.some((previous) => previous.id === row.id)))) {
+      const source = response?.source === 'cloud' && !response?.readOnly && !isReadOnly
+        ? 'cloud'
+        : 'cached';
+      const localOnly = source !== 'cloud';
+      const currentRows = currentAuditResult?.sessions || [];
+      if (append && (localOnly || rows.some((row) => currentRows.some((previous) => previous.id === row.id)))) {
         setAuditPage(null);
+        setAuditStatus(localOnly ? 'cached' : 'cloud');
         setMessage(localOnly
           ? 'Cloud no disponible. Actualiza para consultar el historial local.'
           : 'La lista cambió durante la consulta. Actualiza para volver a empezar sin duplicados.');
         return;
       }
 
-      setSessions(append ? [...sessions, ...rows] : rows);
+      setAuditResult({
+        scopeKey: auditContextKey,
+        filterKey,
+        source,
+        sessions: append ? [...currentRows, ...rows] : rows
+      });
       setAuditPage({
+        scopeKey: auditContextKey,
         filterKey,
         upperBound,
         nextOffset: localOnly ? null : response?.nextOffset ?? null
       });
-      setLastUpdated(new Date());
+      setAuditStatus(localOnly ? 'cached' : 'cloud');
       setMessage(localOnly
-        ? 'Mostrando ultimo estado cacheado. La caja cloud esta en solo consulta.'
+        ? 'Mostrando el ultimo estado disponible; Cloud no confirmo su frescura.'
         : '');
     } catch (error) {
-      setMessage(error?.message || 'No se pudo cargar la auditoria de staff.');
+      if (isCurrentRequest()) {
+        setAuditStatus('failed');
+        setMessage(error?.message || 'No se pudo verificar la auditoria de staff.');
+      }
     } finally {
-      setIsRefreshing(false);
+      if (isCurrentRequest()) setIsRefreshing(false);
     }
   };
 
   useEffect(() => {
     refreshAudit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [filterKey, auditContextKey, isReadOnly, listCashSessionsForAudit]);
+
+  const displayedSource = currentAuditResult?.source
+    || (adminCashSessions.length > 0 ? adminCashSessionsSource : null);
+  const sourceLabel = isRefreshing
+    ? 'Consultando Auditoría…'
+    : auditStatus === 'failed'
+      ? 'No se pudo verificar la consulta actual; se conserva el último estado disponible.'
+      : displayedSource === 'cloud'
+        ? 'Fuente: consulta Cloud confirmada.'
+        : displayedSource === 'cached'
+          ? `Fuente: ${currentAuditResult?.source === 'cached' || adminCashSessionsSource === 'cached'
+            ? 'último estado disponible, sin verificación Cloud'
+            : 'estado Cloud recibido'}.`
+          : 'Fuente: no hay una consulta administrativa disponible.';
 
   return (
     <section id="caja-staff-audit" className="caja-card staff-audit-card" aria-labelledby="staff-audit-title">
@@ -299,9 +355,7 @@ const CajaStaffAuditPanel = ({
         </button>
       </div>
 
-      {lastUpdated && (
-        <p className="staff-audit-meta">Actualizado: {formatDate(lastUpdated, businessTimezone)}</p>
-      )}
+      <p className="staff-audit-meta" role="status" aria-live="polite">{sourceLabel}</p>
 
       <div className="staff-audit-list">
         {visibleSessions.length === 0 ? (
@@ -367,7 +421,7 @@ const CajaStaffAuditPanel = ({
                   </span>
                   <span className="staff-audit-primary-field staff-audit-primary-field--expected">
                     <small>Efectivo esperado</small>
-                    <strong>{formatCurrencyMXN(Money.toNumber(getExpectedCash(session)))}</strong>
+                    <strong>{formatExpectedCash(session)}</strong>
                   </span>
                   <span className="staff-audit-primary-field staff-audit-primary-field--difference">
                     <small>Diferencia de cierre</small>
