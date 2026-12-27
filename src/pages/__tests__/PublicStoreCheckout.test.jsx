@@ -435,24 +435,51 @@ describe('PublicStorePage checkout integration', () => {
   });
 
   it('closes a recoverable checkout on BFCache recovery without clearing the cart', async () => {
-    const user = userEvent.setup();
+    // Drive the actual form and await the controlled network boundary rather
+    // than depending on user-event's per-keystroke timers under CI load.
+    const dispatched = deferred();
+    const pendingOrder = deferred();
+    serviceMocks.createPublicOrder.mockImplementationOnce(() => {
+      dispatched.resolve();
+      return pendingOrder.promise;
+    });
     renderPage();
-    await openAndFillCheckout(user);
+    const addButton = await screen.findByRole('button', { name: 'Agregar Alitas BBQ' });
+    await act(async () => {
+      fireEvent.click(addButton);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', {
+        name: 'Ver carrito, 1 unidades, subtotal $80.00'
+      }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Continuar pedido' }));
+    });
+    fireEvent.change(await screen.findByLabelText('Nombre *'), { target: { value: 'Cliente QA' } });
+    fireEvent.change(screen.getByLabelText('Teléfono *'), { target: { value: '9610000000' } });
+    expect(screen.queryByRole('checkbox', { name: /Acepto el total de/ })).not.toBeInTheDocument();
 
-    serviceMocks.createPublicOrder.mockRejectedValueOnce(
-      new EcommercePublicError('ECOMMERCE_ORDER_CREATE_FAILED', 'No se pudo confirmar.')
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar pedido' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo confirmar');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirmar pedido' }));
+      await dispatched.promise;
+    });
+    expect(serviceMocks.createPublicOrder).toHaveBeenCalledOnce();
+    await act(async () => {
+      pendingOrder.reject(new EcommercePublicError('ECOMMERCE_ORDER_CREATE_FAILED', 'No se pudo confirmar.'));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('No se pudo confirmar');
+    const cartKey = getPublicCartStorageKey('mi-negocio');
+    const cartBeforeRecovery = window.sessionStorage.getItem(cartKey);
+    expect(cartBeforeRecovery).not.toBeNull();
 
     await act(async () => {
       dispatchPersistedPageShow();
     });
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: 'Finalizar pedido' })).not.toBeInTheDocument();
-    });
-    await waitFor(() => expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2));
-    expect(window.sessionStorage.getItem(getPublicCartStorageKey('mi-negocio'))).not.toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Finalizar pedido' })).not.toBeInTheDocument();
+    expect(serviceMocks.getPublicCatalog).toHaveBeenCalledTimes(2);
+    expect(window.sessionStorage.getItem(cartKey)).toBe(cartBeforeRecovery);
+    expect(serviceMocks.createPublicOrder).toHaveBeenCalledOnce();
   });
 
   it('also clears the cart after an idempotent success', async () => {
