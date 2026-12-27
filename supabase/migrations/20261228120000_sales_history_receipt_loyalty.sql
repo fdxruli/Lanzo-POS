@@ -8,9 +8,16 @@ declare
   projection text := 'end
       order by ordinal';
   sale_join text := 'and s.id = history_row.row_data->>''id''';
+  anchor text;
 begin
-  if strpos(definition, projection) = 0 or strpos(definition, sale_join || ';') = 0
-     or strpos(definition, 'public.pos_get_sales_final_history_unlimited_v2(') = 0 then
+  definition := replace(definition, E'\r\n', E'\n');
+  foreach anchor in array array[projection, sale_join, 'public.pos_get_sales_final_history_unlimited_v2(']
+  loop
+    if length(definition) - length(replace(definition, anchor, '')) <> length(anchor) then
+      raise exception 'SALES_HISTORY_RECEIPT_V2_ANCHOR_CHANGED';
+    end if;
+  end loop;
+  if strpos(definition, sale_join || ';') = 0 then
     raise exception 'SALES_HISTORY_RECEIPT_V2_ANCHOR_CHANGED';
   end if;
   definition := replace(definition, projection, $fields$end || case
@@ -45,7 +52,8 @@ begin
   cross join lateral (
     select case
       when o.id is null and entries.earns = 0 and entries.reversals = 0 then null
-      when o.id is null or o.canonical_request #>> '{sale,customer_id}' is distinct from s.customer_id
+      when o.id is null or o.canonical_request #>> '{sale,id}' is distinct from s.id
+        or o.canonical_request #>> '{sale,customer_id}' is distinct from s.customer_id
         or s.customer_id is null
         or coalesce(o.response_payload #>> '{sale,id}', o.response_payload #>> '{sale,local_sale_id}',
                     o.response_payload->>'sale_id') is distinct from s.id
