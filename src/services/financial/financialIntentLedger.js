@@ -1129,8 +1129,21 @@ const prepareFinancialIntent = async ({
 const persistPreparedFinancialIntent = async (intent, checkoutBinding = null, actorHandle = null, bind = bindCheckoutFinancialIntent) => {
   const table = db.table(STORES.FINANCIAL_INTENTS);
   const sales = checkoutBinding ? db.table(STORES.SALES) : null;
+  const logs = sales && bind === bindCheckoutFinancialIntent ? db.table(STORES.TRANSACTION_LOG) : null;
   try {
-    await db.transaction('rw', ...(sales ? [table, sales] : [table]), async () => {
+    await db.transaction('rw', ...[table, sales, logs].filter(Boolean), async () => {
+      if (logs) {
+        actorHandle.assertCurrent('pos');
+        const order = await sales.get(checkoutBinding.orderId);
+        const prior = checkoutBinding.predecessor;
+        const current = prior && await table.get(prior.id);
+        if ((prior && (!current || !matchesIdentity(current, prior)))
+            || !ownsDurableCheckout(order, checkoutBinding.attemptId, actorHandle)
+            || await checkoutReleaseConflict({ sales, intents: table, logs, order,
+              successor: intent, predecessor: checkoutBinding.predecessor })) {
+          throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+        }
+      }
       if (checkoutBinding) await bind({ sales, intent, binding: checkoutBinding, actorHandle });
       if (intent.operationType === 'layaway.payment') {
         const unresolved = await layawayPaymentIntents(table).filter((row) => (
@@ -1139,6 +1152,7 @@ const persistPreparedFinancialIntent = async (intent, checkoutBinding = null, ac
         if (unresolved) throw new Error('FINANCIAL_LAYAWAY_PAYMENT_REVIEW_REQUIRED');
       }
       await table.add(intent);
+      if (logs) actorHandle.assertCurrent('pos');
     });
   } catch (error) {
     if (error?.name === 'ConstraintError') throw financialIntentOwnershipError();

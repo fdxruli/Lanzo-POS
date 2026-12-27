@@ -4,7 +4,7 @@ import {
   getFinancialIntent,
   getFinancialIntentByIdempotencyKey
 } from '../financial/financialIntentLedger';
-import { cloudEcommerceFinancialKey, ownsDurableCloudEcommerceCheckout, isReleasedCheckoutIntent } from '../financial/checkoutAttemptRecovery';
+import { cloudEcommerceFinancialKey, ownsDurableCloudEcommerceCheckout, verifyCheckoutAbort } from '../financial/checkoutAttemptRecovery';
 import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
 import Logger from '../Logger';
 import { getStableDeviceId } from '../supabase';
@@ -1756,9 +1756,14 @@ export const salesCloudCashierService = {
         ? salesCloudRepository.createCloudCreditSale
         : (inventoryEnabled ? salesCloudRepository.createCloudCashierInventorySale : salesCloudRepository.createCloudCashierSale);
 
-      if (checkoutBinding?.attemptId && !getEcommerceBusinessIdempotencyKey(sale)) {
+      let binding = checkoutBinding;
+      if (!protectedCloudEcommerce && checkoutBinding?.attemptId && !getEcommerceBusinessIdempotencyKey(sale)) {
         const previous = await getFinancialIntentByIdempotencyKey({ idempotencyKey, actorHandle: authorityActorHandle });
-        if (isReleasedCheckoutIntent(previous) && previous.requestPayload?.sale?.local_sale_id === checkoutBinding.orderId) {
+        if (previous?.status === 'ABORTED') {
+          if (!await verifyCheckoutAbort(previous, checkoutBinding.orderId, authorityActorHandle, idempotencyKey)) {
+            throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+          }
+          binding = { ...checkoutBinding, predecessor: previous };
           idempotencyKey = `${idempotencyKey}:attempt:${checkoutBinding.attemptId}`;
         }
       }
@@ -1781,7 +1786,7 @@ export const salesCloudCashierService = {
         restaurantSettlement,
         idempotencyKey,
         actorHandle: authorityActorHandle,
-        ...(checkoutBinding ? { checkoutBinding } : {}),
+        ...(binding ? { checkoutBinding: binding } : {}),
         project: applySalesFinancialResponseProjection
       });
 

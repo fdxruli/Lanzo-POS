@@ -950,7 +950,7 @@ it('recovers a dispatched cancellation from history without preview, redispatch 
 });
 
 describe('R2 D02 direct successor allocation', () => {
-  it.each(['valid', 'hash', 'canonical', 'key', 'actor', 'lease', 'dispatch', 'late'])('checks historical abort %s', async kind => {
+  it.each(['valid', 'hash', 'canonical', 'key', 'actor', 'device', 'tenant', 'lease', 'dispatch', 'late'])('checks historical abort %s', async kind => {
     const { createFinancialIntent, releaseUnsentCheckoutFinancialIntent } = await import('../../financial/financialIntentLedger');
     const { checkoutAttemptFields } = await import('../../financial/checkoutAttemptRecovery');
     const actorHandle = runtime.actorHandle;
@@ -969,14 +969,16 @@ describe('R2 D02 direct successor allocation', () => {
     const damage = {
       hash: { requestHash: 'sha256:' + '0'.repeat(64) }, canonical: { canonicalRequest: {} },
       key: { idempotencyKey: 'sales.cloud_commit:other:device-a' },
-      actor: { originActorKey: 'admin:other' }, lease: { recoveryLeaseId: 'broken' }, dispatch: { firstDispatchAt: stableCreatedAt }
+      actor: { originActorKey: 'admin:other' }, device: { originDeviceRef: 'device-b' },
+      tenant: { originTenantOpaqueId: 'tenant-b' }, lease: { recoveryLeaseId: 'broken' }, dispatch: { firstDispatchAt: stableCreatedAt }
     };
     if (damage[kind]) await db.financial_intents.update(prior.id, damage[kind]);
     const original = await db.financial_intents.get(prior.id);
+    let lateCheck;
     if (kind === 'late') {
       let checks = 0;
       const check = salesCloudCashierService.assertCashierOperationContextCurrent.bind(salesCloudCashierService);
-      vi.spyOn(salesCloudCashierService, 'assertCashierOperationContextCurrent').mockImplementation(async args => {
+      lateCheck = vi.spyOn(salesCloudCashierService, 'assertCashierOperationContextCurrent').mockImplementation(async args => {
         const result = await check(args);
         if (++checks === 2) await db.financial_intents.update(prior.id, damage.hash);
         return result;
@@ -985,7 +987,7 @@ describe('R2 D02 direct successor allocation', () => {
     runtime.failNextExecute = false;
     const submit = salesCloudCashierService.processCloudCashierSale({
       ...checkoutTransport(), checkoutBinding: { orderId, attemptId: 'next' }
-    });
+    }).finally(() => lateCheck?.mockRestore());
     if (kind === 'valid') {
       await submit;
       expect(runtime.executeCalls).toBe(1);

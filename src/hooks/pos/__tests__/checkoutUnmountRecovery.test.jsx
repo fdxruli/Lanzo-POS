@@ -303,7 +303,17 @@ it.each(['case22', 'orphan', 'alias', 'clean'])('R2 D01 modal cleanup %s', async
   if (kind === 'orphan') await db.intents.add({ id: 'partial', requestPayload: { sale: { local_sale_id: order.id } } });
   if (kind === 'alias') await db.intents.add({ id: 'alternate', operationType: 'sale.cashier', canonicalRequest: { sale: { localSaleId: order.id } } });
   await act(async () => { await hook.result.current.handlePaymentModalClose(); });
-  const current = useActiveOrders.getState().activeOrders.get(order.id);
+  const state = useActiveOrders.getState();
+  const current = state.activeOrders.get(state.currentOrderId);
+  if (kind === 'clean') {
+    expect(state.currentOrderId).not.toBe(order.id);
+    expect(await db.sales.get(order.id)).toBeUndefined();
+    await expect(salesRepository.executeSaleTransaction({
+      ...draft, status: 'closed', timestamp: new Date().toISOString(), paymentMethod: 'tarjeta',
+      localCheckoutAttemptId: locked.checkoutAttemptId, checkoutAttemptId: locked.checkoutAttemptId,
+      checkoutActorKey: locked.checkoutActorKey, localCommitBinding: { actorKey: locked.checkoutActorKey }
+    }, [])).rejects.toMatchObject({ details: { originalError: 'LOCAL_CHECKOUT_ATTEMPT_MISMATCH' } });
+  } else expect(state.currentOrderId).toBe(order.id);
   expect(current.isLockedForCheckout).toBe(kind !== 'clean');
   expect(current.items).toEqual(draft.items);
   if (kind !== 'clean') expect(await db.sales.get(order.id)).toEqual(locked);

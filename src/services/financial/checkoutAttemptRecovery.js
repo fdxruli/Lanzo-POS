@@ -398,7 +398,7 @@ export const hasSingleCheckoutDispatch = row => row.dispatchAttemptCount === 1
   && isDispatchTime(row.firstDispatchAt) && isDispatchTime(row.lastDispatchAt)
   && row.firstDispatchAt <= row.lastDispatchAt;
 
-export const isReleasedCheckoutIntent = intent => intent?.status === 'ABORTED'
+const hasReleaseFields = intent => intent?.status === 'ABORTED'
   && isCheckoutSaleIntent(intent) && present(intent.id) && present(intent.idempotencyKey)
   && intent.ledgerVersion === 1 && intent.requestContractVersion === 1
   && [intent.originActorKey, intent.originDeviceRef, intent.originTenantOpaqueId,
@@ -438,13 +438,40 @@ const referencesSale = (intent, orderId) => checkoutDispatchSaleIds(intent).incl
     return intent.idempotencyKey === key || intent.idempotencyKey?.startsWith?.(key + ':');
   });
 
-export const checkoutIntentsForOrder = (table, orderId) => table
-  .where('operationType').anyOf(saleTypes)
-  .filter(intent => referencesSale(intent, orderId) && !isReleasedCheckoutIntent(intent)).toArray();
+// Structural markers alone never authorize a successor. Keep the transaction
+// alive during WebCrypto and compare the original request, not a rebuilt sale.
+export const verifyCheckoutAbort = async (row, orderId, owner, expectedKey) => {
+  if (!hasReleaseFields(row) || row.requestPayload.sale.local_sale_id !== orderId
+      || !row.idempotencyKey.startsWith('sales.cloud_')
+      || row.idempotencyKey.endsWith(':') || row.idempotencyKey.split(':attempt:').length > 2
+      || (row.checkoutBinding && row.checkoutBinding.orderId !== orderId)
+      || !Number.isInteger(row.originActorGeneration)
+      || !present(row.originActorId) || !present(row.originActorType)
+      || !matchesCheckoutKey(row, orderId) || (expectedKey && row.idempotencyKey !== expectedKey)
+      || (owner && (row.originActorKey !== owner.actorKey || row.originDeviceRef !== owner.deviceRef
+        || row.originTenantOpaqueId !== owner.tenant.opaqueId
+        || row.originTenantDatabaseName !== owner.tenant.databaseName))) return false;
+  return Dexie.waitFor(async () => {
+    const { financialRequestHashV1, canonicalJsonV1 } = await import('./financialCanonicalV1');
+    const proof = await financialRequestHashV1({ operationType: row.operationType, request: row.requestPayload,
+      actorKey: row.originActorKey, cashSessionId: row.cashSessionId, cashStationId: row.cashStationId });
+    return proof.requestHash === row.requestHash && canonicalJsonV1(proof.canonicalRequest) === canonicalJsonV1(row.canonicalRequest);
+  });
+};
+
+export const checkoutIntentsForOrder = async (table, orderId) => {
+  const rows = await table.where('operationType').anyOf(saleTypes)
+    .filter(intent => referencesSale(intent, orderId)).toArray();
+  const active = [];
+  for (const row of rows) {
+    if (row.status !== 'ABORTED' || !await verifyCheckoutAbort(row, orderId)) active.push(row);
+  }
+  return active;
+};
 
 // Only called inside the SALES + FINANCIAL_INTENTS + TRANSACTION_LOG write
 // transaction. Do not infer absence from an indexed query or UI diagnostics.
-export const checkoutReleaseConflict = async ({ sales, intents, logs, order, bound }) => {
+export const checkoutReleaseConflict = async ({ sales, intents, logs, order, bound, successor, predecessor }) => {
   const id = order.id;
   const attempt = order.checkoutAttemptId;
   if (order.localCommitBinding || order.localCheckoutAttemptId || order.cloudSaleId
@@ -454,9 +481,12 @@ export const checkoutReleaseConflict = async ({ sales, intents, logs, order, bou
       || order.ecommerceCloudAuthorityGeneration) return 'sale_evidence';
   if (await logs.filter(log => [log.saleId, log.sale_id, log.localSaleId, log.local_sale_id, log.cloudSaleId].includes(id)
       || log.checkoutAttemptId === attempt || log.localCheckoutAttemptId === attempt
+      || referencesSale(log, id) || log.idempotencyKey?.endsWith?.(':attempt:' + attempt)
       || (bound && (log.financialIntentId === bound.id || log.idempotencyKey === bound.idempotencyKey))).first()) return 'transaction_evidence';
   if (await sales.filter(other => other.id !== id && (other.checkoutAttemptId === attempt
       || other.localCheckoutAttemptId === attempt || [other.cloudSaleId, other.localSaleId, other.local_sale_id].includes(id)
+      || other.checkoutParkedAttemptId === attempt
+      || referencesSale({ idempotencyKey: other.checkoutFinancialIdempotencyKey }, id)
       || (bound && (other.checkoutFinancialIntentId === bound.id
         || other.checkoutFinancialIdempotencyKey === bound.idempotencyKey)))).first()) return 'duplicate_binding';
   const related = await intents.filter(row => referencesSale(row, id)
@@ -464,25 +494,32 @@ export const checkoutReleaseConflict = async ({ sales, intents, logs, order, bou
     || row.checkoutBinding?.orderId === id || row.idempotencyKey?.endsWith?.(':attempt:' + attempt)
     || (bound && (row.id === bound.id || row.idempotencyKey === bound.idempotencyKey))).toArray();
   const active = [];
+  const owner = { actorKey: order.checkoutActorKey, deviceRef: order.checkoutDeviceRef,
+    tenant: { opaqueId: order.checkoutTenantOpaqueId, databaseName: order.checkoutTenantDatabaseName } };
+  let foundPredecessor = false;
   for (const row of related) {
-    if (!isReleasedCheckoutIntent(row)) {
+    if (row.status !== 'ABORTED') {
       active.push(row);
       continue;
     }
     if (row.checkoutAttemptId === attempt || row.checkoutBinding?.attemptId === attempt
-        || row.requestPayload.sale.local_sale_id !== id || row.originActorKey !== order.checkoutActorKey
-        || row.originDeviceRef !== order.checkoutDeviceRef || row.originTenantOpaqueId !== order.checkoutTenantOpaqueId
-        || row.originTenantDatabaseName !== order.checkoutTenantDatabaseName
-        || !matchesCheckoutKey(row, id) || row.idempotencyKey.endsWith(':attempt:' + attempt)) return 'release_mismatch';
-    // Keep the three stores locked across WebCrypto for historical aborts.
-    const verified = await Dexie.waitFor(async () => {
-      const { financialRequestHashV1, canonicalJsonV1 } = await import('./financialCanonicalV1');
-      const proof = await financialRequestHashV1({ operationType: row.operationType, request: row.requestPayload,
-        actorKey: row.originActorKey, cashSessionId: row.cashSessionId, cashStationId: row.cashStationId });
-      return proof.requestHash === row.requestHash && canonicalJsonV1(proof.canonicalRequest) === canonicalJsonV1(row.canonicalRequest);
-    });
-    if (!verified) return 'release_mismatch';
+        || !await verifyCheckoutAbort(row, id, owner) || row.idempotencyKey.endsWith(':attempt:' + attempt)) {
+      return 'release_mismatch';
+    }
+    if (successor && row.operationType === successor.operationType) {
+      // Changing the key on an old abort must not make the original key
+      // look unused. Every retry in this chain has the same device key.
+      if (!predecessor || row.idempotencyKey.split(':attempt:')[0] !== predecessor.idempotencyKey) {
+        return 'release_mismatch';
+      }
+      if (row.id === predecessor.id && row.idempotencyKey === predecessor.idempotencyKey
+          && row.requestHash === predecessor.requestHash && row.lastReceiptStatus === predecessor.lastReceiptStatus
+          && row.lastProtocolCode === predecessor.lastProtocolCode) foundPredecessor = true;
+    }
   }
+  if (successor && (predecessor
+    ? !foundPredecessor || successor.idempotencyKey !== predecessor.idempotencyKey + ':attempt:' + attempt
+    : successor.idempotencyKey.includes(':attempt:'))) return 'release_mismatch';
   if (!bound) return active.length ? 'financial_evidence' : null;
   if (active.length !== 1 || active[0].id !== bound.id || checkoutDispatchSaleIds(bound).length !== 1
       || bound.ledgerVersion !== 1 || bound.requestContractVersion !== 1

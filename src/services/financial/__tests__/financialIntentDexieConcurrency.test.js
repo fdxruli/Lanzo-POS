@@ -227,7 +227,7 @@ beforeEach(async () => {
   runtime.execute.mockResolvedValue({ success: true, sale: { id: 'cloud-sale-race-1' } });
 });
 
-const createLinkedUnsentCheckout = async (idempotencyKey = 'checkout-unsent-k') => {
+const createLinkedUnsentCheckout = async (idempotencyKey = 'sales.cloud_commit.inventory:checkout-order-a:device-a') => {
   const orderId = 'checkout-order-a';
   const attemptId = 'checkout-attempt-a';
   const intent = await createFinancialIntent({
