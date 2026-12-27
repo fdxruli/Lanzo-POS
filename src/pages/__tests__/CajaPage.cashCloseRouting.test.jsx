@@ -1058,7 +1058,8 @@ describe('CajaPage cash close routing', () => {
     expect(alert).not.toHaveTextContent(/Supabase/i);
     expect(screen.getByRole('button', { name: 'Reintentar verificación' })).toBeVisible();
     expect(document.querySelectorAll('.caja-network-recovery')).toHaveLength(1);
-    expect(document.querySelector('.caja-page__header')).toBeNull();
+    expect(screen.getByRole('heading', { level: 1, name: 'Caja' })).toBeVisible();
+    expect(screen.getByText('Solo consulta')).toBeVisible();
   });
 
   it('compares the stable actor key across both cash session field aliases', () => {
