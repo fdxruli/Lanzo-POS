@@ -823,7 +823,7 @@ describe('ProductList contextual cards', () => {
     const card = within(screen.getByRole('article'));
     expect(await card.findByText('Existencias por verificar')).toBeInTheDocument();
     expect(card.getByText('Existencias de lotes por verificar')).toBeInTheDocument();
-    expect(card.getByText(/Caduca en \d+ días/)).toBeInTheDocument();
+    expect(await card.findByText(/Caduca en \d+ días/)).toBeInTheDocument();
     expect(card.getByText('Stock bajo')).toBeInTheDocument();
     expect(card.queryByText('Vigentes para venta 2 · vencidas 0')).not.toBeInTheDocument();
   });
