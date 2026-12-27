@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  FileText,
   UserRound
 } from 'lucide-react';
 import { Money } from '../../../utils/moneyMath';
@@ -14,6 +15,8 @@ import { getCashSessionStationLabel } from '../../../services/cash/businessCashS
 import BusinessInstantValue from '../BusinessInstantValue';
 import { getCashClosingModeLabel } from './cashClosingPresentation';
 import { getCashStatusLabel } from './cashStatusLabel';
+import CashCloseReceiptDialog from '../CashCloseReceiptDialog';
+import { buildCashCloseReceipt } from '../../../services/cash/cashCloseReceipt';
 
 const HISTORY_PREFERENCE_KEY = 'lanzo:caja-history-source:v1';
 
@@ -83,6 +86,7 @@ const CajaHistoryList = ({
   isReadOnly = false,
   readCashHistory = null,
   historyPreferenceScope = null,
+  businessName = null,
   businessTimezone = null
 }) => {
   const [paginaActual, setPaginaActual] = useState(1);
@@ -93,6 +97,7 @@ const CajaHistoryList = ({
   const [cloudIncomplete, setCloudIncomplete] = useState(false);
   const [cloudUnavailable, setCloudUnavailable] = useState(false);
   const [historyMessage, setHistoryMessage] = useState('');
+  const [selectedReceipt, setSelectedReceipt] = useState(null);
   const preferenceScopeHash = useMemo(() => hashScope(JSON.stringify([
     historyPreferenceScope,
     isReadOnly ? 'read_only' : 'authorized'
@@ -110,6 +115,23 @@ const CajaHistoryList = ({
     && isCloudCash
     && !isReadOnly;
   const historial = useMemo(() => scopedCloudHistory ?? localHistory ?? [], [localHistory, scopedCloudHistory]);
+  const currentReceiptSource = scopedCloudHistory !== null ? 'history_cloud' : 'history_local';
+  const selectedReceiptSession = selectedReceipt?.scopeHash === preferenceScopeHash
+    && selectedReceipt?.source === currentReceiptSource
+    ? historial.find((session) => String(session?.id || session?.cash_session_id || '') === selectedReceipt.id)
+    : null;
+  const selectedReceiptModel = useMemo(() => selectedReceiptSession
+    ? buildCashCloseReceipt({
+      session: selectedReceiptSession,
+      source: currentReceiptSource,
+      cashAuthority: isCloudCash ? 'cloud' : 'local',
+      businessName,
+      businessTimezone
+    })
+    : null, [businessName, businessTimezone, currentReceiptSource, isCloudCash, selectedReceiptSession]);
+  useLayoutEffect(() => {
+    setSelectedReceipt(null);
+  }, [currentReceiptSource, isCloudCash, isReadOnly, preferenceScopeHash]);
 
   const historialOrdenado = useMemo(() => [...historial].sort((left, right) => {
     const leftClosedAt = Date.parse(left.fecha_cierre || left.closed_at || '');
@@ -304,6 +326,7 @@ const CajaHistoryList = ({
 
       return {
         id: c.id,
+        canViewReceipt: Boolean(isClosedSession && c.id),
         openedAt,
         closedAt,
         closingModeLabel: getCashClosingModeLabel(closingModeValue),
@@ -407,6 +430,25 @@ const CajaHistoryList = ({
                 <span className="history-responsible"><UserRound size={12} aria-hidden="true" /> <small>Responsable de apertura</small><strong>{c.responsible}</strong></span>
                 <span>{c.actor}</span>
               </div>
+              {c.canViewReceipt && (
+                <div className="history-receipt-action">
+                  <button
+                    type="button"
+                    className="ui-button ui-button--secondary ui-button--sm"
+                    aria-label={`Ver comprobante del corte de ${c.station}`}
+                    onClick={(event) => {
+                      setSelectedReceipt({
+                        id: String(c.id),
+                        scopeHash: preferenceScopeHash,
+                        source: currentReceiptSource,
+                        trigger: event.currentTarget
+                      });
+                    }}
+                  >
+                    <FileText size={15} aria-hidden="true" /> Ver comprobante
+                  </button>
+                </div>
+              )}
               <details className="history-technical-details">
                   <summary>Detalles</summary>
                   <div className="history-technical-meta">
@@ -438,6 +480,13 @@ const CajaHistoryList = ({
             <ChevronRight size={16} aria-hidden="true" />
           </button>
         </div>
+      )}
+      {selectedReceiptModel && (
+        <CashCloseReceiptDialog
+          receipt={selectedReceiptModel}
+          returnFocusRef={{ current: selectedReceipt?.trigger || null }}
+          onClose={() => setSelectedReceipt(null)}
+        />
       )}
     </section>
   );

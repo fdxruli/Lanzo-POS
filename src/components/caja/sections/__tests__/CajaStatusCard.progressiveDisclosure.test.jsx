@@ -148,7 +148,7 @@ describe('CajaStatusCard progressive disclosure', () => {
     expect(screen.getByRole('button', { name: 'Respaldo' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Reporte' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Resumen' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Imprimir' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Imprimir vista actual de Caja' })).toBeVisible();
   });
 
   it('keeps the operational status distinct from the recent activity timestamp', () => {

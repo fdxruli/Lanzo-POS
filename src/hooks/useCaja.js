@@ -24,6 +24,11 @@ import {
   resolveCashSessionAmounts
 } from '../services/cajaProjection';
 import { getCashSessionStationLabel } from '../services/cash/businessCashSummary';
+import {
+  createCashReportFilename,
+  formatCashReportAmount,
+  serializeCashReportCsv
+} from '../services/cash/cashReportCsv';
 import { formatBusinessInstant } from '../utils/businessTime';
 import { getFinancialTimeoutMs, withFinancialTimeout } from '../services/financial/financialTimeout';
 import { useAppStore } from '../store/useAppStore';
@@ -1053,6 +1058,12 @@ export function useCaja({ executionScope = null } = {}) {
     if (!cajaActual) return { success: false, error: new Error('No hay caja activa.') };
     if (!ensureMutableCloudCash()) return { success: false, error: new Error(CASH_CLOUD_OFFLINE_MESSAGE) };
 
+    let closeConfirmed = false;
+    let confirmedCashSession = null;
+    let confirmedSummary = null;
+    let confirmedDifference = null;
+    let syncPending = false;
+    let syncErrorCode = null;
     try {
       const montoFisicoSafe = Money.init(montoFisicoTotal);
       const fondoSiguienteSafe = Money.init(montoFondoSiguienteTurno);
@@ -1087,6 +1098,7 @@ export function useCaja({ executionScope = null } = {}) {
         return { success: false, error: new Error('El fondo del siguiente turno no puede ser mayor al dinero fisico contado.') };
       }
 
+      const mode = cashRepository.getMode();
       const response = await cashRepository.closeCashSession({
         cashSessionId: cajaActual.id,
         countedAmount: Money.toExactString(montoFisicoSafe),
@@ -1095,18 +1107,61 @@ export function useCaja({ executionScope = null } = {}) {
         expectedVersion: cajaActual.serverVersion || null
       });
 
-      if (response?.success === false) {
-        return { success: false, error: new Error(response.message || 'No se pudo cerrar caja.') };
+      if (response?.success !== true) {
+        return { success: false, error: new Error(response?.message || 'No se pudo confirmar el cierre de caja.') };
       }
 
-      const responseExpectedCash = isCloudCash && response.cashSession
-        ? resolveCashSessionAmounts(response.cashSession, totalesTurno, { isCloudCash: true }).totalTeorico
-        : null;
-      const theoreticalForSummary = responseExpectedCash !== null && responseExpectedCash !== undefined
-        ? responseExpectedCash
-        : totalTeoricoBeforeClose;
-      const diferencia = response.diferencia ?? response.cashSession?.diferencia ?? null;
-      const mode = cashRepository.getMode();
+      closeConfirmed = true;
+      confirmedCashSession = response.cashSession || response.cash_session || null;
+
+      const toExactOrNull = (value) => {
+        if (value === null || value === undefined || value === '') return null;
+        try {
+          return Money.toExactString(Money.init(value));
+        } catch {
+          return null;
+        }
+      };
+
+      let responseAmounts = null;
+      if (isCloudCash && confirmedCashSession) {
+        try {
+          responseAmounts = resolveCashSessionAmounts(confirmedCashSession, totalesTurno, { isCloudCash: true });
+        } catch (amountError) {
+          Logger.warn('El corte quedó confirmado; no se pudo leer el snapshot financiero devuelto.', amountError);
+        }
+      }
+      const responseExpectedCash = responseAmounts?.source === 'cloud_conflict'
+        ? null
+        : toExactOrNull(responseAmounts?.totalTeorico);
+      const theoreticalForSummary = responseAmounts?.source === 'cloud_conflict'
+        ? null
+        : responseExpectedCash ?? toExactOrNull(totalTeoricoBeforeClose);
+      const rawDifference = response.diferencia
+        ?? confirmedCashSession?.diferencia
+        ?? confirmedCashSession?.cash_difference;
+      const recordedDifference = toExactOrNull(rawDifference);
+      const hasRecordedDifference = rawDifference !== null && rawDifference !== undefined && rawDifference !== '';
+      confirmedDifference = hasRecordedDifference
+        ? recordedDifference
+        : theoreticalForSummary !== null
+          ? toExactOrNull(Money.subtract(montoFisicoSafe, theoreticalForSummary))
+          : null;
+
+      confirmedSummary = {
+        cashSessionId: cajaActual.id,
+        responsable: cajaActual.responsable_apertura
+          || cajaActual.responsibleName
+          || cajaActual.responsible_name
+          || 'Responsable no disponible',
+        estacion: getCashSessionStationLabel(cajaActual),
+        fondoInicial: cajaActual.monto_inicial ?? cajaActual.opening_amount ?? null,
+        teorico: theoreticalForSummary,
+        contado: Money.toExactString(montoFisicoSafe),
+        diferencia: confirmedDifference,
+        fondoSiguiente: Money.toExactString(fondoSiguienteSafe),
+        comentarios: String(comentarios || '').trim()
+      };
 
       if (isLocalCashMode(mode) && getCashOpeningPolicy() === CASH_OPENING_POLICY.AUTOMATIC && fondoSiguienteSafe.eq(0)) {
         try {
@@ -1117,30 +1172,41 @@ export function useCaja({ executionScope = null } = {}) {
         }
       }
 
-      await sincronizarEstadoCaja();
+      try {
+        const syncResult = await sincronizarEstadoCaja();
+        syncPending = !syncResult
+          || syncResult.success === false
+          || syncResult.networkUnavailable === true
+          || syncResult.stateKnown === false;
+        if (syncPending) syncErrorCode = syncResult?.code || 'CASH_SYNC_PENDING';
+      } catch (syncError) {
+        syncPending = true;
+        syncErrorCode = syncError?.code || 'CASH_SYNC_PENDING';
+        Logger.warn('El corte fue confirmado, pero la actualización de Caja quedó pendiente.', syncError);
+      }
+
       return {
         success: true,
-        diferencia,
-        summary: {
-          responsable: cajaActual.responsable_apertura
-            || cajaActual.responsibleName
-            || cajaActual.responsible_name
-            || 'Responsable no disponible',
-          estacion: getCashSessionStationLabel(cajaActual),
-          teorico: theoreticalForSummary === null || theoreticalForSummary === undefined
-            ? null
-            : Money.toExactString(theoreticalForSummary),
-          contado: Money.toExactString(montoFisicoSafe),
-          diferencia: diferencia !== null && diferencia !== undefined
-            ? Money.toExactString(diferencia)
-            : theoreticalForSummary !== null && theoreticalForSummary !== undefined
-              ? Money.toExactString(Money.subtract(montoFisicoSafe, theoreticalForSummary))
-              : null,
-          fondoSiguiente: Money.toExactString(fondoSiguienteSafe),
-          comentarios: String(comentarios || '').trim()
-        }
+        cashSessionId: cajaActual.id,
+        cashSession: confirmedCashSession,
+        diferencia: confirmedDifference,
+        summary: confirmedSummary,
+        syncPending,
+        syncErrorCode
       };
     } catch (auditError) {
+      if (closeConfirmed) {
+        Logger.warn('El cierre quedó confirmado; falló una tarea posterior de actualización.', auditError);
+        return {
+          success: true,
+          cashSessionId: cajaActual.id,
+          cashSession: confirmedCashSession,
+          diferencia: confirmedDifference,
+          summary: confirmedSummary,
+          syncPending: true,
+          syncErrorCode: auditError?.code || 'CASH_SYNC_PENDING'
+        };
+      }
       Logger.error('Error en cierre de caja', auditError);
       return { success: false, error: auditError };
     }
@@ -1252,6 +1318,7 @@ export function useCaja({ executionScope = null } = {}) {
       },
       totalTeorico: totalTeorico ? Money.toExactString(totalTeorico) : null,
       expectedCashStatus: amounts.expectedCashStatus || 'projected',
+      expectedCashSource: amounts.source || 'local_projection',
       totalIngresos: Money.toExactString(totalIngresos),
       totalSalidas: Money.toExactString(totalSalidas),
       flujoNeto: Money.toExactString(Money.subtract(totalIngresos, totalSalidas)),
@@ -1278,50 +1345,94 @@ export function useCaja({ executionScope = null } = {}) {
 
     try {
       const resumen = await obtenerResumenEstadistico();
-      const fechaCorte = new Date().toISOString().split('T')[0];
       const totalTeoricoLabel = resumen.totalTeorico === null || resumen.totalTeorico === undefined
-        ? 'No disponible'
-        : `$${Money.toNumber(resumen.totalTeorico).toFixed(2)}`;
+        ? resumen.expectedCashStatus === 'conflicting' ? 'Dato contradictorio' : 'Dato no disponible'
+        : formatCashReportAmount(resumen.totalTeorico);
       const headers = ['Concepto', 'Valor', 'Tipo', 'Notas', 'Origen', 'Tipo de referencia', 'ID de referencia', 'ID de apartado', 'ID de pago', 'Estado financiero'];
       const reconciliation = resumen.reconciliation || {};
-      const rows = [
-        ['Fecha Apertura', formatBusinessInstant(cajaActual.fecha_apertura, businessTimezone), 'info', ''],
-        ['Responsable', cajaActual.responsable_apertura || cajaActual.responsibleName || '', 'info', ''],
-        ['Estado', cajaActual.estado, 'info', ''],
-        ['Total Teórico Caja', totalTeoricoLabel, 'total', ''],
-        ['Fondo Inicial', `$${Money.toNumber(resumen.fondoInicial).toFixed(2)}`, 'ingreso', ''],
-        ['Ventas directas en efectivo', `$${Money.toNumber(reconciliation.directCashSales ?? resumen.ventasContado).toFixed(2)}`, 'ingreso', '', '', '', '', '', '', 'reconocida'],
-        ['Apartados entregados', `$${Money.toNumber(reconciliation.layawayCompletedRevenue).toFixed(2)}`, 'venta reconocida', '', 'layaway_conversion', 'layaway', '', '', '', 'reconocida'],
-        ['Anticipos pendientes', `$${Money.toNumber(reconciliation.layawayPendingAdvances).toFixed(2)}`, 'anticipo', '', 'layaway_payment', 'layaway', '', '', '', 'pendiente de reconocer'],
-        ['Cobros de fiado', `$${Money.toNumber(reconciliation.customerCreditCollections ?? resumen.abonosFiado).toFixed(2)}`, 'ingreso', '', 'customer_payment', 'customer', '', '', '', 'cobrado'],
-        ['Entradas manuales', `$${Money.toNumber(reconciliation.manualEntries ?? resumen.entradasExtras).toFixed(2)}`, 'ingreso', '', 'manual', '', '', '', '', 'manual'],
-        ['Ajustes positivos', `$${Money.toNumber(reconciliation.positiveAdjustments).toFixed(2)}`, 'ingreso', '', 'cash_adjustment', '', '', '', '', 'ajuste'],
-        ['Salidas', `$${Money.toNumber(resumen.totalSalidas).toFixed(2)}`, 'egreso', '', '', '', '', '', '', 'salida'],
-        ['Ventas reconocidas totales', `$${Money.toNumber(reconciliation.recognizedSales).toFixed(2)}`, 'resumen', '', '', '', '', '', '', 'reconocida'],
-        ['Costo reconocido (apartados)', `$${Money.toNumber(reconciliation.layawayCompletedCost).toFixed(2)}`, 'resumen', '', 'layaway_conversion', 'layaway', '', '', '', 'reconocido'],
-        ['Ganancia bruta reconocida (apartados)', `$${Money.toNumber(reconciliation.layawayCompletedGrossProfit).toFixed(2)}`, 'resumen', '', 'layaway_conversion', 'layaway', '', '', '', 'reconocida'],
-        ['Diferencia sin clasificar', `$${Money.toNumber(reconciliation.unclassifiedDifference).toFixed(2)}`, 'resumen', '', '', '', '', '', '', 'conciliación'],
-        ...movimientosCaja.map((mov) => [
-          `Movimiento: ${mov.concepto}`,
-          `$${Money.toNumber(mov.monto).toFixed(2)}`,
-          mov.tipo,
-          formatBusinessInstant(mov.fecha, businessTimezone) || '',
-          mov.source || mov.origen || '',
-          mov.referenceType || '',
-          mov.referenceId || '',
-          mov.layawayId || '',
-          mov.paymentId || '',
-          mov.source === 'layaway_payment' ? 'anticipo / abono' : (mov.source === 'layaway_refund' ? 'reembolso' : '')
-        ])
-      ];
-      const csvContent = [headers.join(','), ...rows.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))].join('\n');
+      const hasLocalReconciliation = !isCloudCash && Boolean(resumen.reconciliation);
+      const sourceLabels = {
+        cloud_aggregate: 'Agregado Cloud',
+        cloud_conflict: 'Agregado Cloud',
+        cloud_unavailable: 'Agregado Cloud',
+        local_reconciliation: 'Conciliación Local',
+        local_projection: 'Proyección Local'
+      };
+      const sourceLabel = sourceLabels[resumen.expectedCashSource] || 'No disponible';
+      const verificationLabel = resumen.expectedCashStatus === 'confirmed'
+        ? 'Confirmado por Cloud'
+        : resumen.expectedCashStatus === 'conflicting'
+          ? 'Dato contradictorio'
+          : resumen.expectedCashStatus === 'unavailable'
+            ? 'No disponible'
+            : 'Proyección Local';
+      const rows = [];
+      const addRow = (values, untrustedColumns = []) => rows.push({ values, untrustedColumns });
+      addRow(['Tipo de reporte', 'Turno activo', 'info', 'Este archivo resume la sesión abierta; no es un comprobante de corte.']);
+      addRow(['Tipo de Caja', isCloudCash ? 'Cloud' : 'Local', 'info', '']);
+      addRow(['Estado del turno', cajaActual.estado || cajaActual.status || 'No disponible', 'info', '']);
+      addRow(['Procedencia del efectivo esperado', sourceLabel, 'info', '']);
+      addRow(['Estado del efectivo esperado', verificationLabel, 'info', '']);
+      addRow(['Fecha Apertura', formatBusinessInstant(cajaActual.fecha_apertura || cajaActual.opened_at, businessTimezone) || 'No disponible', 'info', '']);
+      addRow(['Responsable', cajaActual.responsable_apertura || cajaActual.responsibleName || cajaActual.responsible_name || 'Responsable no disponible', 'info', '', '', '', '', '', '', ''], [1]);
+      addRow(['Total Teórico Caja', totalTeoricoLabel, 'total', '']);
+      addRow(['Fondo Inicial', formatCashReportAmount(resumen.fondoInicial), 'ingreso', '']);
+      addRow([
+        'Ventas directas en efectivo',
+        formatCashReportAmount(reconciliation.directCashSales ?? resumen.ventasContado),
+        'ingreso', '', '', '', '', '', '', 'reconocida'
+      ]);
+      addRow([
+        'Apartados entregados',
+        hasLocalReconciliation ? formatCashReportAmount(reconciliation.layawayCompletedRevenue) : 'No disponible',
+        'venta reconocida',
+        hasLocalReconciliation ? '' : 'Este turno no tiene un desglose de conciliación Local.',
+        'layaway_conversion', 'layaway', '', '', '', hasLocalReconciliation ? 'reconocida' : 'no disponible'
+      ]);
+      addRow([
+        'Anticipos pendientes',
+        hasLocalReconciliation ? formatCashReportAmount(reconciliation.layawayPendingAdvances) : 'No disponible',
+        'anticipo',
+        hasLocalReconciliation ? '' : 'Este turno no tiene un desglose de conciliación Local.',
+        'layaway_payment', 'layaway', '', '', '', hasLocalReconciliation ? 'pendiente de reconocer' : 'no disponible'
+      ]);
+      addRow([
+        'Cobros de fiado',
+        formatCashReportAmount(reconciliation.customerCreditCollections ?? resumen.abonosFiado),
+        'ingreso', '', 'customer_payment', 'customer', '', '', '', 'cobrado'
+      ]);
+      if (hasLocalReconciliation) {
+        addRow(['Entradas manuales', formatCashReportAmount(reconciliation.manualEntries), 'ingreso', '', 'manual', '', '', '', '', 'manual']);
+        addRow(['Ajustes positivos', formatCashReportAmount(reconciliation.positiveAdjustments), 'ingreso', '', 'cash_adjustment', '', '', '', '', 'ajuste']);
+      } else {
+        addRow(['Entradas de efectivo (agregado)', formatCashReportAmount(resumen.entradasExtras), 'ingreso agregado', 'El agregado no separa entradas manuales de ajustes.', isCloudCash ? 'cloud_aggregate' : 'local_projection', '', '', '', '', 'agregado']);
+        addRow(['Ajustes positivos', 'No disponible', 'ingreso', 'El origen disponible no separa los ajustes positivos.', 'cash_adjustment', '', '', '', '', 'no disponible']);
+      }
+      addRow(['Salidas', formatCashReportAmount(resumen.totalSalidas), 'egreso', '', '', '', '', '', '', 'salida']);
+      addRow(['Ventas reconocidas totales', hasLocalReconciliation ? formatCashReportAmount(reconciliation.recognizedSales) : 'No disponible', 'resumen', hasLocalReconciliation ? '' : 'Agregado de conciliación no disponible.', '', '', '', '', '', hasLocalReconciliation ? 'reconocida' : 'no disponible']);
+      addRow(['Costo reconocido (apartados)', hasLocalReconciliation ? formatCashReportAmount(reconciliation.layawayCompletedCost) : 'No disponible', 'resumen', hasLocalReconciliation ? '' : 'Agregado de conciliación no disponible.', 'layaway_conversion', 'layaway', '', '', '', hasLocalReconciliation ? 'reconocido' : 'no disponible']);
+      addRow(['Ganancia bruta reconocida (apartados)', hasLocalReconciliation ? formatCashReportAmount(reconciliation.layawayCompletedGrossProfit) : 'No disponible', 'resumen', hasLocalReconciliation ? '' : 'Agregado de conciliación no disponible.', 'layaway_conversion', 'layaway', '', '', '', hasLocalReconciliation ? 'reconocida' : 'no disponible']);
+      addRow(['Diferencia sin clasificar', hasLocalReconciliation ? formatCashReportAmount(reconciliation.unclassifiedDifference) : 'No disponible', 'resumen', hasLocalReconciliation ? '' : 'Agregado de conciliación no disponible.', '', '', '', '', '', hasLocalReconciliation ? 'conciliación' : 'no disponible']);
+      movimientosCaja.forEach((mov) => addRow([
+        `Movimiento: ${mov.concepto || 'Concepto no disponible'}`,
+        formatCashReportAmount(mov.monto ?? mov.amount),
+        mov.tipo || mov.type || 'Tipo no disponible',
+        `Detalle individual; no sumar con los agregados del reporte. ${formatBusinessInstant(mov.fecha || mov.createdAt, businessTimezone) || 'Fecha no disponible'}`,
+        mov.source || mov.origen || '',
+        mov.referenceType || '',
+        mov.referenceId || '',
+        mov.layawayId || '',
+        mov.paymentId || '',
+        mov.source === 'layaway_payment' ? 'anticipo / abono' : (mov.source === 'layaway_refund' ? 'reembolso' : '')
+      ], [0, 2, 3, 4, 5, 6, 7, 8, 9]));
+      const csvContent = serializeCashReportCsv(headers, rows);
       const blob = new Blob([`\ufeff${csvContent}`], { type: 'text/csv;charset=utf-8;' });
-      return { success: true, blob, filename: `reporte_caja_${fechaCorte}_${cajaActual.id.slice(-6)}.csv` };
+      return { success: true, blob, filename: createCashReportFilename(cajaActual, businessTimezone) };
     } catch (exportError) {
       Logger.error('Error exportando reporte de caja', exportError);
       return { success: false, error: exportError.message };
     }
-  }, [businessTimezone, cajaActual, movimientosCaja, obtenerResumenEstadistico]);
+  }, [businessTimezone, cajaActual, isCloudCash, movimientosCaja, obtenerResumenEstadistico]);
 
   const descargarReporteCaja = useCallback(async () => {
     const resultado = await exportarReporteCajaCSV();

@@ -283,7 +283,12 @@ describe('CajaAdminCashAuditModal', () => {
       expectedVersion: 5
     });
     expect(closeAdmin.mock.calls[1][0].idempotencyKey).not.toBe(closeAdmin.mock.calls[0][0].idempotencyKey);
-    expect(onClose).toHaveBeenCalledWith({ closed: true, cashSessionId: 'cash-1196' });
+    expect(onClose).toHaveBeenCalledWith({
+      closed: true,
+      cashSessionId: 'cash-1196',
+      cashSession: null,
+      closingMode: 'admin_audited'
+    });
   });
 
   it('represents unverified close with unavailable count and undetermined difference', async () => {
@@ -348,7 +353,12 @@ describe('CajaAdminCashAuditModal', () => {
     const secondAttempt = closeAdmin.mock.calls[1][0];
     expect(secondAttempt).toMatchObject({ expectedVersion: 5 });
     expect(secondAttempt.idempotencyKey).not.toBe(firstAttempt.idempotencyKey);
-    expect(onClose).toHaveBeenCalledWith({ closed: true, cashSessionId: 'cash-1196' });
+    expect(onClose).toHaveBeenCalledWith({
+      closed: true,
+      cashSessionId: 'cash-1196',
+      cashSession: null,
+      closingMode: 'admin_audited'
+    });
   });
 
   it('refreshes totals and requires a new explicit confirmation/key after CASH_TOTALS_CHANGED', async () => {
@@ -392,7 +402,12 @@ describe('CajaAdminCashAuditModal', () => {
     const secondAttempt = closeAdmin.mock.calls[1][0];
     expect(secondAttempt).toMatchObject({ expectedVersion: 8 });
     expect(secondAttempt.idempotencyKey).not.toBe(firstAttempt.idempotencyKey);
-    expect(onClose).toHaveBeenCalledWith({ closed: true, cashSessionId: 'cash-1196' });
+    expect(onClose).toHaveBeenCalledWith({
+      closed: true,
+      cashSessionId: 'cash-1196',
+      cashSession: null,
+      closingMode: 'admin_audited'
+    });
   });
 
   it('passes the target station and blocks a second click while the outcome is pending', async () => {

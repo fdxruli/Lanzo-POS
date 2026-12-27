@@ -317,8 +317,8 @@ const CajaStatusCard = ({
           <button type="button" className="ui-button ui-button--neutral utility-button" onClick={onResumen} disabled={isBackupLoading || !onResumen} title="Ver resumen estadístico del turno">
             <BarChart3 size={17} aria-hidden="true" /><span>Resumen</span>
           </button>
-          <button type="button" className="ui-button ui-button--neutral utility-button" onClick={onImprimir} disabled={isBackupLoading} title="Imprimir vista actual">
-            <Printer size={17} aria-hidden="true" /><span>Imprimir</span>
+          <button type="button" className="ui-button ui-button--neutral utility-button" onClick={onImprimir} disabled={isBackupLoading} title="Imprimir vista actual de Caja" aria-label="Imprimir vista actual de Caja">
+            <Printer size={17} aria-hidden="true" /><span>Imprimir vista actual</span>
           </button>
         </div>
       </details>

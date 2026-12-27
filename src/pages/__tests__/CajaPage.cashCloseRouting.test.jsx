@@ -1128,7 +1128,7 @@ describe('CajaPage cash close routing', () => {
     expect(fixtures.closeAdmin).not.toHaveBeenCalled();
   });
 
-  it('refreshes the grouped attention after a confirmed Free/Local close', async () => {
+  it('shows the confirmed result, opens its receipt without repeating the close, and refreshes grouped attention', async () => {
     fixtures.hookState = makeHookState({
       actorKey: 'admin:stable-admin',
       isCloudCash: false,
@@ -1140,21 +1140,21 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
 
-    await waitFor(() => {
-      expect(fixtures.ownerClose).toHaveBeenCalledWith('100', '0', '');
-      expect(fixtures.showMessage).toHaveBeenCalledWith(
-        expect.stringContaining('Efectivo teórico: $140.00'),
-        expect.any(Function),
-        expect.objectContaining({
-          type: 'success',
-          title: 'Corte guardado',
-          confirmButtonText: 'Aceptar',
-          showCancel: false,
-          isDismissible: true
-        })
-      );
-      expect(dispatchSpy.mock.calls.some(([event]) => event.type === 'lanzo:cash-sync-updated')).toBe(true);
-    });
+    expect(await screen.findByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    expect(screen.getByRole('heading', { level: 3, name: 'Corte confirmado' })).toBeVisible();
+    expect(screen.getByText('Caja Local · Mostrador 1')).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Comprobante' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('Confirmado');
+    expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('No configurado');
+    fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+    expect(screen.getByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
+    expect(screen.getByText('Efectivo esperado').parentElement).toHaveTextContent('$140.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Volver al resultado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(fixtures.ownerClose).toHaveBeenCalledWith('100', '0', '');
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+    expect(dispatchSpy.mock.calls.some(([event]) => event.type === 'lanzo:cash-sync-updated')).toBe(true);
   });
 
   it('keeps a confirmed cash close successful when the Drive upload fails', async () => {
@@ -1175,26 +1175,43 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
 
-    await waitFor(() => {
-      expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
-      expect(backupManager.backup).toHaveBeenCalledWith({
-        reason: 'cash_close',
-        manual: true,
-        includeBlob: true
-      });
-      expect(uploadBackup).toHaveBeenCalledTimes(1);
-      expect(fixtures.showMessage).toHaveBeenCalledWith(
-        expect.stringContaining('El respaldo local quedó guardado, pero no se confirmó la subida a Google Drive.'),
-        expect.any(Function),
-        expect.objectContaining({
-          type: 'warning',
-          title: 'Corte guardado'
-        })
-      );
-    });
+    expect(await screen.findByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    await waitFor(() => expect(uploadBackup).toHaveBeenCalledTimes(1));
+    expect(backupManager.backup).toHaveBeenCalledWith({ reason: 'cash_close', manual: true, includeBlob: true });
+    expect(screen.getByRole('region', { name: 'Resultado financiero' })).toHaveTextContent('Corte confirmado');
+    expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('Copia localConfirmado');
+    expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('Google DriveFallido');
+    expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('no se confirmó la subida a Google Drive');
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the financial close confirmed and gives the supported action for a locked backup', async () => {
+  it('shows pending post-close synchronization separately and retries only the refresh', async () => {
+    fixtures.hookState = makeHookState({ isCloudCash: false });
+    fixtures.ownerClose.mockResolvedValue({
+      success: true,
+      syncPending: true,
+      cashSessionId: fixtures.currentCashSessionId,
+      summary: {
+        cashSessionId: fixtures.currentCashSessionId,
+        responsable: 'Administradora A',
+        estacion: 'Mostrador 1',
+        teorico: '140',
+        contado: '140',
+        diferencia: '0'
+      }
+    });
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+
+    expect(await screen.findByRole('region', { name: 'Sincronización' })).toHaveTextContent('Pendiente de actualización');
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar estado de Caja' }));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Sincronización' })).toHaveTextContent('Actualización confirmada'));
+    expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledTimes(1);
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the financial close confirmed and provides the supported recovery action for a locked backup', async () => {
     backupManager.backup.mockRejectedValue(Object.assign(new Error('BACKUP_SESSION_LOCKED'), {
       code: 'BACKUP_SESSION_LOCKED'
     }));
@@ -1204,17 +1221,12 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
 
-    await waitFor(() => {
-      expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
-      expect(fixtures.showMessage).toHaveBeenCalledWith(
-        expect.stringContaining('No se creó el respaldo porque la sesión de respaldo está bloqueada. Desbloquea la copia local con su PIN en Configuración > Respaldos'),
-        expect.any(Function),
-        expect.objectContaining({
-          type: 'warning',
-          title: 'Corte guardado'
-        })
-      );
-    });
+    expect(await screen.findByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    const recover = await screen.findByRole('button', { name: 'Desbloquear respaldo' });
+    expect(screen.getByRole('region', { name: 'Resultado financiero' })).toHaveTextContent('Corte confirmado');
+    fireEvent.click(recover);
+    expect(screen.getByText('Respaldos de configuración')).toBeVisible();
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
   });
 
   it('confirms the first Local cut without requesting a PIN that does not exist, and opens setup without closing again', async () => {
@@ -1223,21 +1235,9 @@ describe('CajaPage cash close routing', () => {
     renderCajaPage();
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
-    await waitFor(() => expect(fixtures.showMessage).toHaveBeenCalledWith(
-      expect.stringContaining('No se creó el respaldo porque todavía no has configurado el PIN.'),
-      expect.any(Function),
-      expect.objectContaining({
-        title: 'Corte guardado', type: 'warning',
-        extraButton: expect.objectContaining({ text: 'Configurar respaldo' })
-      })
-    ));
-    const [message, , options] = fixtures.showMessage.mock.calls.at(-1);
-    expect(message).toContain('Diferencia: $0.00');
-    expect(message).toContain('No necesitas repetir el corte.');
-    expect(message).not.toContain('Desbloquea');
-    expect(message).not.toContain('Respaldo creado');
-    expect(screen.queryByRole('dialog', { name: 'Corte de caja del propietario' })).not.toBeInTheDocument();
-    await act(async () => options.extraButton.action());
+    expect(await screen.findByRole('button', { name: 'Configurar respaldo' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('No se creó el respaldo porque todavía no has configurado el PIN.');
+    fireEvent.click(screen.getByRole('button', { name: 'Configurar respaldo' }));
     expect(screen.getByText('Respaldos de configuración')).toBeVisible();
     expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
     expect(backupManager.backup).toHaveBeenCalledTimes(1);
@@ -1250,12 +1250,8 @@ describe('CajaPage cash close routing', () => {
     renderCajaPage();
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
-    await waitFor(() => expect(fixtures.showMessage).toHaveBeenCalledWith(
-      expect.stringContaining('No necesitas repetir el corte.'),
-      expect.any(Function),
-      expect.objectContaining({ extraButton: expect.objectContaining({ text: 'Desbloquear respaldo' }) })
-    ));
-    await act(async () => fixtures.showMessage.mock.calls.at(-1)[2].extraButton.action());
+    expect(await screen.findByRole('button', { name: 'Desbloquear respaldo' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Desbloquear respaldo' }));
     expect(screen.getByText('Respaldos de configuración')).toBeVisible();
     expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
   });
@@ -1267,12 +1263,8 @@ describe('CajaPage cash close routing', () => {
     await waitForCashPageReady();
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
-    await waitFor(() => expect(fixtures.showMessage).toHaveBeenCalledWith(
-      expect.stringContaining('Pide a una persona con permiso de respaldos'),
-      expect.any(Function),
-      expect.objectContaining({ title: 'Corte guardado' })
-    ));
-    expect(fixtures.showMessage.mock.calls.at(-1)[2]).not.toHaveProperty('extraButton');
+    expect(await screen.findByRole('region', { name: 'Respaldo' })).toHaveTextContent('Pide a una persona con permiso de respaldos');
+    expect(screen.queryByRole('button', { name: 'Configurar respaldo' })).not.toBeInTheDocument();
     expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
   });
 
@@ -1282,35 +1274,28 @@ describe('CajaPage cash close routing', () => {
     await waitForCashPageReady();
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
-    await waitFor(() => expect(fixtures.showMessage).toHaveBeenCalledWith(
-      expect.stringContaining('No se confirmó la creación de un archivo de respaldo.'),
-      expect.any(Function),
-      expect.objectContaining({ title: 'Corte guardado', type: 'warning' })
-    ));
-    expect(fixtures.showMessage.mock.calls.at(-1)[0]).not.toContain('Respaldo creado correctamente.');
+    expect(await screen.findByRole('region', { name: 'Respaldo' })).toHaveTextContent('No se confirmó la creación de un archivo de respaldo.');
+    expect(screen.getByRole('region', { name: 'Resultado financiero' })).toHaveTextContent('Corte confirmado');
     expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
     expect(uploadBackup).not.toHaveBeenCalled();
   });
 
-  it('prevents repeated close clicks while a confirmed cut is generating a file', async () => {
+  it('keeps a pending backup separate and lets the operator close the result without repeating the cut', async () => {
     let finishBackup;
     backupManager.backup.mockReturnValue(new Promise(resolve => { finishBackup = resolve; }));
     fixtures.hookState = makeHookState({ isCloudCash: false });
     renderCajaPage();
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
-    const confirm = screen.getByRole('button', { name: 'Confirmar cierre local' });
-    fireEvent.click(confirm);
-    fireEvent.click(confirm);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    expect(await screen.findByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
     await waitFor(() => expect(backupManager.backup).toHaveBeenCalledTimes(1));
-    fireEvent.click(confirm);
-    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('Copia localPendiente');
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
+    expect(await screen.findByRole('button', { name: 'Ver resultado' })).toBeVisible();
     await act(async () => finishBackup({ success: true, fileName: 'cash-close.lzbk' }));
-    expect(fixtures.showMessage).toHaveBeenCalledWith(
-      expect.stringContaining('Respaldo creado correctamente.'),
-      expect.any(Function),
-      expect.objectContaining({ title: 'Corte guardado', type: 'success' })
-    );
-    expect(screen.queryByRole('dialog', { name: 'Corte de caja del propietario' })).not.toBeInTheDocument();
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Ver resultado' })).not.toBeInTheDocument());
+    expect(screen.queryByText('Reintentar corte')).not.toBeInTheDocument();
     expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
   });
 
@@ -1322,17 +1307,9 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
 
-    await waitFor(() => {
-      expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
-      expect(fixtures.showMessage).toHaveBeenCalledWith(
-        expect.stringContaining('Respaldo local generado con cobertura parcial'),
-        expect.any(Function),
-        expect.objectContaining({
-          type: 'warning',
-          title: 'Corte guardado'
-        })
-      );
-    });
+    expect(await screen.findByRole('region', { name: 'Respaldo' })).toHaveTextContent('cobertura parcial');
+    expect(screen.getByRole('region', { name: 'Resultado financiero' })).toHaveTextContent('Corte confirmado');
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
   });
 
   it('maps backup permission failures to the supported recovery path', () => {
@@ -1358,17 +1335,9 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
 
-    await waitFor(() => {
-      expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
-      expect(fixtures.showMessage).toHaveBeenCalledWith(
-        expect.stringContaining('El respaldo local y la subida a Google Drive quedaron confirmados, pero la limpieza de copias anteriores está pendiente'),
-        expect.any(Function),
-        expect.objectContaining({
-          type: 'warning',
-          title: 'Corte guardado'
-        })
-      );
-    });
+    expect(await screen.findByRole('region', { name: 'Respaldo' })).toHaveTextContent('Google DriveConfirmado');
+    expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('limpieza de copias anteriores está pendiente');
+    expect(screen.getByRole('region', { name: 'Resultado financiero' })).toHaveTextContent('Corte confirmado');
   });
 
   it('keeps the cash close confirmed and warns when Drive transfer state is uncertain', async () => {
@@ -1394,17 +1363,9 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
 
-    await waitFor(() => {
-      expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
-      expect(fixtures.showMessage).toHaveBeenCalledWith(
-        expect.stringContaining('El respaldo local se guardó. No se pudo determinar si Google Drive terminó la transferencia; revisa Drive antes de volver a intentarlo.'),
-        expect.any(Function),
-        expect.objectContaining({
-          type: 'warning',
-          title: 'Corte guardado'
-        })
-      );
-    });
+    expect(await screen.findByRole('region', { name: 'Respaldo' })).toHaveTextContent('No se pudo determinar si Google Drive terminó la transferencia');
+    expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('Google DrivePendiente de verificación');
+    expect(screen.getByRole('region', { name: 'Resultado financiero' })).toHaveTextContent('Corte confirmado');
     expect(fixtures.closeAdmin).not.toHaveBeenCalled();
   });
 
@@ -1443,7 +1404,11 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre administrativo' }));
 
     await waitFor(() => expect(fixtures.closeAdmin).toHaveBeenCalledWith({ cashSessionId: 'cash-foreign-staff' }));
-    expect(fixtures.showMessage).toHaveBeenCalledWith('Cierre administrativo completado.', null, { type: 'success' });
+    expect(await screen.findByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Resultado financiero' })).toHaveTextContent('Corte confirmado');
+    fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+    expect(screen.getByRole('dialog', { name: 'Comprobante de corte' })).toHaveTextContent('Este comprobante es parcial');
+    expect(fixtures.closeAdmin).toHaveBeenCalledTimes(1);
   });
 
   it('keeps Staff foreign handoff blocking and de-emphasizes technical identifiers', () => {

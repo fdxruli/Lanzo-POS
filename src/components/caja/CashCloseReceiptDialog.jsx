@@ -1,0 +1,292 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeft, CheckCircle2, FileText, Printer, ShieldCheck, X } from 'lucide-react';
+import './CashCloseReceiptDialog.css';
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]', 'button:not([disabled])', 'input:not([disabled])', 'select:not([disabled])',
+  'textarea:not([disabled])', '[tabindex]:not([tabindex="-1"])'
+].join(',');
+
+const backupStatusLabels = Object.freeze({
+  pending: 'Pendiente',
+  confirmed: 'Confirmado',
+  partial: 'Parcial',
+  failed: 'Fallido',
+  unavailable: 'No disponible',
+  not_configured: 'No configurado',
+  pending_verification: 'Pendiente de verificación'
+});
+
+const statusLabel = (status) => backupStatusLabels[status] || 'No disponible';
+
+const ReceiptDocument = ({ receipt }) => (
+  <article className="cash-close-receipt" id="cash-close-receipt-print-root">
+    <header className="cash-close-receipt__header">
+      <p className="cash-close-receipt__eyebrow">Comprobante de corte de caja</p>
+      <h1>{receipt.businessName || 'Comprobante de corte'}</h1>
+      <p className="cash-close-receipt__status"><CheckCircle2 size={17} aria-hidden="true" /> {receipt.operationStatusLabel}</p>
+    </header>
+
+    <section className="cash-close-receipt__identity" aria-label="Identidad del corte">
+      <h2>Datos del corte</h2>
+      <dl>
+        {receipt.sessionId && <div><dt>Sesión</dt><dd>{receipt.sessionId}</dd></div>}
+        <div><dt>Estación</dt><dd>{receipt.station}</dd></div>
+        <div><dt>Tipo de Caja</dt><dd>{receipt.cashType}</dd></div>
+        <div><dt>Responsable de apertura</dt><dd>{receipt.openingResponsible}</dd></div>
+        <div><dt>Cierre realizado por</dt><dd>{receipt.closingResponsible}</dd></div>
+        <div><dt>Fecha y hora de apertura</dt><dd>{receipt.openedAtLabel}</dd></div>
+        <div><dt>Fecha y hora de cierre</dt><dd>{receipt.closedAtLabel}</dd></div>
+        <div><dt>Modalidad</dt><dd>{receipt.closingModeLabel}</dd></div>
+        <div><dt>Procedencia del importe</dt><dd>{receipt.sourceLabel}</dd></div>
+      </dl>
+    </section>
+
+    <section className="cash-close-receipt__financial" aria-label="Importes del corte">
+      <h2>Resumen de efectivo</h2>
+      <dl>
+        <div><dt>Fondo inicial</dt><dd>{receipt.openingFundLabel}</dd></div>
+        <div><dt>Efectivo esperado</dt><dd>{receipt.amounts.expected.label}</dd></div>
+        <div className="cash-close-receipt__financial-primary"><dt>Efectivo contado</dt><dd>{receipt.amounts.counted.label}</dd></div>
+        <div className="cash-close-receipt__financial-difference"><dt>Diferencia</dt><dd>{receipt.amounts.difference.label}</dd></div>
+        <div><dt>Fondo declarado para el siguiente turno</dt><dd>{receipt.amounts.nextShiftFund.label}</dd></div>
+      </dl>
+    </section>
+
+    {receipt.comments && (
+      <section className="cash-close-receipt__comments">
+        <h2>Comentarios del cierre</h2>
+        <p>{receipt.comments}</p>
+      </section>
+    )}
+
+    {receipt.warnings.length > 0 && (
+      <section className="cash-close-receipt__warnings" aria-label="Advertencias del comprobante">
+        <h2>Información por verificar</h2>
+        <ul>{receipt.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+      </section>
+    )}
+    <footer className="cash-close-receipt__footer">La confirmación del corte es independiente del estado de sus respaldos.</footer>
+  </article>
+);
+
+const OutcomeSummary = ({ receipt, backup, sync, onViewReceipt, onPrint, printMessage, onRecoverBackup, onSync }) => (
+  <div className="cash-close-outcome">
+    <div className="cash-close-outcome__financial" role="region" aria-label="Resultado financiero">
+      <span className="cash-close-outcome__icon" aria-hidden="true"><CheckCircle2 size={24} /></span>
+      <div>
+        <p className="cash-close-outcome__eyebrow">Resultado financiero</p>
+        <h3>Corte confirmado</h3>
+        <p>{receipt.cashType} · {receipt.station}</p>
+      </div>
+    </div>
+    <dl className="cash-close-outcome__amounts">
+      <div><dt>Efectivo contado</dt><dd>{receipt.amounts.counted.label}</dd></div>
+      <div><dt>Diferencia</dt><dd>{receipt.amounts.difference.label}</dd></div>
+    </dl>
+
+    <section className="cash-close-outcome__receipt" aria-label="Comprobante">
+      <div><FileText size={19} aria-hidden="true" /><div><h3>Comprobante</h3><p>Consulta este mismo corte o usa la impresión del navegador para guardarlo como PDF.</p></div></div>
+      <div className="cash-close-outcome__actions">
+        <button type="button" className="ui-button ui-button--secondary" onClick={onViewReceipt}>Ver comprobante</button>
+        <button type="button" className="ui-button ui-button--primary" onClick={onPrint}><Printer size={16} aria-hidden="true" /> Imprimir / guardar PDF</button>
+      </div>
+    </section>
+
+    <section className={`cash-close-outcome__backup${backup.requiresAction ? ' is-warning' : ''}`} aria-label="Respaldo">
+      <div className="cash-close-outcome__backup-heading"><ShieldCheck size={19} aria-hidden="true" /><h3>Respaldo</h3></div>
+      <dl>
+        <div><dt>Copia local</dt><dd><span className={`cash-close-backup-status is-${backup.local.status}`}>{statusLabel(backup.local.status)}</span></dd></div>
+        <div><dt>Google Drive</dt><dd><span className={`cash-close-backup-status is-${backup.drive.status}`}>{statusLabel(backup.drive.status)}</span></dd></div>
+      </dl>
+      <p>{backup.message}</p>
+      {backup.requiresAction && backup.canRecover && (
+        <button type="button" className="ui-button ui-button--secondary" onClick={onRecoverBackup}>{backup.recoveryLabel || 'Revisar respaldos'}</button>
+      )}
+      {backup.requiresAction && !backup.canRecover && <p className="cash-close-outcome__permission">Pide a una persona con permiso de respaldos que revise esta copia.</p>}
+    </section>
+    {sync && (
+      <section className={`cash-close-outcome__sync${sync.status === 'pending' ? ' is-warning' : ''}`} aria-label="Sincronización">
+        <h3>Sincronización</h3>
+        <p><strong>{sync.label}</strong> · {sync.message}</p>
+        {sync.status === 'pending' && onSync && <button type="button" className="ui-button ui-button--secondary" onClick={onSync}>Actualizar estado de Caja</button>}
+      </section>
+    )}
+    {printMessage && <p className="cash-close-receipt__print-status" role="status" aria-live="polite">{printMessage}</p>}
+  </div>
+);
+
+/** A shared receipt viewer and post-close result surface for one cash close. */
+const CashCloseReceiptDialog = ({
+  receipt,
+  backup = null,
+  sync = null,
+  onClose,
+  onRecoverBackup = null,
+  onSync = null,
+  returnFocusRef = null,
+  initiallyOpen = true
+}) => {
+  const dialogRef = useRef(null);
+  const titleRef = useRef(null);
+  const previousFocusRef = useRef(null);
+  const printAfterRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  const returnFocusTargetRef = useRef(null);
+  const hasActionWarningRef = useRef(Boolean(backup?.requiresAction || sync?.status === 'pending'));
+  const [isOpen, setIsOpen] = useState(initiallyOpen);
+  const [isReceiptView, setIsReceiptView] = useState(!backup);
+  const [printMessage, setPrintMessage] = useState('');
+  const hasActionWarning = Boolean(backup?.requiresAction || sync?.status === 'pending');
+  const safeBackup = backup || null;
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    returnFocusTargetRef.current = returnFocusRef?.current || null;
+    hasActionWarningRef.current = hasActionWarning;
+  }, [hasActionWarning, onClose, returnFocusRef]);
+
+  const handleClose = useCallback(() => {
+    setIsOpen(false);
+    onCloseRef.current?.({ keepVisible: hasActionWarningRef.current });
+  }, []);
+
+  const handleAfterPrint = useCallback(() => {
+    setPrintMessage('La ventana de impresión se cerró. El corte sigue confirmado; puedes volver a intentarlo si cancelaste.');
+    printAfterRef.current = false;
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const trigger = returnFocusTargetRef.current;
+    previousFocusRef.current = trigger?.isConnected ? trigger : document.activeElement;
+    titleRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        handleClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = [...(dialogRef.current?.querySelectorAll(FOCUSABLE_SELECTOR) || [])]
+        .filter((element) => !element.hidden && element.getAttribute('aria-hidden') !== 'true');
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialogRef.current?.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      if (printAfterRef.current) {
+        window.removeEventListener('afterprint', handleAfterPrint);
+        printAfterRef.current = false;
+      }
+      const previous = previousFocusRef.current;
+      if (previous?.isConnected) previous.focus();
+      else document.querySelector('.caja-page__title')?.focus();
+    };
+  }, [handleAfterPrint, handleClose, isOpen]);
+
+  useEffect(() => {
+    if (isOpen) titleRef.current?.focus();
+  }, [isOpen, isReceiptView]);
+
+  const printReceipt = () => {
+    if (typeof window.print !== 'function') {
+      setPrintMessage('El navegador no dispone de impresión en esta vista. El corte sigue confirmado.');
+      return;
+    }
+    try {
+      setPrintMessage('El navegador abrirá la impresión. Elige una impresora o Guardar como PDF.');
+      window.addEventListener('afterprint', handleAfterPrint, { once: true });
+      printAfterRef.current = true;
+      window.print();
+    } catch {
+      window.removeEventListener('afterprint', handleAfterPrint);
+      printAfterRef.current = false;
+      setPrintMessage('No se pudo abrir la impresión. El corte sigue confirmado y puedes volver a intentarlo.');
+    }
+  };
+
+  const receiptPanel = (
+    <>
+      <div className="cash-close-receipt-dialog__toolbar">
+        {safeBackup && (
+          <button type="button" className="ui-button ui-button--ghost" onClick={() => setIsReceiptView(false)}>
+            <ArrowLeft size={16} aria-hidden="true" /> Volver al resultado
+          </button>
+        )}
+        <button type="button" className="ui-button ui-button--primary" onClick={printReceipt}>
+          <Printer size={16} aria-hidden="true" /> Imprimir / guardar PDF
+        </button>
+      </div>
+      {printMessage && <p className="cash-close-receipt__print-status" role="status" aria-live="polite">{printMessage}</p>}
+      <ReceiptDocument receipt={receipt} />
+    </>
+  );
+
+  if (!receipt) return null;
+  if (!isOpen) {
+    return hasActionWarning ? (
+      <aside className="cash-close-outcome-notice" role="status" aria-live="polite">
+        <div><strong>Corte confirmado</strong><span>{sync?.status === 'pending' ? sync.message : safeBackup?.message}</span></div>
+        <button type="button" className="ui-button ui-button--secondary" onClick={() => { setIsReceiptView(false); setIsOpen(true); }}>Ver resultado</button>
+      </aside>
+    ) : null;
+  }
+
+  return (
+    <div className="cash-close-receipt-dialog-backdrop">
+      <section
+        ref={dialogRef}
+        className="cash-close-receipt-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cash-close-receipt-dialog-title"
+        tabIndex={-1}
+      >
+        <header className="cash-close-receipt-dialog__header">
+          <div>
+            <p className="cash-close-receipt-dialog__eyebrow">Caja</p>
+            <h2 id="cash-close-receipt-dialog-title" ref={titleRef} tabIndex={-1}>
+              {safeBackup && !isReceiptView ? 'Corte confirmado' : 'Comprobante de corte'}
+            </h2>
+          </div>
+          <button type="button" className="cash-close-receipt-dialog__close" onClick={handleClose} aria-label="Cerrar comprobante">
+            <X size={20} aria-hidden="true" />
+          </button>
+        </header>
+        <div className="cash-close-receipt-dialog__body">
+          {safeBackup && !isReceiptView ? (
+            <>
+              <OutcomeSummary
+                receipt={receipt}
+                backup={safeBackup}
+                sync={sync}
+                onViewReceipt={() => setIsReceiptView(true)}
+                onPrint={printReceipt}
+                printMessage={printMessage}
+                onRecoverBackup={onRecoverBackup}
+                onSync={onSync}
+              />
+              <div className="cash-close-receipt-print-only"><ReceiptDocument receipt={receipt} /></div>
+            </>
+          ) : receiptPanel}
+        </div>
+      </section>
+    </div>
+  );
+};
+
+export default CashCloseReceiptDialog;

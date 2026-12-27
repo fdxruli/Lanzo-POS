@@ -224,6 +224,8 @@ const CajaAdminCashAuditModal = ({
         closeResult = {
           closed: true,
           cashSessionId: session.id,
+          cashSession: result.cashSession || null,
+          closingMode: mode,
           ...(result.syncPending ? { syncPending: true } : {}),
           ...(result.syncErrorCode ? { syncErrorCode: result.syncErrorCode } : {})
         };
