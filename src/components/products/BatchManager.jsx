@@ -16,7 +16,7 @@ import './BatchManager.css';
 
 export default function BatchManager({ selectedProductId, onProductSelect }) {
   const menu = useInventoryCatalogStore((state) => state.menu);
-  const refreshData = useInventoryCatalogStore((state) => state.loadInitialProducts);
+  const refreshData = useInventoryCatalogStore((state) => state.reconcileProductById);
 
   const selectedProductFromMenu = useMemo(
     () => menu.find((product) => product.id === selectedProductId),
@@ -111,6 +111,9 @@ export default function BatchManager({ selectedProductId, onProductSelect }) {
             </div>
             <p>Existencias, historial y movimientos de sus lotes.</p>
           </div>
+          {controller.catalogPending && <p role="status">
+            Actualización del catálogo pendiente. Usa Actualizar para volver a consultar sin repetir la operación.
+          </p>}
           <BatchTable
             product={selectedProduct}
             features={features}

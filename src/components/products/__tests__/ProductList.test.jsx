@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import 'fake-indexeddb/auto';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -70,6 +71,10 @@ vi.mock('../../../hooks/usePharmacyLaboratoryCatalog', () => ({
 }));
 vi.mock('../../../store/useInventoryCatalogStore', () => ({
   useInventoryCatalogStore: (selector) => selector(mocks.catalogState)
+}));
+vi.mock('../../../services/products/inventoryView', () => ({
+  inventoryContext: () => 'test',
+  readInventoryView: async (ids) => ({ batches: await mocks.queryBatchesByProductIdsAndActive(ids) })
 }));
 vi.mock('../../../services/database', () => ({
   searchProductsInDB: mocks.searchProductsInDB,

@@ -1,3 +1,5 @@
+import { useInventoryView } from '../../hooks/useInventoryView';
+import { inventoryContext } from '../../services/products/inventoryView';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { posSyncOrchestrator } from '../../services/sync/posSyncOrchestrator';
@@ -69,10 +71,12 @@ const mergeReceiptHistory = (local, cloud, submittedOperationId) => {
 };
 
 export default function InventoryEntryModal({ product: productProp, onClose, onCompleted }) {
-  const localProduct = useLiveQuery(
-    () => db.table(STORES.MENU).get(productProp.id),
-    [productProp.id]
-  );
+  const ids = useMemo(() => [productProp.id], [productProp.id]);
+  const [revision, setRevision] = useState(null);
+  const view = useInventoryView(ids, revision);
+  const localProduct = view?.products?.[0];
+  const [estimate, setEstimate] = useState(null);
+  const [credited, setCredited] = useState(null);
   const productLoaded = localProduct?.id === productProp.id;
   const product = productLoaded ? localProduct : productProp;
   const businessTimezone = useAppStore((state) => state.companyProfile?.timezone);
@@ -85,10 +89,7 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
   const [zeroCostReference, setZeroCostReference] = useState('');
   const [supplier, setSupplier] = useState('');
   const [occurredAt, setOccurredAt] = useState(() => formatBusinessDateTimeInput(new Date(), receiptTimezone));
-  const [batches, setBatches] = useState([]);
-  const [archivedBatches, setArchivedBatches] = useState([]);
-  const [batchSelection, setBatchSelection] = useState('');
-  const [loadedBatchScope, setLoadedBatchScope] = useState(null);
+  const [destination, setDestination] = useState(null);
   const [manufacturerBatchId, setManufacturerBatchId] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
   const [documentType, setDocumentType] = useState('factura');
@@ -126,7 +127,8 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
   const loadCloudHistory = medicine && Boolean(currentObservation && licenseKey) && isCloudProductsSyncEnabled(licenseDetails);
   const localEvents = currentObservation?.events || [];
   const cloudEvents = cloudConfirmation ? localEvents : [];
-  const cloudEvent = cloudEvents.filter((entry) => entry.syncDisposition === 'cloud_authoritative').at(-1);
+  const authoritative = cloudEvents.filter((entry) => entry.syncDisposition === 'cloud_authoritative');
+  const cloudEvent = authoritative.find((entry) => entry.operationId === operationIdRef.current) || authoritative.at(-1);
   const localReceipts = medicine ? localEvents.filter((entry) => entry.metadata?.pharmacyReceipt) : [];
   const confirmedOperations = localReceipts
     .filter((entry) => entry.syncDisposition === 'cloud_authoritative' && entry.synced && !entry.rejectionCode)
@@ -138,59 +140,50 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
     && entry.syncDisposition !== 'local_only' && !entry.synced && entry.operationId && entry.metadata?.pharmacyReceipt);
   const legacyReview = cloudMedicine && (Boolean(legacyPending) || cloudEvents.some((entry) => entry.syncDisposition === 'local_only'
     || (entry.syncDisposition !== 'cloud_authoritative' && !entry.synced)));
-  const confirmedSubmission = cloudEvent?.synced && !cloudEvent.rejectionCode && cloudEvent.operationId === operationIdRef.current;
-  const pendingCloudReceipt = cloudEvent && !cloudEvent.synced && !cloudEvent.rejectionCode;
+  const remoteConfirmed = (cloudEvent?.synced || cloudEvent?.cloudConfirmed) && !cloudEvent.rejectionCode;
+  const projectionPending = remoteConfirmed && (cloudEvent.localReconciliationPending || !cloudEvent.synced);
+  const confirmedSubmission = remoteConfirmed && (projectionPending || cloudEvent.operationId === operationIdRef.current);
+  const pendingCloudReceipt = cloudEvent && !remoteConfirmed && !cloudEvent.rejectionCode;
   const eventToVerify = legacyPending || (pendingCloudReceipt ? cloudEvent : null);
   const sending = saving && cloudConfirmation;
   const special = medicine && isSpecialPharmacyProduct(product);
   const unit = resolveProductSaleUnit(product) || 'pza';
   const batchManaged = product?.batchManagement?.enabled === true;
   const productExpirationMode = product?.expirationMode || product?.expiration_mode || 'NONE';
-  const batchScope = useMemo(() => ({ productId, batchManaged, medicine, productExpirationMode }),
-    [productId, batchManaged, medicine, productExpirationMode]);
+  const projectionReady = confirmedSubmission && !projectionPending;
+  useEffect(() => {
+    if (projectionReady) setRevision(cloudEvent.operationId);
+  }, [projectionReady, cloudEvent?.operationId]);
+  const { batches, archivedBatches } = useMemo(() => {
+    const items = batchManaged ? view?.batches || [] : [];
+    const available = (item) => medicine
+      ? isPharmacyReceiptDestination(item) && item.manufacturerBatchId?.trim()
+        && item.expiryDate && isCurrentReceiptDate(item, businessTimezone)
+      : !isBatchArchived(item) && (productExpirationMode !== 'STRICT'
+        || (item.manufacturerBatchId?.trim() && isCurrentReceiptDate(item, businessTimezone)));
+    return { batches: items.filter(available), archivedBatches: items.filter((item) => !available(item)) };
+  }, [view, batchManaged, medicine, businessTimezone, productExpirationMode]);
   const explicitDestination = medicine || productExpirationMode === 'STRICT';
+  useEffect(() => {
+    if (!explicitDestination && view && !view.error && destination?.productId !== productId) {
+      setDestination({ productId, id: batches.length === 1 ? batches[0].id : '' });
+    }
+  }, [batches, destination, explicitDestination, productId, view]);
+  const batchSelection = destination?.productId === productId ? destination.id : '';
   const batchId = explicitDestination && batchSelection === NEW_BATCH ? '' : batchSelection;
   const selectedBatch = batches.find((batch) => batch.id === batchId);
-  const batchReady = loadedBatchScope === batchScope;
-  const destinationPending = explicitDestination && batchManaged && (
-    !batchReady || !batchSelection || (batchSelection !== NEW_BATCH && !selectedBatch)
+  const batchReady = Boolean(view && !view.error && (explicitDestination || destination?.productId === productId));
+  const destinationPending = batchManaged && (
+    !batchReady || (explicitDestination && !batchSelection) || (batchSelection && batchSelection !== NEW_BATCH && !selectedBatch)
   );
   const newBatchChosen = explicitDestination ? batchReady && batchSelection === NEW_BATCH : !batchId;
-  const nextStock = useMemo(
-    () => Number(product?.stock || 0) + (Number(quantity) || 0),
-    [product?.stock, quantity]
-  );
+  const stock = estimate ? estimate.stock : product.stock;
+  const incoming = estimate?.quantity ?? (Number(quantity) || 0);
+  const nextStock = stock === null || stock === undefined ? '—' : Number(stock) + incoming;
   const blocked = (medicine && (
     special || pharmacy.status !== 'confirmed' || !batchManaged ||
     product?.conversionFactor?.enabled === true
   )) || cloudProductNotReady;
-
-  useEffect(() => {
-    let active = true;
-    if (explicitDestination) {
-      setBatchSelection('');
-      setBatches([]);
-      setArchivedBatches([]);
-    }
-    if (batchManaged) {
-      db.table(STORES.PRODUCT_BATCHES).where('productId').equals(productId).toArray()
-        .then((items) => {
-          if (!active) return;
-          const available = (item) => medicine
-            ? isPharmacyReceiptDestination(item) && item.manufacturerBatchId?.trim()
-              && item.expiryDate && isCurrentReceiptDate(item, businessTimezone)
-            : !isBatchArchived(item) && (productExpirationMode !== 'STRICT'
-              || (item.manufacturerBatchId?.trim() && isCurrentReceiptDate(item, businessTimezone)));
-          const usable = items.filter(available);
-          setArchivedBatches(items.filter((item) => !available(item)));
-          setBatches(usable);
-          if (!explicitDestination && usable.length === 1) setBatchSelection(usable[0].id);
-          setLoadedBatchScope(batchScope);
-        })
-        .catch(() => { if (active) setError('No se pudieron consultar los lotes.'); });
-    }
-    return () => { active = false; };
-  }, [batchScope, batchManaged, medicine, productId, productExpirationMode, businessTimezone, explicitDestination]);
 
   useEffect(() => {
     if (!loadCloudHistory) return;
@@ -216,11 +209,13 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
 
   const submit = async (event) => {
     event.preventDefault();
-    if (submittingRef.current || blocked || pendingCloudReceipt || confirmedSubmission || legacyReview) return;
+    if (submittingRef.current || credited || blocked || pendingCloudReceipt || confirmedSubmission || legacyReview) return;
     if (destinationPending) {
       setError('Elige un lote existente o un lote nuevo antes de confirmar la recepción.');
       return;
     }
+    const context = inventoryContext();
+    setEstimate({ stock, quantity: incoming });
     submittingRef.current = true;
     setSaving(true);
     setError('');
@@ -263,16 +258,25 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
         manufacturerBatchId: batchId ? null : manufacturerBatchId.trim(),
         expiryDate: batchId ? null : expiryDate, entryKind: 'restock', metadata
       });
+      if (context !== inventoryContext()) return;
       if (cloudConfirmation && result?.pending) {
-        await posSyncOrchestrator.processOutbox('pharmacy_inventory_entry');
+        try {
+          await posSyncOrchestrator.processOutbox('pharmacy_inventory_entry');
+        } catch {
+          // The outbox owns this operation now. Only its event can confirm or reject it.
+          setError('No se pudo verificar la recepción. Consulta su estado antes de continuar.');
+        }
         return;
       }
       if (result?.success && !cloudMedicine) {
-        try { await onCompleted?.(); } finally { onClose(); }
+        setCredited(result);
+        try { await onCompleted?.(); } catch { /* The committed entry must never be resubmitted. */ }
+        if (context === inventoryContext()) onClose();
       }
     } catch (cause) {
       setError(inventoryEntryErrors[cause?.code] || 'No se pudo registrar la entrada. Reintenta sin cambiar los datos para evitar duplicados.');
     } finally {
+      setEstimate(null);
       submittingRef.current = false;
       setSaving(false);
     }
@@ -306,13 +310,13 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
             <label htmlFor="inventory-entry-batch">Lote</label>
             <select id="inventory-entry-batch"
               value={explicitDestination && !batchReady ? '' : batchSelection}
-              onChange={(event) => setBatchSelection(event.target.value)}
-              required={explicitDestination} disabled={explicitDestination && (!batchReady || saving)}>
+              onChange={(event) => setDestination({ productId, id: event.target.value })}
+              required={explicitDestination} disabled={!batchReady || saving}>
               {explicitDestination && <option value="">Selecciona el lote de destino</option>}
               <option value={explicitDestination ? NEW_BATCH : ''}>Registrar lote nuevo</option>
               {(!explicitDestination || batchReady ? batches : []).map((batch) => (
                 <option key={batch.id} value={batch.id}>
-                  {batch.manufacturerBatchId || batch.sku || batch.id} · {day(batch.expiryDate) || 'Sin caducidad'} · {batch.stock ?? 0} {unit}
+                  {batch.manufacturerBatchId || batch.sku || batch.id} · {day(batch.expiryDate) || 'Sin caducidad'} · {batch.stock ?? '—'} {unit}
                 </option>
               ))}
             </select>
@@ -370,10 +374,19 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
           <div className="form-group"><label htmlFor="inventory-entry-date">Fecha y hora de recepción{medicine && ` (${receiptTimezone})`}</label>
             <input id="inventory-entry-date" type="datetime-local" value={occurredAt}
               onChange={(event) => setOccurredAt(event.target.value)} required /></div>
-          {!cloudConfirmation && <div className="ui-alert ui-alert--info">
-            Existencia actual: <strong>{product.stock ?? 0} {unit}</strong>
-            {' · '}Entrada: <strong>+{Number(quantity) || 0} {unit}</strong>
+          {!cloudConfirmation && !credited && <div className="ui-alert ui-alert--info">
+            Existencia actual: <strong>{stock ?? '—'} {unit}</strong>
+            {' · '}Entrada: <strong>+{incoming} {unit}</strong>
             {' · '}Total estimado: <strong>{nextStock} {unit}</strong>
+          </div>}
+          {view?.error && <div role="alert">No se pudo actualizar la vista de existencias.{' '}
+            <button type="button" className="ui-button ui-button--secondary" onClick={view.retry}>Reintentar lectura</button>
+          </div>}
+          {credited && <div role="status">Entrada registrada. Existencia: {credited.newStock ?? '—'} {unit}</div>}
+          {confirmedSubmission && <div role="status">
+            {projectionReady && revision === cloudEvent.operationId && productLoaded
+              ? <>Vista actualizada. Existencia: {product.stock ?? '—'} {unit}</>
+              : 'Confirmada en Nube. Actualización local pendiente.'}
           </div>}
           {legacyReview && <div role="alert" className="ui-alert ui-alert--danger">
             {inventoryEntryErrors.PHARMACY_INVENTORY_REVIEW_REQUIRED}
@@ -404,7 +417,7 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
             {historyError && <small role="status">{historyError}</small>}
             <small>Registro auxiliar local y Cloud; no sustituye libros sanitarios oficiales.</small>
           </section>}
-          {error && <div className="ui-alert ui-alert--danger" role="alert">{error}</div>}
+          {error && !confirmedSubmission && !credited && <div className="ui-alert ui-alert--danger" role="alert">{error}</div>}
         </div>
         <div className="modal-footer">
           <button type="button" className="ui-button ui-button--ghost" onClick={onClose} disabled={saving}>Cancelar</button>
@@ -419,7 +432,7 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
                 setError(inventoryEntryErrors[cause?.code] || 'No se pudo verificar la recepción. Intenta de nuevo.');
               }
               finally { setSaving(false); }
-            }}>Verificar recepción</button> : <button type="submit" className="ui-button ui-button--primary" disabled={saving || blocked || confirmedSubmission || legacyReview || destinationPending}>
+            }}>Verificar recepción</button> : <button type="submit" className="ui-button ui-button--primary" disabled={saving || Boolean(credited) || blocked || confirmedSubmission || legacyReview || destinationPending}>
             {saving ? 'Guardando…' : medicine ? 'Confirmar recepción' : 'Agregar existencia'}
           </button>}
         </div>

@@ -217,6 +217,7 @@ export const pullCatalogChanges = async (licenseKeyOverride = null, { actorHandl
     notifyProductsChanged({
       source: 'productSyncHandler.confirmedProjectionReconciliation',
       operation: 'reconciled',
+      licenseKey, actorGeneration, syncSequence,
       applied: confirmedProjectionReconciliation.reconciled,
       timestamp: Date.now()
     });
