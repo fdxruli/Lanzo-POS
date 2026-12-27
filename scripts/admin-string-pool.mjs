@@ -12,7 +12,7 @@ export function adminStringPool() {
         function visit(node, parent) {
           if (!node?.type) return;
           if (node.type === 'Literal' && typeof node.value === 'string'
-            && node.value.length >= 6 && (
+            && node.value.length >= 4 && (
               (parent.type === 'Property' && parent.value === node)
               || (parent.type === 'CallExpression' && parent.callee !== node)
               || parent.type === 'ArrayExpression'
@@ -29,8 +29,12 @@ export function adminStringPool() {
         visit(this.parse(code));
         const declarations = [];
         const edits = [];
+        let nextNameIndex = 0;
         for (const [literal, nodes] of groups) {
-          const name = '$$Q' + declarations.length.toString(36);
+          let name;
+          do {
+            name = '$' + (nextNameIndex++).toString(36);
+          } while (code.includes(name));
           const declaration = name + '=' + literal;
           if (nodes.length * (literal.length - name.length) <= declaration.length + 1) continue;
           declarations.push(declaration);

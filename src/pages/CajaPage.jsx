@@ -20,8 +20,7 @@ import { backupManager } from '../services/backup/backupManager';
 import { useSettingsAccess } from '../services/auth/useSettingsAccess';
 import { LOCAL_BACKUP_ROUTE } from '../utils/backupRuntimeNotice';
 import * as googleDriveService from '../services/googleDriveService';
-import CashCloseReceiptDialog from '../components/caja/CashCloseReceiptDialog';
-import { buildCashCloseReceipt } from '../services/cash/cashCloseReceipt';
+import LazyCashCloseReceiptDialog from '../components/caja/LazyCashCloseReceiptDialog';
 import { Money } from '../utils/moneyMath';
 import { resolveCashSessionAmounts } from '../services/cajaProjection';
 import { generateIdempotencyKey } from '../services/sync/idempotency';
@@ -468,8 +467,8 @@ export default function CajaPage() {
   ]);
   const cashClosePresentation = cashClosePresentationState?.scopeKey === cashClosePresentationScope
     ? (
-      <CashCloseReceiptDialog
-        receipt={cashClosePresentationState.receipt}
+      <LazyCashCloseReceiptDialog
+        receiptInput={cashClosePresentationState.receiptInput}
         backup={cashClosePresentationState.backup}
         sync={cashClosePresentationState.sync}
         initiallyOpen={cashClosePresentationState.initiallyOpen}
@@ -478,7 +477,7 @@ export default function CajaPage() {
             if (actorRuntimeController.getState().generation === cashHistoryGeneration) navigate(LOCAL_BACKUP_ROUTE);
           }
           : null}
-        onSync={() => handleRetryPostCloseSync(cashClosePresentationState?.receipt)}
+        onSync={() => handleRetryPostCloseSync(cashClosePresentationState?.receiptInput)}
         onClose={({ keepVisible } = {}) => {
           if (!keepVisible) setCashClosePresentationState(null);
           else setCashClosePresentationState((current) => current
@@ -1316,7 +1315,7 @@ export default function CajaPage() {
     setReviewCashSessionId(null);
     if (result?.closed) {
       notifyCashSessionAttentionRefresh();
-      const receipt = buildCashCloseReceipt({
+      const receiptInput = {
         session: result.cashSession || null,
         confirmedSessionId: result.cashSessionId || null,
         operationConfirmed: true,
@@ -1325,11 +1324,10 @@ export default function CajaPage() {
         cashAuthority: 'cloud',
         businessName,
         businessTimezone
-      });
-      if (!receipt) return;
+      };
       setCashClosePresentationState({
         scopeKey: cashClosePresentationScope,
-        receipt,
+        receiptInput,
         initiallyOpen: true,
         sync: result.syncPending
           ? { status: 'pending', label: 'Pendiente de actualización', message: 'El cierre administrativo está confirmado; la actualización local todavía no se verificó.' }
@@ -1348,7 +1346,7 @@ export default function CajaPage() {
   async function handleRetryPostCloseSync(receipt) {
     if (!receipt) return;
     const presentationScope = cashClosePresentationScope;
-    setCashClosePresentationState((current) => current?.receipt === receipt
+    setCashClosePresentationState((current) => current?.receiptInput === receipt
       ? { ...current, sync: { status: 'pending', label: 'Actualizando', message: 'Se está verificando el estado de Caja.' } }
       : current);
     try {
@@ -1358,7 +1356,7 @@ export default function CajaPage() {
         || syncResult.success === false
         || syncResult.networkUnavailable === true
         || syncResult.stateKnown === false;
-      setCashClosePresentationState((current) => current?.receipt === receipt && current.scopeKey === presentationScope
+      setCashClosePresentationState((current) => current?.receiptInput === receipt && current.scopeKey === presentationScope
         ? {
           ...current,
           sync: isPending
@@ -1368,7 +1366,7 @@ export default function CajaPage() {
         : current);
     } catch {
       if (actorRuntimeController.getState().generation !== cashHistoryGeneration) return;
-      setCashClosePresentationState((current) => current?.receipt === receipt && current.scopeKey === presentationScope
+      setCashClosePresentationState((current) => current?.receiptInput === receipt && current.scopeKey === presentationScope
         ? { ...current, sync: { status: 'pending', label: 'Pendiente de actualización', message: 'No se pudo verificar el estado de Caja. El corte sigue confirmado.' } }
         : current);
     }
@@ -1785,7 +1783,7 @@ export default function CajaPage() {
       const summary = result.summary
         ? { ...result.summary, cashSessionId: result.summary.cashSessionId || confirmedSessionId }
         : null;
-      const receipt = buildCashCloseReceipt({
+      const receiptInput = {
         session: result.cashSession || null,
         summary,
         confirmedSessionId,
@@ -1795,11 +1793,7 @@ export default function CajaPage() {
         cashAuthority: isCloudCash ? 'cloud' : 'local',
         businessName,
         businessTimezone
-      });
-      if (!receipt) {
-        showMessageModal('El corte fue confirmado, pero no se pudo preparar su comprobante. Puedes consultarlo desde el historial sin repetir el cierre.', null, { type: 'warning' });
-        return;
-      }
+      };
 
       const sync = result.syncPending
         ? { status: 'pending', label: 'Pendiente de actualización', message: 'El corte está confirmado; la actualización local todavía no se verificó.' }
@@ -1824,7 +1818,7 @@ export default function CajaPage() {
       setIsAuditOpen(false);
       setCashClosePresentationState({
         scopeKey: cashClosePresentationScope,
-        receipt,
+        receiptInput,
         backup: initialBackup,
         sync,
         initiallyOpen: true
@@ -1836,7 +1830,7 @@ export default function CajaPage() {
       const isCurrentCloseContext = () => actorRuntimeController.getState().generation === closeGeneration;
       const updateBackup = (backup) => {
         if (!isCurrentCloseContext()) return;
-        setCashClosePresentationState((current) => current?.receipt === receipt && current.scopeKey === closeScope
+        setCashClosePresentationState((current) => current?.receiptInput === receiptInput && current.scopeKey === closeScope
           ? { ...current, backup }
           : current);
       };

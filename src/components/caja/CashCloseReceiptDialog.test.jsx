@@ -44,7 +44,17 @@ afterEach(() => cleanup());
 
 describe('CashCloseReceiptDialog', () => {
   it('prints only the selected receipt and keeps operator text escaped by React', () => {
-    const restorePrint = preservePrint();
+    const unrelatedContent = document.createElement('div');
+    unrelatedContent.textContent = 'Contenido del dashboard ajeno al comprobante';
+    document.body.appendChild(unrelatedContent);
+    const restorePrint = preservePrint(() => {
+      expect(document.body).toHaveClass('cash-close-receipt-printing');
+      expect(document.querySelector('.cash-close-receipt-dialog-backdrop'))
+        .toHaveClass('cash-close-receipt-print-active');
+      expect(document.querySelector('style[data-cash-close-receipt-print="true"]'))
+        .toHaveTextContent('@page { size: auto; margin: 12mm; }');
+      window.dispatchEvent(new Event('afterprint'));
+    });
     try {
       render(<CashCloseReceiptDialog receipt={receipt()} onClose={vi.fn()} />);
 
@@ -55,10 +65,15 @@ describe('CashCloseReceiptDialog', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Imprimir / guardar PDF' }));
       expect(window.print).toHaveBeenCalledTimes(1);
-      fireEvent(window, new Event('afterprint'));
       expect(screen.getByRole('status')).toHaveTextContent('El corte sigue confirmado');
+      expect(document.body).not.toHaveClass('cash-close-receipt-printing');
+      expect(document.querySelector('.cash-close-receipt-dialog-backdrop'))
+        .not.toHaveClass('cash-close-receipt-print-active');
+      expect(document.querySelector('style[data-cash-close-receipt-print="true"]')).not.toBeInTheDocument();
+      expect(unrelatedContent).toBeInTheDocument();
     } finally {
       restorePrint();
+      unrelatedContent.remove();
     }
   });
 
@@ -83,6 +98,41 @@ describe('CashCloseReceiptDialog', () => {
       expect(screen.getByRole('region', { name: 'Resultado financiero' })).toHaveTextContent('Corte confirmado');
       expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('Pendiente de verificación');
       expect(screen.getByRole('status')).toHaveTextContent('No se pudo abrir la impresión');
+      expect(document.body).not.toHaveClass('cash-close-receipt-printing');
+      expect(document.querySelector('style[data-cash-close-receipt-print="true"]')).not.toBeInTheDocument();
+    } finally {
+      restorePrint();
+    }
+  });
+
+  it('cleans print mode when the print dialog closes without an afterprint event', () => {
+    const restorePrint = preservePrint();
+    try {
+      render(<CashCloseReceiptDialog receipt={receipt()} onClose={vi.fn()} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Imprimir / guardar PDF' }));
+
+      expect(document.body).not.toHaveClass('cash-close-receipt-printing');
+      expect(document.querySelector('.cash-close-receipt-dialog-backdrop'))
+        .not.toHaveClass('cash-close-receipt-print-active');
+      expect(document.querySelector('style[data-cash-close-receipt-print="true"]')).not.toBeInTheDocument();
+    } finally {
+      restorePrint();
+    }
+  });
+
+  it('cleans temporary print state when the dialog unmounts without an afterprint event', () => {
+    let view;
+    const restorePrint = preservePrint(() => {
+      expect(document.body).toHaveClass('cash-close-receipt-printing');
+      view.unmount();
+    });
+    try {
+      view = render(<CashCloseReceiptDialog receipt={receipt()} onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Imprimir / guardar PDF' }));
+
+      expect(document.body).not.toHaveClass('cash-close-receipt-printing');
+      expect(document.querySelector('style[data-cash-close-receipt-print="true"]')).not.toBeInTheDocument();
     } finally {
       restorePrint();
     }

@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowLeft, CheckCircle2, FileText, Printer, ShieldCheck, X } from 'lucide-react';
+import { buildCashCloseReceipt } from '../../services/cash/cashCloseReceipt';
 import './CashCloseReceiptDialog.css';
+
+const RECEIPT_PRINT_BODY_CLASS = 'cash-close-receipt-printing';
+const RECEIPT_PRINT_ACTIVE_CLASS = 'cash-close-receipt-print-active';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]', 'button:not([disabled])', 'input:not([disabled])', 'select:not([disabled])',
@@ -118,7 +123,8 @@ const OutcomeSummary = ({ receipt, backup, sync, onViewReceipt, onPrint, printMe
 
 /** A shared receipt viewer and post-close result surface for one cash close. */
 const CashCloseReceiptDialog = ({
-  receipt,
+  receipt: suppliedReceipt = null,
+  receiptInput = null,
   backup = null,
   sync = null,
   onClose,
@@ -127,10 +133,14 @@ const CashCloseReceiptDialog = ({
   returnFocusRef = null,
   initiallyOpen = true
 }) => {
+  const receipt = useMemo(() => suppliedReceipt || (receiptInput ? buildCashCloseReceipt(receiptInput) : null), [receiptInput, suppliedReceipt]);
   const dialogRef = useRef(null);
+  const backdropRef = useRef(null);
   const titleRef = useRef(null);
   const previousFocusRef = useRef(null);
-  const printAfterRef = useRef(false);
+  const printBackdropTargetRef = useRef(null);
+  const printStyleRef = useRef(null);
+  const afterPrintHandlerRef = useRef(null);
   const onCloseRef = useRef(onClose);
   const returnFocusTargetRef = useRef(null);
   const hasActionWarningRef = useRef(Boolean(backup?.requiresAction || sync?.status === 'pending'));
@@ -139,6 +149,18 @@ const CashCloseReceiptDialog = ({
   const [printMessage, setPrintMessage] = useState('');
   const hasActionWarning = Boolean(backup?.requiresAction || sync?.status === 'pending');
   const safeBackup = backup || null;
+
+  const clearPrintPreparation = useCallback(() => {
+    document.body?.classList.remove(RECEIPT_PRINT_BODY_CLASS);
+    printBackdropTargetRef.current?.classList.remove(RECEIPT_PRINT_ACTIVE_CLASS);
+    printBackdropTargetRef.current = null;
+    printStyleRef.current?.remove();
+    printStyleRef.current = null;
+    if (afterPrintHandlerRef.current) {
+      window.removeEventListener('afterprint', afterPrintHandlerRef.current);
+      afterPrintHandlerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -152,9 +174,9 @@ const CashCloseReceiptDialog = ({
   }, []);
 
   const handleAfterPrint = useCallback(() => {
-    setPrintMessage('La ventana de impresión se cerró. El corte sigue confirmado; puedes volver a intentarlo si cancelaste.');
-    printAfterRef.current = false;
-  }, []);
+    clearPrintPreparation();
+    setPrintMessage('La ventana de impresión se cerró. El corte sigue confirmado; el navegador controla si se imprimió o guardó.');
+  }, [clearPrintPreparation]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -188,15 +210,12 @@ const CashCloseReceiptDialog = ({
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      if (printAfterRef.current) {
-        window.removeEventListener('afterprint', handleAfterPrint);
-        printAfterRef.current = false;
-      }
+      clearPrintPreparation();
       const previous = previousFocusRef.current;
       if (previous?.isConnected) previous.focus();
       else document.querySelector('.caja-page__title')?.focus();
     };
-  }, [handleAfterPrint, handleClose, isOpen]);
+  }, [clearPrintPreparation, handleAfterPrint, handleClose, isOpen]);
 
   useEffect(() => {
     if (isOpen) titleRef.current?.focus();
@@ -207,15 +226,29 @@ const CashCloseReceiptDialog = ({
       setPrintMessage('El navegador no dispone de impresión en esta vista. El corte sigue confirmado.');
       return;
     }
+    const backdrop = backdropRef.current;
+    if (!backdrop || !document.body || !document.head) {
+      setPrintMessage('No se pudo preparar la vista de impresión. El corte sigue confirmado.');
+      return;
+    }
+
     try {
       setPrintMessage('El navegador abrirá la impresión. Elige una impresora o Guardar como PDF.');
+      const printStyle = document.createElement('style');
+      printStyle.dataset.cashCloseReceiptPrint = 'true';
+      printStyle.textContent = '@page { size: auto; margin: 12mm; }';
+      document.head.appendChild(printStyle);
+      printStyleRef.current = printStyle;
+      document.body.classList.add(RECEIPT_PRINT_BODY_CLASS);
+      backdrop.classList.add(RECEIPT_PRINT_ACTIVE_CLASS);
+      printBackdropTargetRef.current = backdrop;
+      afterPrintHandlerRef.current = handleAfterPrint;
       window.addEventListener('afterprint', handleAfterPrint, { once: true });
-      printAfterRef.current = true;
       window.print();
     } catch {
-      window.removeEventListener('afterprint', handleAfterPrint);
-      printAfterRef.current = false;
       setPrintMessage('No se pudo abrir la impresión. El corte sigue confirmado y puedes volver a intentarlo.');
+    } finally {
+      clearPrintPreparation();
     }
   };
 
@@ -246,8 +279,8 @@ const CashCloseReceiptDialog = ({
     ) : null;
   }
 
-  return (
-    <div className="cash-close-receipt-dialog-backdrop">
+  return createPortal((
+    <div ref={backdropRef} className="cash-close-receipt-dialog-backdrop">
       <section
         ref={dialogRef}
         className="cash-close-receipt-dialog"
@@ -286,7 +319,7 @@ const CashCloseReceiptDialog = ({
         </div>
       </section>
     </div>
-  );
+  ), document.body);
 };
 
 export default CashCloseReceiptDialog;

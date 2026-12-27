@@ -1135,6 +1135,7 @@ describe('CajaPage cash close routing', () => {
       cajaActual: { id: 'cash-local-own', actor_key: 'admin:stable-admin', estado: 'abierta', monto_inicial: '100' }
     });
     const dispatchSpy = vi.spyOn(window, 'dispatchEvent');
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {});
 
     renderCajaPage();
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
@@ -1149,6 +1150,9 @@ describe('CajaPage cash close routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
     expect(screen.getByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
     expect(screen.getByText('Efectivo esperado').parentElement).toHaveTextContent('$140.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Imprimir / guardar PDF' }));
+    expect(print).toHaveBeenCalledTimes(1);
+    expect(document.body).not.toHaveClass('cash-close-receipt-printing');
     fireEvent.click(screen.getByRole('button', { name: 'Volver al resultado' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

@@ -15,8 +15,7 @@ import { getCashSessionStationLabel } from '../../../services/cash/businessCashS
 import BusinessInstantValue from '../BusinessInstantValue';
 import { getCashClosingModeLabel } from './cashClosingPresentation';
 import { getCashStatusLabel } from './cashStatusLabel';
-import CashCloseReceiptDialog from '../CashCloseReceiptDialog';
-import { buildCashCloseReceipt } from '../../../services/cash/cashCloseReceipt';
+import LazyCashCloseReceiptDialog from '../LazyCashCloseReceiptDialog';
 
 const HISTORY_PREFERENCE_KEY = 'lanzo:caja-history-source:v1';
 
@@ -120,8 +119,8 @@ const CajaHistoryList = ({
     && selectedReceipt?.source === currentReceiptSource
     ? historial.find((session) => String(session?.id || session?.cash_session_id || '') === selectedReceipt.id)
     : null;
-  const selectedReceiptModel = useMemo(() => selectedReceiptSession
-    ? buildCashCloseReceipt({
+  const selectedReceiptInput = useMemo(() => selectedReceiptSession
+    ? ({
       session: selectedReceiptSession,
       source: currentReceiptSource,
       cashAuthority: isCloudCash ? 'cloud' : 'local',
@@ -481,9 +480,9 @@ const CajaHistoryList = ({
           </button>
         </div>
       )}
-      {selectedReceiptModel && (
-        <CashCloseReceiptDialog
-          receipt={selectedReceiptModel}
+      {selectedReceiptInput && (
+        <LazyCashCloseReceiptDialog
+          receiptInput={selectedReceiptInput}
           returnFocusRef={{ current: selectedReceipt?.trigger || null }}
           onClose={() => setSelectedReceipt(null)}
         />

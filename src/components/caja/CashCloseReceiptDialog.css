@@ -483,27 +483,21 @@
 }
 
 @media print {
-  @page {
-    size: auto;
-    margin: 12mm;
-  }
-
-  html,
-  body {
+  body.cash-close-receipt-printing {
     min-width: 0 !important;
     margin: 0 !important;
     overflow: visible !important;
     background: #fff !important;
   }
 
-  body * {
-    visibility: hidden !important;
+  body.cash-close-receipt-printing > * {
+    display: none !important;
   }
 
-  .cash-close-receipt-dialog-backdrop,
-  .cash-close-receipt-dialog,
-  .cash-close-receipt-dialog__body,
-  .cash-close-receipt-print-only {
+  body.cash-close-receipt-printing > .cash-close-receipt-dialog-backdrop.cash-close-receipt-print-active,
+  body.cash-close-receipt-printing .cash-close-receipt-dialog,
+  body.cash-close-receipt-printing .cash-close-receipt-dialog__body,
+  body.cash-close-receipt-printing .cash-close-receipt-print-only {
     display: block !important;
     position: static !important;
     width: auto !important;
@@ -517,27 +511,22 @@
     box-shadow: none !important;
   }
 
-  .cash-close-receipt-dialog-backdrop {
+  body.cash-close-receipt-printing > .cash-close-receipt-dialog-backdrop.cash-close-receipt-print-active {
     position: static !important;
     inset: auto !important;
     z-index: auto !important;
   }
 
-  .cash-close-receipt-dialog__header,
-  .cash-close-receipt-dialog__toolbar,
-  .cash-close-outcome,
-  .cash-close-outcome__sync,
-  .cash-close-receipt__print-status,
-  .cash-close-outcome-notice {
+  body.cash-close-receipt-printing .cash-close-receipt-dialog__header,
+  body.cash-close-receipt-printing .cash-close-receipt-dialog__toolbar,
+  body.cash-close-receipt-printing .cash-close-outcome,
+  body.cash-close-receipt-printing .cash-close-outcome__sync,
+  body.cash-close-receipt-printing .cash-close-receipt__print-status,
+  body.cash-close-receipt-printing .cash-close-outcome-notice {
     display: none !important;
   }
 
-  #cash-close-receipt-print-root,
-  #cash-close-receipt-print-root * {
-    visibility: visible !important;
-  }
-
-  #cash-close-receipt-print-root {
+  body.cash-close-receipt-printing #cash-close-receipt-print-root {
     position: static !important;
     inset: auto !important;
     z-index: auto !important;
@@ -552,19 +541,19 @@
     background: #fff !important;
   }
 
-  .cash-close-receipt__financial {
+  body.cash-close-receipt-printing .cash-close-receipt__financial {
     background: #fff !important;
   }
 
-  .cash-close-receipt__header,
-  .cash-close-receipt__footer {
+  body.cash-close-receipt-printing .cash-close-receipt__header,
+  body.cash-close-receipt-printing .cash-close-receipt__footer {
     display: block !important;
   }
 
-  .cash-close-receipt__financial,
-  .cash-close-receipt__identity,
-  .cash-close-receipt__comments,
-  .cash-close-receipt__warnings {
+  body.cash-close-receipt-printing .cash-close-receipt__financial,
+  body.cash-close-receipt-printing .cash-close-receipt__identity,
+  body.cash-close-receipt-printing .cash-close-receipt__comments,
+  body.cash-close-receipt-printing .cash-close-receipt__warnings {
     break-inside: avoid;
     page-break-inside: avoid;
   }

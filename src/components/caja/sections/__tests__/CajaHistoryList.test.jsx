@@ -34,30 +34,40 @@ describe('CajaHistoryList', () => {
     expect(session.estado).toBe(state.estado);
   });
 
-  it('opens the authorized closed-session receipt without making another history request', () => {
+  it('opens and prints the authorized closed-session receipt without another history request', async () => {
+    const print = vi.fn();
+    const hadPrint = Object.prototype.hasOwnProperty.call(window, 'print');
+    const originalPrint = window.print;
+    Object.defineProperty(window, 'print', { configurable: true, writable: true, value: print });
     const readCashHistory = vi.fn();
-    render(<CajaHistoryList historial={[{
-      ...baseSession,
-      cloudCash: false,
-      monto_inicial: '25',
-      detalle_cierre: { total_teorico: '125' },
-      monto_cierre: '120',
-      diferencia: '-5',
-      monto_fondo_siguiente_turno: '20',
-      comentarios_auditoria: '<conteo> confirmado',
-      closingMode: 'normal'
-    }]} readCashHistory={readCashHistory} businessName="Negocio de prueba" />);
+    try {
+      render(<CajaHistoryList historial={[{
+        ...baseSession,
+        cloudCash: false,
+        monto_inicial: '25',
+        detalle_cierre: { total_teorico: '125' },
+        monto_cierre: '120',
+        diferencia: '-5',
+        monto_fondo_siguiente_turno: '20',
+        comentarios_auditoria: '<conteo> confirmado',
+        closingMode: 'normal'
+      }]} readCashHistory={readCashHistory} businessName="Negocio de prueba" />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante del corte de Estación no verificada' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante del corte de Estación no verificada' }));
 
-    expect(screen.getByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
-    expect(screen.getByRole('heading', { name: 'Negocio de prueba' })).toBeVisible();
-    expect(screen.getAllByText('Cierre ordinario').length).toBeGreaterThan(0);
-    expect(screen.getByText('$125.00')).toBeVisible();
-    expect(screen.getByText('Faltante · $5.00')).toBeVisible();
-    expect(screen.getByText('<conteo> confirmado')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Imprimir / guardar PDF' })).toBeVisible();
-    expect(readCashHistory).not.toHaveBeenCalled();
+      expect(await screen.findByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Negocio de prueba' })).toBeVisible();
+      expect(screen.getAllByText('Cierre ordinario').length).toBeGreaterThan(0);
+      expect(screen.getByText('$125.00')).toBeVisible();
+      expect(screen.getByText('Faltante · $5.00')).toBeVisible();
+      expect(screen.getByText('<conteo> confirmado')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Imprimir / guardar PDF' }));
+      expect(print).toHaveBeenCalledTimes(1);
+      expect(readCashHistory).not.toHaveBeenCalled();
+    } finally {
+      if (hadPrint) Object.defineProperty(window, 'print', { configurable: true, writable: true, value: originalPrint });
+      else delete window.print;
+    }
   });
 
   it('does not offer a receipt for an open session', () => {
@@ -70,11 +80,11 @@ describe('CajaHistoryList', () => {
     expect(screen.queryByRole('button', { name: /ver comprobante/i })).not.toBeInTheDocument();
   });
 
-  it('invalidates an open local receipt when the security scope changes', () => {
+  it('invalidates an open local receipt when the security scope changes', async () => {
     const session = { ...baseSession, monto_cierre: '100', diferencia: '0' };
     const view = render(<CajaHistoryList historial={[session]} historyPreferenceScope="actor-a" />);
     fireEvent.click(screen.getByRole('button', { name: /ver comprobante/i }));
-    expect(screen.getByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
+    expect(await screen.findByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
 
     view.rerender(<CajaHistoryList historial={[session]} historyPreferenceScope="actor-b" />);
     expect(screen.queryByRole('dialog', { name: 'Comprobante de corte' })).not.toBeInTheDocument();
