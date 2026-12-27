@@ -22,6 +22,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
   const [montoFondoSiguienteTurno, setMontoFondoSiguienteTurno] = useState('');
   const [teorico, setTeorico] = useState(null);
   const [expectedCashStatus, setExpectedCashStatus] = useState('unavailable');
+  const [reviewedExpectedSnapshot, setReviewedExpectedSnapshot] = useState(null);
   const [comentarios, setComentarios] = useState('');
   const [step, setStep] = useState(1);
   const [showWarning, setShowWarning] = useState(false);
@@ -37,7 +38,6 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
 
   useEffect(() => {
     if (!show) return undefined;
-    let active = true;
     setTeorico(null);
     setExpectedCashStatus('loading');
     setMontoFisicoTotal('');
@@ -47,8 +47,16 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
     setComentarios('');
     setStep(1);
     setShowWarning(false);
+    setReviewedExpectedSnapshot(null);
+    return undefined;
+  }, [show, caja?.id]);
 
-    Promise.resolve(calcularTeorico?.(true))
+  useEffect(() => {
+    if (!show) return undefined;
+    let active = true;
+    setExpectedCashStatus('loading');
+
+    Promise.resolve().then(() => calcularTeorico?.(true))
       .then((value) => {
         if (!active) return;
         if (value === null || value === undefined || value === '') {
@@ -57,23 +65,40 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
             total_teorico_cloud: caja?.total_teorico_cloud,
             expectedCashStatus: caja?.expectedCashStatus
           });
+          setTeorico(null);
           setExpectedCashStatus(snapshot.status === 'conflicting' ? 'conflicting' : 'unavailable');
           return;
         }
         try {
-          Money.init(value);
-          setTeorico(String(value));
+          const amount = Money.init(value);
+          setTeorico(Money.toExactString(amount));
           setExpectedCashStatus('available');
         } catch {
+          setTeorico(null);
           setExpectedCashStatus('unavailable');
         }
       })
       .catch(() => {
-        if (active) setExpectedCashStatus('unavailable');
+        if (active) {
+          setTeorico(null);
+          setExpectedCashStatus('unavailable');
+        }
       });
 
     return () => { active = false; };
   }, [show, caja?.id, caja?.expected_cash_total, caja?.total_teorico_cloud, caja?.expectedCashStatus, calcularTeorico]);
+
+  const hasExpectedCash = teorico !== null && teorico !== undefined && teorico !== '';
+  const expectedCashVerified = expectedCashStatus === 'available' && hasExpectedCash;
+  const expectedSnapshotKey = expectedCashVerified ? `available:${teorico}` : expectedCashStatus;
+
+  useEffect(() => {
+    if (!show || step !== 2 || expectedCashStatus === 'loading') return;
+    if (expectedCashStatus !== 'available' || reviewedExpectedSnapshot !== expectedSnapshotKey) {
+      setStep(1);
+      setShowWarning(false);
+    }
+  }, [show, step, expectedCashStatus, expectedSnapshotKey, reviewedExpectedSnapshot]);
 
   useEffect(() => {
     if (!show || isProcessing) return;
@@ -88,8 +113,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
 
   const fisicoSafe = Money.init(montoFisicoTotal || 0);
   const fondoSiguienteTurnoSafe = Money.init(montoFondoSiguienteTurno || 0);
-  const hasExpectedCash = teorico !== null && teorico !== undefined && teorico !== '';
-  const teoricoSafe = hasExpectedCash ? Money.init(teorico) : null;
+  const teoricoSafe = expectedCashVerified ? Money.init(teorico) : null;
 
   const diferenciaSafe = hasPhysicalCount && teoricoSafe ? Money.subtract(fisicoSafe, teoricoSafe) : null;
   const diferenciaAbsoluta = diferenciaSafe?.abs() || Money.init(0);
@@ -121,13 +145,14 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
           : 'Importe calculado con datos locales.';
 
   const handleNext = () => {
-    if (isProcessing || !hasPhysicalCount || !hasExpectedCash) return;
+    if (isProcessing || !hasPhysicalCount || !expectedCashVerified) return;
     
     // Validación adicional antes de avanzar
     if (hayDiferenciaMayor && !showWarning) {
       setShowWarning(true);
       return; // Pausar para que el usuario pueda ver la advertencia antes de avanzar
     }
+    setReviewedExpectedSnapshot(expectedSnapshotKey);
     setStep(2);
   };
 
@@ -137,7 +162,8 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
   };
 
   const handleSubmit = () => {
-    if (isProcessing || !hasPhysicalCount || !hasExpectedCash) return;
+    if (isProcessing || !hasPhysicalCount || !expectedCashVerified
+      || reviewedExpectedSnapshot !== expectedSnapshotKey) return;
 
     // Validación final estricta
     if (hayDiferenciaSignificativa && !comentarioValido) {
@@ -248,7 +274,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
                 onClick={handleNext}
                 disabled={
                   isProcessing ||
-                  !hasExpectedCash ||
+                  !expectedCashVerified ||
                   !hasPhysicalCount ||
                   !montoFondoSiguienteTurno ||
                   fisicoSafe.lt(0) ||
@@ -372,6 +398,8 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
                 onClick={handleSubmit}
                 disabled={
                   isProcessing || 
+                  !expectedCashVerified ||
+                  reviewedExpectedSnapshot !== expectedSnapshotKey ||
                   (hayDiferenciaSignificativa && !comentarioValido)
                 }
               >

@@ -1057,11 +1057,28 @@ export function useCaja({ executionScope = null } = {}) {
       const montoFisicoSafe = Money.init(montoFisicoTotal);
       const fondoSiguienteSafe = Money.init(montoFondoSiguienteTurno);
       const rawTotalTeoricoBeforeClose = await calcularTotalTeorico(true);
-      const totalTeoricoBeforeClose = rawTotalTeoricoBeforeClose === null
-        || rawTotalTeoricoBeforeClose === undefined
-        || rawTotalTeoricoBeforeClose === ''
-        ? null
-        : Money.init(rawTotalTeoricoBeforeClose);
+      let totalTeoricoBeforeClose = null;
+      if (rawTotalTeoricoBeforeClose !== null
+        && rawTotalTeoricoBeforeClose !== undefined
+        && rawTotalTeoricoBeforeClose !== '') {
+        try {
+          totalTeoricoBeforeClose = Money.init(rawTotalTeoricoBeforeClose);
+        } catch {
+          if (!isCloudCash) throw new Error('El total teórico local no es válido.');
+        }
+      }
+
+      if (isCloudCash && totalTeoricoBeforeClose === null) {
+        const error = new Error('No hay un efectivo esperado verificable para cerrar Caja.');
+        error.code = 'CASH_EXPECTED_AMOUNT_UNAVAILABLE';
+        return {
+          success: false,
+          definitive: true,
+          code: error.code,
+          message: error.message,
+          error
+        };
+      }
 
       if (montoFisicoSafe.lt(0) || fondoSiguienteSafe.lt(0)) {
         return { success: false, error: new Error('Los montos de auditoria no pueden ser negativos.') };
