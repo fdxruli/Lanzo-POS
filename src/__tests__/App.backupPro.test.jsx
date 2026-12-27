@@ -72,8 +72,12 @@ vi.mock('../components/common/InstallPrompt', () => ({
 }));
 
 vi.mock('../components/common/PersistenceWarningBanner', () => ({
-  default: ({ suppressSecondaryBanner }) => (
-    <div data-testid="persistence-warning" data-secondary-suppressed={String(suppressSecondaryBanner)} />
+  default: ({ showWarningBanner, suppressSecondaryBanner }) => (
+    <div
+      data-testid="persistence-warning"
+      data-warning-visible={String(showWarningBanner !== false)}
+      data-secondary-suppressed={String(suppressSecondaryBanner)}
+    />
   )
 }));
 
@@ -136,7 +140,7 @@ describe('App local backup runtime gating', () => {
     expect(markup).not.toContain('data-testid="server-status-banner"');
     expect(markup).not.toContain('data-testid="update-prompt"');
     expect(markup).not.toContain('data-testid="install-prompt"');
-    expect(markup).toContain('data-testid="persistence-warning" data-secondary-suppressed="true"');
+    expect(markup).toContain('data-testid="persistence-warning" data-warning-visible="false" data-secondary-suppressed="true"');
     expect(markup).toContain('data-testid="backup-reminder" data-secondary-suppressed="true"');
     expect(markup).toContain('data-testid="backup-runtime"');
   });
@@ -148,6 +152,7 @@ describe('App local backup runtime gating', () => {
 
     expect(markup).toContain('data-testid="backup-runtime"');
     expect(markup).toContain('data-testid="backup-reminder"');
+    expect(markup).toContain('data-testid="persistence-warning" data-warning-visible="false"');
   });
 
   it('does not mount BackupRuntime or BackupReminder for PRO/cloud licenses', () => {

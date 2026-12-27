@@ -318,7 +318,7 @@ function App() {
     case 'ready':
       return (
         <>
-          <PersistenceWarningBanner suppressSecondaryBanner={isNotFoundRoute} />
+          <PersistenceWarningBanner showWarningBanner={false} suppressSecondaryBanner={isNotFoundRoute} />
           {shouldMountLocalBackupRuntime && <BackupRuntime />}
           {shouldMountLocalBackupRuntime && <BackupReminder suppressSecondaryBanner={isNotFoundRoute} />}
           <ServerStatusBanner isSuppressed={isNotFoundRoute} />
