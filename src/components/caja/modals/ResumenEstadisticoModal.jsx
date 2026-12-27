@@ -26,6 +26,16 @@ const ResumenEstadisticoModal = ({
   const ticketAverage = ticketAverageStatus === 'available'
     ? formatMoney(resumenData.ticketPromedio?.averageAmount ?? resumenData.ticketPromedioEstimado)
     : ticketAverageStatus === 'no_sales' ? 'Sin ventas' : 'No disponible';
+  const expectedCashLabel = resumenData.expectedCashStatus === 'conflicting'
+    ? 'Datos contradictorios'
+    : resumenData.totalTeorico === null || resumenData.totalTeorico === undefined
+      ? 'No disponible'
+      : formatMoney(resumenData.totalTeorico);
+  const expectedCashSource = resumenData.expectedCashStatus === 'confirmed'
+    ? 'Fuente Cloud'
+    : resumenData.expectedCashStatus === 'projected'
+      ? 'Proyección local'
+      : 'Pendiente de verificación';
 
   return (
     <div
@@ -85,6 +95,11 @@ const ResumenEstadisticoModal = ({
               )}
               <div><span>Entradas extras</span><strong className="positive">+{formatMoney(resumenData.entradasExtras)}</strong></div>
               <div><span>Salidas</span><strong className="negative">-{formatMoney(resumenData.totalSalidas)}</strong></div>
+              <div>
+                <span>Efectivo esperado de la sesión</span>
+                <strong>{expectedCashLabel}</strong>
+                <small>{expectedCashSource}</small>
+              </div>
               <div className="caja-summary__total">
                 <span>Flujo neto</span>
                 <strong>{formatMoney(resumenData.flujoNeto)}</strong>

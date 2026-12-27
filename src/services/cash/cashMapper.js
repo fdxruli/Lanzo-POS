@@ -16,6 +16,17 @@ const asStringAmount = (value, fallback = '0') => {
   return String(value);
 };
 
+const asOptionalStringAmount = (value) => {
+  if (value === null || value === undefined || String(value).trim() === '') return null;
+  return String(value);
+};
+
+const readServerVersion = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const version = Number(value);
+  return Number.isSafeInteger(version) && version >= 0 ? version : null;
+};
+
 const asIdentifier = (value) => {
   const normalized = String(value || '').trim();
   return normalized || null;
@@ -54,6 +65,13 @@ const normalizeStatus = (status) => {
 
 export const cloudCashSessionToLocal = (session = {}, existing = null) => {
   if (!session?.id) return null;
+
+  const incomingServerVersion = readServerVersion(session.server_version);
+  const existingServerVersion = readServerVersion(existing?.serverVersion ?? existing?.server_version);
+  if (existing?.cloudCash === true
+    && incomingServerVersion !== null
+    && existingServerVersion !== null
+    && incomingServerVersion < existingServerVersion) return existing;
 
   const syncedAt = nowIso();
   const serverCashStationId = firstIdentifier(
@@ -139,7 +157,8 @@ export const cloudCashSessionToLocal = (session = {}, existing = null) => {
     abonos_fiado: asStringAmount(session.customer_payments_total),
     entradas_efectivo: asStringAmount(session.cash_entries_total),
     salidas_efectivo: asStringAmount(session.cash_exits_total),
-    total_teorico_cloud: asStringAmount(session.expected_cash_total),
+    expected_cash_total: asOptionalStringAmount(session.expected_cash_total),
+    total_teorico_cloud: asOptionalStringAmount(session.expected_cash_total),
     sales_total: salesAggregate?.total ?? null,
     sales_count: salesAggregate?.count ?? null,
     diferencia: session.cash_difference === null || session.cash_difference === undefined
@@ -164,9 +183,10 @@ export const cloudCashSessionToLocal = (session = {}, existing = null) => {
     metadata: session.metadata || existing?.metadata || {},
     updatedAt: session.updated_at || session.created_at || syncedAt,
     syncStatus: CASH_SYNC_STATUS.SYNCED,
-    serverVersion: Math.max(Number(existing?.serverVersion || 0), Number(session.server_version || 1)),
+    server_version: incomingServerVersion,
+    serverVersion: incomingServerVersion,
     lastSyncedAt: syncedAt,
-    cloudUpdatedAt: session.updated_at || session.created_at || syncedAt,
+    cloudUpdatedAt: session.updated_at || session.created_at || null,
     actorKey: session.actor_key || null,
     originActorKey: session.opened_by_actor_key || session.actor_key || null,
     openedByActorKey: session.opened_by_actor_key || session.actor_key || null,

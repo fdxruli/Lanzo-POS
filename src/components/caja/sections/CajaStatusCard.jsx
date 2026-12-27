@@ -46,10 +46,12 @@ const CajaStatusCard = ({
     ? resolveCashSessionAmounts(cajaActual, totalesTurno, { isCloudCash })
     : null;
 
-  // En cloud, Supabase es la fuente oficial de totales de caja.
-  const cashAwaitingVerification = cashAmounts?.source === 'cloud_fallback';
+  const cashAwaitingVerification = ['cloud_unavailable', 'cloud_conflict'].includes(cashAmounts?.source);
   const cachedCloudCash = cashAmounts?.source === 'cloud_aggregate' && isReadOnly;
-  const totalEnCajaSafe = Money.init(cashAmounts?.totalTeorico || 0);
+  const hasExpectedCashAmount = cashAmounts?.totalTeorico !== null
+    && cashAmounts?.totalTeorico !== undefined
+    && cashAmounts?.totalTeorico !== '';
+  const totalEnCajaSafe = hasExpectedCashAmount ? Money.init(cashAmounts.totalTeorico) : null;
   const entradasTotalesSafe = Money.init(cashAmounts?.entradasEfectivo || 0);
   const ventasTurnoSafe = Money.init(cashAmounts?.ventasContado || 0);
   const abonosTurnoSafe = Money.init(cashAmounts?.abonosFiado || 0);
@@ -101,34 +103,51 @@ const CajaStatusCard = ({
         </div>
 
         {cashAwaitingVerification ? (
-          <p role="status">Saldo pendiente de verificación en Cloud.</p>
+          <p role="status">
+            {cashAmounts?.source === 'cloud_conflict'
+              ? 'El importe esperado recibido de Cloud es contradictorio. Saldo no disponible hasta verificar.'
+              : 'Cloud no devolvió un importe esperado verificable. Saldo no disponible.'}
+          </p>
         ) : (
           <>
-            <strong className="cash-hero-amount">{formatMoney(totalEnCajaSafe)}</strong>
-            <div className="liquidity-progress">
-              <div className="liquidity-header">
-                <span>% del límite sugerido de efectivo</span>
-                <strong className={`liquidity-value ${liquidityLevel}`}>
-                  {porcentajeLiquidez.toFixed(1)}%
-                </strong>
-              </div>
-              <div
-                className="liquidity-bar"
-                role="progressbar"
-                aria-label="% del límite sugerido de efectivo"
-                aria-valuemin="0"
-                aria-valuemax="100"
-                aria-valuenow={Math.min(Math.round(porcentajeLiquidez), 100)}
-              >
-                <div
-                  className={`liquidity-fill ${liquidityLevel}`}
-                  style={{ '--liquidity-width': `${Math.min(porcentajeLiquidez, 100)}%` }}
-                />
-              </div>
-              <p className="liquidity-limit">
-                Límite sugerido: {formatMoney(maxCashThreshold)}
+            <strong className="cash-hero-amount">
+              {totalEnCajaSafe ? formatMoney(totalEnCajaSafe) : 'No disponible'}
+            </strong>
+            {cashAmounts?.source === 'cloud_aggregate' ? (
+              <p className="cash-hero-source" role="status">
+                {isReadOnly
+                  ? 'Último saldo Cloud disponible; pendiente de verificación.'
+                  : 'Efectivo esperado recibido de Cloud.'}
               </p>
-            </div>
+            ) : cashAmounts?.source?.startsWith('local_') ? (
+              <p className="cash-hero-source">Importe calculado con datos locales.</p>
+            ) : null}
+            {hasExpectedCashAmount && (
+              <div className="liquidity-progress">
+                <div className="liquidity-header">
+                  <span>% del límite sugerido de efectivo</span>
+                  <strong className={`liquidity-value ${liquidityLevel}`}>
+                    {porcentajeLiquidez.toFixed(1)}%
+                  </strong>
+                </div>
+                <div
+                  className="liquidity-bar"
+                  role="progressbar"
+                  aria-label="% del límite sugerido de efectivo"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-valuenow={Math.min(Math.round(porcentajeLiquidez), 100)}
+                >
+                  <div
+                    className={`liquidity-fill ${liquidityLevel}`}
+                    style={{ '--liquidity-width': `${Math.min(porcentajeLiquidez, 100)}%` }}
+                  />
+                </div>
+                <p className="liquidity-limit">
+                  Límite sugerido: {formatMoney(maxCashThreshold)}
+                </p>
+              </div>
+            )}
           </>
         )}
       </div>

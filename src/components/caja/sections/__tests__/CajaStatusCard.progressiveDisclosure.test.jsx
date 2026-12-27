@@ -179,7 +179,7 @@ it('waits for an authoritative Cloud balance and follows the current session', (
       isCloudCash isReadOnly={isReadOnly} />
   );
   const view = render(card(open));
-  expect(screen.getByRole('status')).toHaveTextContent('Saldo pendiente');
+  expect(screen.getByRole('status')).toHaveTextContent('Cloud no devolvió un importe esperado verificable');
   expect(screen.queryByText('$1185.00')).toBeNull();
   for (const total of ['845', '935', '965', '965', '875']) {
     view.rerender(card({ ...open, total_teorico_cloud: total }));
@@ -188,6 +188,26 @@ it('waits for an authoritative Cloud balance and follows the current session', (
   view.rerender(card({ ...open, total_teorico_cloud: '875' }, true));
   expect(screen.getByRole('heading', { name: 'Último saldo Cloud disponible' })).toBeVisible();
   view.rerender(card({ id: 'turno-b', monto_inicial: '50' }));
-  expect(screen.getByRole('status')).toHaveTextContent('Saldo pendiente');
+  expect(screen.getByRole('status')).toHaveTextContent('Cloud no devolvió un importe esperado verificable');
   expect(screen.queryByText('$875.00')).toBeNull();
+});
+
+it('does not display a contradictory Cloud expected balance as zero or as confirmed cash', () => {
+  render(
+    <CajaStatusCard
+      cajaActual={{
+        id: 'turno-conflictivo',
+        cloudCash: true,
+        expected_cash_total: '7',
+        total_teorico_cloud: '0'
+      }}
+      totalesTurno={{ ventasContado: '7', abonosFiado: '0' }}
+      isCloudCash
+    />
+  );
+
+  expect(screen.getByRole('status')).toHaveTextContent('contradictorio');
+  expect(screen.queryByText('$7.00')).not.toBeInTheDocument();
+  expect(screen.queryByText('$0.00', { selector: '.cash-hero-amount' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
 });

@@ -17,6 +17,7 @@ const runtime = vi.hoisted(() => ({
   getCurrent: vi.fn(),
   invalidateReadGenerations: vi.fn(),
   open: vi.fn(),
+  close: vi.fn(),
   movement: vi.fn(),
   adminClose: vi.fn(),
   message: vi.fn()
@@ -35,7 +36,7 @@ vi.mock('../../services/cash/cashRepository', () => ({
     openCashSession: (...args) => runtime.open(...args),
     registerMovement: (...args) => runtime.movement(...args),
     adjustInitialFund: vi.fn(),
-    closeCashSession: vi.fn(),
+    closeCashSession: (...args) => runtime.close(...args),
     adminCloseCashSession: (...args) => runtime.adminClose(...args),
     adoptLegacyCashSession: vi.fn(),
     listCashSessionsForAudit: vi.fn(),
@@ -138,6 +139,7 @@ beforeEach(() => {
   runtime.getCurrent.mockReset();
   runtime.invalidateReadGenerations.mockReset();
   runtime.open.mockReset();
+  runtime.close.mockReset();
   runtime.movement.mockReset();
   runtime.adminClose.mockReset();
 });
@@ -479,7 +481,16 @@ describe('useCaja network recovery', () => {
   });
 
   it('keeps confirmed adjustment projection failures locked and exposes their recovery metadata', async () => {
-    runtime.getCurrent.mockResolvedValue(validResult());
+    const sessionWithExpectedCash = {
+      ...cachedSession,
+      expected_cash_total: '100',
+      total_teorico_cloud: '100'
+    };
+    runtime.getCurrent.mockResolvedValue({
+      ...validResult(),
+      cashSession: sessionWithExpectedCash,
+      cashSessions: [sessionWithExpectedCash]
+    });
     runtime.movement.mockResolvedValue({
       success: true,
       syncPending: true,
@@ -507,6 +518,132 @@ describe('useCaja network recovery', () => {
       tipo: 'ajuste_entrada'
     });
     expect(runtime.getCurrent).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a Cloud adjustment without expected cash before registering a movement', async () => {
+    runtime.getCurrent.mockResolvedValue(validResult());
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let adjustment;
+    await act(async () => {
+      adjustment = await result.current.registrarAjusteCaja('125', 'Conteo físico', {
+        idempotencyKey: 'cash_adjustment_missing_expected'
+      });
+    });
+
+    expect(adjustment).toMatchObject({
+      success: false,
+      definitive: true,
+      code: 'CASH_EXPECTED_AMOUNT_UNAVAILABLE'
+    });
+    expect(runtime.movement).not.toHaveBeenCalled();
+  });
+
+  it('rejects Cloud close without expected cash before calling the repository', async () => {
+    runtime.getCurrent.mockResolvedValue(validResult());
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let closeResult;
+    await act(async () => {
+      closeResult = await result.current.realizarAuditoriaYCerrar('100', '0');
+    });
+
+    expect(closeResult).toMatchObject({
+      success: false,
+      definitive: true,
+      code: 'CASH_EXPECTED_AMOUNT_UNAVAILABLE'
+    });
+    expect(runtime.close).not.toHaveBeenCalled();
+  });
+
+  it('rejects a Cloud close when expected cash fields contradict each other', async () => {
+    const contradictorySession = {
+      ...cachedSession,
+      expected_cash_total: '100',
+      total_teorico_cloud: '90'
+    };
+    runtime.getCurrent.mockResolvedValue({
+      ...validResult(),
+      cashSession: contradictorySession,
+      cashSessions: [contradictorySession]
+    });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let closeResult;
+    await act(async () => {
+      closeResult = await result.current.realizarAuditoriaYCerrar('100', '0');
+    });
+
+    expect(closeResult).toMatchObject({ success: false, code: 'CASH_EXPECTED_AMOUNT_UNAVAILABLE' });
+    expect(runtime.close).not.toHaveBeenCalled();
+  });
+
+  it('accepts zero expected Cloud cash for a valid close', async () => {
+    const zeroSession = {
+      ...cachedSession,
+      expected_cash_total: '0',
+      total_teorico_cloud: '0'
+    };
+    const zeroResult = {
+      ...validResult(),
+      cashSession: zeroSession,
+      cashSessions: [zeroSession]
+    };
+    runtime.getCurrent.mockResolvedValue(zeroResult);
+    runtime.close.mockResolvedValue({
+      success: true,
+      cashSession: { ...zeroSession, diferencia: '0' },
+      diferencia: '0'
+    });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let closeResult;
+    await act(async () => {
+      closeResult = await result.current.realizarAuditoriaYCerrar('0', '0');
+    });
+
+    expect(closeResult).toMatchObject({
+      success: true,
+      summary: { teorico: '0', diferencia: '0' }
+    });
+    expect(runtime.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves valid Local cash close behavior', async () => {
+    runtime.mode.cloudEnabled = false;
+    const localSession = {
+      ...cachedSession,
+      cashStationId: 'local:device:a',
+      localStationKey: 'local:device:a'
+    };
+    const localResult = {
+      ...validResult(),
+      cashSession: localSession,
+      cashSessions: [localSession],
+      cashStationId: 'local:device:a',
+      localStationKey: 'local:device:a',
+      mode: { ...runtime.mode }
+    };
+    runtime.getCurrent.mockResolvedValue(localResult);
+    runtime.close.mockResolvedValue({
+      success: true,
+      cashSession: { ...localSession, diferencia: '0' },
+      diferencia: '0'
+    });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let closeResult;
+    await act(async () => {
+      closeResult = await result.current.realizarAuditoriaYCerrar('100', '0');
+    });
+
+    expect(closeResult).toMatchObject({ success: true, summary: { teorico: '100', diferencia: '0' } });
+    expect(runtime.close).toHaveBeenCalledTimes(1);
   });
 
   it('marks a confirmed movement refresh as pending without treating it as financial projection recovery', async () => {

@@ -908,6 +908,50 @@ describe('CajaPage cash close routing', () => {
       .not.toBe(fixtures.hookState.registrarMovimiento.mock.calls[1][3].idempotencyKey);
   });
 
+  it.each([
+    ['entrada', 'salida'],
+    ['salida', 'entrada']
+  ])('keeps consecutive %s then %s messages attached to their own operation', async (firstOperation, secondOperation) => {
+    fixtures.hookState.registrarMovimiento
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: true });
+    renderCajaPage();
+    await waitForCashPageReady();
+
+    const openForm = (operation) => fireEvent.click(screen.getByRole('button', {
+      name: operation === 'entrada' ? 'Abrir entrada' : 'Abrir salida'
+    }));
+    const submitForm = (operation) => fireEvent.submit(screen.getByRole('form', {
+      name: operation === 'entrada' ? 'Formulario de entrada' : 'Formulario de salida'
+    }));
+    const successMessage = (operation) => operation === 'entrada'
+      ? 'Entrada registrada correctamente.'
+      : 'Salida registrada correctamente.';
+
+    openForm(firstOperation);
+    submitForm(firstOperation);
+    await waitFor(() => expect(fixtures.showMessage).toHaveBeenNthCalledWith(
+      1, successMessage(firstOperation), null, { type: 'success' }
+    ));
+    await waitFor(() => expect(screen.queryByRole('dialog', {
+      name: firstOperation === 'entrada' ? 'Registrar entrada' : 'Registrar salida'
+    })).not.toBeInTheDocument());
+
+    openForm(secondOperation);
+    submitForm(secondOperation);
+    await waitFor(() => expect(fixtures.showMessage).toHaveBeenNthCalledWith(
+      2, successMessage(secondOperation), null, { type: 'success' }
+    ));
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenNthCalledWith(
+      1, firstOperation, '25', firstOperation === 'entrada' ? 'Cambio' : 'Gasto',
+      { idempotencyKey: expect.any(String) }
+    );
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenNthCalledWith(
+      2, secondOperation, '25', secondOperation === 'entrada' ? 'Cambio' : 'Gasto',
+      { idempotencyKey: expect.any(String) }
+    );
+  });
+
   it('keeps a saturated diagnostic scan blocked until a complete safe review is available', async () => {
     fixtures.listCashIntents.mockResolvedValueOnce(Array.from({ length: 100 }, (_, index) => cashDiagnostic({
       intentId: `financial:v1:other-session-${index}`,

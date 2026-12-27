@@ -1,5 +1,6 @@
 import { Money } from '../../utils/moneyMath';
 import { getBusinessInstantStatus } from '../../utils/businessTime';
+import { resolveExpectedCashAmount } from '../cajaProjection';
 import { isCanonicalCashStation, isLocalStationKey } from './cashStation';
 
 const OPEN_STATUSES = new Set(['open', 'abierta']);
@@ -76,6 +77,34 @@ export const isStaffCashSession = (session = {}) => (
 );
 
 const sessionKey = (session, index) => String(session?.id || session?.cash_session_id || `unidentified-${index}`);
+const sessionServerVersion = (session = {}) => {
+  const value = session.server_version ?? session.serverVersion;
+  if (value === null || value === undefined || value === '') return null;
+  const version = Number(value);
+  return Number.isSafeInteger(version) && version >= 0 ? version : null;
+};
+
+const conflictingCashSnapshot = (session) => ({
+  ...session,
+  expected_cash_total: null,
+  total_teorico_cloud: null,
+  expectedCashStatus: 'conflicting'
+});
+
+export const chooseCashSessionSnapshot = (current, incoming) => {
+  const currentVersion = sessionServerVersion(current);
+  const incomingVersion = sessionServerVersion(incoming);
+  if (currentVersion !== null && incomingVersion !== null && currentVersion !== incomingVersion) {
+    return incomingVersion > currentVersion ? incoming : current;
+  }
+
+  const currentAmount = resolveExpectedCashAmount(current);
+  const incomingAmount = resolveExpectedCashAmount(incoming);
+  if (currentAmount.status === 'available' && incomingAmount.status === 'available'
+    && currentAmount.amount === incomingAmount.amount) return current;
+  if (currentAmount.status === 'unavailable' && incomingAmount.status === 'unavailable') return current;
+  return conflictingCashSnapshot(current);
+};
 
 // The current-session RPC includes the active actor in admin_open_sessions. This
 // normalizer intentionally deduplicates it by ID before calculating any amount.
@@ -84,12 +113,16 @@ export const getUniqueOpenBusinessCashSessions = (openSessions = [], currentCash
   const byId = new Map();
 
   sessions.forEach((session, index) => {
-    if (isOpenBusinessCashSession(session)) byId.set(sessionKey(session, index), session);
+    if (!isOpenBusinessCashSession(session)) return;
+    const key = sessionKey(session, index);
+    const existing = byId.get(key);
+    byId.set(key, existing ? chooseCashSessionSnapshot(existing, session) : session);
   });
 
   if (isOpenBusinessCashSession(currentCashSession)) {
     const currentKey = sessionKey(currentCashSession, 'current');
-    if (!byId.has(currentKey)) byId.set(currentKey, currentCashSession);
+    const existing = byId.get(currentKey);
+    byId.set(currentKey, existing ? chooseCashSessionSnapshot(existing, currentCashSession) : currentCashSession);
   }
 
   return [...byId.values()];
@@ -102,9 +135,20 @@ const addAmount = (summary, field, value) => {
 export const buildBusinessCashSummary = (openSessions = [], currentCashSession = null) => {
   const sessions = getUniqueOpenBusinessCashSessions(openSessions, currentCashSession);
   const currentId = currentCashSession?.id || currentCashSession?.cash_session_id || null;
+  let expectedCashTotal = Money.init(0);
+  let expectedCashUnavailableCount = 0;
+  let expectedCashConflictCount = 0;
+  const groupTotals = {
+    currentActor: { total: Money.init(0), unavailable: false },
+    otherAdmin: { total: Money.init(0), unavailable: false },
+    staff: { total: Money.init(0), unavailable: false }
+  };
   const summary = {
     openCount: sessions.length,
     expectedCashTotal: '0',
+    expectedCashStatus: 'confirmed',
+    expectedCashUnavailableCount: 0,
+    expectedCashConflictCount: 0,
     openingTotal: '0',
     cashSalesTotal: '0',
     customerPaymentsTotal: '0',
@@ -118,23 +162,50 @@ export const buildBusinessCashSummary = (openSessions = [], currentCashSession =
   };
 
   sessions.forEach((session) => {
-    const expectedCash = amountOf(session, 'expected_cash_total', 'total_teorico_cloud');
-    addAmount(summary, 'expectedCashTotal', expectedCash);
+    const expectedCash = resolveExpectedCashAmount(session);
+    const group = currentId && String(session.id || session.cash_session_id) === String(currentId)
+      ? groupTotals.currentActor
+      : isStaffCashSession(session)
+        ? groupTotals.staff
+        : groupTotals.otherAdmin;
+    if (expectedCash.status === 'available') {
+      expectedCashTotal = Money.add(expectedCashTotal, expectedCash.amount);
+      group.total = Money.add(group.total, expectedCash.amount);
+    } else {
+      expectedCashUnavailableCount += 1;
+      if (expectedCash.status === 'conflicting') expectedCashConflictCount += 1;
+      group.unavailable = true;
+    }
     addAmount(summary, 'openingTotal', amountOf(session, 'opening_amount', 'monto_inicial'));
     addAmount(summary, 'cashSalesTotal', amountOf(session, 'cash_sales_total', 'ventas_efectivo'));
     addAmount(summary, 'customerPaymentsTotal', amountOf(session, 'customer_payments_total', 'abonos_fiado'));
     addAmount(summary, 'entriesTotal', amountOf(session, 'cash_entries_total', 'entradas_efectivo'));
     addAmount(summary, 'exitsTotal', amountOf(session, 'cash_exits_total', 'salidas_efectivo'));
 
-    if (currentId && String(session.id || session.cash_session_id) === String(currentId)) {
-      addAmount(summary, 'currentActorTotal', expectedCash);
-    } else if (isStaffCashSession(session)) {
-      addAmount(summary, 'staffTotal', expectedCash);
-    } else {
-      addAmount(summary, 'otherAdminTotal', expectedCash);
+    if (group === groupTotals.otherAdmin) {
       summary.otherAdminCount += 1;
     }
   });
+
+  summary.expectedCashTotal = expectedCashUnavailableCount > 0
+    ? null
+    : Money.toExactString(expectedCashTotal);
+  summary.expectedCashStatus = expectedCashConflictCount > 0
+    ? 'conflicting'
+    : expectedCashUnavailableCount > 0
+      ? 'unavailable'
+      : 'confirmed';
+  summary.expectedCashUnavailableCount = expectedCashUnavailableCount;
+  summary.expectedCashConflictCount = expectedCashConflictCount;
+  summary.currentActorTotal = groupTotals.currentActor.unavailable
+    ? null
+    : Money.toExactString(groupTotals.currentActor.total);
+  summary.otherAdminTotal = groupTotals.otherAdmin.unavailable
+    ? null
+    : Money.toExactString(groupTotals.otherAdmin.total);
+  summary.staffTotal = groupTotals.staff.unavailable
+    ? null
+    : Money.toExactString(groupTotals.staff.total);
 
   return summary;
 };

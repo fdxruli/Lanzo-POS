@@ -245,4 +245,15 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     fireEvent.click(within(malformedCard).getByRole('button', { name: 'Revisar' }));
     expect(onReviewSession).toHaveBeenCalledWith(sessions[4]);
   });
+
+  it('does not present conflicting expected-cash aliases as a confirmed amount', () => {
+    render(<CajaBusinessCashSummary adminOpenSessions={[
+      { id: 'cash-conflict', status: 'open', expected_cash_total: '7', total_teorico_cloud: '0' }
+    ]} />);
+
+    const card = document.querySelector('.business-cash-session');
+    expect(card).toHaveTextContent('Datos contradictorios');
+    expect(card).not.toHaveTextContent('$7.00');
+    expect(card).not.toHaveTextContent('$0.00');
+  });
 });

@@ -5,6 +5,7 @@ import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { generateIdempotencyKey } from '../../../services/sync/idempotency';
 import { isCanonicalCashStation } from '../../../services/cash/cashStation';
 import { getCashSessionAge, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+import { resolveExpectedCashAmount } from '../../../services/cajaProjection';
 import { getOpeningDeviceLabel } from '../../../services/cash/cashDeviceLabel';
 import BusinessInstantValue from '../BusinessInstantValue';
 import CashDenominationCounter from '../modals/CashDenominationCounter';
@@ -61,7 +62,11 @@ const amountOrNull = (value) => {
     return null;
   }
 };
-const sessionExpected = (session) => session?.expected_cash_total ?? session?.total_teorico_cloud ?? 0;
+const formatExpectedCash = (expected) => expected.status === 'conflicting'
+  ? 'Datos contradictorios'
+  : expected.status === 'available'
+    ? formatMoney(Money.toNumber(expected.amount))
+    : 'No disponible';
 const nullableMoney = (value, fallback) => {
   if (value === null || value === undefined || value === '') return fallback;
   const amount = amountOrNull(value);
@@ -142,10 +147,13 @@ const CajaAdminCashAuditModal = ({
   const closingEvent = detail?.auditEvents?.find((event) => /CLOS/i.test(event.event_type || '')) || null;
   const closingActorName = closingEvent?.actor_name
     || (session?.closedByAdminUserId ? 'Administrador' : null);
-  const expected = useMemo(() => Money.init(sessionExpected(session)), [session]);
+  const expectedSnapshot = useMemo(() => resolveExpectedCashAmount(session), [session]);
+  const expected = useMemo(() => (
+    expectedSnapshot.status === 'available' ? Money.init(expectedSnapshot.amount) : null
+  ), [expectedSnapshot]);
   const counted = useMemo(() => Money.init(countedAmount || 0), [countedAmount]);
   const nextFund = useMemo(() => Money.init(nextShiftFund || 0), [nextShiftFund]);
-  const difference = useMemo(() => Money.subtract(counted, expected), [counted, expected]);
+  const difference = useMemo(() => (expected ? Money.subtract(counted, expected) : null), [counted, expected]);
   const hasPhysicalCount = countedAmount !== '' && countedAmount !== null && countedAmount !== undefined;
   const sessionCounted = session?.closing_counted_amount ?? session?.monto_cierre;
   const sessionCountedSafe = amountOrNull(sessionCounted);
@@ -178,7 +186,8 @@ const CajaAdminCashAuditModal = ({
   const audited = mode === 'admin_audited';
   const requiresComment = unverified || reasonCode === 'other';
   const canContinue = Boolean(
-    session && mode && reasonCode && (!audited || (hasPhysicalCount && counted.gte(0) && nextFund.gte(0) && nextFund.lte(counted)))
+    session && mode && reasonCode && (!audited || (expectedSnapshot.status === 'available'
+      && hasPhysicalCount && counted.gte(0) && nextFund.gte(0) && nextFund.lte(counted)))
     && (!unverified || nextFund.eq(0))
     && (!requiresComment || comments.trim().length > 0)
   );
@@ -280,7 +289,7 @@ const CajaAdminCashAuditModal = ({
                 <DetailValue label="Dispositivo de apertura">{getOpeningDeviceLabel(session)}</DetailValue>
                 <DetailValue label="Abierta">{openingDate(session.opened_at || session.fecha_apertura, businessTimezone)}</DetailValue>
                 <DetailValue label="Antigüedad">{age(session.opened_at || session.fecha_apertura)}</DetailValue>
-                <DetailValue label="Efectivo esperado">{formatMoney(expected)}</DetailValue>
+                <DetailValue label="Efectivo esperado">{formatExpectedCash(expectedSnapshot)}</DetailValue>
                 <DetailValue label="Ventas registradas">{session.sales_count ?? 'No disponible'}</DetailValue>
               </div>
               <div className="admin-cash-audit-totals">
@@ -327,14 +336,20 @@ const CajaAdminCashAuditModal = ({
                   {operationPending && <div className="caja-modal__notice caja-modal__notice--warning" role="status"><AlertTriangle size={18} /><p>La operación está siendo verificada; no la repitas.</p></div>}
                   <p>Caja: {session.responsible_name || session.responsable_apertura}</p>
                   <p>Tipo: {audited ? 'Cierre administrativo auditado' : 'Cierre administrativo sin conteo'}</p>
-                  <p>Esperado: {formatMoney(expected)}</p>
-                  <p>{audited ? `Contado: ${formatMoney(counted)} · ${formatDifference(difference)}` : 'Conteo físico: No disponible · Cierre administrativo sin conteo: Diferencia no determinada'}</p>
+                  <p>Esperado: {formatExpectedCash(expectedSnapshot)}</p>
+                  <p>{audited ? `Contado: ${formatMoney(counted)} · ${difference ? formatDifference(difference) : 'Diferencia no disponible'}` : 'Conteo físico: No disponible · Cierre administrativo sin conteo: Diferencia no determinada'}</p>
                   <p>Motivo: {REASONS.find(([code]) => code === reasonCode)?.[1]}</p>
                   <div className="caja-modal__actions"><button type="button" className="caja-modal__button caja-modal__button--secondary" onClick={() => setConfirming(false)} disabled={submitting || operationPending}>Volver</button><button type="button" className="caja-modal__button caja-modal__button--primary" onClick={submit} disabled={submitting || operationPending}>{submitting ? 'Cerrando...' : operationPending ? 'Operación en verificación' : 'Confirmar cierre administrativo'}</button></div>
                 </div>
               ) : (
                 <div className="admin-cash-audit-form">
                   <button type="button" className="btn-clear-filters" onClick={() => setMode('')}>Cambiar modalidad</button>
+                  {audited && expectedSnapshot.status !== 'available' && (
+                    <div className="caja-modal__notice caja-modal__notice--warning" role="status">
+                      <AlertTriangle size={18} />
+                      <p>El efectivo esperado no está disponible para verificar este conteo. Confirma el estado de Caja antes de continuar.</p>
+                    </div>
+                  )}
                   {audited ? <>
                     <CashDenominationCounter
                       value={countedAmount}
@@ -352,7 +367,9 @@ const CajaAdminCashAuditModal = ({
                     />
                     <label>Fondo declarado para el siguiente turno<input aria-label="Fondo para el siguiente turno" type="number" min="0" step="0.01" value={nextShiftFund} onChange={(event) => setNextShiftFund(event.target.value)} /></label>
                     <small>$0.00 significa «No se deja fondo para el siguiente turno».</small>
-                    <p className="admin-cash-audit-difference">Diferencia orientativa: <strong>{hasPhysicalCount ? formatDifference(difference) : 'Pendiente de conteo'}</strong></p>
+                    <p className="admin-cash-audit-difference">Diferencia orientativa: <strong>{hasPhysicalCount
+                      ? (difference ? formatDifference(difference) : 'No disponible')
+                      : 'Pendiente de conteo'}</strong></p>
                   </> : <div className="caja-modal__notice caja-modal__notice--warning"><AlertTriangle size={18} /><p>Este cierre no afirma cuánto efectivo existía físicamente. Conteo: No disponible. Diferencia: No determinada.</p></div>}
                   <label>Motivo<select value={reasonCode} onChange={(event) => setReasonCode(event.target.value)}><option value="">Selecciona un motivo</option>{REASONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
                   <label>Comentarios {requiresComment && <span className="admin-cash-audit-form__required">Obligatorio</span>}<textarea rows="3" value={comments} onChange={(event) => setComments(event.target.value)} placeholder="Documenta el cierre administrativo" /></label>

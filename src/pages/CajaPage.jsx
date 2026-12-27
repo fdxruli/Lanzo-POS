@@ -514,9 +514,8 @@ export default function CajaPage() {
   // ============================================================
   const totalTeorico = useMemo(() => {
     if (!cajaActual) return 0;
-    return Money.toNumber(
-      resolveCashSessionAmounts(cajaActual, totalesTurno, { isCloudCash }).totalTeorico
-    );
+    const amount = resolveCashSessionAmounts(cajaActual, totalesTurno, { isCloudCash }).totalTeorico;
+    return amount === null || amount === undefined || amount === '' ? null : Money.toNumber(amount);
   }, [cajaActual, totalesTurno, isCloudCash]);
 
   const cashMovementScope = useMemo(() => {
@@ -1099,6 +1098,8 @@ export default function CajaPage() {
       key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
       businessTimezone={businessTimezone}
       adminCashSessions={adminCashSessions}
+      adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+      auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
       listCashSessionsForAudit={listCashSessionsForAudit}
       isReadOnly={isCloudCashReadOnly}
       onReviewSession={(session) => setReviewCashSessionId(session.id)}
@@ -1980,8 +1981,10 @@ export default function CajaPage() {
           {showAdminAuditPanel && (
             <CajaStaffAuditPanel
               key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
-                businessTimezone={businessTimezone}
+              businessTimezone={businessTimezone}
               adminCashSessions={adminCashSessions}
+              adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+              auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
               listCashSessionsForAudit={listCashSessionsForAudit}
               isReadOnly={isCloudCashReadOnly}
               onReviewSession={(session) => setReviewCashSessionId(session.id)}
@@ -2328,6 +2331,8 @@ export default function CajaPage() {
                         key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
                         businessTimezone={businessTimezone}
                         adminCashSessions={adminCashSessions}
+                        adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+                        auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
                         listCashSessionsForAudit={listCashSessionsForAudit}
                         isReadOnly={isCloudCashReadOnly}
                         onReviewSession={(session) => setReviewCashSessionId(session.id)}
