@@ -812,3 +812,20 @@ describe('useCaja network recovery', () => {
     expect(runtime.adminClose).toHaveBeenCalledOnce();
   });
 });
+
+it.each([null, '0'])('preserves Cloud monetary aggregate %s in the actual exported CSV', async (amount) => {
+  const session = {
+    ...cachedSession, expected_cash_total: '125', total_teorico_cloud: '125',
+    monto_inicial: amount, ventas_efectivo: amount, abonos_fiado: amount,
+    entradas_efectivo: amount, salidas_efectivo: amount
+  };
+  runtime.getCurrent.mockResolvedValue({ ...validResult(), cashSession: session, cashSessions: [session], totals: {} });
+  const { result } = renderHook(() => useCaja());
+  await waitFor(() => expect(result.current.stateKnown).toBe(true));
+  let report;
+  await act(async () => { report = await result.current.exportarReporteCajaCSV(); });
+  const csv = await report.blob.text();
+  const rows = csv.split('\n').filter((row) => /^"(Fondo Inicial|Ventas directas en efectivo|Cobros de fiado|Entradas de efectivo \(agregado\)|Salidas)"/.test(row));
+  expect(rows).toHaveLength(5);
+  for (const row of rows) expect(row).toContain(amount === null ? '"No disponible"' : '"$0.00"');
+});

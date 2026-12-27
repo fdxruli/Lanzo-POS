@@ -23,3 +23,14 @@ it('shares only values, leaving property names, imports and directives intact', 
   expect(transform(source, 'App', true)).toBeNull();
   expect(transform('let $$Q0;' + source)).toBeNull();
 });
+
+it('does not burn short pool names on unprofitable literals and avoids existing identifiers', () => {
+  const singletons = Array.from({ length: 150 }, (_, i) => JSON.stringify('unique-' + i));
+  const source = 'const $0=1;export const values=[' + [...singletons, ...Array(30).fill('"foo"')].join(',') + '];';
+  const result = transform(source);
+  expect(result.code.length).toBeLessThan(source.length);
+  const pool = parseAst(result.code).body[0];
+  expect(pool.declarations).toHaveLength(1);
+  expect(pool.declarations[0].id.name).toHaveLength(2);
+  expect(pool.declarations[0].id.name).not.toBe('$0');
+});

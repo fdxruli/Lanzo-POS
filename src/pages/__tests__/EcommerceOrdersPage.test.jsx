@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { readFileSync } from 'node:fs';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -225,8 +225,8 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  store.verifyCash.mockResolvedValue({ status: 'open', success: true, context: { fixture: 'cash-context' } });
-  store.openCaja.mockResolvedValue(true);
+  store.verifyCash.mockReset().mockResolvedValue({ status: 'open', success: true, context: { fixture: 'cash-context' } });
+  store.openCaja.mockReset().mockResolvedValue(true);
   store.cashState = {
     estadoCaja: 'open',
     aperturaPendiente: { montoSugerido: '0' },
@@ -241,7 +241,7 @@ beforeEach(() => {
   store.refreshEcommerceOrders.mockResolvedValue({ success: true });
   store.acceptEcommerceOrder.mockResolvedValue({ success: true });
   store.rejectEcommerceOrder.mockResolvedValue({ success: true });
-  store.preparePosDraft.mockResolvedValue({ success: true, draftId: `ecom-${orderId}` });
+  store.preparePosDraft.mockReset().mockResolvedValue({ success: true, draftId: `ecom-${orderId}` });
   store.releasePosDraft.mockResolvedValue({ success: true });
   store.getRemoteOrder.mockReset();
   store.claimRemoteDraft.mockReset();
@@ -855,15 +855,18 @@ describe('EcommerceOrdersPage', () => {
       .mockResolvedValueOnce({ status: 'open', context: cashContext });
 
     renderPreparationFlow();
-    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
-    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
-    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
-    const openingDialog = await screen.findByRole('dialog', { name: 'Apertura de Caja' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' })); });
+    const prompt = screen.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await act(async () => { fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' })); });
+    const openingDialog = screen.getByRole('dialog', { name: 'Apertura de Caja' });
     expect(within(openingDialog).getByPlaceholderText('Nombre del operador')).toHaveValue('Operadora QA');
-    const openingAmounts = within(openingDialog).getAllByRole('spinbutton');
-    fireEvent.change(openingAmounts[1], { target: { value: '0' } });
-    expect(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' })).toBeEnabled();
-    fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' }));
+    const countedCash = within(openingDialog).getByRole('spinbutton', { name: /^Efectivo contado/ });
+    const submit = within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' });
+    if (isCloudCash) expect(submit).toBeDisabled();
+    await act(async () => { fireEvent.change(countedCash, { target: { value: '0' } }); });
+    expect(countedCash).toHaveValue(0);
+    expect(submit).toBeEnabled();
+    await act(async () => { fireEvent.click(submit); });
 
     await screen.findByTestId('prepared-pos-route');
     expect(store.openCaja).toHaveBeenCalledTimes(1);
@@ -892,17 +895,17 @@ describe('EcommerceOrdersPage', () => {
       .mockResolvedValueOnce({ status: 'open', context: cashContext });
 
     renderPreparationFlow();
-    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
-    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
-    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
-    const openingDialog = await screen.findByRole('dialog', { name: 'Apertura de Caja' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' })); });
+    const prompt = screen.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await act(async () => { fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' })); });
+    const openingDialog = screen.getByRole('dialog', { name: 'Apertura de Caja' });
     const openingAmounts = within(openingDialog).getAllByRole('spinbutton');
     fireEvent.change(openingAmounts[1], { target: { value: '0' } });
-    fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' }));
+    await act(async () => { fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' })); });
 
-    await waitFor(() => expect(store.showMessageModal).toHaveBeenCalledWith(
+    expect(store.showMessageModal).toHaveBeenCalledWith(
       'Falló la lectura del catálogo', null, { type: 'warning' }
-    ));
+    );
     expect(store.openCaja).toHaveBeenCalledTimes(1);
     expect(store.preparePosDraft).toHaveBeenCalledTimes(2);
     expect(store.state.selectedEcommerceOrder.id).toBe(orderId);
@@ -924,8 +927,8 @@ describe('EcommerceOrdersPage', () => {
       code: 'ECOMMERCE_POS_CASH_REQUIRED',
       cashContext: { fixture: 'cash-context' }
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
-    await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' })); });
+    screen.getByRole('dialog', { name: 'Abre Caja para continuar' });
 
     store.state = { ...store.state, selectedEcommerceOrder: selectedOrder(secondOrderId, 'accepted') };
     view.rerender(
@@ -934,7 +937,7 @@ describe('EcommerceOrdersPage', () => {
       </MemoryRouter>
     );
 
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Abre Caja para continuar' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('dialog', { name: 'Abre Caja para continuar' })).not.toBeInTheDocument();
     expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
     expect(store.openCaja).not.toHaveBeenCalled();
     expect(store.showMessageModal).toHaveBeenCalledWith(expect.stringContaining('Cambió el pedido'), null, { type: 'warning' });
@@ -951,10 +954,10 @@ describe('EcommerceOrdersPage', () => {
     store.verifyCash.mockReturnValueOnce(new Promise((resolve) => { resolveVerification = resolve; }));
     const view = renderPreparationFlow();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
-    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
-    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
-    await waitFor(() => expect(store.verifyCash).toHaveBeenCalledTimes(1));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' })); });
+    const prompt = screen.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await act(async () => { fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' })); });
+    expect(store.verifyCash).toHaveBeenCalledTimes(1);
 
     store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(secondOrderId, 'accepted') };
     view.rerender(
@@ -962,9 +965,9 @@ describe('EcommerceOrdersPage', () => {
         <Routes><Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} /><Route path="/" element={<><div data-testid="prepared-pos-route" /><LocationProbe /></>} /></Routes>
       </MemoryRouter>
     );
-    resolveVerification({ status: 'closed', context: { fixture: 'cash-context' } });
+    await act(async () => { resolveVerification({ status: 'closed', context: { fixture: 'cash-context' } }); });
 
-    await waitFor(() => expect(store.openCaja).not.toHaveBeenCalled());
+    expect(store.openCaja).not.toHaveBeenCalled();
     expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog', { name: 'Apertura de Caja' })).not.toBeInTheDocument();
   });
@@ -992,14 +995,14 @@ describe('EcommerceOrdersPage', () => {
       .mockReturnValueOnce(new Promise((resolve) => { resolvePostOpenVerification = resolve; }));
     const view = renderPreparationFlow();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
-    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
-    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
-    const openingDialog = await screen.findByRole('dialog', { name: 'Apertura de Caja' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' })); });
+    const prompt = screen.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await act(async () => { fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' })); });
+    const openingDialog = screen.getByRole('dialog', { name: 'Apertura de Caja' });
     const openingAmounts = within(openingDialog).getAllByRole('spinbutton');
     fireEvent.change(openingAmounts[1], { target: { value: '0' } });
-    fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' }));
-    await waitFor(() => expect(store.verifyCash).toHaveBeenCalledTimes(3));
+    await act(async () => { fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' })); });
+    expect(store.verifyCash).toHaveBeenCalledTimes(3);
 
     store.state = { ...baseState(), selectedEcommerceOrder: selectedOrder(secondOrderId, 'accepted') };
     view.rerender(
@@ -1007,9 +1010,9 @@ describe('EcommerceOrdersPage', () => {
         <Routes><Route path="/pedidos-online" element={<><EcommerceOrdersPage /><LocationProbe /></>} /><Route path="/" element={<><div data-testid="prepared-pos-route" /><LocationProbe /></>} /></Routes>
       </MemoryRouter>
     );
-    resolvePostOpenVerification({ status: 'open', context: cashContext });
+    await act(async () => { resolvePostOpenVerification({ status: 'open', context: cashContext }); });
 
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Apertura de Caja' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('dialog', { name: 'Apertura de Caja' })).not.toBeInTheDocument();
     expect(store.openCaja).toHaveBeenCalledTimes(1);
     expect(store.preparePosDraft).toHaveBeenCalledTimes(1);
     expect(store.state.selectedEcommerceOrder.id).toBe(secondOrderId);

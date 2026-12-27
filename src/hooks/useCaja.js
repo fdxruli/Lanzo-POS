@@ -27,6 +27,7 @@ import { getCashSessionStationLabel } from '../services/cash/businessCashSummary
 import {
   createCashReportFilename,
   formatCashReportAmount,
+  formatCloudCashReportAmount,
   serializeCashReportCsv
 } from '../services/cash/cashReportCsv';
 import { formatBusinessInstant } from '../utils/businessTime';
@@ -1351,6 +1352,12 @@ export function useCaja({ executionScope = null } = {}) {
       const headers = ['Concepto', 'Valor', 'Tipo', 'Notas', 'Origen', 'Tipo de referencia', 'ID de referencia', 'ID de apartado', 'ID de pago', 'Estado financiero'];
       const reconciliation = resumen.reconciliation || {};
       const hasLocalReconciliation = !isCloudCash && Boolean(resumen.reconciliation);
+      // Cloud aggregate amounts must come from the same session, not Local projections
+      // that intentionally default absent values to zero for operational calculations.
+      const reportAmount = (localKey, cloudKey, projectedValue) => isCloudCash
+        ? (cashMode.stateKnown === false || cashMode.networkUnavailable
+          ? 'No disponible' : formatCloudCashReportAmount(cajaActual, localKey, cloudKey))
+        : formatCashReportAmount(projectedValue);
       const sourceLabels = {
         cloud_aggregate: 'Agregado Cloud',
         cloud_conflict: 'Agregado Cloud',
@@ -1376,10 +1383,10 @@ export function useCaja({ executionScope = null } = {}) {
       addRow(['Fecha Apertura', formatBusinessInstant(cajaActual.fecha_apertura || cajaActual.opened_at, businessTimezone) || 'No disponible', 'info', '']);
       addRow(['Responsable', cajaActual.responsable_apertura || cajaActual.responsibleName || cajaActual.responsible_name || 'Responsable no disponible', 'info', '', '', '', '', '', '', ''], [1]);
       addRow(['Total Teórico Caja', totalTeoricoLabel, 'total', '']);
-      addRow(['Fondo Inicial', formatCashReportAmount(resumen.fondoInicial), 'ingreso', '']);
+      addRow(['Fondo Inicial', reportAmount('monto_inicial', 'opening_amount', resumen.fondoInicial), 'ingreso', '']);
       addRow([
         'Ventas directas en efectivo',
-        formatCashReportAmount(reconciliation.directCashSales ?? resumen.ventasContado),
+        reportAmount('ventas_efectivo', 'cash_sales_total', reconciliation.directCashSales ?? resumen.ventasContado),
         'ingreso', '', '', '', '', '', '', 'reconocida'
       ]);
       addRow([
@@ -1398,17 +1405,17 @@ export function useCaja({ executionScope = null } = {}) {
       ]);
       addRow([
         'Cobros de fiado',
-        formatCashReportAmount(reconciliation.customerCreditCollections ?? resumen.abonosFiado),
+        reportAmount('abonos_fiado', 'customer_payments_total', reconciliation.customerCreditCollections ?? resumen.abonosFiado),
         'ingreso', '', 'customer_payment', 'customer', '', '', '', 'cobrado'
       ]);
       if (hasLocalReconciliation) {
         addRow(['Entradas manuales', formatCashReportAmount(reconciliation.manualEntries), 'ingreso', '', 'manual', '', '', '', '', 'manual']);
         addRow(['Ajustes positivos', formatCashReportAmount(reconciliation.positiveAdjustments), 'ingreso', '', 'cash_adjustment', '', '', '', '', 'ajuste']);
       } else {
-        addRow(['Entradas de efectivo (agregado)', formatCashReportAmount(resumen.entradasExtras), 'ingreso agregado', 'El agregado no separa entradas manuales de ajustes.', isCloudCash ? 'cloud_aggregate' : 'local_projection', '', '', '', '', 'agregado']);
+        addRow(['Entradas de efectivo (agregado)', reportAmount('entradas_efectivo', 'cash_entries_total', resumen.entradasExtras), 'ingreso agregado', 'El agregado no separa entradas manuales de ajustes.', isCloudCash ? 'cloud_aggregate' : 'local_projection', '', '', '', '', 'agregado']);
         addRow(['Ajustes positivos', 'No disponible', 'ingreso', 'El origen disponible no separa los ajustes positivos.', 'cash_adjustment', '', '', '', '', 'no disponible']);
       }
-      addRow(['Salidas', formatCashReportAmount(resumen.totalSalidas), 'egreso', '', '', '', '', '', '', 'salida']);
+      addRow(['Salidas', reportAmount('salidas_efectivo', 'cash_exits_total', resumen.totalSalidas), 'egreso', '', '', '', '', '', '', 'salida']);
       addRow(['Ventas reconocidas totales', hasLocalReconciliation ? formatCashReportAmount(reconciliation.recognizedSales) : 'No disponible', 'resumen', hasLocalReconciliation ? '' : 'Agregado de conciliación no disponible.', '', '', '', '', '', hasLocalReconciliation ? 'reconocida' : 'no disponible']);
       addRow(['Costo reconocido (apartados)', hasLocalReconciliation ? formatCashReportAmount(reconciliation.layawayCompletedCost) : 'No disponible', 'resumen', hasLocalReconciliation ? '' : 'Agregado de conciliación no disponible.', 'layaway_conversion', 'layaway', '', '', '', hasLocalReconciliation ? 'reconocido' : 'no disponible']);
       addRow(['Ganancia bruta reconocida (apartados)', hasLocalReconciliation ? formatCashReportAmount(reconciliation.layawayCompletedGrossProfit) : 'No disponible', 'resumen', hasLocalReconciliation ? '' : 'Agregado de conciliación no disponible.', 'layaway_conversion', 'layaway', '', '', '', hasLocalReconciliation ? 'reconocida' : 'no disponible']);
@@ -1432,7 +1439,7 @@ export function useCaja({ executionScope = null } = {}) {
       Logger.error('Error exportando reporte de caja', exportError);
       return { success: false, error: exportError.message };
     }
-  }, [businessTimezone, cajaActual, isCloudCash, movimientosCaja, obtenerResumenEstadistico]);
+  }, [businessTimezone, cajaActual, cashMode.networkUnavailable, cashMode.stateKnown, isCloudCash, movimientosCaja, obtenerResumenEstadistico]);
 
   const descargarReporteCaja = useCallback(async () => {
     const resultado = await exportarReporteCajaCSV();

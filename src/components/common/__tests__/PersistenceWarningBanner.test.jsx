@@ -49,6 +49,16 @@ describe('PersistenceWarningBanner dismissal boundaries', () => {
     expect(screen.getByText(message)).toHaveTextContent('respaldos');
     expect(screen.queryByText(/Tus datos viven solo/)).not.toBeInTheDocument();
   });
+  it('can hide the informational banner without disabling the critical storage lock', () => {
+    const { container, rerender } = render(<PersistenceWarningBanner showWarningBanner={false} />);
+    expect(container.querySelector('.persistence-warning-banner')).not.toBeInTheDocument();
+    expect(mocks.setStorageCritical).toHaveBeenCalledWith(false);
+
+    mocks.storage = { ...mocks.storage, isCritical: true };
+    rerender(<PersistenceWarningBanner showWarningBanner={false} />);
+    expect(screen.getByRole('heading', { name: 'Operación Pausada: Almacenamiento Crítico' })).toBeVisible();
+  });
+
   it('keeps a visible dismiss control and supports Escape when focus is inside the normal warning', () => {
     render(<PersistenceWarningBanner />);
     const close = screen.getByRole('button', { name: 'Cerrar aviso de almacenamiento' });

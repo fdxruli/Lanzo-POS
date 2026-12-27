@@ -65,7 +65,8 @@ describe('buildCashCloseReceipt', () => {
         expected_cash_total: null,
         total_teorico_cloud: null,
         closing_counted_amount: '0',
-        cash_difference: null
+        cash_difference: null,
+        next_shift_fund: '0'
       }),
       source: 'history_cloud'
     });
@@ -73,7 +74,7 @@ describe('buildCashCloseReceipt', () => {
     expect(receipt.amounts.expected.label).toBe('Dato no disponible');
     expect(receipt.amounts.counted.label).toBe('$0.00');
     expect(receipt.amounts.difference.label).toBe('Dato no disponible');
-    expect(receipt.amounts.nextShiftFund.label).toBe('$10.00');
+    expect(receipt.amounts.nextShiftFund.label).toBe('$0.00');
     expect(receipt.amounts.difference.status).toBe('missing');
   });
 
@@ -264,5 +265,43 @@ describe('buildCashCloseReceipt', () => {
       source: 'history_local'
     });
     expect(receipt.comments).toBe(comments);
+  });
+});
+
+describe('cash close evidence boundaries', () => {
+  it.each(['history_cloud', 'history_local'])('refuses false balanced cash in %s', (source) => {
+    const session = source === 'history_cloud'
+      ? cloudSession({ expected_cash_total: '125', total_teorico_cloud: '125', closing_counted_amount: '120', cash_difference: '0' })
+      : localSession({ detalle_cierre: { total_teorico: '125' }, monto_cierre: '120', diferencia: '0' });
+    const receipt = buildCashCloseReceipt({ session, source });
+    expect(receipt.amounts.difference).toMatchObject({ status: 'conflicting', amount: null, label: 'Dato contradictorio' });
+    expect(receipt.isPartial).toBe(true);
+  });
+
+  it('marks invalid negative physical count and impossible next shift fund as unavailable or contradictory', () => {
+    const negative = buildCashCloseReceipt({ session: cloudSession({ closing_counted_amount: '-1', cash_difference: '-51' }), source: 'history_cloud' });
+    expect(negative.amounts.counted.status).toBe('invalid');
+    const impossible = buildCashCloseReceipt({ session: cloudSession({ closing_counted_amount: '0', cash_difference: '-50' }), source: 'history_cloud' });
+    expect(impossible.amounts.nextShiftFund.status).toBe('conflicting');
+  });
+
+  it('does not certify a recorded zero without expected cash evidence', () => {
+    const receipt = buildCashCloseReceipt({ session: cloudSession({ expected_cash_total: null, total_teorico_cloud: null }), source: 'history_cloud' });
+    expect(receipt.amounts.difference.label).toBe('Diferencia registrada · $0.00');
+  });
+
+  it.each([{ id: null }, { cash_session_id: 'different-id' }])('omits unverified confirmed snapshot identity %o', (patch) => {
+    const receipt = buildCashCloseReceipt({
+      session: cloudSession(patch), operationConfirmed: true, confirmedSessionId: 'cloud-session-a',
+      summary: { cashSessionId: 'cloud-session-a', contado: '50' }, source: 'close_cloud'
+    });
+    expect(receipt.sessionId).toBe('cloud-session-a');
+    expect(receipt.amounts.counted.status).toBe('missing');
+    expect(receipt.amounts.expected.status).toBe('missing');
+    expect(receipt.isPartial).toBe(true);
+  });
+
+  it('does not accept contradictory closed and open status aliases', () => {
+    expect(buildCashCloseReceipt({ session: cloudSession({ estado: 'abierta' }), source: 'history_cloud' })).toBeNull();
   });
 });

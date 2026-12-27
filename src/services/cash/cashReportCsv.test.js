@@ -3,6 +3,7 @@ import {
   createCashReportFilename,
   escapeCashReportCell,
   formatCashReportAmount,
+  formatCloudCashReportAmount,
   serializeCashReportCsv
 } from './cashReportCsv';
 
@@ -38,4 +39,10 @@ describe('cash report CSV helpers', () => {
     expect(createCashReportFilename({ id: 'id/with spaces', fecha_apertura: 'bad-date' }))
       .toBe('reporte_turno_caja_sin-fecha_thspaces.csv');
   });
+});
+
+it('does not use a manufactured local alias in the presence of missing or contradictory Cloud evidence', () => {
+  expect(formatCloudCashReportAmount({ cash_exits_total: null, salidas_efectivo: '0' }, 'salidas_efectivo', 'cash_exits_total')).toBe('No disponible');
+  expect(formatCloudCashReportAmount({ cash_exits_total: '10', salidas_efectivo: '0' }, 'salidas_efectivo', 'cash_exits_total')).toBe('Dato contradictorio');
+  expect(formatCloudCashReportAmount({ cash_exits_total: '0', salidas_efectivo: '0' }, 'salidas_efectivo', 'cash_exits_total')).toBe('$0.00');
 });

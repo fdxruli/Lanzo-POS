@@ -57,15 +57,20 @@ const formatAmount = (result) => {
   return formatCurrencyMXN(Money.toNumber(result.amount), 'Dato no disponible');
 };
 
-const formatDifference = (result, hasCount) => {
+const formatDifference = (result, reconciled) => {
   if (result.status !== 'available') return formatAmount(result);
-  if (result.amount.eq(0)) return hasCount ? 'Caja cuadrada · $0.00' : 'Diferencia registrada · $0.00';
+  if (result.amount.eq(0)) return reconciled ? 'Caja cuadrada · $0.00' : 'Diferencia registrada · $0.00';
   const direction = result.amount.gt(0) ? 'Sobrante' : 'Faltante';
   return `${direction} · ${formatCurrencyMXN(Money.toNumber(result.amount.abs()), 'Dato no disponible')}`;
 };
 
-const normalizeSessionStatus = (session) => String(session?.status ?? session?.estado ?? '').trim().toLowerCase();
-const isClosedSession = (session) => ['closed', 'cerrada'].includes(normalizeSessionStatus(session));
+const isClosedSession = (session) => {
+  const statuses = [session?.status, session?.estado].filter(hasValue);
+  return statuses.length > 0 && statuses.every((status) => ['closed', 'cerrada'].includes(String(status).trim().toLowerCase()));
+};
+
+const nonNegativeAmount = (result) => result.status === 'available' && result.amount.lt(0)
+  ? { status: 'invalid', amount: null } : result;
 
 const formatInstant = (value, label, timeZone) => {
   if (!hasValue(value)) return `${label} no disponible`;
@@ -106,20 +111,23 @@ export const buildCashCloseReceipt = ({
   const closedSnapshot = isClosedSession(session) ? session : null;
   if (!closedSnapshot && !operationConfirmed) return null;
 
-  const snapshotId = closedSnapshot?.id ?? closedSnapshot?.cash_session_id ?? null;
-  const operationId = hasValue(confirmedSessionId) ? String(confirmedSessionId) : null;
-  const snapshotMatchesOperation = !operationConfirmed || !operationId || !snapshotId
-    || String(snapshotId) === operationId;
+  const snapshotIds = [closedSnapshot?.id, closedSnapshot?.cash_session_id].filter(hasValue).map((id) => String(id).trim());
+  const conflictingIdentity = new Set(snapshotIds).size > 1;
+  const snapshotId = !conflictingIdentity ? snapshotIds[0] || null : null;
+  const operationId = hasValue(confirmedSessionId) ? String(confirmedSessionId).trim() : null;
+  const snapshotMatchesOperation = !operationConfirmed
+    ? !conflictingIdentity
+    : Boolean(operationId && snapshotId && snapshotId === operationId);
   const trustedSession = closedSnapshot && snapshotMatchesOperation ? closedSnapshot : null;
   const sessionId = trustedSession ? String(snapshotId || '') || operationId : operationId;
   const summarySessionId = hasValue(summary?.cashSessionId) ? String(summary.cashSessionId) : null;
-  const expectedOperationId = operationId || (snapshotId ? String(snapshotId) : null);
+  const expectedOperationId = operationId;
   const summaryMatches = Boolean(operationConfirmed && summarySessionId && expectedOperationId
     && summarySessionId === expectedOperationId
-    && (!snapshotId || String(snapshotId) === expectedOperationId));
+    && (!closedSnapshot || snapshotMatchesOperation));
   const explicitMode = firstPresent(trustedSession, ['closing_mode', 'closingMode']);
   const operationMatchesSnapshot = Boolean(operationConfirmed && expectedOperationId
-    && (!snapshotId || snapshotMatchesOperation));
+    && (!closedSnapshot || snapshotMatchesOperation));
   const normalizedMode = String(
     explicitMode.present ? explicitMode.value : (operationMatchesSnapshot ? operationClosingMode : '')
   ).trim().toLowerCase();
@@ -143,24 +151,34 @@ export const buildCashCloseReceipt = ({
     expected = resolveAmount({}, [], summary?.teorico, true);
   }
 
-  const openingFund = resolveAmount(
+  const openingFund = nonNegativeAmount(resolveAmount(
     trustedSession,
     ['monto_inicial', 'opening_amount'],
     summary?.fondoInicial,
     summaryMatches
-  );
+  ));
   const counted = isAdminUnverified
     ? { status: 'missing', amount: null }
-    : resolveAmount(trustedSession, ['monto_cierre', 'closing_counted_amount'], summary?.contado, summaryMatches);
+    : nonNegativeAmount(resolveAmount(trustedSession, ['monto_cierre', 'closing_counted_amount'], summary?.contado, summaryMatches));
   let difference = isAdminUnverified
     ? { status: 'missing', amount: null }
     : resolveAmount(trustedSession, ['diferencia', 'cash_difference'], summary?.diferencia, summaryMatches);
-  if (difference.status === 'missing' && counted.status === 'available' && expected.status === 'available') {
-    difference = { status: 'available', amount: Money.subtract(counted.amount, expected.amount), derived: true };
+  const canReconcile = counted.status === 'available' && expected.status === 'available';
+  if (canReconcile) {
+    const calculated = Money.subtract(counted.amount, expected.amount);
+    if (difference.status === 'missing') {
+      difference = { status: 'available', amount: calculated, derived: true };
+    } else if (difference.status === 'available' && !difference.amount.eq(calculated)) {
+      difference = { status: 'conflicting', amount: null };
+    }
   }
-  const nextShiftFund = isAdminUnverified
+  let nextShiftFund = isAdminUnverified
     ? { status: 'missing', amount: null }
-    : resolveAmount(trustedSession, ['monto_fondo_siguiente_turno', 'next_shift_fund'], summary?.fondoSiguiente, summaryMatches);
+    : nonNegativeAmount(resolveAmount(trustedSession, ['monto_fondo_siguiente_turno', 'next_shift_fund'], summary?.fondoSiguiente, summaryMatches));
+  if (nextShiftFund.status === 'available' && counted.status === 'available'
+    && nextShiftFund.amount.gt(counted.amount)) {
+    nextShiftFund = { status: 'conflicting', amount: null };
+  }
 
   const openedAt = firstPresent(trustedSession, ['fecha_apertura', 'opened_at']);
   const closedAt = firstPresent(trustedSession, ['fecha_cierre', 'closed_at']);
@@ -186,7 +204,7 @@ export const buildCashCloseReceipt = ({
     : summaryComments.present ? summaryComments.value : '';
 
   const warnings = [];
-  const hasUnknownFinancialAmount = [expected, counted, difference, nextShiftFund]
+  const hasUnknownFinancialAmount = [openingFund, expected, counted, difference, nextShiftFund]
     .some((amount) => ['missing', 'invalid', 'conflicting'].includes(amount.status));
   if (hasUnknownFinancialAmount) {
     warnings.push('Algunos importes no están disponibles o no se pueden verificar; no se sustituyeron por cero.');
@@ -198,8 +216,11 @@ export const buildCashCloseReceipt = ({
     warnings.push('La respuesta no acredita un estado cerrado; se omitieron los datos de esa sesión y se muestran solo los del resultado confirmado.');
   }
   if (closedSnapshot && operationConfirmed && !snapshotMatchesOperation) {
-    warnings.push('La respuesta incluyó una sesión distinta de la que se confirmó. Se omitieron sus datos para no mezclar cortes.');
+    warnings.push(snapshotId && operationId
+      ? 'La respuesta incluyó una sesión distinta de la que se confirmó. Se omitieron sus datos para no mezclar cortes.'
+      : 'La identidad de la sesión devuelta no es verificable. Se omitieron sus datos para no mezclar cortes.');
   }
+  if (!operationConfirmed && !snapshotId) warnings.push('La identidad del corte no está verificada.');
   if (source === 'history_local') {
     warnings.push('Esta copia local puede estar incompleta y no confirma una sincronización reciente.');
   }
@@ -236,7 +257,7 @@ export const buildCashCloseReceipt = ({
         ? 'Dato no disponible' : formatAmount(expected) }),
       counted: Object.freeze({ ...counted, label: isAdminUnverified ? 'Cierre sin conteo' : formatAmount(counted) }),
       difference: Object.freeze({ ...difference, label: isAdminUnverified
-        ? 'Diferencia no determinada' : formatDifference(difference, counted.status === 'available') }),
+        ? 'Diferencia no determinada' : formatDifference(difference, canReconcile) }),
       nextShiftFund: Object.freeze({ ...nextShiftFund, label: isAdminUnverified
         ? 'No declarado' : formatAmount(nextShiftFund) })
     }),

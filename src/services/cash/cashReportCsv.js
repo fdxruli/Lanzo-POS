@@ -13,6 +13,22 @@ export const formatCashReportAmount = (value, missingLabel = 'No disponible') =>
   }
 };
 
+// The Cloud CSV must not substitute local projections or merge contradictory aliases.
+export const formatCloudCashReportAmount = (session, localKey, cloudKey) => {
+  const hasCloud = Object.prototype.hasOwnProperty.call(session || {}, cloudKey);
+  const cloudValue = session?.[cloudKey];
+  const localValue = session?.[localKey];
+  if (hasCloud && (cloudValue === null || cloudValue === undefined || String(cloudValue).trim() === '')) return 'No disponible';
+  if (hasCloud && localValue !== null && localValue !== undefined && String(localValue).trim() !== '') {
+    try {
+      if (!Money.init(cloudValue).eq(Money.init(localValue))) return 'Dato contradictorio';
+    } catch {
+      return 'Dato no disponible';
+    }
+  }
+  return formatCashReportAmount(hasCloud ? cloudValue : localValue);
+};
+
 export const escapeCashReportCell = (value, { protectFormula = false } = {}) => {
   let text = value === null || value === undefined ? '' : String(value);
   if (protectFormula && FORMULA_PREFIX.test(text)) text = `'${text}`;
