@@ -39,12 +39,32 @@ export const FINANCIAL_INTENT_STATUS = Object.freeze({
   ABORTED: 'ABORTED'
 });
 
+const { PREPARED, DISPATCHING, PENDING_RECEIPT, COMPLETED, CONFLICT, BLOCKED, ABORTED } = FINANCIAL_INTENT_STATUS;
+
 export const FINANCIAL_PROJECTION_STATUS = Object.freeze({
   NOT_REQUIRED: 'NOT_REQUIRED',
   PENDING: 'PENDING',
   APPLIED: 'APPLIED',
   FAILED: 'FAILED'
 });
+
+const checkoutDispatchReviewError = () => {
+  const code = 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED';
+  return Object.assign(new Error(code), { code, localCheckoutDispatchGuard: true });
+};
+
+const INTENT_NOT_FOUND = 'FINANCIAL_INTENT_NOT_FOUND';
+const CHECKOUT_FINANCIAL_BINDING_STALE = 'CHECKOUT_FINANCIAL_BINDING_STALE';
+const REQUEST_HASH_INVALID = 'FINANCIAL_REQUEST_HASH_INVALID';
+const LEASE_LOST = 'FINANCIAL_RECOVERY_LEASE_LOST';
+const LEASE_HELD = 'FINANCIAL_RECOVERY_LEASE_HELD';
+const LEASE_EXPIRED = 'FINANCIAL_RECOVERY_LEASE_EXPIRED';
+const LEASE_REQUIRED = 'FINANCIAL_RECOVERY_LEASE_REQUIRED';
+const DEVICE_UNRESOLVED = 'FINANCIAL_RECOVERY_DEVICE_UNRESOLVED';
+const DEVICE_MISMATCH = 'FINANCIAL_RECOVERY_DEVICE_MISMATCH';
+const OPERATION_ORIGIN_MISMATCH = 'FINANCIAL_OPERATION_ORIGIN_MISMATCH';
+const INCONSISTENT_PREPARED_STATE = 'FINANCIAL_RECOVERY_INCONSISTENT_PREPARED_STATE';
+const BLOCKED_STATE_INVALID = 'FINANCIAL_RECOVERY_BLOCKED_STATE_INVALID';
 
 const IMMUTABLE_FIELDS = new Set([
   'id', 'ledgerVersion', 'operationType', 'idempotencyKey', 'requestHash', 'requestContractVersion',
@@ -211,46 +231,46 @@ const classifyDispatchFailure = (error) => {
   const evidence = extractDispatchErrorEvidence(error);
   const code = protocolCode(evidence);
   if (code === 'IDEMPOTENCY_CONFLICT') {
-    return { code, status: FINANCIAL_INTENT_STATUS.CONFLICT };
+    return { code, status: CONFLICT };
   }
   if (code === 'IDEMPOTENCY_PROCESSING') {
-    return { code, status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT };
+    return { code, status: PENDING_RECEIPT };
   }
-  if (code) return { code, status: FINANCIAL_INTENT_STATUS.BLOCKED };
+  if (code) return { code, status: BLOCKED };
   if (evidence.codes.some(isDeterministicDatabaseCode)) {
-    return { code: null, status: FINANCIAL_INTENT_STATUS.BLOCKED };
+    return { code: null, status: BLOCKED };
   }
   if (evidence.status >= 400 && evidence.status <= 499) {
-    return { code: null, status: FINANCIAL_INTENT_STATUS.BLOCKED };
+    return { code: null, status: BLOCKED };
   }
   if (AMBIGUOUS_HTTP_STATUSES.has(evidence.status)) {
-    return { code: null, status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT };
+    return { code: null, status: PENDING_RECEIPT };
   }
   if (evidence.deterministicServerResponse) {
-    return { code: null, status: FINANCIAL_INTENT_STATUS.BLOCKED };
+    return { code: null, status: BLOCKED };
   }
-  if (hasTransportEvidence(evidence)) return { code: null, status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT };
-  return { code: null, status: FINANCIAL_INTENT_STATUS.BLOCKED };
+  if (hasTransportEvidence(evidence)) return { code: null, status: PENDING_RECEIPT };
+  return { code: null, status: BLOCKED };
 };
 
 const classifyCustomerPaymentFailure = (error, sent) => {
-  if (!sent) return { code: null, status: FINANCIAL_INTENT_STATUS.BLOCKED };
+  if (!sent) return { code: null, status: BLOCKED };
   const evidence = extractDispatchErrorEvidence(error);
   const code = protocolCode(evidence);
   if (code === 'IDEMPOTENCY_CONFLICT') {
-    return { code, status: FINANCIAL_INTENT_STATUS.CONFLICT };
+    return { code, status: CONFLICT };
   }
   if (code === 'IDEMPOTENCY_PROCESSING') {
-    return { code, status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT };
+    return { code, status: PENDING_RECEIPT };
   }
   if (code || evidence.deterministicServerResponse
     || evidence.codes.some(isDeterministicDatabaseCode)
     || (evidence.status >= 400 && evidence.status <= 499)) {
-    return { code, status: FINANCIAL_INTENT_STATUS.BLOCKED };
+    return { code, status: BLOCKED };
   }
   // Once the customer-payment RPC has been invoked, a malformed or missing
   // response is also ambiguous. Only an explicit server rejection is final.
-  return { code: null, status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT };
+  return { code: null, status: PENDING_RECEIPT };
 };
 
 const isCashAdminCloseReviewResponse = (operationType, result) => (
@@ -320,7 +340,7 @@ const financialIntentOwnershipError = () => {
 };
 
 const isProjectionOnlyIntent = (row) => (
-  row?.status === FINANCIAL_INTENT_STATUS.COMPLETED
+  row?.status === COMPLETED
   && [FINANCIAL_PROJECTION_STATUS.PENDING, FINANCIAL_PROJECTION_STATUS.FAILED].includes(row.projectionStatus)
 );
 
@@ -347,16 +367,16 @@ const assertFinancialIntentDeviceAuthority = (row, handle, { allowLegacyNullDevi
 
   if (!durableDeviceRef) {
     if (allowLegacyNullDevice) return true;
-    throw new Error('FINANCIAL_RECOVERY_DEVICE_UNRESOLVED');
+    throw new Error(DEVICE_UNRESOLVED);
   }
-  if (!currentDeviceRef) throw new Error('FINANCIAL_RECOVERY_DEVICE_UNRESOLVED');
-  if (durableDeviceRef !== currentDeviceRef) throw new Error('FINANCIAL_RECOVERY_DEVICE_MISMATCH');
+  if (!currentDeviceRef) throw new Error(DEVICE_UNRESOLVED);
+  if (durableDeviceRef !== currentDeviceRef) throw new Error(DEVICE_MISMATCH);
   return true;
 };
 
 const assertFinancialIntentExecutionAuthority = (row, handle) => {
   assertFinancialIntentDeviceAuthority(row, handle);
-  if (!hasCapturedOrigin(row, handle)) throw new Error('FINANCIAL_OPERATION_ORIGIN_MISMATCH');
+  if (!hasCapturedOrigin(row, handle)) throw new Error(OPERATION_ORIGIN_MISMATCH);
   return true;
 };
 
@@ -388,7 +408,7 @@ export const assertFinancialIntentRetryEquivalence = (existingIntent, retryInten
   assertFinancialIntentRecoveryAuthority(existingIntent, handle);
 
   if (!retryIntent || existingIntent?.idempotencyKey !== retryIntent.idempotencyKey) {
-    throw new Error('FINANCIAL_REQUEST_HASH_INVALID');
+    throw new Error(REQUEST_HASH_INVALID);
   }
 
   if (
@@ -397,7 +417,7 @@ export const assertFinancialIntentRetryEquivalence = (existingIntent, retryInten
     || existingIntent.requestHash !== retryIntent.requestHash
     || !sameCanonicalValue(existingIntent.canonicalRequest, retryIntent.canonicalRequest)
   ) {
-    throw new Error('FINANCIAL_REQUEST_HASH_INVALID');
+    throw new Error(REQUEST_HASH_INVALID);
   }
 
   let durableCanonicalRequest;
@@ -406,13 +426,13 @@ export const assertFinancialIntentRetryEquivalence = (existingIntent, retryInten
     durableCanonicalRequest = canonicalFinancialRequestV1(existingIntent.operationType, existingIntent.requestPayload);
     retryCanonicalRequest = canonicalFinancialRequestV1(retryIntent.operationType, retryIntent.requestPayload);
   } catch {
-    throw new Error('FINANCIAL_REQUEST_HASH_INVALID');
+    throw new Error(REQUEST_HASH_INVALID);
   }
   if (
     !sameCanonicalValue(existingIntent.canonicalRequest, durableCanonicalRequest)
     || !sameCanonicalValue(retryIntent.canonicalRequest, retryCanonicalRequest)
   ) {
-    throw new Error('FINANCIAL_REQUEST_HASH_INVALID');
+    throw new Error(REQUEST_HASH_INVALID);
   }
 
   const exactOriginFields = [
@@ -425,17 +445,17 @@ export const assertFinancialIntentRetryEquivalence = (existingIntent, retryInten
     'cashStationId'
   ];
   if (exactOriginFields.some((field) => !sameNullableIdentity(existingIntent?.[field], retryIntent?.[field]))) {
-    throw new Error('FINANCIAL_OPERATION_ORIGIN_MISMATCH');
+    throw new Error(OPERATION_ORIGIN_MISMATCH);
   }
 
   if (!normalizeDeviceRef(existingIntent.originDeviceRef) || !normalizeDeviceRef(retryIntent.originDeviceRef)) {
-    throw new Error('FINANCIAL_RECOVERY_DEVICE_UNRESOLVED');
+    throw new Error(DEVICE_UNRESOLVED);
   }
   if (!sameNullableIdentity(existingIntent.originDeviceRef, retryIntent.originDeviceRef)) {
-    throw new Error('FINANCIAL_RECOVERY_DEVICE_MISMATCH');
+    throw new Error(DEVICE_MISMATCH);
   }
   if (!sameNullableIdentity(existingIntent.originDeviceRef, handle?.deviceRef)) {
-    throw new Error('FINANCIAL_RECOVERY_DEVICE_MISMATCH');
+    throw new Error(DEVICE_MISMATCH);
   }
 
   return true;
@@ -457,31 +477,31 @@ const updateFinancialIntentForRecoveryInternal = async (
 ) => {
   const keys = Object.keys(changes || {});
   if (keys.some((key) => IMMUTABLE_FIELDS.has(key))) throw new Error('FINANCIAL_INTENT_IMMUTABILITY_VIOLATION');
-  if (!recoveryLeaseId) throw new Error('FINANCIAL_RECOVERY_LEASE_REQUIRED');
+  if (!recoveryLeaseId) throw new Error(LEASE_REQUIRED);
   handle?.assertCurrent?.();
   const table = db.table(STORES.FINANCIAL_INTENTS);
   const sales = guardCheckoutDispatch || initialCheckoutDispatch || cloudAuthority ? db.table(STORES.SALES) : null;
   return db.transaction('rw', ...(sales ? [table, sales] : [table]), async () => {
     handle?.assertCurrent?.();
     const row = await table.get(intentId);
-    if (!row) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+    if (!row) throw new Error(INTENT_NOT_FOUND);
     assertFinancialIntentRecoveryAuthority(row, handle, {
       allowLegacyNullDevice: isProjectionOnlyMutation(row, changes)
     });
     if (row.recoveryLeaseId !== recoveryLeaseId) {
-      throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+      throw new Error(LEASE_LOST);
     }
     if (leaseExpired(row, effectiveCurrentTime(currentTime))) {
-      throw new Error('FINANCIAL_RECOVERY_LEASE_EXPIRED');
+      throw new Error(LEASE_EXPIRED);
     }
     if (expectedIntent && !matchesIdentity(row, expectedIntent)) {
       throw new Error('FINANCIAL_RECOVERY_IDENTITY_CHANGED');
     }
     // A later observation cannot supersede a committed receipt. Keep only
     // one bounded discrepancy code, never the untrusted second payload.
-    if (row.status === FINANCIAL_INTENT_STATUS.COMPLETED
+    if (row.status === COMPLETED
         && keys.some(key => ['status', 'responsePayload', 'completedAt', 'lastReceiptStatus'].includes(key))) {
-      const equivalent = changes.status === FINANCIAL_INTENT_STATUS.COMPLETED
+      const equivalent = changes.status === COMPLETED
         && Boolean(row.responsePayload) && sameCanonicalValue(row.responsePayload, changes.responsePayload);
       if (!equivalent) {
         handle.assertCurrent();
@@ -505,14 +525,12 @@ const updateFinancialIntentForRecoveryInternal = async (
         || order.ecommerceCloudBoundRequestHash !== row.requestHash
         || order.checkoutFinancialIntentId !== row.id
         || order.checkoutFinancialIdempotencyKey !== row.idempotencyKey
-        || expectedStatus !== FINANCIAL_INTENT_STATUS.PREPARED
+        || expectedStatus !== PREPARED
         || Number(row.dispatchAttemptCount || 0) !== 0) {
-        throw Object.assign(new Error('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED'), {
-          code: 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED', localCheckoutDispatchGuard: true
-        });
+        throw checkoutDispatchReviewError();
       }
       assertFinancialIntentExecutionAuthority(row, handle);
-      if (leaseExpired(row, effectiveCurrentTime(currentTime))) throw new Error('FINANCIAL_RECOVERY_LEASE_EXPIRED');
+      if (leaseExpired(row, effectiveCurrentTime(currentTime))) throw new Error(LEASE_EXPIRED);
     } else if (initialCheckoutDispatch) {
       const orders = await Promise.all(checkoutDispatchSaleIds(row).map(id => sales.get(id)));
       const bound = orders.find(order => order?.id === checkoutBinding?.orderId);
@@ -520,9 +538,7 @@ const updateFinancialIntentForRecoveryInternal = async (
           || bound.checkoutFinancialIntentId !== row.id || bound.checkoutFinancialIdempotencyKey !== row.idempotencyKey))
           || orders.some(order => order?.ecommerceCloudAuthorityGeneration)
           || row.requestPayload?.sale?.metadata?.cloudAuthorityGeneration) {
-        throw Object.assign(new Error('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED'), {
-          code: 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED', localCheckoutDispatchGuard: true
-        });
+        throw checkoutDispatchReviewError();
       }
     }
     if (guardCheckoutDispatch) {
@@ -530,24 +546,21 @@ const updateFinancialIntentForRecoveryInternal = async (
       // the same transaction. Do not rely on a pre-receipt or UI snapshot.
       const orders = await Promise.all(checkoutDispatchSaleIds(row).map(id => sales.get(id)));
       if (requiresCheckoutDispatchReview(row, orders)) {
-        throw Object.assign(new Error('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED'), {
-          code: 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED',
-          localCheckoutDispatchGuard: true
-        });
+        throw checkoutDispatchReviewError();
       }
       // Preserve the existing same-session execution rule for direct sales.
       // A recovered ecommerce receipt, in contrast, did not require it.
       handle.assertCurrent('pos');
       assertFinancialIntentExecutionAuthority(row, handle);
       if (leaseExpired(row, effectiveCurrentTime(currentTime))) {
-        throw new Error('FINANCIAL_RECOVERY_LEASE_EXPIRED');
+        throw new Error(LEASE_EXPIRED);
       }
     }
     // Recheck immediately before the write: an async receipt must never land
     // under a later actor/tenant runtime.
     handle?.assertCurrent?.();
     const updated = await table.update(intentId, { ...changes, updatedAt: now() });
-    if (updated === 0) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+    if (updated === 0) throw new Error(INTENT_NOT_FOUND);
     handle?.assertCurrent?.();
   });
 };
@@ -563,8 +576,8 @@ export const claimFinancialIntentRecovery = async ({ intentId, actorHandle, leas
   await db.transaction('rw', table, async () => {
     actorHandle?.assertCurrent?.();
     const row = await table.get(intentId);
-    if (!row) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
-    if (row.status === FINANCIAL_INTENT_STATUS.ABORTED) {
+    if (!row) throw new Error(INTENT_NOT_FOUND);
+    if (row.status === ABORTED) {
       throw new Error('FINANCIAL_INTENT_TERMINAL');
     }
     assertFinancialIntentRecoveryAuthority(row, actorHandle, {
@@ -572,13 +585,13 @@ export const claimFinancialIntentRecovery = async ({ intentId, actorHandle, leas
     });
     const claimTime = effectiveCurrentTime(currentTime);
     if ((strictCheckoutLease || isCheckoutSaleIntent(row)) && !['ABSENT', 'EXPIRED'].includes(classifyCheckoutLease(row, claimTime))) {
-      const error = new Error('FINANCIAL_RECOVERY_LEASE_HELD');
+      const error = new Error(LEASE_HELD);
       error.code = error.message;
       throw error;
     }
     if (row.recoveryLeaseId && !leaseExpired(row, claimTime)) {
-      const error = new Error('FINANCIAL_RECOVERY_LEASE_HELD');
-      error.code = 'FINANCIAL_RECOVERY_LEASE_HELD';
+      const error = new Error(LEASE_HELD);
+      error.code = LEASE_HELD;
       throw error;
     }
     actorHandle?.assertCurrent?.();
@@ -591,7 +604,7 @@ export const claimFinancialIntentRecovery = async ({ intentId, actorHandle, leas
       lastRecoveryCode: null,
       updatedAt: now()
     });
-    if (claimedRows === 0) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+    if (claimedRows === 0) throw new Error(INTENT_NOT_FOUND);
     claimed = { ...row, recoveryLeaseId: leaseId, recoveryLeaseUntil: leaseUntil };
   });
   return Object.freeze(claimed);
@@ -608,11 +621,11 @@ export const releaseFinancialIntentRecoveryClaim = async ({ intentId, leaseId, a
       // the projection status has been marked APPLIED. Financial redispatch
       // still requires a durable device below every other mutation boundary.
       allowLegacyNullDevice: isProjectionOnlyIntent(row)
-        || (row.status === FINANCIAL_INTENT_STATUS.COMPLETED && !normalizeDeviceRef(row.originDeviceRef))
+        || (row.status === COMPLETED && !normalizeDeviceRef(row.originDeviceRef))
     });
     if (!leaseId || row.recoveryLeaseId !== leaseId
         || (isCheckoutSaleIntent(row) && classifyCheckoutLease(row) === 'INVALID')) {
-      throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+      throw new Error(LEASE_LOST);
     }
     // Clearing the exact claim is safe even after expiry. The transaction and
     // identity check above prevent an old owner from clearing a replacement.
@@ -623,12 +636,12 @@ export const releaseFinancialIntentRecoveryClaim = async ({ intentId, leaseId, a
       lastRecoveryCode: code || row.lastRecoveryCode || null,
       updatedAt: now()
     });
-    if (released === 0) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+    if (released === 0) throw new Error(INTENT_NOT_FOUND);
   });
 };
 
 export const hasCashierCheckoutRollback = (intent) => (
-  intent?.status === FINANCIAL_INTENT_STATUS.BLOCKED
+  intent?.status === BLOCKED
     && ['sale.cashier', 'sale.cashier_inventory'].includes(intent.operationType)
     && isCashierRollbackCode(intent.lastProtocolCode)
     && intent.lastReceiptStatus === 'SERVER_ROLLBACK'
@@ -655,7 +668,7 @@ export const releaseUnsentCheckoutFinancialIntent = async ({
   try {
     claim = await claimFinancialIntentRecovery({ intentId, actorHandle: handle });
   } catch (error) {
-    if (error?.code === 'FINANCIAL_RECOVERY_LEASE_HELD' || error?.message === 'FINANCIAL_RECOVERY_LEASE_HELD') {
+    if (error?.code === LEASE_HELD || error?.message === LEASE_HELD) {
       return { outcome: 'pending', reason: 'lease_held' };
     }
     throw error;
@@ -693,7 +706,7 @@ export const releaseUnsentCheckoutFinancialIntent = async ({
       const conflict = await checkoutReleaseConflict({ sales, intents, logs, order, bound: intent });
       if (conflict) return { outcome: 'pending', reason: conflict };
 
-      const hasNeverDispatched = intent.status === FINANCIAL_INTENT_STATUS.PREPARED
+      const hasNeverDispatched = intent.status === PREPARED
         && [null, 'NOT_FOUND'].includes(intent.lastReceiptStatus)
         && Object.hasOwn(intent, 'dispatchAttemptCount')
         && intent.dispatchAttemptCount === 0
@@ -710,7 +723,7 @@ export const releaseUnsentCheckoutFinancialIntent = async ({
 
       handle.assertCurrent('pos');
       const updatedIntent = await intents.update(intentId, {
-        status: FINANCIAL_INTENT_STATUS.ABORTED,
+        status: ABORTED,
         recoveryLeaseId: null,
         recoveryLeaseUntil: null,
         lastReceiptStatus: serverRolledBack ? 'SERVER_ROLLBACK' : 'NOT_DISPATCHED',
@@ -718,7 +731,7 @@ export const releaseUnsentCheckoutFinancialIntent = async ({
         lastRecoveryCode: serverRolledBack ? 'FINANCIAL_CHECKOUT_RELEASED_REJECTED' : 'FINANCIAL_CHECKOUT_RELEASED_UNSENT',
         updatedAt: now()
       });
-      if (updatedIntent === 0) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+      if (updatedIntent === 0) throw new Error(INTENT_NOT_FOUND);
       await sales.update(orderId, clearedCheckoutAttempt);
       handle.assertCurrent('pos');
       if (!serverRolledBack) return { outcome: 'released' };
@@ -743,33 +756,33 @@ export const releaseUnsentCheckoutFinancialIntent = async ({
 };
 
 const projectionStatusNeedsWork = (intent) => (
-  intent?.status === FINANCIAL_INTENT_STATUS.COMPLETED
+  intent?.status === COMPLETED
   && [FINANCIAL_PROJECTION_STATUS.PENDING, FINANCIAL_PROJECTION_STATUS.FAILED].includes(intent.projectionStatus)
 );
 
 const isRecoveryLeaseFailure = (error) => [
-  'FINANCIAL_RECOVERY_LEASE_HELD',
-  'FINANCIAL_RECOVERY_LEASE_LOST',
-  'FINANCIAL_RECOVERY_LEASE_EXPIRED'
+  LEASE_HELD,
+  LEASE_LOST,
+  LEASE_EXPIRED
 ].includes(error?.code || error?.message);
 
 const assertSuppliedProjectionLease = async ({ intentId, actorHandle, recoveryLeaseId, currentTime }) => {
   const row = await db.table(STORES.FINANCIAL_INTENTS).get(intentId);
-  if (!row) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+  if (!row) throw new Error(INTENT_NOT_FOUND);
   assertFinancialIntentRecoveryAuthority(row, actorHandle, {
     allowLegacyNullDevice: projectionStatusNeedsWork(row)
   });
   if (row.recoveryLeaseId !== recoveryLeaseId) {
     const error = new Error(
       row.recoveryLeaseId && !leaseExpired(row, effectiveCurrentTime(currentTime))
-        ? 'FINANCIAL_RECOVERY_LEASE_HELD'
-        : 'FINANCIAL_RECOVERY_LEASE_LOST'
+        ? LEASE_HELD
+        : LEASE_LOST
     );
     error.code = error.message;
     throw error;
   }
   if (leaseExpired(row, effectiveCurrentTime(currentTime))) {
-    const error = new Error('FINANCIAL_RECOVERY_LEASE_EXPIRED');
+    const error = new Error(LEASE_EXPIRED);
     error.code = error.message;
     throw error;
   }
@@ -794,11 +807,11 @@ export const runFinancialProjectionUnderLease = async ({
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent?.();
   let intent = await db.table(STORES.FINANCIAL_INTENTS).get(intentId);
-  if (!intent) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+  if (!intent) throw new Error(INTENT_NOT_FOUND);
   assertFinancialIntentRecoveryAuthority(intent, handle, {
     allowLegacyNullDevice: projectionStatusNeedsWork(intent)
   });
-  if (intent.status !== FINANCIAL_INTENT_STATUS.COMPLETED) {
+  if (intent.status !== COMPLETED) {
     throw new Error('FINANCIAL_PROJECTION_REQUIRES_COMPLETED');
   }
   if (!projectionStatusNeedsWork(intent)) {
@@ -830,11 +843,11 @@ export const runFinancialProjectionUnderLease = async ({
 
   try {
     intent = await db.table(STORES.FINANCIAL_INTENTS).get(intentId);
-    if (!intent) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+    if (!intent) throw new Error(INTENT_NOT_FOUND);
     assertFinancialIntentRecoveryAuthority(intent, handle, {
       allowLegacyNullDevice: projectionStatusNeedsWork(intent)
     });
-    if (intent.status !== FINANCIAL_INTENT_STATUS.COMPLETED) {
+    if (intent.status !== COMPLETED) {
       throw new Error('FINANCIAL_PROJECTION_REQUIRES_COMPLETED');
     }
     if (!projectionStatusNeedsWork(intent)) {
@@ -863,7 +876,7 @@ export const runFinancialProjectionUnderLease = async ({
         recoveryLeaseId: ownedLeaseId,
         currentTime,
         expectedIntent: intent,
-        expectedStatus: FINANCIAL_INTENT_STATUS.COMPLETED
+        expectedStatus: COMPLETED
       });
       return { intentId, outcome: 'projection_applied', result };
     } catch (error) {
@@ -878,7 +891,7 @@ export const runFinancialProjectionUnderLease = async ({
         recoveryLeaseId: ownedLeaseId,
         currentTime,
         expectedIntent: intent,
-        expectedStatus: FINANCIAL_INTENT_STATUS.COMPLETED
+        expectedStatus: COMPLETED
       });
       return { intentId, outcome: 'projection_failed', error };
     }
@@ -919,7 +932,7 @@ const updateProjectionStatusUnderLease = async ({
   try {
     await updateFinancialIntentForRecovery(intentId, changes, handle, {
       recoveryLeaseId: ownedLeaseId,
-      expectedStatus: FINANCIAL_INTENT_STATUS.COMPLETED
+      expectedStatus: COMPLETED
     });
   } finally {
     if (claim) {
@@ -1004,7 +1017,7 @@ export const getFinancialIntentReceiptForRecovery = async ({ intent, licenseKey,
   const handle = actorHandle || actorRuntimeController.capture();
   assertFinancialIntentRecoveryAuthority(intent, handle);
   const row = await db.table(STORES.FINANCIAL_INTENTS).get(intent.id);
-  if (!row) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+  if (!row) throw new Error(INTENT_NOT_FOUND);
   assertFinancialIntentRecoveryAuthority(row, handle);
   if (!matchesIdentity(row, intent)) throw new Error('FINANCIAL_RECOVERY_IDENTITY_CHANGED');
   return receiptForCurrentOrigin({ intent: row, licenseKey, handle, timeouts, executionScope });
@@ -1017,7 +1030,7 @@ export const inspectCheckoutFinancialReceipt = async ({ intentId, licenseKey, ac
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent('pos');
   const row = await db.table(STORES.FINANCIAL_INTENTS).get(intentId);
-  if (!row) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+  if (!row) throw new Error(INTENT_NOT_FOUND);
   assertFinancialIntentRecoveryAuthority(row, handle);
   if (!isCheckoutSaleIntent(row)) throw new Error('FINANCIAL_CHECKOUT_INSPECTION_UNSUPPORTED');
   const receipt = await getFinancialIntentReceiptForRecovery({ intent: row, licenseKey, actorHandle: handle, timeouts, executionScope });
@@ -1033,15 +1046,15 @@ const initialIntent = ({ operationType, request, idempotencyKey, requestHash, ca
   originTenantOpaqueId: handle.tenant.opaqueId, originTenantDatabaseName: handle.tenant.databaseName,
   originTenantGeneration: handle.tenant.generation, originDeviceRef: normalizeDeviceRef(handle.deviceRef),
   cashSessionId: cashSessionId || null, cashStationId: cashStationId || null,
-  status: FINANCIAL_INTENT_STATUS.PREPARED, dispatchAttemptCount: 0, firstDispatchAt: null, lastDispatchAt: null,
+  status: PREPARED, dispatchAttemptCount: 0, firstDispatchAt: null, lastDispatchAt: null,
   lastReceiptStatus: null, lastProtocolCode: null, responsePayload: null,
   projectionStatus, projectionErrorCode: null, createdAt: now(), updatedAt: now(), completedAt: null,
   ...(operationType === 'layaway.payment' ? { layawayPaymentAcknowledgedAt: null } : {})
 });
 
 const needsLayawayPaymentReview = (row) => {
-  if (row.status === FINANCIAL_INTENT_STATUS.BLOCKED) return false;
-  if (row.status !== FINANCIAL_INTENT_STATUS.COMPLETED) return true;
+  if (row.status === BLOCKED) return false;
+  if (row.status !== COMPLETED) return true;
   return row.layawayPaymentAcknowledgedAt === null || projectionStatusNeedsWork(row);
 };
 
@@ -1082,7 +1095,7 @@ export const acknowledgeLayawayPayment = async ({ intentId, actorHandle }) => {
   return db.transaction('rw', table, async () => {
     const row = await table.get(intentId);
     assertFinancialIntentRecoveryAuthority(row, actorHandle);
-    if (row.operationType !== 'layaway.payment' || row.status !== FINANCIAL_INTENT_STATUS.COMPLETED) {
+    if (row.operationType !== 'layaway.payment' || row.status !== COMPLETED) {
       throw new Error('FINANCIAL_LAYAWAY_PAYMENT_NOT_CONFIRMED');
     }
     if (projectionStatusNeedsWork(row)) return false;
@@ -1141,7 +1154,7 @@ const persistPreparedFinancialIntent = async (intent, checkoutBinding = null, ac
             || !ownsDurableCheckout(order, checkoutBinding.attemptId, actorHandle)
             || await checkoutReleaseConflict({ sales, intents: table, logs, order,
               successor: intent, predecessor: checkoutBinding.predecessor })) {
-          throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+          throw new Error(CHECKOUT_FINANCIAL_BINDING_STALE);
         }
       }
       if (checkoutBinding) await bind({ sales, intent, binding: checkoutBinding, actorHandle });
@@ -1179,7 +1192,7 @@ const CASH_IDENTITY_ADOPTION_OPERATION_TYPE = 'cash.identity_adopt';
 
 const isCashIdentityAdoptionBlocking = (intent) => (
   intent?.operationType === CASH_IDENTITY_ADOPTION_OPERATION_TYPE
-  && intent.status !== FINANCIAL_INTENT_STATUS.ABORTED
+  && intent.status !== ABORTED
 );
 
 const cashIdentityAdoptionOriginMatches = (intent, handle, cashStationId) => (
@@ -1301,7 +1314,7 @@ export const listCashIdentityAdoptionRecoveries = async ({
     row.originTenantOpaqueId === handle.tenant.opaqueId
     && row.originTenantDatabaseName === handle.tenant.databaseName
     && isCashIdentityAdoptionBlocking(row)
-    && !(row.status === FINANCIAL_INTENT_STATUS.COMPLETED
+    && !(row.status === COMPLETED
       && [FINANCIAL_PROJECTION_STATUS.APPLIED, FINANCIAL_PROJECTION_STATUS.NOT_REQUIRED].includes(row.projectionStatus))
   ));
   const counts = new Map();
@@ -1312,17 +1325,17 @@ export const listCashIdentityAdoptionRecoveries = async ({
     return {
       cashSessionId: row.cashSessionId,
       canRecover,
-      projectionPending: canRecover && row.status === FINANCIAL_INTENT_STATUS.COMPLETED
+      projectionPending: canRecover && row.status === COMPLETED
     };
   });
 };
 
 const CUSTOMER_PAYMENT_OPERATION_TYPE = 'customer.payment';
 const CUSTOMER_PAYMENT_UNRESOLVED_STATUSES = Object.freeze([
-  FINANCIAL_INTENT_STATUS.PREPARED,
-  FINANCIAL_INTENT_STATUS.DISPATCHING,
-  FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
-  FINANCIAL_INTENT_STATUS.CONFLICT
+  PREPARED,
+  DISPATCHING,
+  PENDING_RECEIPT,
+  CONFLICT
 ]);
 
 const isCustomerPaymentFor = (row, customerId, handle) => (
@@ -1461,7 +1474,7 @@ export const getPendingCustomerPaymentIntent = async ({ customerId, request = nu
     amount: intent.requestPayload.amount,
     paymentMethod: intent.requestPayload.payment_method,
     cashSessionId: intent.cashSessionId,
-    canRecover: intent.status !== FINANCIAL_INTENT_STATUS.CONFLICT,
+    canRecover: intent.status !== CONFLICT,
     code: intent.lastProtocolCode || null,
     ...(request ? { requestMatches: customerPaymentRequestMatches(intent, request) } : {})
   };
@@ -1479,25 +1492,25 @@ export const executeCustomerPaymentIntent = async ({
   const handle = actorHandle || actorRuntimeController.capture('customers');
   handle.assertCurrent('customer_payments');
   let intent = await db.table(STORES.FINANCIAL_INTENTS).get(intentId);
-  if (!intent) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+  if (!intent) throw new Error(INTENT_NOT_FOUND);
   assertFinancialIntentRecoveryAuthority(intent, handle);
   if (intent.operationType !== CUSTOMER_PAYMENT_OPERATION_TYPE) {
     throw new Error('CUSTOMER_PAYMENT_INTENT_TYPE_INVALID');
   }
-  if (intent.status === FINANCIAL_INTENT_STATUS.COMPLETED) {
+  if (intent.status === COMPLETED) {
     return { intentId, response: intent.responsePayload, alreadyCompleted: true };
   }
-  if (intent.status === FINANCIAL_INTENT_STATUS.CONFLICT) {
+  if (intent.status === CONFLICT) {
     throw Object.assign(new Error('CUSTOMER_PAYMENT_RECOVERY_REVIEW_REQUIRED'), {
       code: 'CUSTOMER_PAYMENT_RECOVERY_REVIEW_REQUIRED',
-      financialStatus: FINANCIAL_INTENT_STATUS.CONFLICT,
+      financialStatus: CONFLICT,
       financialIntentId: intentId
     });
   }
   if (![
-    FINANCIAL_INTENT_STATUS.PREPARED,
-    FINANCIAL_INTENT_STATUS.DISPATCHING,
-    FINANCIAL_INTENT_STATUS.PENDING_RECEIPT
+    PREPARED,
+    DISPATCHING,
+    PENDING_RECEIPT
   ].includes(intent.status)) {
     throw new Error('CUSTOMER_PAYMENT_INTENT_STATE_INVALID');
   }
@@ -1510,7 +1523,7 @@ export const executeCustomerPaymentIntent = async ({
   });
   if (requestHash !== intent.requestHash
     || canonicalJsonV1(canonicalRequest) !== canonicalJsonV1(intent.canonicalRequest)) {
-    throw new Error('FINANCIAL_REQUEST_HASH_INVALID');
+    throw new Error(REQUEST_HASH_INVALID);
   }
   handle.assertCurrent('customer_payments');
 
@@ -1518,13 +1531,13 @@ export const executeCustomerPaymentIntent = async ({
   try {
     intent = await db.table(STORES.FINANCIAL_INTENTS).get(intentId);
     assertFinancialIntentRecoveryAuthority(intent, handle);
-    if (intent.status === FINANCIAL_INTENT_STATUS.COMPLETED) {
+    if (intent.status === COMPLETED) {
       return { intentId, response: intent.responsePayload, alreadyCompleted: true };
     }
     if (![
-      FINANCIAL_INTENT_STATUS.PREPARED,
-      FINANCIAL_INTENT_STATUS.DISPATCHING,
-      FINANCIAL_INTENT_STATUS.PENDING_RECEIPT
+      PREPARED,
+      DISPATCHING,
+      PENDING_RECEIPT
     ].includes(intent.status)) {
       throw new Error('CUSTOMER_PAYMENT_INTENT_STATE_INVALID');
     }
@@ -1534,7 +1547,7 @@ export const executeCustomerPaymentIntent = async ({
       actorHandle: handle,
       expectedStatus: intent.status,
       recoveryLeaseId: claim.recoveryLeaseId,
-      lastRecoveryCode: intent.status === FINANCIAL_INTENT_STATUS.PREPARED
+      lastRecoveryCode: intent.status === PREPARED
         ? 'CUSTOMER_PAYMENT_FIRST_DISPATCH'
         : 'CUSTOMER_PAYMENT_SAME_KEY_RECOVERY',
       resolveAmbiguousReceipt: false,
@@ -1586,7 +1599,7 @@ const executeNewFinancialIntentInternal = async (options, cloudCheckout = false)
     // allocator can therefore observe an active lease immediately after the
     // unique-K winner exists; it cannot race the first dispatch.
     if (cloudCheckout && (!options.checkoutBinding?.orderId || !options.checkoutBinding?.attemptId)) {
-      throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+      throw new Error(CHECKOUT_FINANCIAL_BINDING_STALE);
     }
     await persistPreparedFinancialIntent(leasedIntent, options.checkoutBinding, prepared.handle,
       cloudCheckout ? bindCloudEcommerceFinancialIntent : bindCheckoutFinancialIntent);
@@ -1633,7 +1646,7 @@ const executeNewFinancialIntentInternal = async (options, cloudCheckout = false)
         intentId: prepared.intent.id,
         licenseKey: options.licenseKey,
         actorHandle: prepared.handle,
-        expectedStatus: FINANCIAL_INTENT_STATUS.PREPARED,
+        expectedStatus: PREPARED,
         recoveryLeaseId: initialLease.leaseId,
         lastRecoveryCode: 'FINANCIAL_RECOVERY_INITIAL_DISPATCH',
         initialAllocation: true,
@@ -1675,8 +1688,8 @@ const bindRemoteCloudEcommerceAuthority = async ({ intentId, orderId, leaseId, h
       || order.checkoutFinancialIntentId !== intentId
       || order.checkoutFinancialIdempotencyKey !== intent.idempotencyKey
       || intent.recoveryLeaseId !== leaseId || leaseExpired(intent, effectiveCurrentTime())
-      || intent.status !== FINANCIAL_INTENT_STATUS.PREPARED || Number(intent.dispatchAttemptCount || 0) !== 0) {
-      throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+      || intent.status !== PREPARED || Number(intent.dispatchAttemptCount || 0) !== 0) {
+      throw new Error(CHECKOUT_FINANCIAL_BINDING_STALE);
     }
     return { order, intent };
   };
@@ -1703,7 +1716,7 @@ const bindRemoteCloudEcommerceAuthority = async ({ intentId, orderId, leaseId, h
   await db.transaction('rw', sales, intents, async () => {
     const current = await readOwned();
     if (current.order.ecommerceCloudAuthorityGeneration !== order.ecommerceCloudAuthorityGeneration
-      || current.intent.requestHash !== intent.requestHash) throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+      || current.intent.requestHash !== intent.requestHash) throw new Error(CHECKOUT_FINANCIAL_BINDING_STALE);
     await sales.update(orderId, { ecommerceCloudAuthorityState: 'cloud_active',
       ecommerceCloudBoundRequestHash: intent.requestHash });
     handle.assertCurrent('pos');
@@ -1717,7 +1730,7 @@ const bindRemoteCloudEcommerceAuthority = async ({ intentId, orderId, leaseId, h
 export const bindPreparedCloudEcommerceFinancialIntent = async ({
   intentId, orderId, licenseKey, actorHandle = null, leaseMs, timeouts = null, executionScope = null
 } = {}) => {
-  if (!intentId || !orderId) throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+  if (!intentId || !orderId) throw new Error(CHECKOUT_FINANCIAL_BINDING_STALE);
   const handle = actorHandle || actorRuntimeController.capture('pos');
   handle.assertCurrent('pos');
   const claim = await claimFinancialIntentRecovery({ intentId, actorHandle: handle, leaseMs });
@@ -1730,13 +1743,13 @@ export const bindPreparedCloudEcommerceFinancialIntent = async ({
     }));
     handle.assertCurrent('pos');
     if (!matchesCloudEcommerceIntent(order, intent, handle)
-      || intent.status !== FINANCIAL_INTENT_STATUS.PREPARED
+      || intent.status !== PREPARED
       || Number(intent.dispatchAttemptCount || 0) !== 0
       || intent.recoveryLeaseId !== claim.recoveryLeaseId
       || leaseExpired(intent, effectiveCurrentTime())
       || (order.ecommerceCloudAuthorityState !== 'cloud_preparing'
         && order.ecommerceCloudAuthorityState !== 'cloud_active')) {
-      throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+      throw new Error(CHECKOUT_FINANCIAL_BINDING_STALE);
     }
     return await bindRemoteCloudEcommerceAuthority({
       intentId, orderId, leaseId: claim.recoveryLeaseId, handle, licenseKey, timeouts, executionScope
@@ -1757,14 +1770,14 @@ export const executeFinancialIntent = async ({ intent, licenseKey, actorHandle =
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent();
   const durableIntent = await db.table(STORES.FINANCIAL_INTENTS).get(intent.id);
-  if (!durableIntent) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+  if (!durableIntent) throw new Error(INTENT_NOT_FOUND);
   if (
     durableIntent.idempotencyKey !== intent.idempotencyKey
     || durableIntent.requestHash !== intent.requestHash
     || durableIntent.operationType !== intent.operationType
     || !hasCapturedOrigin(durableIntent, handle)
   ) {
-    throw new Error('FINANCIAL_OPERATION_ORIGIN_MISMATCH');
+    throw new Error(OPERATION_ORIGIN_MISMATCH);
   }
   assertFinancialIntentExecutionAuthority(durableIntent, handle);
 
@@ -1778,7 +1791,7 @@ export const executeFinancialIntent = async ({ intent, licenseKey, actorHandle =
       retryCandidate: intent,
       licenseKey,
       actorHandle: handle,
-      expectedStatus: FINANCIAL_INTENT_STATUS.PREPARED,
+      expectedStatus: PREPARED,
       recoveryLeaseId: claim.recoveryLeaseId,
       lastRecoveryCode: 'FINANCIAL_RECOVERY_FIRST_DISPATCH',
       resolveAmbiguousReceipt: true,
@@ -1815,35 +1828,35 @@ const executeDurableFinancialIntentForRecovery = async ({
   timeouts = null,
   executionScope = null
 }) => {
-  if (!recoveryLeaseId) throw new Error('FINANCIAL_RECOVERY_LEASE_REQUIRED');
+  if (!recoveryLeaseId) throw new Error(LEASE_REQUIRED);
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent();
   const table = db.table(STORES.FINANCIAL_INTENTS);
   const durableIntent = await table.get(intentId);
-  if (!durableIntent) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+  if (!durableIntent) throw new Error(INTENT_NOT_FOUND);
   assertFinancialIntentRecoveryAuthority(durableIntent, handle);
   assertFinancialIntentDeviceAuthority(durableIntent, handle);
   if (expectedStatus && durableIntent.status !== expectedStatus) {
     throw new Error(
-      expectedStatus === FINANCIAL_INTENT_STATUS.PREPARED
-        ? 'FINANCIAL_RECOVERY_INCONSISTENT_PREPARED_STATE'
-        : 'FINANCIAL_RECOVERY_BLOCKED_STATE_INVALID'
+      expectedStatus === PREPARED
+        ? INCONSISTENT_PREPARED_STATE
+        : BLOCKED_STATE_INVALID
     );
   }
   if (
-    expectedStatus === FINANCIAL_INTENT_STATUS.PREPARED
+    expectedStatus === PREPARED
     && Number(durableIntent.dispatchAttemptCount || 0) !== 0
   ) {
-    throw new Error('FINANCIAL_RECOVERY_INCONSISTENT_PREPARED_STATE');
+    throw new Error(INCONSISTENT_PREPARED_STATE);
   }
   if (
-    expectedStatus === FINANCIAL_INTENT_STATUS.BLOCKED
+    expectedStatus === BLOCKED
     && Number(durableIntent.dispatchAttemptCount || 0) < 1
   ) {
-    throw new Error('FINANCIAL_RECOVERY_BLOCKED_STATE_INVALID');
+    throw new Error(BLOCKED_STATE_INVALID);
   }
   if (durableIntent.recoveryLeaseId !== recoveryLeaseId) {
-    throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+    throw new Error(LEASE_LOST);
   }
 
   // Only the private initial allocator may preserve the existing initial
@@ -1853,9 +1866,7 @@ const executeDurableFinancialIntentForRecovery = async ({
 
   if (guardCheckoutDispatch) {
     if (!retryCandidate) {
-      throw Object.assign(new Error('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED'), {
-        code: 'FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED', localCheckoutDispatchGuard: true
-      });
+      throw checkoutDispatchReviewError();
     }
     assertFinancialIntentRetryEquivalence(durableIntent, retryCandidate, handle);
   }
@@ -1870,9 +1881,13 @@ const executeDurableFinancialIntentForRecovery = async ({
   if (customerPayment) handle.assertCurrent('customer_payments');
   let validatedResponse = null;
   let sent = false;
+  // Every result of this dispatch uses the original owner and immutable identity.
+  const persistDispatchResult = (fromStatus, changes) => updateFinancialIntentForRecovery(
+    intentId, changes, handle, { recoveryLeaseId, expectedIntent: durableIntent, expectedStatus: fromStatus }
+  );
   const dispatchAttemptCount = Number(durableIntent.dispatchAttemptCount || 0) + 1;
   await updateFinancialIntentForRecoveryInternal(intentId, {
-    status: FINANCIAL_INTENT_STATUS.DISPATCHING,
+    status: DISPATCHING,
     dispatchAttemptCount,
     firstDispatchAt: durableIntent.firstDispatchAt || now(),
     lastDispatchAt: now(),
@@ -1951,10 +1966,10 @@ const executeDurableFinancialIntentForRecovery = async ({
               // Negotiation may outlive both the timeout and our claim.
               if (isCheckoutSaleIntent(durableIntent)) {
                 const current = await table.get(intentId);
-                if (current?.status !== FINANCIAL_INTENT_STATUS.DISPATCHING
+                if (current?.status !== DISPATCHING
                     || current.recoveryLeaseId !== recoveryLeaseId || leaseExpired(current)
                     || !matchesIdentity(current, durableIntent)) {
-                  throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+                  throw new Error(LEASE_LOST);
                 }
               }
               handle.assertCurrent(checkoutSale ? 'pos' : creditRefund ? 'refunds' : null);
@@ -1992,7 +2007,7 @@ const executeDurableFinancialIntentForRecovery = async ({
     if (validatedResponse) {
       Object.assign(surfacedError, {
         isFinancialOperationAmbiguous: true,
-        financialStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+        financialStatus: PENDING_RECEIPT,
         financialIntentId: intentId,
         financialIdempotencyKey: durableIntent.idempotencyKey,
         financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING',
@@ -2006,30 +2021,30 @@ const executeDurableFinancialIntentForRecovery = async ({
       : null;
     const { code, status } = customerPaymentFailure
       || (error?.isFinancialOperationAmbiguous === true || uncertainLayawayPayment
-        ? { code: null, status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT }
+        ? { code: null, status: PENDING_RECEIPT }
         : classifyDispatchFailure(error));
     // Only exact PostgreSQL rejections can certify rollback of a first dispatch.
     const rollbackCode = sent && !error?.isFinancialOperationAmbiguous
-      && expectedStatus === FINANCIAL_INTENT_STATUS.PREPARED && dispatchAttemptCount === 1
+      && expectedStatus === PREPARED && dispatchAttemptCount === 1
       && (creditRefund ? readCreditRefundRollbackCode(error)
         : ['sale.cashier', 'sale.cashier_inventory'].includes(durableIntent.operationType)
           && readCashierRollbackCode(error));
     try {
-      await updateFinancialIntentForRecovery(intentId, {
+      await persistDispatchResult(DISPATCHING, {
         status,
         lastReceiptStatus: rollbackCode ? 'SERVER_ROLLBACK' : status,
         lastProtocolCode: rollbackCode || code
-      }, handle, { recoveryLeaseId, expectedIntent: durableIntent, expectedStatus: FINANCIAL_INTENT_STATUS.DISPATCHING });
+      });
     } catch (persistenceError) {
       if ((!checkoutSale && !layawayPayment && !customerPayment && !creditRefund) || !sent) throw persistenceError;
       // The old context cannot persist into a replacement session/tenant.
       // DISPATCHING remains durable and receipt-required, never redispatched.
       throw Object.assign(surfacedError, { isFinancialOperationAmbiguous: true,
-        financialStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+        financialStatus: PENDING_RECEIPT,
         financialIntentId: intentId, financialIdempotencyKey: durableIntent.idempotencyKey });
     }
 
-    if (resolveAmbiguousReceipt && status === FINANCIAL_INTENT_STATUS.PENDING_RECEIPT) {
+    if (resolveAmbiguousReceipt && status === PENDING_RECEIPT) {
       let receipt = null;
       let receiptError = null;
       let receiptCompleted = false;
@@ -2043,13 +2058,13 @@ const executeDurableFinancialIntentForRecovery = async ({
           executionScope
         });
         if (receipt?.status === 'COMPLETED') {
-          await updateFinancialIntentForRecovery(intentId, {
-            status: FINANCIAL_INTENT_STATUS.COMPLETED,
+          await persistDispatchResult(PENDING_RECEIPT, {
+            status: COMPLETED,
             lastReceiptStatus: 'COMPLETED',
             lastProtocolCode: null,
             responsePayload: receipt?.result || receipt,
             completedAt: now()
-          }, handle, { recoveryLeaseId, expectedIntent: durableIntent, expectedStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT });
+          });
           receiptCompleted = true;
           recoveredProjection = typeof project === 'function'
             ? await runFinancialProjectionUnderLease({
@@ -2061,15 +2076,15 @@ const executeDurableFinancialIntentForRecovery = async ({
             : null;
         }
         if (receipt?.status === 'CONFLICT') {
-          await updateFinancialIntentForRecovery(intentId, {
-            status: FINANCIAL_INTENT_STATUS.CONFLICT,
+          await persistDispatchResult(PENDING_RECEIPT, {
+            status: CONFLICT,
             lastReceiptStatus: 'CONFLICT',
             lastProtocolCode: 'IDEMPOTENCY_CONFLICT'
-          }, handle, { recoveryLeaseId, expectedIntent: durableIntent, expectedStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT });
+          });
         } else {
-          await updateFinancialIntentForRecovery(intentId, {
-            lastReceiptStatus: receipt?.status || FINANCIAL_INTENT_STATUS.PENDING_RECEIPT
-          }, handle, { recoveryLeaseId, expectedIntent: durableIntent, expectedStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT });
+          await persistDispatchResult(PENDING_RECEIPT, {
+            lastReceiptStatus: receipt?.status || PENDING_RECEIPT
+          });
         }
       } catch (errorReadingReceipt) {
         receiptError = errorReadingReceipt;
@@ -2085,13 +2100,13 @@ const executeDurableFinancialIntentForRecovery = async ({
       }
       if (receipt?.status === 'CONFLICT') {
         surfacedError.code = 'IDEMPOTENCY_CONFLICT';
-        surfacedError.financialStatus = FINANCIAL_INTENT_STATUS.CONFLICT;
+        surfacedError.financialStatus = CONFLICT;
       } else {
         // Preserve the original error identity while making the durable
         // ambiguity explicit to UI callers. The same idempotency key remains
         // attached to the intent and no automatic redispatch is allowed.
         surfacedError.isFinancialOperationAmbiguous = true;
-        surfacedError.financialStatus = FINANCIAL_INTENT_STATUS.PENDING_RECEIPT;
+        surfacedError.financialStatus = PENDING_RECEIPT;
         surfacedError.financialIntentId = intentId;
         surfacedError.financialIdempotencyKey = durableIntent.idempotencyKey;
         surfacedError.financialRecoveryCode = 'FINANCIAL_RECOVERY_RECEIPT_PENDING';
@@ -2099,28 +2114,28 @@ const executeDurableFinancialIntentForRecovery = async ({
         surfacedError.receiptErrorCode = receiptError?.code || null;
       }
     }
-    if (customerPayment && status === FINANCIAL_INTENT_STATUS.PENDING_RECEIPT) {
+    if (customerPayment && status === PENDING_RECEIPT) {
       surfacedError.isFinancialOperationAmbiguous = true;
-      surfacedError.financialStatus = FINANCIAL_INTENT_STATUS.PENDING_RECEIPT;
+      surfacedError.financialStatus = PENDING_RECEIPT;
       surfacedError.financialIntentId = intentId;
       surfacedError.financialIdempotencyKey = durableIntent.idempotencyKey;
       surfacedError.financialRecoveryCode = 'CUSTOMER_PAYMENT_SAME_KEY_REPLAY_REQUIRED';
-    } else if (customerPayment && status === FINANCIAL_INTENT_STATUS.CONFLICT) {
+    } else if (customerPayment && status === CONFLICT) {
       surfacedError.code = code || 'IDEMPOTENCY_CONFLICT';
-      surfacedError.financialStatus = FINANCIAL_INTENT_STATUS.CONFLICT;
+      surfacedError.financialStatus = CONFLICT;
       surfacedError.financialIntentId = intentId;
     }
     throw surfacedError;
   }
 
   try {
-    await updateFinancialIntentForRecovery(intentId, {
-      status: FINANCIAL_INTENT_STATUS.COMPLETED,
+    await persistDispatchResult(DISPATCHING, {
+      status: COMPLETED,
       lastReceiptStatus: 'COMPLETED',
       lastProtocolCode: null,
       responsePayload: result,
       completedAt: now()
-    }, handle, { recoveryLeaseId, expectedIntent: durableIntent, expectedStatus: FINANCIAL_INTENT_STATUS.DISPATCHING });
+    });
   } catch (error) {
     if (!checkoutSale && !customerPayment) throw error;
     const surfacedError = error && (typeof error === 'object' || typeof error === 'function')
@@ -2128,7 +2143,7 @@ const executeDurableFinancialIntentForRecovery = async ({
       : new Error(String(error));
     Object.assign(surfacedError, {
       isFinancialOperationAmbiguous: true,
-      financialStatus: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
+      financialStatus: PENDING_RECEIPT,
       financialIntentId: intentId,
       financialIdempotencyKey: durableIntent.idempotencyKey,
       financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING',
@@ -2163,10 +2178,10 @@ export const executePreparedFinancialIntentForRecovery = async ({ retryCandidate
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent();
   const durableIntent = await db.table(STORES.FINANCIAL_INTENTS).get(intentId);
-  if (!durableIntent) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+  if (!durableIntent) throw new Error(INTENT_NOT_FOUND);
   assertFinancialIntentRecoveryAuthority(durableIntent, handle);
-  if (durableIntent.status !== FINANCIAL_INTENT_STATUS.PREPARED || Number(durableIntent.dispatchAttemptCount || 0) !== 0) {
-    throw new Error('FINANCIAL_RECOVERY_INCONSISTENT_PREPARED_STATE');
+  if (durableIntent.status !== PREPARED || Number(durableIntent.dispatchAttemptCount || 0) !== 0) {
+    throw new Error(INCONSISTENT_PREPARED_STATE);
   }
   let claim = null;
   if (!recoveryLeaseId) {
@@ -2179,7 +2194,7 @@ export const executePreparedFinancialIntentForRecovery = async ({ retryCandidate
       intentId,
       licenseKey,
       actorHandle: handle,
-      expectedStatus: FINANCIAL_INTENT_STATUS.PREPARED,
+      expectedStatus: PREPARED,
       recoveryLeaseId,
       retryCandidate,
       lastRecoveryCode: 'FINANCIAL_RECOVERY_FIRST_DISPATCH',
@@ -2205,21 +2220,21 @@ export const executePreparedFinancialIntentForRecovery = async ({ retryCandidate
  * and obtained an authoritative NOT_FOUND receipt.
  */
 export const executeBlockedFinancialIntentForRecovery = async ({ retryCandidate = null, intentId, licenseKey, actorHandle = null, recoveryLeaseId = null, timeouts = null, executionScope = null } = {}) => {
-  if (!recoveryLeaseId) throw new Error('FINANCIAL_RECOVERY_LEASE_REQUIRED');
+  if (!recoveryLeaseId) throw new Error(LEASE_REQUIRED);
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent();
   const durableIntent = await db.table(STORES.FINANCIAL_INTENTS).get(intentId);
-  if (!durableIntent) throw new Error('FINANCIAL_INTENT_NOT_FOUND');
+  if (!durableIntent) throw new Error(INTENT_NOT_FOUND);
   assertFinancialIntentRecoveryAuthority(durableIntent, handle);
-  if (durableIntent.status !== FINANCIAL_INTENT_STATUS.BLOCKED || Number(durableIntent.dispatchAttemptCount || 0) < 1) {
-    throw new Error('FINANCIAL_RECOVERY_BLOCKED_STATE_INVALID');
+  if (durableIntent.status !== BLOCKED || Number(durableIntent.dispatchAttemptCount || 0) < 1) {
+    throw new Error(BLOCKED_STATE_INVALID);
   }
-  if (durableIntent.recoveryLeaseId !== recoveryLeaseId) throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+  if (durableIntent.recoveryLeaseId !== recoveryLeaseId) throw new Error(LEASE_LOST);
   return executeDurableFinancialIntentForRecovery({
     intentId,
     licenseKey,
     actorHandle: handle,
-    expectedStatus: FINANCIAL_INTENT_STATUS.BLOCKED,
+    expectedStatus: BLOCKED,
     recoveryLeaseId,
     retryCandidate,
     lastRecoveryCode: 'FINANCIAL_RECOVERY_BLOCKED_REDISPATCH',
@@ -2241,7 +2256,7 @@ export const markFinancialIntentProjectionFailed = async ({ intentId, errorCode 
   recoveryLeaseId,
   changes: { projectionStatus: FINANCIAL_PROJECTION_STATUS.FAILED, projectionErrorCode: errorCode }
 });
-export const listUnresolvedFinancialIntents = async () => db.table(STORES.FINANCIAL_INTENTS).where('status').anyOf(FINANCIAL_INTENT_STATUS.PREPARED, FINANCIAL_INTENT_STATUS.DISPATCHING, FINANCIAL_INTENT_STATUS.PENDING_RECEIPT, FINANCIAL_INTENT_STATUS.BLOCKED).toArray();
+export const listUnresolvedFinancialIntents = async () => db.table(STORES.FINANCIAL_INTENTS).where('status').anyOf(PREPARED, DISPATCHING, PENDING_RECEIPT, BLOCKED).toArray();
 export const getFinancialIntent = async (intentId) => db.table(STORES.FINANCIAL_INTENTS).get(intentId);
 
 export const listFinancialIntentsForRecovery = async ({ actorHandle = null, limit = 25 } = {}) => {
@@ -2253,12 +2268,12 @@ export const listFinancialIntentsForRecovery = async ({ actorHandle = null, limi
   handle.assertCurrent();
   return rows
     .filter((row) => [
-      FINANCIAL_INTENT_STATUS.PREPARED,
-      FINANCIAL_INTENT_STATUS.DISPATCHING,
-      FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
-      FINANCIAL_INTENT_STATUS.COMPLETED
+      PREPARED,
+      DISPATCHING,
+      PENDING_RECEIPT,
+      COMPLETED
     ].includes(row.status))
-    .filter((row) => row.status !== FINANCIAL_INTENT_STATUS.COMPLETED || [
+    .filter((row) => row.status !== COMPLETED || [
       FINANCIAL_PROJECTION_STATUS.PENDING,
       FINANCIAL_PROJECTION_STATUS.FAILED
     ].includes(row.projectionStatus))
