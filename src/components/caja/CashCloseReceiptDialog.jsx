@@ -75,7 +75,18 @@ const ReceiptDocument = ({ receipt }) => (
   </article>
 );
 
-const OutcomeSummary = ({ receipt, backup, sync, onViewReceipt, onPrint, printMessage, onRecoverBackup, onSync }) => (
+const OutcomeSummary = ({
+  receipt,
+  backup,
+  sync,
+  onViewReceipt,
+  onPrint,
+  printMessage,
+  printPreparationPending,
+  onRestorePrint,
+  onRecoverBackup,
+  onSync
+}) => (
   <div className="cash-close-outcome">
     <div className="cash-close-outcome__financial" role="region" aria-label="Resultado financiero">
       <span className="cash-close-outcome__icon" aria-hidden="true"><CheckCircle2 size={24} /></span>
@@ -94,7 +105,14 @@ const OutcomeSummary = ({ receipt, backup, sync, onViewReceipt, onPrint, printMe
       <div><FileText size={19} aria-hidden="true" /><div><h3>Comprobante</h3><p>Consulta este mismo corte o usa la impresión del navegador para guardarlo como PDF.</p></div></div>
       <div className="cash-close-outcome__actions">
         <button type="button" className="ui-button ui-button--secondary" onClick={onViewReceipt}>Ver comprobante</button>
-        <button type="button" className="ui-button ui-button--primary" onClick={onPrint}><Printer size={16} aria-hidden="true" /> Imprimir / guardar PDF</button>
+        <button type="button" className="ui-button ui-button--primary" onClick={onPrint} disabled={printPreparationPending}>
+          <Printer size={16} aria-hidden="true" /> Imprimir / guardar PDF
+        </button>
+        {printPreparationPending && (
+          <button type="button" className="ui-button ui-button--secondary" onClick={onRestorePrint}>
+            Restablecer vista de impresión
+          </button>
+        )}
       </div>
     </section>
 
@@ -138,28 +156,44 @@ const CashCloseReceiptDialog = ({
   const backdropRef = useRef(null);
   const titleRef = useRef(null);
   const previousFocusRef = useRef(null);
-  const printBackdropTargetRef = useRef(null);
-  const printStyleRef = useRef(null);
-  const afterPrintHandlerRef = useRef(null);
+  const printAttemptRef = useRef(null);
+  const printAttemptSequenceRef = useRef(0);
   const onCloseRef = useRef(onClose);
   const returnFocusTargetRef = useRef(null);
   const hasActionWarningRef = useRef(Boolean(backup?.requiresAction || sync?.status === 'pending'));
   const [isOpen, setIsOpen] = useState(initiallyOpen);
   const [isReceiptView, setIsReceiptView] = useState(!backup);
   const [printMessage, setPrintMessage] = useState('');
+  const [printPreparationPending, setPrintPreparationPending] = useState(false);
   const hasActionWarning = Boolean(backup?.requiresAction || sync?.status === 'pending');
   const safeBackup = backup || null;
 
-  const clearPrintPreparation = useCallback(() => {
-    document.body?.classList.remove(RECEIPT_PRINT_BODY_CLASS);
-    printBackdropTargetRef.current?.classList.remove(RECEIPT_PRINT_ACTIVE_CLASS);
-    printBackdropTargetRef.current = null;
-    printStyleRef.current?.remove();
-    printStyleRef.current = null;
-    if (afterPrintHandlerRef.current) {
-      window.removeEventListener('afterprint', afterPrintHandlerRef.current);
-      afterPrintHandlerRef.current = null;
+  const clearPrintPreparation = useCallback((expectedAttemptId = null, { updateState = true } = {}) => {
+    const attempt = printAttemptRef.current;
+    if (!attempt || (expectedAttemptId !== null && attempt.id !== expectedAttemptId)) return false;
+    printAttemptRef.current = null;
+    const attemptKey = String(attempt.id);
+    const body = document.body;
+    if (body?.dataset.cashCloseReceiptPrintAttempt === attemptKey) {
+      body.classList.remove(RECEIPT_PRINT_BODY_CLASS);
+      delete body.dataset.cashCloseReceiptPrintAttempt;
     }
+    if (attempt.backdrop?.dataset.cashCloseReceiptPrintAttempt === attemptKey) {
+      attempt.backdrop.classList.remove(RECEIPT_PRINT_ACTIVE_CLASS);
+      delete attempt.backdrop.dataset.cashCloseReceiptPrintAttempt;
+    }
+    attempt.style?.remove();
+    window.removeEventListener('afterprint', attempt.afterPrintHandler);
+    window.removeEventListener('beforeprint', attempt.beforePrintHandler);
+    if (attempt.mediaQuery && attempt.mediaListener) {
+      if (typeof attempt.mediaQuery.removeEventListener === 'function') {
+        attempt.mediaQuery.removeEventListener('change', attempt.mediaListener);
+      } else {
+        attempt.mediaQuery.removeListener?.(attempt.mediaListener);
+      }
+    }
+    if (updateState) setPrintPreparationPending(false);
+    return true;
   }, []);
 
   useEffect(() => {
@@ -169,13 +203,9 @@ const CashCloseReceiptDialog = ({
   }, [hasActionWarning, onClose, returnFocusRef]);
 
   const handleClose = useCallback(() => {
+    clearPrintPreparation();
     setIsOpen(false);
     onCloseRef.current?.({ keepVisible: hasActionWarningRef.current });
-  }, []);
-
-  const handleAfterPrint = useCallback(() => {
-    clearPrintPreparation();
-    setPrintMessage('La ventana de impresión se cerró. El corte sigue confirmado; el navegador controla si se imprimió o guardó.');
   }, [clearPrintPreparation]);
 
   useEffect(() => {
@@ -210,18 +240,22 @@ const CashCloseReceiptDialog = ({
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      clearPrintPreparation();
+      clearPrintPreparation(null, { updateState: false });
       const previous = previousFocusRef.current;
       if (previous?.isConnected) previous.focus();
       else document.querySelector('.caja-page__title')?.focus();
     };
-  }, [clearPrintPreparation, handleAfterPrint, handleClose, isOpen]);
+  }, [clearPrintPreparation, handleClose, isOpen]);
 
   useEffect(() => {
     if (isOpen) titleRef.current?.focus();
   }, [isOpen, isReceiptView]);
 
   const printReceipt = () => {
+    if (printAttemptRef.current) {
+      setPrintMessage('La impresión anterior todavía no se ha restablecido. Cierra el diálogo de impresión o restablece la vista.');
+      return;
+    }
     if (typeof window.print !== 'function') {
       setPrintMessage('El navegador no dispone de impresión en esta vista. El corte sigue confirmado.');
       return;
@@ -232,24 +266,64 @@ const CashCloseReceiptDialog = ({
       return;
     }
 
+    let attempt = null;
     try {
       setPrintMessage('El navegador abrirá la impresión. Elige una impresora o Guardar como PDF.');
       const printStyle = document.createElement('style');
       printStyle.dataset.cashCloseReceiptPrint = 'true';
       printStyle.textContent = '@page { size: auto; margin: 12mm; }';
+      attempt = {
+        id: ++printAttemptSequenceRef.current,
+        startedAt: performance.now(),
+        style: printStyle,
+        backdrop,
+        mediaQuery: null,
+        mediaListener: null,
+        afterPrintHandler: null,
+        beforePrintHandler: null,
+        sawPrintMedia: false
+      };
+      printAttemptRef.current = attempt;
       document.head.appendChild(printStyle);
-      printStyleRef.current = printStyle;
+      document.body.dataset.cashCloseReceiptPrintAttempt = String(attempt.id);
       document.body.classList.add(RECEIPT_PRINT_BODY_CLASS);
+      backdrop.dataset.cashCloseReceiptPrintAttempt = String(attempt.id);
       backdrop.classList.add(RECEIPT_PRINT_ACTIVE_CLASS);
-      printBackdropTargetRef.current = backdrop;
-      afterPrintHandlerRef.current = handleAfterPrint;
-      window.addEventListener('afterprint', handleAfterPrint, { once: true });
+      const finishAttempt = (event) => {
+        if (printAttemptRef.current !== attempt) return;
+        if (Number.isFinite(event?.timeStamp) && event.timeStamp + 1 < attempt.startedAt) return;
+        if (!clearPrintPreparation(attempt.id)) return;
+        setPrintMessage('La ventana de impresión se cerró. El corte sigue confirmado; el navegador controla si se imprimió o guardó.');
+      };
+      attempt.afterPrintHandler = finishAttempt;
+      attempt.beforePrintHandler = () => { attempt.sawPrintMedia = true; };
+      try { attempt.mediaQuery = window.matchMedia?.('print') || null; } catch { attempt.mediaQuery = null; }
+      if (attempt.mediaQuery?.matches) attempt.sawPrintMedia = true;
+      attempt.mediaListener = (event) => {
+        if (event.matches) attempt.sawPrintMedia = true;
+        else if (attempt.sawPrintMedia) finishAttempt(event);
+      };
+      if (attempt.mediaQuery && typeof attempt.mediaQuery.addEventListener === 'function') {
+        attempt.mediaQuery.addEventListener('change', attempt.mediaListener);
+      } else {
+        attempt.mediaQuery?.addListener?.(attempt.mediaListener);
+      }
+      window.addEventListener('beforeprint', attempt.beforePrintHandler);
+      window.addEventListener('afterprint', attempt.afterPrintHandler);
       window.print();
+      if (printAttemptRef.current === attempt) {
+        setPrintPreparationPending(true);
+        setPrintMessage('La impresión sigue preparada mientras el navegador la procesa. Al cerrarla, la vista se restablecerá.');
+      }
     } catch {
       setPrintMessage('No se pudo abrir la impresión. El corte sigue confirmado y puedes volver a intentarlo.');
-    } finally {
-      clearPrintPreparation();
+      clearPrintPreparation(attempt?.id ?? null);
     }
+  };
+
+  const restorePrintView = () => {
+    if (!clearPrintPreparation()) return;
+    setPrintMessage('La vista de impresión se restableció. El corte sigue confirmado.');
   };
 
   const receiptPanel = (
@@ -260,9 +334,14 @@ const CashCloseReceiptDialog = ({
             <ArrowLeft size={16} aria-hidden="true" /> Volver al resultado
           </button>
         )}
-        <button type="button" className="ui-button ui-button--primary" onClick={printReceipt}>
+        <button type="button" className="ui-button ui-button--primary" onClick={printReceipt} disabled={printPreparationPending}>
           <Printer size={16} aria-hidden="true" /> Imprimir / guardar PDF
         </button>
+        {printPreparationPending && (
+          <button type="button" className="ui-button ui-button--secondary" onClick={restorePrintView}>
+            Restablecer vista de impresión
+          </button>
+        )}
       </div>
       {printMessage && <p className="cash-close-receipt__print-status" role="status" aria-live="polite">{printMessage}</p>}
       <ReceiptDocument receipt={receipt} />
@@ -310,6 +389,8 @@ const CashCloseReceiptDialog = ({
                 onViewReceipt={() => setIsReceiptView(true)}
                 onPrint={printReceipt}
                 printMessage={printMessage}
+                printPreparationPending={printPreparationPending}
+                onRestorePrint={restorePrintView}
                 onRecoverBackup={onRecoverBackup}
                 onSync={onSync}
               />
