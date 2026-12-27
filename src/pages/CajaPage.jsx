@@ -1091,11 +1091,25 @@ export default function CajaPage() {
     cashActor,
     adminOpenSessions: adminCashSessions
   });
+  const showStandaloneStaffAudit = estadoCaja === 'needs_opening'
+    && showAdminAuditPanel
+    && !showBusinessCashSummary;
+  const staffAuditPanel = showAdminAuditPanel ? (
+    <CajaStaffAuditPanel
+      key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+      businessTimezone={businessTimezone}
+      adminCashSessions={adminCashSessions}
+      listCashSessionsForAudit={listCashSessionsForAudit}
+      isReadOnly={isCloudCashReadOnly}
+      onReviewSession={(session) => setReviewCashSessionId(session.id)}
+    />
+  ) : null;
   const cajaSections = [
     { id: 'turno', label: 'Turno' },
     ...(estadoCaja === 'open' && cajaActual ? [{ id: 'movimientos', label: 'Movimientos' }] : []),
     { id: 'historial', label: 'Historial' },
-    ...(showBusinessCashSummary ? [{ id: 'negocio', label: 'Negocio' }] : [])
+    ...(showBusinessCashSummary ? [{ id: 'negocio', label: 'Negocio' }] : []),
+    ...(showStandaloneStaffAudit ? [{ id: 'auditoria', label: 'Auditoría' }] : [])
   ];
   const cajaSectionContextKey = [
     cashActor?.actorKey || 'no-actor',
@@ -1986,8 +2000,18 @@ export default function CajaPage() {
   }
 
   if (estadoCaja === 'needs_opening') {
+    const openingHeaderStatus = isCloudCashReadOnly
+      ? { label: 'Solo consulta', tone: 'warning' }
+      : networkUnavailable || stateKnown === false
+        ? { label: 'Verificación pendiente', tone: 'info' }
+        : { label: 'Requiere apertura', tone: 'warning' };
+
     return (
-      <CajaPageShell status="Requiere apertura" statusTone="warning" sectionLabel="Gestión de Caja">
+      <CajaPageShell
+        status={openingHeaderStatus.label}
+        statusTone={openingHeaderStatus.tone}
+        sectionLabel="Gestión de Caja"
+      >
         <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
         {networkUnavailable && (
           <CashNetworkRecoveryBanner onRetry={handleRetryVerification} isRetrying={isRetrying} />
@@ -2079,20 +2103,23 @@ export default function CajaPage() {
                     }}
                   >
                     <summary>Auditoría de cajas</summary>
-                    {hasOpenedStaffAudit && (
-                      <CajaStaffAuditPanel
-                        key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
-                        businessTimezone={businessTimezone}
-                        adminCashSessions={adminCashSessions}
-                        listCashSessionsForAudit={listCashSessionsForAudit}
-                        isReadOnly={isCloudCashReadOnly}
-                        onReviewSession={(session) => setReviewCashSessionId(session.id)}
-                      />
-                    )}
+                    {hasOpenedStaffAudit && staffAuditPanel}
                   </details>
                 )}
               </div>
             )}
+          </div>
+        )}
+
+        {showStandaloneStaffAudit && (
+          <div
+            id="caja-section-auditoria"
+            role="tabpanel"
+            aria-labelledby="caja-tab-auditoria"
+            hidden={activeCajaSection !== 'auditoria'}
+            className="caja-section-panel caja-section-panel--list"
+          >
+            {visibleVisitedSections.has('auditoria') && staffAuditPanel}
           </div>
         )}
 
