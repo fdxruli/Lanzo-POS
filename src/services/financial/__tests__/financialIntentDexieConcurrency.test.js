@@ -1501,3 +1501,15 @@ it('S1 accepts a proven historical abort but blocks tampered evidence', async ()
   expect((await release()).outcome).toBe('pending');
   expect(await runtime.database.sales.get(orderId)).toEqual(later);
 });
+
+it.each([
+  ['checkout-order-a:stable-device', 'released'],
+  ['checkout-order-a:stable-device:attempt:checkout-attempt-a', 'released'],
+  ['checkout-order-a:stable-device:attempt:other', 'pending'],
+  ['other:stable-device', 'pending']
+])('S1 validates the device-qualified sale key %s', async (suffix, outcome) => {
+  const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('sales.cloud_commit.inventory:' + suffix);
+  const result = await releaseUnsentCheckoutFinancialIntent({ intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle });
+  expect(result.outcome).toBe(outcome);
+  expect(executeCalls()).toHaveLength(0);
+});

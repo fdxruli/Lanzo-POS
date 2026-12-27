@@ -424,8 +424,11 @@ const matchesCheckoutKey = (row, id, attempt) => {
   const prefix = { 'sale.cashier': 'sales.cloud_commit', 'sale.cashier_inventory': 'sales.cloud_commit.inventory',
     'sale.credit': 'sales.cloud_credit' }[row.operationType];
   const base = prefix + ':' + id;
-  return key === base || (attempt ? key === base + ':attempt:' + attempt
-    : key.startsWith(base + ':attempt:') && present(key.slice((base + ':attempt:').length)));
+  // Cashier appends the stable device ID (distinct from actor.deviceRef)
+  // and, after an accredited abort, the exact new attempt.
+  const [deviceKey, suffix, extra] = key.split(':attempt:');
+  if (defined(extra) || (defined(suffix) && (!present(suffix) || (attempt && suffix !== attempt)))) return false;
+  return deviceKey === base || (deviceKey.startsWith(base + ':') && present(deviceKey.slice(base.length + 1)));
 };
 
 const referencesSale = (intent, orderId) => checkoutDispatchSaleIds(intent).includes(orderId)
