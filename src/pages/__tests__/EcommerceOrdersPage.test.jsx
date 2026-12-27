@@ -855,15 +855,18 @@ describe('EcommerceOrdersPage', () => {
       .mockResolvedValueOnce({ status: 'open', context: cashContext });
 
     renderPreparationFlow();
-    fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' }));
-    const prompt = await screen.findByRole('dialog', { name: 'Abre Caja para continuar' });
-    fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' }));
-    const openingDialog = await screen.findByRole('dialog', { name: 'Apertura de Caja' });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Preparar en Punto de Venta' })); });
+    const prompt = screen.getByRole('dialog', { name: 'Abre Caja para continuar' });
+    await act(async () => { fireEvent.click(within(prompt).getByRole('button', { name: 'Abrir Caja' })); });
+    const openingDialog = screen.getByRole('dialog', { name: 'Apertura de Caja' });
     expect(within(openingDialog).getByPlaceholderText('Nombre del operador')).toHaveValue('Operadora QA');
-    const openingAmounts = within(openingDialog).getAllByRole('spinbutton');
-    fireEvent.change(openingAmounts[1], { target: { value: '0' } });
-    expect(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' })).toBeEnabled();
-    fireEvent.click(within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' }));
+    const countedCash = within(openingDialog).getByRole('spinbutton', { name: /^Efectivo contado/ });
+    const submit = within(openingDialog).getByRole('button', { name: 'Abrir Caja y continuar' });
+    if (isCloudCash) expect(submit).toBeDisabled();
+    await act(async () => { fireEvent.change(countedCash, { target: { value: '0' } }); });
+    expect(countedCash).toHaveValue(0);
+    expect(submit).toBeEnabled();
+    await act(async () => { fireEvent.click(submit); });
 
     await screen.findByTestId('prepared-pos-route');
     expect(store.openCaja).toHaveBeenCalledTimes(1);
