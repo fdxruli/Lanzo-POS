@@ -498,7 +498,7 @@ export const checkoutReleaseConflict = async ({ sales, intents, logs, order, bou
     tenant: { opaqueId: order.checkoutTenantOpaqueId, databaseName: order.checkoutTenantDatabaseName } };
   let foundPredecessor = false;
   for (const row of related) {
-    if (row.status !== 'ABORTED') {
+    if (!hasReleaseFields(row)) {
       active.push(row);
       continue;
     }
