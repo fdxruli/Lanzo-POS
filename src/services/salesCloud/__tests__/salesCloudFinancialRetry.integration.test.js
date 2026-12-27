@@ -948,3 +948,55 @@ it('recovers a dispatched cancellation from history without preview, redispatch 
   expect(supabaseClient.rpc.mock.calls.slice(start).map(([name]) => name)).not.toContain('pos_preview_cloud_sale_cancellation');
   expect(runtime.executeCalls).toBe(0);
 });
+
+describe('R2 D02 direct successor allocation', () => {
+  it.each(['valid', 'hash', 'canonical', 'key', 'actor', 'lease', 'dispatch', 'late'])('checks historical abort %s', async kind => {
+    const { createFinancialIntent, releaseUnsentCheckoutFinancialIntent } = await import('../../financial/financialIntentLedger');
+    const { checkoutAttemptFields } = await import('../../financial/checkoutAttemptRecovery');
+    const actorHandle = runtime.actorHandle;
+    const db = runtime.database;
+    const key = 'sales.cloud_commit:' + orderId + ':device-a';
+    const prior = await createFinancialIntent({
+      operationType: 'sale.cashier', licenseKey: 'fixture-license', actorHandle, idempotencyKey: key,
+      request: { sale: { id: orderId, local_sale_id: orderId, sales_channel: 'local', total: '10' },
+        items: [], payments: [], cash_session_id: 'session-a' }, cashSessionId: 'session-a'
+    });
+    const locked = attempt => ({ ...makeActiveOrder(), status: 'open', checkoutDraft: true, isLockedForCheckout: true,
+      ...checkoutAttemptFields(makeActiveOrder(), attempt, actorHandle, stableCreatedAt) });
+    await db.sales.put({ ...locked('original'), checkoutFinancialIntentId: prior.id, checkoutFinancialIdempotencyKey: key });
+    expect((await releaseUnsentCheckoutFinancialIntent({ intentId: prior.id, orderId, attemptId: 'original', actorHandle })).outcome).toBe('released');
+    await db.sales.put(locked('next'));
+    const damage = {
+      hash: { requestHash: 'sha256:' + '0'.repeat(64) }, canonical: { canonicalRequest: {} },
+      key: { idempotencyKey: 'sales.cloud_commit:other:device-a' },
+      actor: { originActorKey: 'admin:other' }, lease: { recoveryLeaseId: 'broken' }, dispatch: { firstDispatchAt: stableCreatedAt }
+    };
+    if (damage[kind]) await db.financial_intents.update(prior.id, damage[kind]);
+    const original = await db.financial_intents.get(prior.id);
+    if (kind === 'late') {
+      let checks = 0;
+      const check = salesCloudCashierService.assertCashierOperationContextCurrent.bind(salesCloudCashierService);
+      vi.spyOn(salesCloudCashierService, 'assertCashierOperationContextCurrent').mockImplementation(async args => {
+        const result = await check(args);
+        if (++checks === 2) await db.financial_intents.update(prior.id, damage.hash);
+        return result;
+      });
+    }
+    runtime.failNextExecute = false;
+    const submit = salesCloudCashierService.processCloudCashierSale({
+      ...checkoutTransport(), checkoutBinding: { orderId, attemptId: 'next' }
+    });
+    if (kind === 'valid') {
+      await submit;
+      expect(runtime.executeCalls).toBe(1);
+      expect(await db.financial_intents.where('idempotencyKey').equals(key + ':attempt:next').first())
+        .toMatchObject({ status: 'COMPLETED', dispatchAttemptCount: 1 });
+    } else {
+      await expect(submit).rejects.toBeTruthy();
+      expect(runtime.executeCalls).toBe(0);
+      expect(await db.financial_intents.count()).toBe(1);
+      expect(await db.sales.get(orderId)).toMatchObject({ checkoutAttemptId: 'next', isLockedForCheckout: true, checkoutFinancialIntentId: null });
+    }
+    expect(await db.financial_intents.get(prior.id)).toEqual(kind === 'late' ? { ...original, ...damage.hash } : original);
+  });
+});
