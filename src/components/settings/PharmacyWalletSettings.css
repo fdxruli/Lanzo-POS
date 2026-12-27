@@ -254,3 +254,8 @@
     width: 100%;
   }
 }
+
+.pharmacy-wallet-settings__calendar {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}

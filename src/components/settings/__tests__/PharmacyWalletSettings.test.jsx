@@ -31,6 +31,23 @@ beforeEach(() => {
 });
 
 describe('PharmacyWalletSettings', () => {
+  it.each([
+    ['draft', 'America/Merida', 'America/Merida', 'Zona de referencia para la activación', false],
+    ['active', 'America/Merida', 'Asia/Tokyo', 'El presupuesto mensual se renueva a las 00:00 de', true],
+    ['suspended', 'America/Merida', 'Asia/Tokyo', 'El presupuesto mensual se renueva a las 00:00 de', true],
+    ['closed', 'America/Merida', 'America/Merida', 'Zona horaria histórica', false],
+    ['active', undefined, 'Asia/Tokyo', null, false]
+  ])('shows server calendar evidence for %s (%s)', async (status, zone, business, label, warning) => {
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: status, policy_version: 1,
+      budget_timezone: zone, business_timezone: business, policy: {} });
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={() => ({ assertCurrent: vi.fn() })} />);
+    await screen.findByLabelText('Resumen del programa');
+    if (label) expect(screen.getByText(new RegExp(label))).toHaveTextContent(zone);
+    else expect(screen.queryByText(/se renueva|Asia\/Tokyo/)).toBeNull();
+    expect(Boolean(screen.queryByText(/Cambiar la zona del negocio/))).toBe(warning);
+    expect(screen.queryByLabelText(/zona horaria/i)).toBeNull();
+  });
+
   it('saves a new policy version while keeping the program in draft', async () => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));

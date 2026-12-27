@@ -518,6 +518,8 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         metrics: {
           ...(current.metrics || {}),
           program_status: result.program_status || current.status,
+          budget_timezone: result.budget_timezone,
+          business_timezone: result.business_timezone,
           policy_version: Number(result.policy_version || current.version)
         }
       }));
@@ -668,6 +670,8 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
     );
   }
 
+  const budgetZone = typeof state.metrics?.budget_timezone === 'string' ? state.metrics.budget_timezone.trim() : '';
+  const businessZone = typeof state.metrics?.business_timezone === 'string' ? state.metrics.business_timezone.trim() : '';
   return (
     <section className="ui-card pharmacy-wallet-settings" aria-labelledby="pharmacy-wallet-title">
       <div className="pharmacy-wallet-settings__header">
@@ -685,6 +689,18 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         <span>Déficit ${Number(state.metrics.deficit_balance_total || 0).toFixed(2)}</span>
         <span>Presupuesto del mes ${Number(state.metrics.monthly_budget_used || 0).toFixed(2)} / ${Number(state.metrics.monthly_budget_limit || 0).toFixed(2)}</span>
       </div>}
+      {budgetZone && <p className="pharmacy-wallet-settings__calendar">
+        {state.status === 'draft'
+          ? `Zona de referencia para la activación: ${budgetZone}.`
+          : state.status === 'closed'
+            ? `Zona horaria histórica del presupuesto: ${budgetZone}.`
+            : `El presupuesto mensual se renueva a las 00:00 de ${budgetZone}.`}
+      </p>}
+      {state.status !== 'draft' && budgetZone && businessZone && budgetZone !== businessZone && (
+        <p className="pharmacy-wallet-settings__notice" role="note">
+          El calendario del monedero conserva su zona horaria de activación. Cambiar la zona del negocio no modifica el presupuesto.
+        </p>
+      )}
       <section className="pharmacy-wallet-settings__compatibility" aria-labelledby="wallet-fin01-compatibility-title">
         <strong id="wallet-fin01-compatibility-title">Compatibilidad con FIN01 para ventas</strong>
         <dl>
