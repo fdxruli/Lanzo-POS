@@ -7,6 +7,7 @@ import {
   getCashSessionStationLabel,
   isStaffCashSession
 } from '../../../services/cash/businessCashSummary';
+import { resolveExpectedCashAmount } from '../../../services/cajaProjection';
 import { getCashSessionAttentionDomId } from '../../../services/cash/cashSessionAgeAttention';
 import { areCashStationsEquivalent, isCanonicalCashStation, isLocalStationKey } from '../../../services/cash/cashStation';
 import BusinessInstantValue from '../BusinessInstantValue';
@@ -45,9 +46,7 @@ const formatOpenedAt = (value, timeZone) => {
   );
 };
 
-const getExpectedCash = (session = {}) => (
-  session.expected_cash_total ?? session.total_teorico_cloud ?? null
-);
+const getExpectedCash = (session = {}) => resolveExpectedCashAmount(session);
 
 const getStationIdentity = (session = {}) => [
   session.cashStationId,
@@ -80,6 +79,12 @@ const CashSessionCard = ({
       ? ' Te recomendamos revisar el turno y realizar el corte cuando corresponda.'
       : ''}`
     : null;
+  const expectedCash = getExpectedCash(session);
+  const expectedCashLabel = expectedCash.status === 'conflicting'
+    ? 'Datos contradictorios'
+    : expectedCash.status === 'available'
+      ? formatMoney(expectedCash.amount)
+      : 'No disponible';
 
   return (
     <article
@@ -116,8 +121,17 @@ const CashSessionCard = ({
         </dl>
       </div>
       <div className="business-cash-session-value">
-        <strong>{formatMoney(getExpectedCash(session))}</strong>
+        <strong>{expectedCashLabel}</strong>
         <span className="business-cash-session-value__label">Efectivo esperado</span>
+        <span className="business-cash-session-value__source">
+          {expectedCash.status === 'conflicting'
+            ? 'Importes de la sesión no coinciden'
+            : expectedCash.status !== 'available'
+              ? 'Importe Cloud no disponible'
+              : isReadOnly
+                ? 'Último estado disponible · pendiente de verificación'
+                : 'Fuente Cloud'}
+        </span>
         <span>Estado: Abierta</span>
         <span className={['business-cash-age', `business-cash-age--${age.level}`].join(' ')} title={age.detail || age.label}>
           <Clock3 size={13} aria-hidden="true" />{ageLabel}

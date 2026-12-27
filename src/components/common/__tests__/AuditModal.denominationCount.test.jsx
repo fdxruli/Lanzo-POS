@@ -13,6 +13,29 @@ const setPieces = (label, value) => {
 };
 
 describe('AuditModal assisted cash count', () => {
+  it('does not compare a physical count with zero when expected cash is unavailable', async () => {
+    render(
+      <AuditModal
+        show
+        onClose={vi.fn()}
+        onConfirmAudit={vi.fn()}
+        caja={{ id: 'cash-owner', cloudCash: true }}
+        calcularTeorico={vi.fn().mockResolvedValue(null)}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Efectivo esperado no disponible'));
+    fireEvent.change(screen.getByLabelText(/Monto físico total/), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText(/Fondo declarado para el siguiente turno/), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Conteo por denominaciones' }));
+    setPieces('Billete de $100', 1);
+
+    expect(screen.getByRole('button', { name: /verificar cuadre/i })).toBeDisabled();
+    const countResult = screen.getByText('Total contado').parentElement.parentElement;
+    expect(within(countResult).getByText('Diferencia')).toBeVisible();
+    expect(within(countResult).getByText('No determinada')).toBeVisible();
+  });
+
   it('associates the next-shift fund help and preserves the physical cash limit validation', async () => {
     render(
       <AuditModal

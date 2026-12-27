@@ -2,6 +2,7 @@ import { useId } from 'react';
 import { Clock3 } from 'lucide-react';
 import { Money } from '../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../utils/formatCurrencyMXN';
+import { resolveExpectedCashAmount } from '../../services/cajaProjection';
 import { getBusinessInstantPresentation } from '../../utils/businessTime';
 import { getCashSessionStationLabel } from '../../services/cash/businessCashSummary';
 
@@ -55,18 +56,13 @@ const getResponsibleName = (session = {}) => (
   ].find((value) => typeof value === 'string' && value.trim())?.trim() || 'No disponible'
 );
 
-const getExpectedCash = (session = {}) => (
-  session.expected_cash_total ?? session.total_teorico_cloud
-);
+const getExpectedCash = (session = {}) => resolveExpectedCashAmount(session);
 
-const formatExpectedCash = (value) => {
-  if (value === null || value === undefined || value === '') return 'No disponible';
-  try {
-    return formatCurrencyMXN(Money.toNumber(value), 'No disponible');
-  } catch {
-    return 'No disponible';
-  }
-};
+const formatExpectedCash = (expected) => expected.status === 'conflicting'
+  ? 'Datos contradictorios'
+  : expected.status === 'available'
+    ? formatCurrencyMXN(Money.toNumber(expected.amount), 'No disponible')
+    : 'No disponible';
 
 const CashSessionAgeDetails = ({ agedSession, businessTimezone }) => {
   const session = agedSession?.session || {};

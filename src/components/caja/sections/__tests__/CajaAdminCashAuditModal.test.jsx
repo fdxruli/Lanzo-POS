@@ -101,6 +101,25 @@ describe('CajaAdminCashAuditModal', () => {
     expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Dato no disponible');
   });
 
+  it('shows missing or contradictory expected cash as unavailable without calculating against zero', async () => {
+    renderModal({
+      getCashSessionDetailForAudit: vi.fn().mockResolvedValue({
+        ...detail,
+        cashSession: {
+          ...detail.cashSession,
+          expected_cash_total: '7',
+          total_teorico_cloud: '0'
+        }
+      })
+    });
+
+    await screen.findByText('Caja sintetica');
+    const expectedCash = screen.getByText('Efectivo esperado').parentElement;
+    expect(expectedCash).toHaveTextContent('Datos contradictorios');
+    expect(expectedCash).not.toHaveTextContent('$0.00');
+    expect(screen.queryByText('$7.00')).not.toBeInTheDocument();
+  });
+
   it('uses the shared cash effect and explicit payment details in the admin movement stream', async () => {
     renderModal({
       getCashSessionDetailForAudit: vi.fn().mockResolvedValue({

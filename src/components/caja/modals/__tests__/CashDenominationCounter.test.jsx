@@ -51,6 +51,18 @@ describe('CashDenominationCounter', () => {
     expect(onChange).toHaveBeenLastCalledWith(null);
   });
 
+  it('does not calculate a difference against zero when the expected amount is unavailable', () => {
+    const onChange = vi.fn();
+    render(<ControlledCounterHarness onChange={onChange} expectedAmount={null} inputId="cash-no-expected" />);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Conteo por denominaciones' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar que no hay efectivo físico' }));
+
+    expect(screen.getByText('Total contado').nextElementSibling).toHaveTextContent('$0.00');
+    expect(screen.getByText('Diferencia').nextElementSibling).toHaveTextContent('No determinada');
+    expect(screen.queryByText('Caja cuadrada')).not.toBeInTheDocument();
+  });
+
   it('does not reuse a manual amount as an assisted count and restores the manual draft', () => {
     const onChange = vi.fn();
     render(<ControlledCounterHarness

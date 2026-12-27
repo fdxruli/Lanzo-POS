@@ -1,6 +1,7 @@
 // src/components/common/AuditModal.jsx
 import { useState, useEffect } from 'react';
 import { Money } from '../../utils/moneyMath';
+import { resolveExpectedCashAmount } from '../../services/cajaProjection';
 import { useConfirmDiscard } from '../../hooks/useConfirmDiscard';
 import CashDenominationCounter from '../caja/modals/CashDenominationCounter';
 import { getCashSessionStationLabel } from '../../services/cash/businessCashSummary';
@@ -19,7 +20,8 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
   const [countMode, setCountMode] = useState('manual');
   const [denominationCounts, setDenominationCounts] = useState({});
   const [montoFondoSiguienteTurno, setMontoFondoSiguienteTurno] = useState('');
-  const [teorico, setTeorico] = useState('0');
+  const [teorico, setTeorico] = useState(null);
+  const [expectedCashStatus, setExpectedCashStatus] = useState('unavailable');
   const [comentarios, setComentarios] = useState('');
   const [step, setStep] = useState(1);
   const [showWarning, setShowWarning] = useState(false);
@@ -33,21 +35,45 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
     isDisabled: isProcessing
   });
 
-  /* eslint-disable react-hooks/exhaustive-deps */
   useEffect(() => {
-    if (show && calcularTeorico) {
-      // Forzar refresh del cálculo teórico para auditoría
-      calcularTeorico(true).then((val) => setTeorico(val));
-      setMontoFisicoTotal('');
-      setCountMode('manual');
-      setDenominationCounts({});
-      setMontoFondoSiguienteTurno('');
-      setComentarios('');
-      setStep(1);
-      setShowWarning(false);
-    }
-  }, [show]); // Solo resetear el modal cuando la prop 'show' cambia
-  /* eslint-enable react-hooks/exhaustive-deps */
+    if (!show) return undefined;
+    let active = true;
+    setTeorico(null);
+    setExpectedCashStatus('loading');
+    setMontoFisicoTotal('');
+    setCountMode('manual');
+    setDenominationCounts({});
+    setMontoFondoSiguienteTurno('');
+    setComentarios('');
+    setStep(1);
+    setShowWarning(false);
+
+    Promise.resolve(calcularTeorico?.(true))
+      .then((value) => {
+        if (!active) return;
+        if (value === null || value === undefined || value === '') {
+          const snapshot = resolveExpectedCashAmount({
+            expected_cash_total: caja?.expected_cash_total,
+            total_teorico_cloud: caja?.total_teorico_cloud,
+            expectedCashStatus: caja?.expectedCashStatus
+          });
+          setExpectedCashStatus(snapshot.status === 'conflicting' ? 'conflicting' : 'unavailable');
+          return;
+        }
+        try {
+          Money.init(value);
+          setTeorico(String(value));
+          setExpectedCashStatus('available');
+        } catch {
+          setExpectedCashStatus('unavailable');
+        }
+      })
+      .catch(() => {
+        if (active) setExpectedCashStatus('unavailable');
+      });
+
+    return () => { active = false; };
+  }, [show, caja?.id, caja?.expected_cash_total, caja?.total_teorico_cloud, caja?.expectedCashStatus, calcularTeorico]);
 
   useEffect(() => {
     if (!show || isProcessing) return;
@@ -62,20 +88,21 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
 
   const fisicoSafe = Money.init(montoFisicoTotal || 0);
   const fondoSiguienteTurnoSafe = Money.init(montoFondoSiguienteTurno || 0);
-  const teoricoSafe = Money.init(teorico || 0);
+  const hasExpectedCash = teorico !== null && teorico !== undefined && teorico !== '';
+  const teoricoSafe = hasExpectedCash ? Money.init(teorico) : null;
 
-  const diferenciaSafe = hasPhysicalCount ? Money.subtract(fisicoSafe, teoricoSafe) : null;
+  const diferenciaSafe = hasPhysicalCount && teoricoSafe ? Money.subtract(fisicoSafe, teoricoSafe) : null;
   const diferenciaAbsoluta = diferenciaSafe?.abs() || Money.init(0);
-  const hayDiferencia = Boolean(hasPhysicalCount && !diferenciaSafe.eq(0));
+  const hayDiferencia = Boolean(diferenciaSafe && !diferenciaSafe.eq(0));
   
   // Calcular diferencia porcentual relativa al teórico
-  const diferenciaPercentual = teoricoSafe.gt(0) 
+  const diferenciaPercentual = teoricoSafe?.gt(0)
     ? Money.divide(diferenciaAbsoluta, teoricoSafe)
-    : Money.init(0);
+    : null;
   
-  const hayDiferenciaPercentual = diferenciaPercentual.gt(0);
-  const hayDiferenciaSignificativa = diferenciaAbsoluta.gt(0.5);
-  const hayDiferenciaMayor = diferenciaPercentual.gt(AUDIT_CONFIG.MAX_DIFERENCIA_PERCENTUAL);
+  const hayDiferenciaPercentual = Boolean(diferenciaPercentual?.gt(0));
+  const hayDiferenciaSignificativa = Boolean(diferenciaSafe && diferenciaAbsoluta.gt(0.5));
+  const hayDiferenciaMayor = Boolean(diferenciaPercentual?.gt(AUDIT_CONFIG.MAX_DIFERENCIA_PERCENTUAL));
   const fondoMayorQueFisico = hasPhysicalCount && fondoSiguienteTurnoSafe.gt(fisicoSafe);
   const comentarioValido = comentarios.trim().length >= AUDIT_CONFIG.MIN_COMENTARIO_LENGTH;
   const responsibleName = caja?.responsable_apertura
@@ -83,9 +110,18 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
     || caja?.responsible_name
     || 'Responsable no disponible';
   const stationName = getCashSessionStationLabel(caja);
+  const expectedCashMessage = expectedCashStatus === 'loading'
+    ? 'Consultando el efectivo esperado…'
+    : expectedCashStatus === 'conflicting'
+      ? 'Los importes de esta sesión son contradictorios. El cuadre no está disponible.'
+      : expectedCashStatus === 'unavailable'
+        ? 'Efectivo esperado no disponible. Verifica la conexión de Caja antes de continuar.'
+        : caja?.cloudCash || caja?.expected_cash_total !== undefined
+          ? 'Efectivo esperado recibido de Cloud.'
+          : 'Importe calculado con datos locales.';
 
   const handleNext = () => {
-    if (isProcessing || !hasPhysicalCount) return;
+    if (isProcessing || !hasPhysicalCount || !hasExpectedCash) return;
     
     // Validación adicional antes de avanzar
     if (hayDiferenciaMayor && !showWarning) {
@@ -101,7 +137,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
   };
 
   const handleSubmit = () => {
-    if (isProcessing || !hasPhysicalCount) return;
+    if (isProcessing || !hasPhysicalCount || !hasExpectedCash) return;
 
     // Validación final estricta
     if (hayDiferenciaSignificativa && !comentarioValido) {
@@ -133,6 +169,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
               <br />
               <small>El sistema verificará automáticamente el cuadre con el total teórico.</small>
             </p>
+            <p className="audit-modal__cash-source" role="status">{expectedCashMessage}</p>
 
             <CashDenominationCounter
               value={montoFisicoTotal}
@@ -211,6 +248,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
                 onClick={handleNext}
                 disabled={
                   isProcessing ||
+                  !hasExpectedCash ||
                   !hasPhysicalCount ||
                   !montoFondoSiguienteTurno ||
                   fisicoSafe.lt(0) ||
@@ -229,7 +267,7 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
                 <div style={{ padding: '12px', backgroundColor: '#F3F4F6', borderRadius: '8px' }}>
                   <p style={{ fontSize: '0.85rem', color: 'var(--text-light)', margin: '0 0 5px 0' }}>Total Teórico</p>
                   <div style={{ fontSize: '1.1rem', fontWeight: 'bold' }}>
-                    ${Money.toNumber(teoricoSafe).toFixed(2)}
+                    {teoricoSafe ? `$${Money.toNumber(teoricoSafe).toFixed(2)}` : 'No disponible'}
                   </div>
                 </div>
                 
@@ -252,22 +290,24 @@ export default function AuditModal({ show, onClose, onConfirmAudit, caja, calcul
                 style={{
                   padding: '20px',
                   borderRadius: '12px',
-                  backgroundColor: hayDiferenciaSignificativa ? '#FEF2F2' : hayDiferencia ? '#FEF3C7' : '#ECFDF5',
-                  border: `2px solid ${hayDiferenciaSignificativa ? '#FCA5A5' : hayDiferencia ? '#FCD34D' : '#6EE7B7'}`,
+                  backgroundColor: !diferenciaSafe ? '#F3F4F6' : hayDiferenciaSignificativa ? '#FEF2F2' : hayDiferencia ? '#FEF3C7' : '#ECFDF5',
+                  border: `2px solid ${!diferenciaSafe ? '#D1D5DB' : hayDiferenciaSignificativa ? '#FCA5A5' : hayDiferencia ? '#FCD34D' : '#6EE7B7'}`,
                   marginBottom: '20px'
                 }}
               >
-                <div style={{ fontSize: '0.9rem', color: hayDiferenciaSignificativa ? '#991B1B' : hayDiferencia ? '#92400E' : '#065F46', marginBottom: '8px' }}>
-                  {hayDiferencia ? '⚠️ DIFERENCIA DETECTADA' : '✓ CAJA CUADRADA'}
+                <div style={{ fontSize: '0.9rem', color: !diferenciaSafe ? '#6B7280' : hayDiferenciaSignificativa ? '#991B1B' : hayDiferencia ? '#92400E' : '#065F46', marginBottom: '8px' }}>
+                  {!diferenciaSafe ? 'DIFERENCIA NO DISPONIBLE' : hayDiferencia ? '⚠️ DIFERENCIA DETECTADA' : '✓ CAJA CUADRADA'}
                 </div>
                 <div 
                   style={{ 
                     fontSize: '1.8rem', 
                     fontWeight: 'bold',
-                    color: hayDiferenciaSignificativa ? '#DC2626' : hayDiferencia ? '#92400E' : '#059669'
+                    color: !diferenciaSafe ? '#6B7280' : hayDiferenciaSignificativa ? '#DC2626' : hayDiferencia ? '#92400E' : '#059669'
                   }}
                 >
-                  {diferenciaSafe.gt(0) ? '+' : diferenciaSafe.lt(0) ? '−' : ''}${Money.toNumber(diferenciaAbsoluta).toFixed(2)}
+                  {diferenciaSafe
+                    ? `${diferenciaSafe.gt(0) ? '+' : diferenciaSafe.lt(0) ? '−' : ''}$${Money.toNumber(diferenciaAbsoluta).toFixed(2)}`
+                    : 'No disponible'}
                 </div>
                 {hayDiferenciaPercentual && (
                   <div style={{ fontSize: '0.85rem', color: '#7F1D1D', marginTop: '5px' }}>

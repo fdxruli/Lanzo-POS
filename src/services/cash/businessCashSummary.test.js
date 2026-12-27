@@ -56,24 +56,53 @@ describe('buildBusinessCashSummary', () => {
       session('cancelled', 100, { status: 'cancelled' }),
       session('deleted', 100, { deleted_at: '2026-08-10T12:00:00.000Z' })
     ]);
-    expect(summary).toMatchObject({ openCount: 1, expectedCashTotal: '0' });
-    expect(Number.isNaN(Number(summary.expectedCashTotal))).toBe(false);
+    expect(summary).toMatchObject({
+      openCount: 1,
+      expectedCashTotal: null,
+      expectedCashStatus: 'unavailable',
+      expectedCashUnavailableCount: 1
+    });
+  });
+
+  it('keeps a real Cloud zero confirmed and refuses a contradictory alias', () => {
+    expect(buildBusinessCashSummary([session('zero', 0)])).toMatchObject({
+      expectedCashTotal: '0', expectedCashStatus: 'confirmed'
+    });
+    expect(buildBusinessCashSummary([session('conflict', 7, { total_teorico_cloud: '0' })])).toMatchObject({
+      expectedCashTotal: null,
+      expectedCashStatus: 'conflicting',
+      expectedCashConflictCount: 1
+    });
   });
 });
 
 describe('getUniqueOpenBusinessCashSessions', () => {
-  it('deduplicates by the existing session identity rules without parsing cash amounts', () => {
-    const original = { id: 'cash-a', status: 'open', expected_cash_total: 'dato-invalido' };
-    const duplicate = { id: 'cash-a', status: 'open', expected_cash_total: '125.50' };
+  it('uses the higher server version for duplicates of one session', () => {
+    const original = { id: 'cash-a', status: 'open', expected_cash_total: '125.50', server_version: 4 };
+    const duplicate = { id: 'cash-a', status: 'open', expected_cash_total: '150.25', server_version: 5 };
     const current = { id: 'cash-b', status: 'open', expected_cash_total: 'dato-invalido' };
     const sessions = getUniqueOpenBusinessCashSessions([
-      original,
       duplicate,
+      original,
       current,
       { id: 'cash-closed', status: 'closed', expected_cash_total: 'dato-invalido' }
     ], current);
 
     expect(sessions).toEqual([duplicate, current]);
+  });
+
+  it('marks same-session snapshots conflicting when their versions cannot establish recency', () => {
+    const sessions = getUniqueOpenBusinessCashSessions([
+      { id: 'cash-a', status: 'open', expected_cash_total: '7' },
+      { id: 'cash-a', status: 'open', expected_cash_total: '0' }
+    ]);
+
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toMatchObject({
+      expected_cash_total: null,
+      total_teorico_cloud: null,
+      expectedCashStatus: 'conflicting'
+    });
   });
 });
 

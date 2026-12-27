@@ -54,14 +54,16 @@ const CashAdjustmentModal = ({
 
   if (!show) return null;
 
-  const teoricoSafe = Money.init(totalTeorico || 0);
+  const hasExpectedTotal = totalTeorico !== null && totalTeorico !== undefined && totalTeorico !== '';
+  const teoricoSafe = hasExpectedTotal ? Money.init(totalTeorico) : null;
   const fisicoSafe = Money.init(montoFisicoReal || 0);
-  const diferenciaSafe = hasPhysicalCount ? Money.subtract(fisicoSafe, teoricoSafe) : null;
+  const diferenciaSafe = hasPhysicalCount && teoricoSafe ? Money.subtract(fisicoSafe, teoricoSafe) : null;
   const comentarioLimpio = comentario.trim();
   const diferenciaEsPositiva = Boolean(diferenciaSafe?.gt(0));
   const diferenciaEsNegativa = Boolean(diferenciaSafe?.lt(0));
-  const noHayDiferencia = hasPhysicalCount && !diferenciaEsPositiva && !diferenciaEsNegativa;
-  const puedeEnviar = hasPhysicalCount
+  const noHayDiferencia = hasPhysicalCount && Boolean(teoricoSafe) && !diferenciaEsPositiva && !diferenciaEsNegativa;
+  const puedeEnviar = hasExpectedTotal
+    && hasPhysicalCount
     && fisicoSafe.gte(0)
     && (noHayDiferencia || comentarioLimpio.length > 0);
   const differenceTone = diferenciaEsPositiva
@@ -72,7 +74,7 @@ const CashAdjustmentModal = ({
 
   const handleSubmit = (event) => {
     event.preventDefault();
-    if (isDisabled || !hasPhysicalCount) return;
+    if (isDisabled || !hasExpectedTotal || !hasPhysicalCount) return;
 
     if (noHayDiferencia && !mostrarConfirmacionCero) {
       setMostrarConfirmacionCero(true);
@@ -134,8 +136,13 @@ const CashAdjustmentModal = ({
 
           <div className="caja-modal__reference">
             <span>Total teórico actual</span>
-            <strong>{formatCurrencyMXN(Money.toNumber(teoricoSafe))}</strong>
+            <strong>{teoricoSafe ? formatCurrencyMXN(Money.toNumber(teoricoSafe)) : 'No disponible'}</strong>
           </div>
+          {!hasExpectedTotal && (
+            <p className="caja-modal__notice caja-modal__notice--warning" role="status">
+              No hay un efectivo esperado verificable. Revisa la sincronización de Caja antes de registrar un ajuste.
+            </p>
+          )}
 
           <form onSubmit={handleSubmit}>
             <CashDenominationCounter
@@ -175,12 +182,15 @@ const CashAdjustmentModal = ({
                 <span>Diferencia calculada</span>
                 <strong>
                   {hasPhysicalCount
-                    ? `${diferenciaEsPositiva ? 'Sobrante' : diferenciaEsNegativa ? 'Faltante' : 'Caja cuadrada'} · ${formatCurrencyMXN(Money.toNumber(diferenciaSafe.abs()))}`
+                    ? diferenciaSafe
+                      ? `${diferenciaEsPositiva ? 'Sobrante' : diferenciaEsNegativa ? 'Faltante' : 'Caja cuadrada'} · ${formatCurrencyMXN(Money.toNumber(diferenciaSafe.abs()))}`
+                      : 'No disponible'
                     : 'Pendiente de conteo'}
                 </strong>
               </div>
               <p>
-                {!hasPhysicalCount && <span>Captura el efectivo físico para calcular la diferencia.</span>}
+                {!hasExpectedTotal && <span>No se puede calcular la diferencia sin un efectivo esperado verificable.</span>}
+                {hasExpectedTotal && !hasPhysicalCount && <span>Captura el efectivo físico para calcular la diferencia.</span>}
                 {diferenciaEsPositiva && (
                   <><ArrowDownToLine size={17} aria-hidden="true" /> Se registrará como ajuste de entrada.</>
                 )}
