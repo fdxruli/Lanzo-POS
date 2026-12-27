@@ -291,4 +291,64 @@ describe('payment modalities and financial UI boundaries', () => {
       expect(confirm).toHaveBeenCalledWith(customer, '5', true, [{ saleId: 'L', amountApplied: '5' }], 'efectivo')
     );
   });
+
+  it('shows conditional wallet exclusion note in general and specific modes without changing validation or payload', async () => {
+    open({ showLoyaltyNotice: true });
+    const noteText = 'Si utilizas el monedero, los abonos no generan puntos.';
+    const generalNote = screen.getByText(noteText).closest('[role="note"]');
+    expect(generalNote).toBeInTheDocument();
+    expect(generalNote).toHaveClass('ui-alert--info');
+    expect(submit().disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('Monto del abono'), { target: { value: '5' } });
+    expect(submit().disabled).toBe(false);
+
+    specific();
+    expect(screen.getByText(noteText).closest('[role="note"]')).toBeInTheDocument();
+    setNote('A', '5');
+    fireEvent.click(submit());
+    await waitFor(() =>
+      expect(confirm).toHaveBeenCalledWith(customer, '5', true, [{ saleId: 'A', amountApplied: '5' }], 'efectivo')
+    );
+  });
+
+  it('uses definitive text when program is known active and hides it when disabled or ineligible', () => {
+    const view = open({ showLoyaltyNotice: true, loyaltyProgramStatus: 'active' });
+    expect(screen.getByText('Los abonos no generan puntos del monedero.')).toBeInTheDocument();
+    specific();
+    expect(screen.getByText('Los abonos no generan puntos del monedero.')).toBeInTheDocument();
+
+    view.rerender(
+      <AbonoModal show customer={customer} onClose={close} onConfirmAbono={confirm} isCloudCredit
+        authoritativePendingSales={notes} cloudAllocationStatus="reconciled" showLoyaltyNotice loyaltyProgramStatus="draft" />
+    );
+    expect(screen.queryByText(/puntos del monedero|no generan puntos/)).toBeNull();
+
+    view.rerender(
+      <AbonoModal show customer={customer} onClose={close} onConfirmAbono={confirm} isCloudCredit
+        authoritativePendingSales={notes} cloudAllocationStatus="reconciled" showLoyaltyNotice={false} />
+    );
+    expect(screen.queryByText(/puntos del monedero|no generan puntos/)).toBeNull();
+  });
+
+  it('keeps pending recovery and blocked alerts prioritized over the informational wallet note', () => {
+    const view = open({
+      showLoyaltyNotice: true,
+      loyaltyProgramStatus: 'active',
+      pendingCloudPayment: { intentId: 'intent-1', amount: '50.00', canRecover: true }
+    });
+    expect(screen.getByText('Abono pendiente de confirmación')).toBeInTheDocument();
+    expect(screen.queryByText(/no generan puntos/)).toBeNull();
+
+    view.rerender(
+      <AbonoModal show customer={customer} onClose={close} onConfirmAbono={confirm} isCloudCredit
+        isBlocked blockedReason="Abre tu caja para continuar." showLoyaltyNotice />
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Abre tu caja para continuar.');
+    expect(screen.getByText('Si utilizas el monedero, los abonos no generan puntos.').closest('[role="note"]')).toBeInTheDocument();
+    expect(submit().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar abono' }));
+    expect(close).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
+  });
 });

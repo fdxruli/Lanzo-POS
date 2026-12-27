@@ -97,6 +97,18 @@
   color: inherit;
 }
 
+#payment-modal .payment-loyalty-credit-notice {
+  align-items: flex-start;
+  gap: var(--ui-space-xs);
+  padding: var(--ui-space-xs) var(--ui-space-sm);
+}
+
+#payment-modal .payment-loyalty-credit-notice .ui-alert__text {
+  font-size: 0.85rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 #payment-modal .payment-method-summary {
   display: grid;
   gap: var(--spacing-xs);

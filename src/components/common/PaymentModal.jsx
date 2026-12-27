@@ -1,4 +1,5 @@
 import { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
+import { Info } from 'lucide-react';
 import { loadData, STORES, db } from '../../services/database';
 import QuickAddCustomerModal from './QuickAddCustomerModal';
 import './PaymentModal.css';
@@ -10,6 +11,7 @@ import { isCreditPaymentMethod, isOverdueCreditNote } from '../../services/custo
 import { isMoneyInputDraft, normalizeMoneyInputDraft, parseMoneyInputDraft } from '../../utils/moneyInputDraft';
 import { useAppStore } from '../../store/useAppStore';
 import { FINANCIAL_DATA_AUTHORITY } from '../../services/auth/financialDataAuthority';
+import { evaluatePharmacyLoyaltyAccess } from '../../services/auth/pharmacyLoyaltyAccess';
 import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnapshot';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { hasSalesActorPermission } from '../../services/auth/salesPermissionPolicy';
@@ -52,6 +54,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const [dueDate, setDueDate] = useState('');
   const [hasOverdueCredit, setHasOverdueCredit] = useState(false);
   const [loyaltyWalletState, setLoyaltyWalletState] = useState({ loading: false, summary: null, error: false, contextKey: null });
+  const [knownWalletProgramState, setKnownWalletProgramState] = useState({ status: null, contextKey: null });
   const [walletCatalog, setWalletCatalog] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -77,11 +80,23 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     ? ecommerceExpectedDiscount
     : Number(activeTotals.discountTotal || 0);
   const licenseDetails = useAppStore((state) => state.licenseDetails);
+  const companyProfile = useAppStore((state) => state.companyProfile);
+  const appStatus = useAppStore((state) => state.appStatus);
+  const licenseStatus = useAppStore((state) => state.licenseStatus);
+  const licenseValidation = useAppStore((state) => state.licenseValidation);
+  const gracePeriodEnds = useAppStore((state) => state.gracePeriodEnds);
   const actor = useActorRuntimeSnapshot();
   const licenseKey = getLicenseKeyFromDetails(licenseDetails);
   const cashierAuthority = salesCloudCashierService.captureCashierAuthoritySnapshot();
-  const isStandardCashier = allowMixed
-    && !isEcommerceOrder
+  const pharmacyLoyaltyAccess = evaluatePharmacyLoyaltyAccess({
+    licenseDetails,
+    companyProfile,
+    appStatus,
+    licenseStatus,
+    licenseValidation,
+    gracePeriodEnds
+  });
+  const isOrdinaryCheckout = !isEcommerceOrder
     && !currentOrder?.ecommerceOrderId
     && !currentOrder?.layawayId
     && !currentOrder?.layaway_id
@@ -91,6 +106,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     && !currentOrder?.direct_partial_inventory_authorization
     && !currentOrder?.tableData
     && !['table', 'restaurant', 'dine_in'].includes(String(currentOrder?.orderType || '').toLowerCase());
+  const isStandardCashier = allowMixed && isOrdinaryCheckout;
   const canQueryLoyaltyWallet = Boolean(
     show && selectedCustomerId && isStandardCashier
     && cashierAuthority?.dataAuthority === FINANCIAL_DATA_AUTHORITY.CLOUD
@@ -153,6 +169,19 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
       : 'Verificando productos del carrito para el monedero…' };
   const reportLoyaltyWallet = useCallback((next) => {
     setLoyaltyWalletState({ ...next, contextKey: walletContextKey });
+    if (next?.summary?.success === true) {
+      const rawStatus = String(next.summary.program_status || '').toLowerCase();
+      const status = next.summary.available === false || rawStatus === 'draft' || rawStatus === 'closed'
+        ? 'disabled'
+        : rawStatus === 'active'
+          ? 'active'
+          : rawStatus === 'suspended'
+            ? 'suspended'
+            : null;
+      setKnownWalletProgramState({ status, contextKey: walletContextKey });
+    } else if (next?.error === true) {
+      setKnownWalletProgramState({ status: null, contextKey: walletContextKey });
+    }
   }, [walletContextKey]);
 
   useEffect(() => {
@@ -191,6 +220,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
       setDueDate('');
       setHasOverdueCredit(false);
       setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
+      setKnownWalletProgramState({ status: null, contextKey: null });
       setWalletCatalog(null);
       setIsQuickAddOpen(false);
       setCheckoutMessage(null);
@@ -270,6 +300,22 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
   const change = isEfectivo ? Money.subtract(safePaid, safeTotal) : Money.init('0');
   const safeChange = change.gte(0) ? change : Money.init('0');
   const saldoPendiente = isFiado ? Money.subtract(safeTotal, safePaid) : Money.init('0');
+  const knownWalletProgramStatus = knownWalletProgramState.contextKey === walletContextKey
+    ? knownWalletProgramState.status
+    : null;
+  const showFiadoLoyaltyNotice = Boolean(
+    show
+    && isFiado
+    && saldoPendiente.gt(0)
+    && isOrdinaryCheckout
+    && pharmacyLoyaltyAccess.isEligible
+    && cashierAuthority?.dataAuthority === FINANCIAL_DATA_AUTHORITY.CLOUD
+    && hasSalesActorPermission(actor, 'pos')
+    && knownWalletProgramStatus !== 'disabled'
+  );
+  const fiadoLoyaltyNoticeText = knownWalletProgramStatus === 'active'
+    ? 'Esta venta no acumula puntos del monedero.'
+    : 'Si utilizas el monedero, las ventas fiadas no acumulan puntos.';
   const currentCustomer = customers.find((customer) => customer.id === selectedCustomerId);
   const limit = Money.init(currentCustomer?.creditLimit || 0);
   const currentDebt = Money.init(currentCustomer?.debt || 0);
@@ -432,6 +478,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     selectedCustomerIdRef.current = null;
     setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: '' }));
     setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
+    setKnownWalletProgramState({ status: null, contextKey: null });
     if (query.trim().length > 2) {
       setFilteredCustomers(customers.filter((customer) => customer.name.toLowerCase().includes(query.toLowerCase()) || customer.phone.includes(query)));
     } else {
@@ -443,6 +490,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
     if (selectedCustomerId !== customer.id) {
       setMixedAmounts((previous) => ({ ...previous, loyalty_wallet: '' }));
       setLoyaltyWalletState({ loading: false, summary: null, error: false, contextKey: null });
+      setKnownWalletProgramState({ status: null, contextKey: null });
     }
     selectedCustomerIdRef.current = customer.id;
     setSelectedCustomerId(customer.id);
@@ -574,7 +622,7 @@ export default function PaymentModal({ show, onClose, onConfirm, total, checkout
 
                   {isEfectivo && <div className="quick-cash-options">{CASH_DENOMINATIONS.map((amount) => <button key={amount} type="button" className="btn-cash-option" onClick={() => handleDenominationClick(amount)}>${amount}</button>)}<button type="button" className="btn-cash-option btn-cash-option-exact" onClick={() => setAmountPaid(Money.toNumber(safeTotal).toFixed(2).toString())}>Exacto (${Money.toNumber(safeTotal).toFixed(2)})</button></div>}
 
-                  {isMixed ? null : isEfectivo ? <><p className="payment-label">Cambio:</p><p id="payment-change" className="payment-change">${Money.toNumber(safeChange).toFixed(2)}</p></> : <><p className="payment-label">Saldo Pendiente:</p><p id="payment-change" className="payment-saldo">${Money.toNumber(saldoPendiente).toFixed(2)}</p>{isFiado && currentCustomer && <div className={`ui-alert ${isOverLimit ? 'ui-alert--danger' : 'ui-alert--success'} payment-alert ${!isOverLimit ? 'payment-credit-available' : ''}`}>{isOverLimit ? <><span>Crédito insuficiente</span><p className="ui-alert__text">{limitMessage}</p></> : saldoPendiente.eq(0) ? <span>Pago completo: no genera deuda nueva.</span> : <><span>Crédito disponible:</span><strong>${Money.toNumber(Money.subtract(limit, projectedDebt)).toFixed(2)}</strong></>}</div>}{isFiado && safePaid.gt(safeTotal) && <p id="payment-advance-error" className="ui-inline-error payment-inline-message">El abono inicial no puede ser mayor al total.</p>}</>}
+                  {isMixed ? null : isEfectivo ? <><p className="payment-label">Cambio:</p><p id="payment-change" className="payment-change">${Money.toNumber(safeChange).toFixed(2)}</p></> : <><p className="payment-label">Saldo Pendiente:</p><p id="payment-change" className="payment-saldo">${Money.toNumber(saldoPendiente).toFixed(2)}</p>{showFiadoLoyaltyNotice && <div className="ui-alert ui-alert--info payment-alert payment-loyalty-credit-notice" role="note"><Info size={16} className="ui-alert__icon" aria-hidden="true" /><p className="ui-alert__text">{fiadoLoyaltyNoticeText}</p></div>}{isFiado && currentCustomer && <div className={`ui-alert ${isOverLimit ? 'ui-alert--danger' : 'ui-alert--success'} payment-alert ${!isOverLimit ? 'payment-credit-available' : ''}`}>{isOverLimit ? <><span>Crédito insuficiente</span><p className="ui-alert__text">{limitMessage}</p></> : saldoPendiente.eq(0) ? <span>Pago completo: no genera deuda nueva.</span> : <><span>Crédito disponible:</span><strong>${Money.toNumber(Money.subtract(limit, projectedDebt)).toFixed(2)}</strong></>}</div>}{isFiado && safePaid.gt(safeTotal) && <p id="payment-advance-error" className="ui-inline-error payment-inline-message">El abono inicial no puede ser mayor al total.</p>}</>}
                 </div>
 
                 <div className="payment-actions">

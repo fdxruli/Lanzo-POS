@@ -214,6 +214,14 @@
   flex: 0 0 auto;
 }
 
+.pharmacy-wallet-settings__credit-notice {
+  margin: 12px 0 16px;
+}
+
+.pharmacy-wallet-settings__credit-notice .ui-alert__title {
+  font-size: 0.92rem;
+}
+
 .pharmacy-wallet-settings__exclusions textarea {
   min-height: 84px;
   resize: vertical;

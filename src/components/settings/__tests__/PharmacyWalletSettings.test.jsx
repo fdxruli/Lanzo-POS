@@ -688,4 +688,70 @@ describe('PharmacyWalletSettings', () => {
     expect(screen.queryByText('Versión 7')).not.toBeInTheDocument();
     expect(screen.queryByText(/3 cuentas/)).not.toBeInTheDocument();
   });
+
+  it.each(['draft', 'active', 'suspended'])(
+    'shows the permanent non-editable credit exclusion note in %s state and saves policy without extra fields',
+    async (programStatus) => {
+      const user = userEvent.setup();
+      const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+      mocks.getPolicy.mockResolvedValue({
+        success: true,
+        program_status: programStatus,
+        policy_version: 2,
+        account_count: 0,
+        spendable_balance_total: 0,
+        deficit_balance_total: 0,
+        monthly_budget_used: 0,
+        monthly_budget_limit: 200,
+        policy: {
+          reference_reward_rate_percent: 2,
+          margin_tiers: [
+            { minimum_margin_percent: 15, reward_rate_percent: 1 },
+            { minimum_margin_percent: 25, reward_rate_percent: 2 },
+            { minimum_margin_percent: 40, reward_rate_percent: 3 }
+          ],
+          expiry_days: 180,
+          minimum_available_balance: 10,
+          maximum_redemption_percent: 20,
+          monthly_budget: 200,
+          maximum_reward_per_sale: 500,
+          issuance_enabled: true,
+          redemption_enabled: true,
+          excluded_product_ids: [],
+          excluded_category_ids: [],
+          excluded_laboratory_ids: []
+        }
+      });
+      mocks.savePolicy.mockResolvedValue({ success: true, program_status: programStatus, policy_version: 3, policy: {} });
+
+      render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+
+      const note = await screen.findByText('Las compras a crédito y sus abonos no generan saldo en el monedero.');
+      const noteContainer = note.closest('[role="note"]');
+      expect(noteContainer).toBeInTheDocument();
+      expect(within(noteContainer).getByText('Ventas fiadas')).toBeInTheDocument();
+      expect(noteContainer).toHaveClass('ui-alert--info');
+      expect(within(noteContainer).queryByRole('checkbox')).not.toBeInTheDocument();
+      expect(within(noteContainer).queryByRole('switch')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+
+      await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+      await waitFor(() => expect(mocks.savePolicy).toHaveBeenCalledTimes(1));
+      const savedPayload = mocks.savePolicy.mock.calls[0][0].policy;
+      expect(Object.keys(savedPayload).sort()).toEqual([
+        'excluded_category_ids',
+        'excluded_laboratory_ids',
+        'excluded_product_ids',
+        'expiry_days',
+        'issuance_enabled',
+        'margin_tiers',
+        'maximum_redemption_percent',
+        'maximum_reward_per_sale',
+        'minimum_available_balance',
+        'monthly_budget',
+        'redemption_enabled',
+        'reference_reward_rate_percent'
+      ]);
+    }
+  );
 });

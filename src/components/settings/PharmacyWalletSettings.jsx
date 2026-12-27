@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Info } from 'lucide-react';
 import {
   getLoyaltyProgramPolicy,
   getLoyaltyFin01Compatibility,
@@ -814,6 +815,14 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         <div className="pharmacy-wallet-settings__toggles">
           <label><input type="checkbox" checked={Boolean(state.policy.issuance_enabled)} onChange={(event) => update('issuance_enabled', event.target.checked)} /> Permitir acumulación cuando el programa esté activo</label>
           <label><input type="checkbox" checked={Boolean(state.policy.redemption_enabled)} onChange={(event) => update('redemption_enabled', event.target.checked)} /> Permitir canje cuando el programa esté activo</label>
+        </div>
+
+        <div className="ui-alert ui-alert--info pharmacy-wallet-settings__credit-notice" role="note">
+          <Info size={18} className="ui-alert__icon" aria-hidden="true" />
+          <div className="ui-alert__content">
+            <strong className="ui-alert__title">Ventas fiadas</strong>
+            <p className="ui-alert__text">Las compras a crédito y sus abonos no generan saldo en el monedero.</p>
+          </div>
         </div>
 
         <div className="pharmacy-wallet-settings__exclusions">

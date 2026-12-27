@@ -14,6 +14,13 @@ const mocks = vi.hoisted(() => ({
   catalog: new Map(),
   actorController: null,
   licenseDetails: { valid: true, plan_code: 'pro_monthly', license_key: 'license-1', license_id: 'license-id-1', features: { cloud_sales_cashier: true } },
+  companyProfile: null,
+  appStatus: 'ready',
+  licenseStatus: 'active',
+  licenseValidation: null,
+  gracePeriodEnds: null,
+  useRealCloudCashierCheck: false,
+  tenantReadiness: { ready: true, runtime: { opaqueId: 'tenant-1', databaseName: 'tenant-1', generation: 1 } },
   actorSnapshot: {
     status: 'granted', actorKey: 'staff:cashier-1', actorId: 'cashier-1', actorType: 'staff',
     sessionId: 'session-1', generation: 1, permissions: ['pos'],
@@ -40,8 +47,23 @@ vi.mock('../../../services/Logger', () => ({
 }));
 
 vi.mock('../../../store/useAppStore', () => ({
-  useAppStore: (selector) => selector({ licenseDetails: mocks.licenseDetails })
+  useAppStore: (selector) => selector({
+    licenseDetails: mocks.licenseDetails,
+    companyProfile: mocks.companyProfile,
+    appStatus: mocks.appStatus,
+    licenseStatus: mocks.licenseStatus,
+    licenseValidation: mocks.licenseValidation,
+    gracePeriodEnds: mocks.gracePeriodEnds
+  })
 }));
+
+vi.mock('../../../services/db/tenantRuntimeRouter', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    getTenantRuntimeReadiness: () => mocks.tenantReadiness
+  };
+});
 
 vi.mock('../../../services/auth/actorRuntimeController', async importOriginal => {
   const actual = await importOriginal();
@@ -64,7 +86,13 @@ vi.mock('../../../services/auth/useActorRuntimeSnapshot', () => ({
 
 vi.mock('../../../services/sync/syncConstants', async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, getLicenseKeyFromDetails: (details) => details?.license_key || null, isCloudSalesCashierEnabled: () => true };
+  return {
+    ...actual,
+    getLicenseKeyFromDetails: (details) => details?.license_key || null,
+    isCloudSalesCashierEnabled: (details) => (
+      mocks.useRealCloudCashierCheck ? actual.isCloudSalesCashierEnabled(details) : true
+    )
+  };
 });
 
 vi.mock('../../../services/salesCloud/salesCloudCashierService', () => ({
@@ -142,6 +170,13 @@ afterEach(() => {
   mocks.catalog.clear();
   mocks.actorController = null;
   mocks.licenseDetails = { valid: true, plan_code: 'pro_monthly', license_key: 'license-1', license_id: 'license-id-1', features: { cloud_sales_cashier: true } };
+  mocks.companyProfile = null;
+  mocks.appStatus = 'ready';
+  mocks.licenseStatus = 'active';
+  mocks.licenseValidation = null;
+  mocks.gracePeriodEnds = null;
+  mocks.useRealCloudCashierCheck = false;
+  mocks.tenantReadiness = { ready: true, runtime: { opaqueId: 'tenant-1', databaseName: 'tenant-1', generation: 1 } };
   mocks.actorSnapshot = {
     status: 'granted', actorKey: 'staff:cashier-1', actorId: 'cashier-1', actorType: 'staff',
     sessionId: 'session-1', generation: 1, permissions: ['pos'],
@@ -1090,5 +1125,192 @@ describe('ordinary Cloud mixed payment', () => {
     await act(async () => resolveLicense(walletSummary({ spendable_balance: '8.00' })));
     await waitFor(() => expect(queryWalletBalance('8')).toBeInTheDocument());
     expect(mocks.getLoyaltyCustomerSummary).toHaveBeenNthCalledWith(3, expect.objectContaining({ licenseKey: 'license-2' }));
+  });
+});
+
+describe('LOY-CREDIT-UX-01 Fiado loyalty exclusion notice', () => {
+  const CONDITIONAL_TEXT = 'Si utilizas el monedero, las ventas fiadas no acumulan puntos.';
+  const DEFINITIVE_TEXT = 'Esta venta no acumula puntos del monedero.';
+
+  const setupPharmacyProCloud = (overrides = {}) => {
+    mocks.useRealCloudCashierCheck = true;
+    mocks.licenseDetails = {
+      valid: true,
+      plan_code: 'pro_monthly',
+      license_key: 'license-farmacia',
+      license_id: 'license-id-farmacia',
+      features: {
+        cloud_pos_sync: true,
+        cloud_sales_sync_base: true,
+        cloud_cash_sync: true,
+        cloud_sales_cashier: true
+      },
+      ...overrides.licenseDetails
+    };
+    mocks.companyProfile = overrides.companyProfile ?? { business_type: ['farmacia'] };
+    mocks.appStatus = overrides.appStatus ?? 'ready';
+    mocks.licenseStatus = overrides.licenseStatus ?? 'active';
+    mocks.tenantReadiness = overrides.tenantReadiness ?? {
+      ready: true,
+      runtime: { opaqueId: 'tenant-1', databaseName: 'tenant-1', generation: 1 }
+    };
+    mocks.actorSnapshot = {
+      status: 'granted',
+      actorKey: 'staff:cashier-1',
+      actorId: 'cashier-1',
+      actorType: 'staff',
+      sessionId: 'session-1',
+      generation: 1,
+      permissions: ['pos'],
+      tenant: { opaqueId: 'tenant-1', databaseName: 'tenant-1' },
+      ...overrides.actorSnapshot
+    };
+  };
+
+  it('reacts to Fiado, partial payment, full payment, and method changes without extra RPC calls', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue({ success: true });
+    const onClose = vi.fn();
+    setupPharmacyProCloud();
+    mocks.loadData.mockResolvedValue([
+      { id: 'cust-farm', name: 'Cliente farmacia', phone: '5554443333', creditLimit: 500, debt: 0 }
+    ]);
+
+    render(<PaymentModal show allowMixed onClose={onClose} onConfirm={onConfirm} total={100} />);
+
+    // Default Efectivo: no notice.
+    expect(screen.queryByText(/acumula puntos/)).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Asignar a Cliente (Opcional):'), 'Cliente farmacia');
+    await user.click(await screen.findByText('Cliente farmacia (5554443333)'));
+    await user.click(screen.getByRole('button', { name: 'Fiado' }));
+
+    const note = screen.getByText(CONDITIONAL_TEXT);
+    const noteContainer = note.closest('[role="note"]');
+    expect(noteContainer).toBeInTheDocument();
+    expect(noteContainer).toHaveClass('ui-alert--info');
+    expect(screen.getByText('$100.00').closest('#payment-change').nextElementSibling).toBe(noteContainer);
+    expect(mocks.getLoyaltyCustomerSummary).not.toHaveBeenCalled();
+
+    // Partial initial payment preserves positive balance and keeps notice visible.
+    const amountInput = screen.getByLabelText('Abono (Opcional):');
+    await user.type(amountInput, '40');
+    expect(screen.getByText('$60.00')).toBeInTheDocument();
+    expect(screen.getByText(CONDITIONAL_TEXT)).toBeInTheDocument();
+
+    // Full payment converts Fiado to cash/paid sale (saldoPendiente === 0) and hides notice.
+    await user.clear(amountInput);
+    await user.type(amountInput, '100');
+    expect(screen.getByText('$0.00')).toBeInTheDocument();
+    expect(screen.queryByText(/acumula puntos/)).not.toBeInTheDocument();
+    expect(screen.getByText('Pago completo: no genera deuda nueva.')).toBeInTheDocument();
+
+    // Returning to partial balance restores notice.
+    await user.clear(amountInput);
+    await user.type(amountInput, '25');
+    expect(screen.getByText(CONDITIONAL_TEXT)).toBeInTheDocument();
+
+    // Switching to other methods hides notice while preserving selected customer.
+    for (const method of ['Efectivo', 'Tarjeta', 'Transferencia']) {
+      await user.click(screen.getByRole('button', { name: method }));
+      expect(screen.queryByText(/acumula puntos/)).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Asignar a Cliente (Opcional):')).toHaveValue('Cliente farmacia - 5554443333');
+    }
+
+    // Returning to Fiado restores notice.
+    await user.click(screen.getByRole('button', { name: 'Fiado' }));
+    expect(screen.getByText(CONDITIONAL_TEXT)).toBeInTheDocument();
+    expect(mocks.getLoyaltyCustomerSummary).not.toHaveBeenCalled();
+
+    // Closing without confirming performs no financial write.
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('uses already-loaded program status from Mixto and clears it when customer, actor, or license changes', async () => {
+    const user = userEvent.setup();
+    const customerA = { id: 'cust-a', name: 'Cliente Alfa', phone: '5551111111', creditLimit: 500, debt: 0 };
+    const customerB = { id: 'cust-b', name: 'Cliente Beta', phone: '5552222222', creditLimit: 500, debt: 0 };
+    setupPharmacyProCloud();
+    mocks.activeOrder = walletOrder(walletItem('prod-farm', 100));
+    mocks.loadData.mockResolvedValue([customerA, customerB]);
+    mocks.getLoyaltyCustomerSummary.mockResolvedValue(walletSummary({ program_status: 'active', available: true }));
+
+    const view = render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    const customerInput = screen.getByLabelText('Asignar a Cliente (Opcional):');
+    await user.type(customerInput, 'Cliente Alfa');
+    await user.click(await screen.findByText('Cliente Alfa (5551111111)'));
+
+    // Visit Mixto so the existing summary lookup resolves active status.
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await screen.findByLabelText('Monto a canjear del monedero');
+    const callsAfterMixed = mocks.getLoyaltyCustomerSummary.mock.calls.length;
+
+    // Switching to Fiado for the same customer uses the known active status with no extra RPC.
+    await user.click(screen.getByRole('button', { name: 'Fiado' }));
+    expect(screen.getByText(DEFINITIVE_TEXT)).toBeInTheDocument();
+    expect(mocks.getLoyaltyCustomerSummary).toHaveBeenCalledTimes(callsAfterMixed);
+
+    // Switching customer does not reuse previous customer context; falls back to conditional copy.
+    await user.clear(customerInput);
+    await user.type(customerInput, 'Cliente Beta');
+    await user.click(await screen.findByText('Cliente Beta (5552222222)'));
+    expect(screen.queryByText(DEFINITIVE_TEXT)).not.toBeInTheDocument();
+    expect(screen.getByText(CONDITIONAL_TEXT)).toBeInTheDocument();
+
+    // Known disabled program (draft) hides the notice in Fiado.
+    mocks.getLoyaltyCustomerSummary.mockResolvedValueOnce({
+      success: true, available: false, program_status: 'draft', can_redeem: false, spendable_balance: '0', entries: []
+    });
+    await user.click(screen.getByRole('button', { name: 'Mixto' }));
+    await screen.findByText(/Estado: Borrador/);
+    await user.click(screen.getByRole('button', { name: 'Fiado' }));
+    expect(screen.queryByText(/acumula puntos/)).not.toBeInTheDocument();
+
+    // Switching actor session resets known disabled state to unknown conditional state.
+    mocks.actorSnapshot = { ...mocks.actorSnapshot, sessionId: 'session-2', generation: 2 };
+    view.rerender(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    expect(screen.getByText(CONDITIONAL_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(DEFINITIVE_TEXT)).not.toBeInTheDocument();
+
+    // Switching license resets context as well.
+    mocks.licenseDetails = { ...mocks.licenseDetails, license_id: 'license-id-2', license_key: 'license-2' };
+    view.rerender(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    expect(screen.getByText(CONDITIONAL_TEXT)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['Free Local', { licenseDetails: { plan_code: 'free', features: {} } }],
+    ['non-pharmacy business', { companyProfile: { business_type: ['abarrotes'] } }],
+    ['missing cloud sales cashier capability', { licenseDetails: { plan_code: 'pro_monthly', license_key: 'lic-1', valid: true, features: { cloud_pos_sync: true } } }],
+    ['unready app session', { appStatus: 'loading' }],
+    ['staff without pos permission', { actorSnapshot: { permissions: [] } }]
+  ])('hides the Fiado loyalty exclusion notice for %s', async (_label, overrides) => {
+    const user = userEvent.setup();
+    setupPharmacyProCloud(overrides);
+    mocks.loadData.mockResolvedValue([]);
+
+    render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    await user.click(screen.getByRole('button', { name: 'Fiado' }));
+
+    expect(screen.queryByText(/acumula puntos|monedero/i)).not.toBeInTheDocument();
+    expect(mocks.getLoyaltyCustomerSummary).not.toHaveBeenCalled();
+  });
+
+  it('hides the Fiado loyalty exclusion notice for non-ordinary ecommerce and layaway orders', async () => {
+    const user = userEvent.setup();
+    setupPharmacyProCloud();
+    mocks.activeOrder = { id: 'eco-1', origin: 'ecommerce', ecommerceOrderId: 'eco-order-1', items: [], total: 100 };
+    mocks.loadData.mockResolvedValue([]);
+
+    const view = render(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    await user.click(screen.getByRole('button', { name: 'Fiado' }));
+    expect(screen.queryByText(/acumula puntos/)).not.toBeInTheDocument();
+
+    mocks.activeOrder = { id: 'lay-1', layawayId: 'layaway-1', items: [], total: 100 };
+    view.rerender(<PaymentModal show allowMixed onClose={vi.fn()} onConfirm={vi.fn()} total={100} />);
+    expect(screen.queryByText(/acumula puntos/)).not.toBeInTheDocument();
+    expect(mocks.getLoyaltyCustomerSummary).not.toHaveBeenCalled();
   });
 });

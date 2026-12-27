@@ -8,7 +8,8 @@ import {
   AlertTriangle,
   List,
   ChevronDown,
-  LoaderCircle
+  LoaderCircle,
+  Info
 } from 'lucide-react';
 import { db } from '../../services/db/dexie';
 import { Money } from '../../utils/moneyMath';
@@ -48,7 +49,9 @@ export default function AbonoModal({
   cloudAllocationStatus = 'unavailable',
   onReloadPendingSales = null,
   pendingCloudPayment = null,
-  onRecoverPending = null
+  onRecoverPending = null,
+  showLoyaltyNotice = false,
+  loyaltyProgramStatus = null
 }) {
   const [monto, setMonto] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('efectivo');
@@ -327,6 +330,23 @@ export default function AbonoModal({
   const paymentImpactHelp = paymentMethod === 'efectivo'
     ? 'Al confirmar, el efectivo recibido se registrará como ingreso en Caja. Este aviso no crea un movimiento adicional.'
     : `Al confirmar, se registrará el abono por ${paymentMethod}; no incrementará el efectivo en Caja.`;
+  const normalizedLoyaltyStatus = typeof loyaltyProgramStatus === 'string'
+    ? loyaltyProgramStatus.trim().toLowerCase()
+    : null;
+  const shouldShowLoyaltyNotice = Boolean(
+    showLoyaltyNotice
+    && !pendingCloudPayment
+    && !['draft', 'closed', 'disabled'].includes(normalizedLoyaltyStatus)
+  );
+  const abonoLoyaltyNoticeText = normalizedLoyaltyStatus === 'active'
+    ? 'Los abonos no generan puntos del monedero.'
+    : 'Si utilizas el monedero, los abonos no generan puntos.';
+  const abonoLoyaltyNotice = shouldShowLoyaltyNotice ? (
+    <div className="ui-alert ui-alert--info abono-loyalty-notice" role="note">
+      <Info size={16} className="ui-alert__icon" aria-hidden="true" />
+      <p className="ui-alert__text">{abonoLoyaltyNoticeText}</p>
+    </div>
+  ) : null;
 
   return (
     <div
@@ -494,6 +514,7 @@ export default function AbonoModal({
                   {isCloudCredit && (
                     <p className="abono-field-help">Cloud validará la deuda disponible al confirmar.</p>
                   )}
+                  {abonoLoyaltyNotice}
                 </div>
               ) : notesStatus === 'loading' ? (
                 <div className="abono-note-state" role="status">
@@ -646,6 +667,7 @@ export default function AbonoModal({
                       </details>
                     );
                   })}
+                  {abonoLoyaltyNotice}
                 </div>
               )}
             </section>

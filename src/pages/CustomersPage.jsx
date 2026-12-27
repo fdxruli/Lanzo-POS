@@ -14,6 +14,7 @@ import LayawayModal from '../components/customers/LayawayModal';
 import { useCaja } from '../hooks/useCaja';
 import { showConfirmModal, showMessageModal } from '../services/utils';
 import { useAppStore } from '../store/useAppStore';
+import { evaluatePharmacyLoyaltyAccess } from '../services/auth/pharmacyLoyaltyAccess';
 import Logger from '../services/Logger';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -171,9 +172,21 @@ export default function CustomersPage() {
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const appStatus = useAppStore((state) => state.appStatus);
   const licenseStatus = useAppStore((state) => state.licenseStatus);
+  const licenseValidation = useAppStore((state) => state.licenseValidation);
   const currentDeviceRole = useAppStore((state) => state.currentDeviceRole);
   const currentStaffUser = useAppStore((state) => state.currentStaffUser);
   const gracePeriodEnds = useAppStore((state) => state.gracePeriodEnds);
+  const pharmacyLoyaltyAccess = useMemo(
+    () => evaluatePharmacyLoyaltyAccess({
+      licenseDetails,
+      companyProfile,
+      appStatus,
+      licenseStatus,
+      licenseValidation,
+      gracePeriodEnds
+    }),
+    [appStatus, companyProfile, gracePeriodEnds, licenseDetails, licenseStatus, licenseValidation]
+  );
   const actorRuntime = useActorRuntimeSnapshot();
   const settingsAccess = useSettingsAccess();
   const canManageRefunds = canPerformRefunds(actorRuntime);
@@ -1467,6 +1480,7 @@ export default function CustomersPage() {
         onReloadPendingSales={() => loadAbonoPendingNotes(selectedCustomer)}
         pendingCloudPayment={pendingCloudPayment}
         onRecoverPending={handleRecoverPendingAbono}
+        showLoyaltyNotice={Boolean(isCloudCredit && pharmacyLoyaltyAccess.isEligible)}
       />
 
       <LayawayModal
