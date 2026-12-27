@@ -1,3 +1,4 @@
+import { adminStringPool } from './scripts/admin-string-pool.mjs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -121,6 +122,7 @@ export default defineConfig(() => ({
   plugins: [
     react(),
     rechartsHelpersPlugin(),
+    adminStringPool(),
     incidentLabBuildPlugin(process.env),
     adminManifestPlugin(),
     buildInfoPlugin(),

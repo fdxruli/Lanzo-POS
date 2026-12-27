@@ -79,9 +79,18 @@ Conservar capturas con fecha, negocio/tenant visible, actor y plan. Para una ope
 - **Condición inicial:** historial de ventas de un tenant QA, con una venta autorizada visible en la página actual.
 - **Acciones:** exportar CSV de la página y abrir/imprimir el PDF del historial. Revisar si el detalle individual de la venta ofrece reimpresión o descarga de comprobante.
 - **Resultado esperado:** la interfaz confirma que se solicitó la descarga CSV; comprobar que el navegador crea el archivo y que incluye únicamente filas filtradas de la página. El PDF corresponde a las filas/periodo seleccionados. Una confirmación de solicitud por sí sola no demuestra que el navegador descargó el archivo.
-- **Límite conocido:** no se encontró un generador existente de comprobante individual reimprimible/descargable en Historial; no marcar ese requisito como PASS ni compartir automáticamente con terceros.
+- **Observación inicial en BASE:** no se encontró un generador existente de comprobante individual reimprimible/descargable en Historial; no volver a cobrar la venta para probarlo ni compartir automáticamente con terceros.
 - **Observar:** mensaje visible, nombre y contenido del CSV, filas exportadas, ventana de impresión y controles del detalle.
 - **Evidencia:** captura del mensaje, CSV descargado sin datos ajenos al tenant y vista previa de impresión. No cancelar ni volver a cobrar la venta para probar el comprobante.
+
+### Estado del candidato SALES-HISTORY-RECEIPT-01
+
+- **Estado QA:** implementación candidata en revisión; APP-BUG-018 no está cerrado en producción.
+- **Base/branch:** `origin/main` `9f195e8850290889eaa845f7fe7cf3f7dfb975e7` → `feat/sales-history-receipt-01` (rebasada sobre main con #739/#740/#742 ya integrados; el diff del PR no añade esos cambios).
+- **Evidencia disponible:** matriz de procedencia en [SALES-HISTORY-RECEIPT-01-DIAGNOSTIC.md](./SALES-HISTORY-RECEIPT-01-DIAGNOSTIC.md); [tabla de aceptación](./evidence/sales-history-receipt-01/ACCEPTANCE.md); capturas, PNG y smoke offline de shell con datos sintéticos en [evidence/sales-history-receipt-01](./evidence/sales-history-receipt-01/).
+- **Revisión PR #741** en edd85399. Presupuestos PWA update y POS boot dentro del límite. Free Local comprobado con alta sintética, venta por UI, Dexie, servidor detenido, recarga offline, descarga PNG y PDF headless. [Resultados y límites](./evidence/sales-history-receipt-01/ACCEPTANCE.md).
+- **NO-GO** hasta validar Pro aislado con dos negocios, Reports, mine/license y revocación, y completar impresión y compartir nativos.
+- **Criterio de cierre:** no cerrar este bug hasta completar la matriz de plan/autoridad con tenant QA, revisar exportaciones con operador y obtener la validación Pro; los mocks sintéticos no sustituyen esas pruebas.
 
 ## Resultado de sesión
 

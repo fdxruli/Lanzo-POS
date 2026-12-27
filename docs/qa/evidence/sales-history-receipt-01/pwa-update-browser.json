@@ -1,0 +1,594 @@
+{
+  "builds": {
+    "A": {
+      "app": "lanzo-pos",
+      "version": "4.0.0",
+      "commit": "9f195e8850290889eaa845f7fe7cf3f7dfb975e7",
+      "builtAt": "2026-12-26T11:00:40.523Z",
+      "buildId": "9f195e8850290889eaa845f7fe7cf3f7dfb975e7:2026-12-26T11:00:40.523Z"
+    },
+    "B": {
+      "app": "lanzo-pos",
+      "version": "4.0.0",
+      "commit": "dff3171cf681428808ffde35028fbe55f773db83",
+      "builtAt": "2026-12-26T11:01:15.438Z",
+      "buildId": "dff3171cf681428808ffde35028fbe55f773db83:2026-12-26T11:01:15.438Z"
+    }
+  },
+  "businessFixture": {
+    "session": [
+      {
+        "id": "authorized-session",
+        "state": "authorized",
+        "businessId": "qa-business"
+      }
+    ],
+    "businesses": [
+      {
+        "id": "qa-business",
+        "access": "authorized",
+        "plan": "cloud"
+      }
+    ],
+    "customers": [
+      {
+        "id": "customer-qa-1",
+        "name": "Fixture Customer",
+        "phone": "5557000001",
+        "phoneKey": "5557000001",
+        "debtCents": 12000
+      }
+    ],
+    "products": [
+      {
+        "id": "product-qa-1",
+        "sku": "QA-SKU-1",
+        "name": "Fixture Product",
+        "stock": 8,
+        "priceCents": 24500
+      }
+    ],
+    "sales": [
+      {
+        "id": "sale-qa-1",
+        "customerId": "customer-qa-1",
+        "status": "paid",
+        "totalCents": 24500,
+        "paymentCents": 24500
+      }
+    ],
+    "customerLedger": [
+      {
+        "id": "ledger-qa-1",
+        "customerId": "customer-qa-1",
+        "type": "HISTORICAL_BALANCE",
+        "amountCents": 12000
+      }
+    ],
+    "outbox": [
+      {
+        "id": "outbox-qa-1",
+        "idempotencyKey": "outbox-qa-key-1",
+        "state": "pending",
+        "operation": "upsert",
+        "entityId": "customer-qa-1",
+        "payload": {
+          "debtCents": 12000
+        }
+      }
+    ],
+    "syncMeta": [
+      {
+        "id": "global-cursor",
+        "changeSeq": 91
+      },
+      {
+        "id": "customers-cursor",
+        "changeSeq": 44
+      },
+      {
+        "id": "deferred-customer-read",
+        "pending": true,
+        "retryAt": "2026-12-26T11:02:52.692Z"
+      },
+      {
+        "id": "http-reconciliation",
+        "scheduled": true,
+        "nextAt": "2026-12-26T11:06:52.692Z",
+        "intervalMs": 300000
+      }
+    ]
+  },
+  "results": [
+    {
+      "scenario": "C1: protected checkout guard",
+      "evidence": {
+        "blocked": true,
+        "fixturePreserved": true
+      }
+    },
+    {
+      "scenario": "C2: active IndexedDB write guard",
+      "evidence": {
+        "blocked": true,
+        "trackedReadWriteTransaction": true,
+        "runningBuildUnchanged": true,
+        "fixturePreserved": true
+      }
+    },
+    {
+      "scenario": "A→B recovery: PR #600 pending HTTP read blocks while active",
+      "evidence": {
+        "fromCommit": "9f195e8850290889eaa845f7fe7cf3f7dfb975e7",
+        "waitingCommit": "dff3171cf681428808ffde35028fbe55f773db83",
+        "legacyReadGuardBlocked": true,
+        "durableFixturePreserved": true
+      }
+    },
+    {
+      "scenario": "A→B recovery: close last A client; waiting worker activates normally; reopen succeeds",
+      "evidence": {
+        "restartedBundle": "dff3171cf681428808ffde35028fbe55f773db83:2026-12-26T11:01:15.438Z",
+        "activeAfterApply": "dff3171cf681428808ffde35028fbe55f773db83:2026-12-26T11:01:15.438Z",
+        "waitingAfterApply": null,
+        "durableSessionBusinessCustomersProductsOutboxCursorsFinanceDeferredRead": true
+      }
+    },
+    {
+      "scenario": "A/E: browser same-origin build replacement",
+      "evidence": {
+        "from": {
+          "app": "lanzo-pos",
+          "version": "4.0.0",
+          "commit": "9f195e8850290889eaa845f7fe7cf3f7dfb975e7",
+          "builtAt": "2026-12-26T11:00:40.523Z",
+          "buildId": "9f195e8850290889eaa845f7fe7cf3f7dfb975e7:2026-12-26T11:00:40.523Z"
+        },
+        "to": {
+          "app": "lanzo-pos",
+          "version": "4.0.0",
+          "commit": "dff3171cf681428808ffde35028fbe55f773db83",
+          "builtAt": "2026-12-26T11:01:15.438Z",
+          "buildId": "dff3171cf681428808ffde35028fbe55f773db83:2026-12-26T11:01:15.438Z"
+        },
+        "beforeApply": {
+          "runningBundle": "9f195e8850290889eaa845f7fe7cf3f7dfb975e7:2026-12-26T11:00:40.523Z",
+          "activeServiceWorker": "9f195e8850290889eaa845f7fe7cf3f7dfb975e7:2026-12-26T11:00:40.523Z",
+          "waitingServiceWorker": "dff3171cf681428808ffde35028fbe55f773db83:2026-12-26T11:01:15.438Z"
+        },
+        "afterApply": {
+          "runningBundle": "dff3171cf681428808ffde35028fbe55f773db83:2026-12-26T11:01:15.438Z",
+          "activeServiceWorker": "dff3171cf681428808ffde35028fbe55f773db83:2026-12-26T11:01:15.438Z",
+          "waitingServiceWorker": null
+        },
+        "current": true,
+        "browserSessionPreserved": true,
+        "businessFixturePreserved": true,
+        "durable": {
+          "session": true,
+          "businessAuthorization": true,
+          "customers": true,
+          "products": true,
+          "outbox": true,
+          "cursors": true,
+          "financialData": true,
+          "deferredRead": true,
+          "scheduledReconciliation": true
+        },
+        "appliedFromDownloadedCacheWhileOffline": false,
+        "legacyPendingHttpReadAbortedOnClose": true
+      }
+    },
+    {
+      "scenario": "D: offline cached fixture shell and local records",
+      "evidence": {
+        "offline": true,
+        "businessFixturePreserved": true
+      }
+    },
+    {
+      "scenario": "F: other window prevents activation",
+      "evidence": {
+        "otherWindowStayedOnA": true,
+        "appliedAfterClosingOtherWindow": true
+      }
+    },
+    {
+      "scenario": "B-partial: close/reopen browser lifecycle",
+      "evidence": {
+        "runningB": true,
+        "androidInstallationTested": false
+      }
+    }
+  ],
+  "requests": [
+    {
+      "deployed": "A",
+      "pathname": "/"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-C36BpqTb.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-Doo3YlFz.css"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_icons-P1GCYO5O.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/preload-helper-DpnWJHFE.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_react-DaMv3Czh.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_utils-DyFJli4u.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/logIcon.svg"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/index.html"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/manifest.webmanifest"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/logIcon.svg"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-Doo3YlFz.css"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-C36BpqTb.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_react-DaMv3Czh.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_icons-P1GCYO5O.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_supabase-l0sNRNKZ.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/supabase-CuQQ8BMd.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_utils-DyFJli4u.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/boticon.svg"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_charts-CVLE5Wue.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/build-info.json"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/build-info.json"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/index.html"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/index-C5sfvWVr.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/supabase-DvQEiIbn.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/build-info.json"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/utils-DbQds6u_.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/utils-DbQds6u_.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/qa-pending-read"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/utils-DbQds6u_.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/preload-helper-DpnWJHFE.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/build-info.json"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/build-info.json"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-C36BpqTb.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-Doo3YlFz.css"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_icons-P1GCYO5O.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/preload-helper-DpnWJHFE.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_react-DaMv3Czh.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_utils-DyFJli4u.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/logIcon.svg"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/index.html"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/manifest.webmanifest"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/logIcon.svg"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-Doo3YlFz.css"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-C36BpqTb.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_react-DaMv3Czh.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_icons-P1GCYO5O.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_supabase-l0sNRNKZ.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/supabase-CuQQ8BMd.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_utils-DyFJli4u.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/boticon.svg"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_charts-CVLE5Wue.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/preload-helper-DpnWJHFE.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/build-info.json"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/index.html"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/index-C5sfvWVr.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/supabase-DvQEiIbn.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/utils-DbQds6u_.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-C36BpqTb.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-Doo3YlFz.css"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_icons-P1GCYO5O.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/preload-helper-DpnWJHFE.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_react-DaMv3Czh.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_utils-DyFJli4u.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/logIcon.svg"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/index.html"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/manifest.webmanifest"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/logIcon.svg"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-Doo3YlFz.css"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/index-C36BpqTb.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_react-DaMv3Czh.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_icons-P1GCYO5O.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_supabase-l0sNRNKZ.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/supabase-CuQQ8BMd.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_utils-DyFJli4u.js"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/boticon.svg"
+    },
+    {
+      "deployed": "A",
+      "pathname": "/assets/vendor_charts-CVLE5Wue.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/build-info.json"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/sw.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/index.html"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/index-C5sfvWVr.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/supabase-DvQEiIbn.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/assets/preload-helper-DpnWJHFE.js"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/build-info.json"
+    },
+    {
+      "deployed": "B",
+      "pathname": "/sw.js"
+    }
+  ]
+}

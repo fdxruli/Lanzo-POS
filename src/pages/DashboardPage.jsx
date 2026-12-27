@@ -35,6 +35,7 @@ import { useFeatureConfig } from '../hooks/useFeatureConfig';
 import './DashboardPage.css';
 import { CANCELLATION_ACTIONS } from '../services/sales/cancelSaleCore';
 import {
+  buildSalesHistoryContextKey,
   canPerformRefunds,
   getSalesFinalHistoryScope,
   getSalesActorIdentity
@@ -124,14 +125,7 @@ export default function DashboardPage() {
   const canManageRefunds = canPerformRefunds(actorRuntime);
   const salesActorIdentity = getSalesActorIdentity(actorRuntime);
   const salesFinalHistoryScope = getSalesFinalHistoryScope(actorRuntime);
-  const salesHistoryContextKey = JSON.stringify([
-    licenseKey || 'local',
-    salesActorIdentity || 'no-actor',
-    salesFinalHistoryScope,
-    actorRuntime?.tenant?.opaqueId || null,
-    actorRuntime?.deviceRef || null,
-    actorRuntime?.generation ?? null
-  ]);
+  const salesHistoryContextKey = buildSalesHistoryContextKey({ licenseKey, authority: actorRuntime });
   const salesHistoryCacheContextKey = salesActorIdentity ? salesHistoryContextKey : null;
   const salesHistoryLaboratoryId = isPharmacyBusiness
     && salesHistoryLaboratorySelection.contextKey === salesHistoryContextKey
@@ -931,6 +925,7 @@ export default function DashboardPage() {
               businessName={companyProfile?.name || companyProfile?.business_name || ''}
               businessTimezone={companyProfile?.timezone || null}
               canManageRefunds={canManageRefunds}
+              salesHistoryContextKey={salesHistoryContextKey}
               isPharmacyBusiness={isPharmacyBusiness}
               laboratories={salesHistoryLaboratories}
               laboratoryId={salesHistoryLaboratoryId}

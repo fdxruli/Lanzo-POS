@@ -68,6 +68,31 @@ describe('customer message image sharing', () => {
     expect(env.urlApi.revokeObjectURL).toHaveBeenCalledWith('blob:test');
   });
 
+  it('can report unsupported file sharing without initiating a download for explicit manual fallback', async () => {
+    const env = downloadEnvironment();
+    const result = await shareCustomerMessageImage(imageResult, {
+      navigatorRef: { canShare: () => false, share: vi.fn() },
+      fallbackDownload: false,
+      ...env
+    });
+    expect(result).toEqual({ status: 'unsupported', code: 'IMAGE_SHARE_UNSUPPORTED' });
+    expect(env.anchor.click).not.toHaveBeenCalled();
+    expect(env.urlApi.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('preserves legacy canShare exception behavior unless the historical flow opts into a manual fallback', async () => {
+    const error = new Error('canShare failed');
+    const navigatorRef = { canShare: () => { throw error; }, share: vi.fn() };
+    await expect(shareCustomerMessageImage(imageResult, { navigatorRef })).rejects.toBe(error);
+
+    const result = await shareCustomerMessageImage(imageResult, {
+      navigatorRef,
+      fallbackDownload: false,
+      canShareErrorAsUnsupported: true
+    });
+    expect(result).toEqual({ status: 'unsupported', code: 'IMAGE_SHARE_UNSUPPORTED' });
+  });
+
   it('explains automatic download as an informational browser fallback', () => {
     expect(IMAGE_SHARE_UI_COPY.downloaded).toBe('Este navegador no permite compartir archivos directamente. La imagen fue descargada para adjuntarla manualmente.');
     expect(IMAGE_SHARE_UI_COPY.downloaded).not.toMatch(/operacion financiera|fallo/i);

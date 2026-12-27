@@ -24,6 +24,7 @@ import {
   isEcommerceSale,
   saleMatchesReference
 } from '../../services/sales/saleReference';
+import HistoricalSaleReceiptDialog from './HistoricalSaleReceiptDialog';
 import './SalesHistory.css';
 import './SalesHistory.reconciliation.css';
 
@@ -34,10 +35,25 @@ const getSaleKey = (sale, index) => sale?.cloudSaleId || sale?.cloud_sale_id || 
 const isSplitParentSale = (sale = {}) => (
   sale.type === 'split_parent' ||
   sale.saleType === 'split_parent' ||
+  sale.sale_type === 'split_parent' ||
   sale.orderType === 'split_parent' ||
+  sale.order_type === 'split_parent' ||
   (Array.isArray(sale.splitChildIds) && sale.splitChildIds.length > 0) ||
+  (Array.isArray(sale.split_child_ids) && sale.split_child_ids.length > 0) ||
   Boolean(sale.splitGroupId && sale.splitSettledAt)
 );
+
+const canOpenHistoricalReceiptForSale = (sale = {}, isCloudFinal = false) => {
+  const receiptStatus = String(sale.historicalReceiptEvidence?.statusKnown === false
+    ? ''
+    : (sale.status || sale.sale_status || '')).trim().toLowerCase();
+  const receiptPaymentStatus = String(sale.paymentStatus || sale.payment_status || '').trim().toLowerCase();
+  return !isSplitParentSale(sale)
+    && !['shadow', 'shadow_history'].includes(getSourceMode(sale))
+    && ['closed', 'completed', 'cancelled', 'canceled'].includes(receiptStatus)
+    && !['pending', 'failed', 'rejected', 'unconfirmed', 'unpaid_pending'].includes(receiptPaymentStatus)
+    && !(isCloudFinal && sale.sourceModeKnown === false);
+};
 
 const isCostMissing = (value) => (
   value === null ||
@@ -312,9 +328,12 @@ export default function SalesHistory({
   isPharmacyBusiness = false,
   laboratories = [],
   laboratoryId = '',
-  onLaboratoryChange = null
+  onLaboratoryChange = null,
+  salesHistoryContextKey = null,
+  historicalReceiptService = undefined
 }) {
   const [expandedSplits, setExpandedSplits] = useState({});
+  const [receiptSale, setReceiptSale] = useState(null);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [exportError, setExportError] = useState('');
   const [exportNotice, setExportNotice] = useState('');
@@ -382,6 +401,28 @@ export default function SalesHistory({
       return true;
     });
   }, [activeLaboratoryId, businessTimezone, filters, mainSales]);
+
+  const receiptSelectionIsCurrent = (selectedId, requestedContextKey, requestedSourceMode, selectedSale = null) => {
+    if (requestedContextKey !== salesHistoryContextKey
+      || String(effectiveSource.mode || '') !== String(requestedSourceMode || '')) return false;
+    const saleHasId = (sale = {}) => {
+      const durableId = requestedSourceMode === 'cloud_final' || requestedSourceMode === 'cache'
+        ? sale.cloudSaleId || sale.cloud_sale_id || sale.id
+        : sale.localSaleId || sale.local_sale_id || sale.id;
+      return String(durableId || '') === String(selectedId || '');
+    };
+    if (filteredSales.some(saleHasId)) return true;
+    if (requestedSourceMode !== 'local' || !selectedSale?.splitParentId) return false;
+    const parent = filteredSales.find((sale) => (
+      String(sale.id || '') === String(selectedSale.splitParentId)
+      && (sale.splitChildIds || []).some((childId) => String(childId) === String(selectedId))
+    ));
+    const expanded = parent ? expandedSplits[parent.id] : null;
+    return Boolean(expanded && !expanded.loading && expanded.children?.some((child) => (
+      String(child.id || '') === String(selectedId)
+      && String(child.splitParentId || '') === String(parent.id)
+    )));
+  };
 
   const activeFilters = useMemo(() => {
     const active = [];
@@ -674,6 +715,7 @@ export default function SalesHistory({
           {filteredSales.map((sale, saleIndex) => {
             const isSplitParent = isSplitParentSale(sale);
             const isCancelled = getSaleStatus(sale) === 'cancelled';
+            const canOpenHistoricalReceipt = canOpenHistoricalReceiptForSale(sale, effectiveIsCloudFinal);
             const expandedData = expandedSplits[sale.id];
             const cancellationSummary = buildCancellationSummary(sale);
             const actionState = getCloudActionState(sale, effectiveIsCloudFinal);
@@ -843,6 +885,17 @@ export default function SalesHistory({
                   )}
 
                   <div className="sale-actions">
+                    {canOpenHistoricalReceipt && (
+                      <button
+                        type="button"
+                        className="history-secondary-btn"
+                        disabled={isLoading}
+                        onClick={() => setReceiptSale(sale)}
+                      >
+                        Ver comprobante
+                      </button>
+                    )}
+
                     {isSplitParent && !effectiveIsCloudFinal && (
                       <button
                         type="button"
@@ -890,6 +943,16 @@ export default function SalesHistory({
                                 </div>
                               ))}
                             </div>
+                            {canOpenHistoricalReceiptForSale(child) && (
+                              <button
+                                type="button"
+                                className="history-secondary-btn"
+                                disabled={isLoading}
+                                onClick={() => setReceiptSale(child)}
+                              >
+                                Ver comprobante
+                              </button>
+                            )}
                           </div>
                         ))
                       )}
@@ -911,6 +974,16 @@ export default function SalesHistory({
           Siguiente
         </button>
       </div>
+
+      <HistoricalSaleReceiptDialog
+        isOpen={Boolean(receiptSale)}
+        selectedSale={receiptSale}
+        source={effectiveSource}
+        contextKey={salesHistoryContextKey}
+        isSelectionCurrent={receiptSelectionIsCurrent}
+        onClose={() => setReceiptSale(null)}
+        {...(historicalReceiptService ? { service: historicalReceiptService } : {})}
+      />
     </div>
   );
 }

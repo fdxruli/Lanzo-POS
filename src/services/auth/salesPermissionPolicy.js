@@ -96,6 +96,15 @@ export const getSalesFinalHistoryScope = (authority = {}) => (
   canAuditSalesReports(authority) ? 'license' : 'mine'
 );
 
+export const buildSalesHistoryContextKey = ({ licenseKey = null, authority = {} } = {}) => JSON.stringify([
+  licenseKey || 'local',
+  getSalesActorIdentity(authority) || 'no-actor',
+  getSalesFinalHistoryScope(authority),
+  authority?.tenant?.opaqueId || null,
+  authority?.deviceRef || null,
+  authority?.generation ?? null
+]);
+
 export const canPerformRefunds = (authority = {}) => (
   hasSalesActorPermission(authority, SALES_REFUNDS_PERMISSION)
 );

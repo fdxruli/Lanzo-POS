@@ -3,6 +3,7 @@ import { buildCustomerMessagePayload } from '../payloadBuilder';
 import {
   buildImageReceiptModel,
   renderCustomerMessageImage,
+  renderReceiptModelImage,
   sanitizeImageFilename
 } from '../imageRenderer';
 
@@ -167,6 +168,21 @@ describe('customer message PNG renderer', () => {
     const payloadResult = buildCustomerMessagePayload({ ...base, eventType: 'sale_paid', ...eventData.sale_paid });
     const result = await renderCustomerMessageImage(payloadResult.payload, { canvasFactory: () => null });
     expect(result).toMatchObject({ ok: false, code: 'IMAGE_CANVAS_UNAVAILABLE' });
+  });
+
+  it('applies an explicit image-height bound only when the caller requests one', async () => {
+    const model = {
+      businessName: 'Negocio sintético',
+      title: 'Comprobante informativo parcial',
+      rows: [],
+      sections: ['x'.repeat(5000)],
+      footer: 'Informativo'
+    };
+    const bounded = await renderReceiptModelImage(model, { canvasFactory, maxHeight: 1000 });
+    const legacyDefault = await renderReceiptModelImage(model, { canvasFactory });
+
+    expect(bounded).toMatchObject({ ok: false, code: 'IMAGE_RECEIPT_TOO_LONG' });
+    expect(legacyDefault.ok).toBe(true);
   });
 
   it('builds a model without HTML execution or financial recalculation', () => {
