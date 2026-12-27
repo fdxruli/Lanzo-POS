@@ -104,6 +104,27 @@ describe('historical receipt model', () => {
     expect(JSON.stringify(result.model)).not.toContain('local-sale-01');
   });
 
+  it.each(['credited', 'reversed'])('projects one FIN01 reward across receipt formats (%s)', status => {
+    const raw = localSale({ loyaltyEarnedAmount: undefined, loyalty_earned_amount: '0.240000',
+      loyalty_reward_status: status, source_mode: 'cloud_committed', sold_at: '2026-06-12T18:30:00Z' });
+    const map = row => reportsMapper.normalizeSalesFinalHistoryPayload({ rows: [row] }).rows[0];
+    const sale = map(map(raw));
+    const { model } = buildHistoricalReceiptModel({ sale, sourceMode: 'cloud_final', businessTimezone: authorizedContext.businessTimezone });
+    const html = buildHistoricalReceiptPrintHtml(model);
+    for (const value of ['$15.00', '$12.00', '$3.00', '$0.24']) {
+      expect(model.imageModel.rows.some(row => row.value === value)).toBe(true);
+      expect(html).toContain(value);
+    }
+    expect(model.financialFields.filter(field => field.exact === '0.24')).toHaveLength(1);
+    expect(html.includes('revertida')).toBe(status === 'reversed');
+  });
+
+  it('rejects contradictory reward evidence', () => {
+    for (const extra of [{ loyalty_reward_status: 'conflict' }, { loyalty_earned_amount: '1' }]) {
+      expect(buildHistoricalReceiptModel({ sale: localSale(extra) }).canExport).toBe(false);
+    }
+  });
+
   it('preserves explicit zero, but never supplies a missing reward or amount', () => {
     const explicitZero = buildHistoricalReceiptModel({
       sale: localSale({ loyaltyEarnedAmount: '0.00' }),
@@ -121,7 +142,7 @@ describe('historical receipt model', () => {
       label: 'Recompensa registrada (hecho separado)', exact: '0'
     }));
     expect(omitted.model.financialFields.some((field) => field.label.startsWith('Recompensa'))).toBe(false);
-    expect(omitted.warnings.join(' ')).toContain('no está acreditada');
+    expect(omitted.warnings.join(' ')).toContain('Recompensa no disponible en esta fuente histórica');
     expect(omitted.model.total.exact).toBe('15');
   });
 
