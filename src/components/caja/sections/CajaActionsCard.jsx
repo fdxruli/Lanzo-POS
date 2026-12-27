@@ -74,16 +74,6 @@ const CajaActionsCard = ({
       )}
 
       <div className="actions-grid">
-        <button type="button" className="ui-button ui-button--primary btn btn-audit" onClick={onCorte} disabled={disabled}>
-          <span className="action-button-icon" aria-hidden="true">
-            <LockKeyhole size={21} />
-          </span>
-          <span className="action-button-copy">
-            <strong>Corte de caja</strong>
-            <small>Contar y cerrar turno</small>
-          </span>
-        </button>
-
         <div className="actions-row">
           <button type="button" className="ui-button ui-button--success btn btn-entry" onClick={onEntrada} disabled={disabled}>
             <ArrowDownToLine size={20} aria-hidden="true" />
@@ -103,6 +93,16 @@ const CajaActionsCard = ({
         >
           <Scale size={19} aria-hidden="true" />
           <span>Ajuste de caja</span>
+        </button>
+
+        <button type="button" className="ui-button ui-button--secondary btn btn-audit" onClick={onCorte} disabled={disabled}>
+          <span className="action-button-icon" aria-hidden="true">
+            <LockKeyhole size={19} />
+          </span>
+          <span className="action-button-copy">
+            <strong>Corte de caja</strong>
+            <small>Contar y cerrar turno</small>
+          </span>
         </button>
       </div>
     </section>

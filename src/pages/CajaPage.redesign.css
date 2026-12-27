@@ -14,7 +14,14 @@
   margin: 0 auto;
   padding: .5rem 1rem max(2rem, env(safe-area-inset-bottom));
 }
-.caja-page .caja-grid--opening { max-width: 860px; }
+.caja-page .caja-grid .caja-opening-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  width: min(100%, 960px);
+  min-width: 0;
+  margin-inline: auto;
+}
 .caja-page .caja-grid .caja-card {
   padding: 0;
   min-width: 0;
@@ -202,16 +209,27 @@
 }
 .caja-page .caja-grid .actions-grid { gap: .7rem; }
 .caja-page .caja-grid .btn-audit {
-  min-height: 76px;
-  padding: .85rem 1rem;
-  color: var(--ui-action-primary-text);
-  background: var(--ui-action-primary-bg);
-  border: 1px solid var(--ui-action-primary-border);
+  min-height: 56px;
+  padding: .65rem .8rem;
+  color: var(--ui-text-strong);
+  background: var(--ui-bg-surface);
+  border: 1px solid var(--ui-border-color);
   border-radius: var(--ui-radius-md);
   box-shadow: none;
 }
 .caja-page .caja-grid .btn-audit:hover:not(:disabled) {
-  background: var(--ui-action-primary-hover-bg);
+  color: var(--ui-text-brand);
+  background: var(--ui-bg-selected);
+}
+.caja-page .caja-grid .btn-audit .action-button-icon {
+  width: 34px;
+  height: 34px;
+  color: var(--ui-text-brand);
+  background: var(--ui-bg-brand-soft);
+  border-radius: var(--ui-radius-sm);
+}
+.caja-page .caja-grid .btn-audit .action-button-copy small {
+  color: var(--ui-text-muted);
 }
 .caja-page .caja-grid .actions-row {
   display: grid;
@@ -639,6 +657,7 @@
   .caja-page .caja-grid .business-cash-session-details,
   .caja-page .caja-grid .staff-audit-primary,
   .caja-page .caja-grid .staff-audit-grid { grid-template-columns: minmax(0, 1fr); }
+  .caja-page .caja-grid .actions-row { grid-template-columns: minmax(0, 1fr); }
 }
 @media print {
   .caja-page .caja-grid .caja-section-navigation,

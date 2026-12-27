@@ -91,7 +91,8 @@ vi.mock('../../components/caja/sections', () => ({
     React.useEffect(() => { listCashSessionsForAudit(); }, [listCashSessionsForAudit]);
     return <div data-testid="staff-audit"><button type="button" onClick={listCashSessionsForAudit}>Actualizar</button></div>;
   },
-  CajaAdminCashAuditModal: () => null, CajaOpeningPanel: () => null,
+  CajaAdminCashAuditModal: () => null,
+  CajaOpeningPanel: () => <div data-testid="cash-opening-panel">Apertura de turno</div>,
   CajaLegacyCashTransition: () => null, CajaPostDowngradeReconciliationPanel: () => null,
   FinancialDiagnosticsPanel: () => null
 }));
@@ -135,6 +136,44 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('CajaPage progressive disclosure', () => {
+  it('keeps the opening flow in Turno and makes History available without implying an active session', () => {
+    fx.hook = makeState({ estadoCaja: 'needs_opening', cajaActual: null });
+    renderCajaPage();
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Caja' })).toBeVisible();
+    expect(screen.getByText('Requiere apertura')).toBeVisible();
+    expect(tabLabels()).toEqual(['Turno', 'Historial']);
+    expect(screen.getByTestId('cash-opening-panel')).toBeVisible();
+    expect(screen.queryByRole('tab', { name: 'Movimientos' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('history-list')).not.toBeInTheDocument();
+
+    clickTab('Historial');
+    expect(screen.getByTestId('history-list')).toBeVisible();
+    clickTab('Turno');
+    expect(screen.getByTestId('cash-opening-panel')).toBeVisible();
+  });
+
+  it('keeps closed-state Negocio behind the existing business visibility check', () => {
+    fx.business = true;
+    fx.hook = makeState({ estadoCaja: 'needs_opening', cajaActual: null, isCloudCash: true, actorKey: 'admin:one' });
+    renderCajaPage();
+
+    expect(tabLabels()).toEqual(['Turno', 'Historial', 'Negocio']);
+    expect(screen.queryByTestId('business-summary')).not.toBeInTheDocument();
+    clickTab('Negocio');
+    expect(screen.getByTestId('business-summary')).toBeVisible();
+  });
+
+  it('keeps financial protection without exposing section navigation', () => {
+    fx.hook = makeState({ estadoCaja: 'financial_blocked', cajaActual: null });
+    renderCajaPage();
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Caja' })).toBeVisible();
+    expect(screen.getByText('Operaciones protegidas')).toBeVisible();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Movimientos' })).not.toBeInTheDocument();
+  });
+
   it.each([
     ['local', { isCloudCash: false }],
     ['cloud staff', { isCloudCash: true, isStaff: true, actorKey: 'staff:one' }]
