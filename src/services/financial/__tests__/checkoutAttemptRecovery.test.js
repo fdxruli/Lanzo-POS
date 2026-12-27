@@ -13,7 +13,7 @@ import {
   releaseCheckoutWithoutIntent
 } from '../checkoutAttemptRecovery';
 
-const stores = { SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' };
+const stores = { TRANSACTION_LOG: 'transaction_log', SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' };
 const actorHandle = { actorKey: 'admin:a', generation: 1, deviceRef: 'device-a',
   tenant: { opaqueId: 'tenant-a', databaseName: 'tenant-a-db' }, assertCurrent() {} };
 const attemptId = 'attempt-a';
@@ -31,7 +31,7 @@ const allocate = () => db.transaction('rw', sales, intents, async () => {
 });
 beforeEach(async () => {
   db = new Dexie('checkout-recovery-' + crypto.randomUUID());
-  db.version(1).stores({ sales: 'id,status', financial_intents: 'id,operationType,&idempotencyKey' });
+  db.version(1).stores({ transaction_log: 'id', sales: 'id,status', financial_intents: 'id,operationType,&idempotencyKey' });
   await db.open();
   sales = db.table(stores.SALES);
   intents = db.table(stores.FINANCIAL_INTENTS);
@@ -133,7 +133,7 @@ describe('durable checkout recovery transaction', () => {
 
   it('never treats orphaned parking evidence as an unsent or available checkout', async () => {
     await sales.update(orderId, { checkoutParkedAttemptId: attemptId });
-    expect(await release()).toEqual({ outcome: 'pending' });
+    expect(await release()).toMatchObject({ outcome: 'pending', reason: expect.any(String) });
     await expect(allocate()).rejects.toThrow('CHECKOUT_FINANCIAL_BINDING_STALE');
     expect(await intents.count()).toBe(0);
     expect((await sales.get(orderId)).isLockedForCheckout).toBe(true);
@@ -147,7 +147,7 @@ describe('durable checkout recovery transaction', () => {
   });
   it('keeps the lock after an intent wins the transaction', async () => {
     await allocate();
-    expect(await release()).toEqual({ outcome: 'pending' });
+    expect(await release()).toMatchObject({ outcome: 'pending', reason: expect.any(String) });
     expect(await sales.get(orderId)).toMatchObject({ isLockedForCheckout: true, checkoutFinancialIntentId: attempt.id });
   });
   it('rejects legacy incomplete identity and another device or actor', async () => {
@@ -170,7 +170,35 @@ describe('durable checkout recovery transaction', () => {
   });
   it('does not release a legacy matching financial intent without a link', async () => {
     await intents.add({ ...attempt, status: 'PENDING_RECEIPT' });
-    expect(await release()).toEqual({ outcome: 'pending' });
+    expect(await release()).toMatchObject({ outcome: 'pending', reason: expect.any(String) });
     expect((await sales.get(orderId)).isLockedForCheckout).toBe(true);
   });
+});
+
+it('S1 case 22 retains a draft contradicted by a completed Local transaction', async () => {
+  const before = await sales.get(orderId);
+  await db.transaction_log.add({ id: 'synthetic', type: 'SALE', saleId: orderId, status: 'COMPLETED' });
+  expect((await release()).outcome).toBe('pending');
+  expect(await sales.get(orderId)).toEqual(before);
+});
+
+it.each([
+  { requestPayload: { sale: { localSaleId: orderId } } },
+  { canonicalRequest: { sale: { id: orderId } } },
+  { checkoutBinding: binding },
+  { idempotencyKey: 'sales.cloud_commit:' + orderId },
+  { status: 'ABORTED', dispatchAttemptCount: 0, lastReceiptStatus: 'NOT_DISPATCHED',
+    lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_UNSENT', requestPayload: attempt.requestPayload }
+])('S1 rejects incomplete, alias or orphan evidence %j', async evidence => {
+  await intents.add({ id: 'partial', ...evidence });
+  expect(await release()).toMatchObject({ outcome: 'pending', reason: 'financial_evidence' });
+  expect((await sales.get(orderId)).checkoutAttemptId).toBe(attemptId);
+});
+
+it('S1 rolls back a release if the actor changes while writing', async () => {
+  let revoked = false;
+  sales.hook('updating', () => { revoked = true; });
+  await expect(release({ ...actorHandle, assertCurrent() { if (revoked) throw new Error('revoked'); } }))
+    .rejects.toThrow('revoked');
+  expect((await sales.get(orderId)).checkoutAttemptId).toBe(attemptId);
 });

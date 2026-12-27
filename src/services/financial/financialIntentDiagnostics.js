@@ -1,3 +1,4 @@
+import { classifyCheckoutLease, isCheckoutSaleIntent } from './checkoutLease';
 // This module is deliberately pure: no Dexie, runtime, cloud, or projection imports.
 export const FINANCIAL_DIAGNOSTIC_PENDING_THRESHOLD_MS = 15 * 60 * 1000;
 export const FINANCIAL_DIAGNOSTIC_DEFAULT_LIMIT = 50;
@@ -154,14 +155,15 @@ export const classifyFinancialIntentHealth = (row, {
 };
 
 const leaseState = (row, currentTime) => {
+  if (isCheckoutSaleIntent(row)) return classifyCheckoutLease(row, currentTime);
   if (!row?.recoveryLeaseId || !row?.recoveryLeaseUntil) return 'NONE';
   const expiresAt = finiteDate(row.recoveryLeaseUntil);
   return expiresAt !== null && expiresAt > currentTime ? 'ACTIVE' : 'EXPIRED';
 };
 
 const diagnosticCandidates = (row, recoveryLeaseState) => ({
-  refreshReceipt: recoveryLeaseState !== 'ACTIVE' && !['ABORTED', 'CONFLICT', 'BLOCKED'].includes(String(row?.status || '').toUpperCase()),
-  retryProjection: recoveryLeaseState !== 'ACTIVE'
+  refreshReceipt: !['ACTIVE', 'INVALID'].includes(recoveryLeaseState) && !['ABORTED', 'CONFLICT', 'BLOCKED'].includes(String(row?.status || '').toUpperCase()),
+  retryProjection: !['ACTIVE', 'INVALID'].includes(recoveryLeaseState)
     && String(row?.status || '').toUpperCase() === 'COMPLETED'
     && ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase()),
   copyDiagnostic: true

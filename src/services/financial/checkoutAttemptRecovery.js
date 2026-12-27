@@ -1,11 +1,14 @@
+import Dexie from 'dexie';
+import { classifyCheckoutLease, isCheckoutSaleIntent, saleTypes } from './checkoutLease';
 import { isCashierRollbackCode } from './checkoutRollbackEvidence';
+
+export { classifyCheckoutLease, isCheckoutSaleIntent };
 
 // Checkout recovery coordinates the existing local order and FIN01 stores.
 export const CHECKOUT_RECOVERY_VERSION = 1;
 export const CHECKOUT_PROJECTION_APPLIED_EVENT = 'lanzo:checkout-projection-applied';
-const saleTypes = ['sale.cashier', 'sale.cashier_inventory', 'sale.credit'];
-export const isCheckoutSaleIntent = intent => saleTypes.includes(intent?.operationType);
 const present = value => typeof value === 'string' && value.trim().length > 0;
+const defined = value => value !== null && value !== undefined;
 const samePresent = (value, ...references) => present(value) && references.every(reference => reference === value);
 
 export const isDirectCheckoutDraft = order => Boolean(order
@@ -58,17 +61,6 @@ export const hasBoundDispatchedDirectReview = (order, intent) => Boolean(
   && intent.lastReceiptStatus !== 'SERVER_ROLLBACK'
   && (intent.status === 'COMPLETED' ? present(intent.responsePayload?.sale?.id) : !intent.responsePayload)
 );
-
-// A valid expired lease is no longer an owner; it says nothing about payment.
-export const classifyCheckoutLease = ({ recoveryLeaseId: id, recoveryLeaseUntil: until }, now = Date.now()) => {
-  if (!Number.isFinite(now) || Math.abs(now) > 8.64e15) return 'INVALID';
-  // eslint-disable-next-line eqeqeq
-  if (id == null && until == null) return 'ABSENT';
-  if (!present(id) || typeof until !== 'string') return 'INVALID';
-  const expiry = new Date(until);
-  if (!Number.isFinite(expiry.getTime()) || expiry.toISOString() !== until) return 'INVALID';
-  return expiry.getTime() <= now ? 'EXPIRED' : 'ACTIVE';
-};
 
 export const checkoutLeaseAllowsParking = intent => ['ABSENT', 'EXPIRED'].includes(classifyCheckoutLease(intent));
 
@@ -393,20 +385,114 @@ export const ownsDurableCheckout = (order, attemptId, handle) => Boolean(
   && isDirectCheckoutDraft(order)
 );
 
-// Aborted rows retain their original key as evidence. Only terminal rows
-// produced by the atomic checkout release can be ignored for a later attempt.
-export const isReleasedCheckoutIntent = intent => intent?.status === 'ABORTED' && (
-  (intent.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_UNSENT'
-    && intent.lastReceiptStatus === 'NOT_DISPATCHED' && intent.dispatchAttemptCount === 0)
-  || (intent.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_REJECTED'
-    && intent.lastReceiptStatus === 'SERVER_ROLLBACK'
-    && isCashierRollbackCode(intent.lastProtocolCode) && intent.dispatchAttemptCount === 1)
-);
+// Dispatch and release must agree on every spelling, including partially
+// migrated rows that have no operationType index entry.
+export const checkoutDispatchSaleIds = intent => [...new Set(
+  [intent?.requestPayload?.sale, intent?.canonicalRequest?.sale]
+    .flatMap(sale => [sale?.local_sale_id, sale?.localSaleId, sale?.id]).filter(present)
+)];
+
+const isDispatchTime = value => present(value) && Number.isFinite(Date.parse(value))
+  && new Date(value).toISOString() === value;
+export const hasSingleCheckoutDispatch = row => row.dispatchAttemptCount === 1
+  && isDispatchTime(row.firstDispatchAt) && isDispatchTime(row.lastDispatchAt)
+  && row.firstDispatchAt <= row.lastDispatchAt;
+
+export const isReleasedCheckoutIntent = intent => intent?.status === 'ABORTED'
+  && isCheckoutSaleIntent(intent) && present(intent.id) && present(intent.idempotencyKey)
+  && intent.ledgerVersion === 1 && intent.requestContractVersion === 1
+  && [intent.originActorKey, intent.originDeviceRef, intent.originTenantOpaqueId,
+    intent.originTenantDatabaseName, intent.originActorSessionId].every(present)
+  && /^sha256:[a-f0-9]{64}$/.test(intent.requestHash) && present(intent.requestPayload?.sale?.local_sale_id)
+  && ['PENDING', 'NOT_REQUIRED'].includes(intent.projectionStatus)
+  && checkoutDispatchSaleIds(intent).length === 1 && intent.responsePayload === null
+  && intent.completedAt === null && classifyCheckoutLease(intent) === 'ABSENT' && (
+    (intent.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_UNSENT'
+      && intent.lastProtocolCode === 'CHECKOUT_ABORTED_BEFORE_DISPATCH'
+      && intent.lastReceiptStatus === 'NOT_DISPATCHED' && intent.dispatchAttemptCount === 0
+      && intent.firstDispatchAt === null && intent.lastDispatchAt === null)
+    || (intent.lastRecoveryCode === 'FINANCIAL_CHECKOUT_RELEASED_REJECTED'
+      && intent.lastReceiptStatus === 'SERVER_ROLLBACK'
+      && isCashierRollbackCode(intent.lastProtocolCode) && hasSingleCheckoutDispatch(intent)
+      && intent.operationType !== 'sale.credit')
+  );
+
+const matchesCheckoutKey = (row, id, attempt) => {
+  const key = row.idempotencyKey;
+  if (!present(key)) return false;
+  if (!key.startsWith('sales.cloud_')) return !key.includes(':attempt:') || key.endsWith(':attempt:' + attempt);
+  const prefix = { 'sale.cashier': 'sales.cloud_commit', 'sale.cashier_inventory': 'sales.cloud_commit.inventory',
+    'sale.credit': 'sales.cloud_credit' }[row.operationType];
+  const base = prefix + ':' + id;
+  return key === base || (attempt ? key === base + ':attempt:' + attempt
+    : key.startsWith(base + ':attempt:') && present(key.slice((base + ':attempt:').length)));
+};
+
+const referencesSale = (intent, orderId) => checkoutDispatchSaleIds(intent).includes(orderId)
+  || intent.responsePayload?.sale?.id === orderId
+  || ['sales.cloud_commit', 'sales.cloud_commit.inventory', 'sales.cloud_credit'].some(prefix => {
+    const key = prefix + ':' + orderId;
+    return intent.idempotencyKey === key || intent.idempotencyKey?.startsWith?.(key + ':');
+  });
 
 export const checkoutIntentsForOrder = (table, orderId) => table
   .where('operationType').anyOf(saleTypes)
-  .filter(intent => intent.requestPayload?.sale?.local_sale_id === orderId && !isReleasedCheckoutIntent(intent))
-  .toArray();
+  .filter(intent => referencesSale(intent, orderId) && !isReleasedCheckoutIntent(intent)).toArray();
+
+// Only called inside the SALES + FINANCIAL_INTENTS + TRANSACTION_LOG write
+// transaction. Do not infer absence from an indexed query or UI diagnostics.
+export const checkoutReleaseConflict = async ({ sales, intents, logs, order, bound }) => {
+  const id = order.id;
+  const attempt = order.checkoutAttemptId;
+  if (order.localCommitBinding || order.localCheckoutAttemptId || order.cloudSaleId
+      || order.localReceiptId || order.folio || order.posFolio || order.sourceMode === 'cloud_committed'
+      || defined(order.checkoutParkedAttemptId) || defined(order.checkoutDirectReviewHashV1)
+      || order.ecommerceFinancialReviewFence || order.ecommerceFinancialReviewPersistencePending
+      || order.ecommerceCloudAuthorityGeneration) return 'sale_evidence';
+  if (await logs.filter(log => [log.saleId, log.sale_id, log.localSaleId, log.local_sale_id, log.cloudSaleId].includes(id)
+      || log.checkoutAttemptId === attempt || log.localCheckoutAttemptId === attempt
+      || (bound && (log.financialIntentId === bound.id || log.idempotencyKey === bound.idempotencyKey))).first()) return 'transaction_evidence';
+  if (await sales.filter(other => other.id !== id && (other.checkoutAttemptId === attempt
+      || other.localCheckoutAttemptId === attempt || [other.cloudSaleId, other.localSaleId, other.local_sale_id].includes(id)
+      || (bound && (other.checkoutFinancialIntentId === bound.id
+        || other.checkoutFinancialIdempotencyKey === bound.idempotencyKey)))).first()) return 'duplicate_binding';
+  const related = await intents.filter(row => referencesSale(row, id)
+    || row.checkoutAttemptId === attempt || row.checkoutBinding?.attemptId === attempt
+    || row.checkoutBinding?.orderId === id || row.idempotencyKey?.endsWith?.(':attempt:' + attempt)
+    || (bound && (row.id === bound.id || row.idempotencyKey === bound.idempotencyKey))).toArray();
+  const active = [];
+  for (const row of related) {
+    if (!isReleasedCheckoutIntent(row)) {
+      active.push(row);
+      continue;
+    }
+    if (row.checkoutAttemptId === attempt || row.checkoutBinding?.attemptId === attempt
+        || row.requestPayload.sale.local_sale_id !== id || row.originActorKey !== order.checkoutActorKey
+        || row.originDeviceRef !== order.checkoutDeviceRef || row.originTenantOpaqueId !== order.checkoutTenantOpaqueId
+        || row.originTenantDatabaseName !== order.checkoutTenantDatabaseName
+        || !matchesCheckoutKey(row, id) || row.idempotencyKey.endsWith(':attempt:' + attempt)) return 'release_mismatch';
+    // Keep the three stores locked across WebCrypto for historical aborts.
+    const verified = await Dexie.waitFor(async () => {
+      const { financialRequestHashV1, canonicalJsonV1 } = await import('./financialCanonicalV1');
+      const proof = await financialRequestHashV1({ operationType: row.operationType, request: row.requestPayload,
+        actorKey: row.originActorKey, cashSessionId: row.cashSessionId, cashStationId: row.cashStationId });
+      return proof.requestHash === row.requestHash && canonicalJsonV1(proof.canonicalRequest) === canonicalJsonV1(row.canonicalRequest);
+    });
+    if (!verified) return 'release_mismatch';
+  }
+  if (!bound) return active.length ? 'financial_evidence' : null;
+  if (active.length !== 1 || active[0].id !== bound.id || checkoutDispatchSaleIds(bound).length !== 1
+      || bound.ledgerVersion !== 1 || bound.requestContractVersion !== 1
+      || !['PENDING', 'NOT_REQUIRED'].includes(bound.projectionStatus)
+      || (bound.checkoutBinding && (bound.checkoutBinding.attemptId !== attempt || bound.checkoutBinding.orderId !== id))
+      || !matchesCheckoutKey(bound, id, attempt)
+      || bound.responsePayload !== null || bound.completedAt !== null
+      || (defined(bound.checkoutAttemptId) && bound.checkoutAttemptId !== attempt)
+      || (defined(order.checkoutActorGeneration) && order.checkoutActorGeneration !== bound.originActorGeneration)) {
+    return 'financial_mismatch';
+  }
+  return null;
+};
 
 // Same SALES + FINANCIAL_INTENTS transaction as the allocator. If this
 // wins, a late allocator must reject the old attempt; a late Local sale
@@ -415,13 +501,16 @@ export const releaseCheckoutWithoutIntent = async ({ db, stores, orderId, attemp
   actorHandle.assertCurrent('pos');
   const sales = db.table(stores.SALES);
   const intents = db.table(stores.FINANCIAL_INTENTS);
-  return db.transaction('rw', sales, intents, async () => {
+  const logs = db.table(stores.TRANSACTION_LOG);
+  return db.transaction('rw', sales, intents, logs, async () => {
     actorHandle.assertCurrent('pos');
     const order = await sales.get(orderId);
     if (!ownsDurableCheckout(order, attemptId, actorHandle)) return { outcome: 'unresolved' };
-    if (order.checkoutParkedAttemptId || order.checkoutDirectReviewHashV1
-      || order.checkoutFinancialIntentId || order.checkoutFinancialIdempotencyKey) return { outcome: 'pending' };
-    if ((await checkoutIntentsForOrder(intents, orderId)).length) return { outcome: 'pending' };
+    if (defined(order.checkoutFinancialIntentId) || defined(order.checkoutFinancialIdempotencyKey)) {
+      return { outcome: 'pending', reason: 'financial_binding' };
+    }
+    const reason = await checkoutReleaseConflict({ sales, intents, logs, order });
+    if (reason) return { outcome: 'pending', reason };
     actorHandle.assertCurrent('pos');
     await sales.update(orderId, clearedCheckoutAttempt);
     actorHandle.assertCurrent('pos');

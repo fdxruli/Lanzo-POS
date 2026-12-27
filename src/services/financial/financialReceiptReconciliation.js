@@ -41,65 +41,76 @@ export const refreshFinancialIntentReceipt = async ({ intentId, licenseKey, acto
   try {
     intent = await getFinancialIntent(intentId);
     assertFinancialIntentRecoveryAuthority(intent, handle);
+    const write = changes => updateFinancialIntentForRecovery(intentId, changes, handle, {
+      recoveryLeaseId: claim.recoveryLeaseId, expectedIntent: intent, expectedStatus: intent.status
+    });
     let receipt;
     try {
       receipt = await getFinancialIntentReceiptForRecovery({ intent, licenseKey, actorHandle: handle });
     } catch (error) {
-      await updateFinancialIntentForRecovery(intentId, {
+      await write({
         lastRecoveryCode: error?.code || 'FINANCIAL_RECEIPT_REFRESH_UNAVAILABLE'
-      }, handle, { recoveryLeaseId: claim.recoveryLeaseId });
+      });
       return { intentId, outcome: 'receipt_unavailable', error };
     }
 
-    switch (classifyFinancialReceipt(receipt)) {
+    const classification = classifyFinancialReceipt(receipt);
+    if (intent.status === FINANCIAL_INTENT_STATUS.COMPLETED) {
+      const result = await write({
+        status: classification,
+        responsePayload: classification === FINANCIAL_RECEIPT_CLASSIFICATION.COMPLETED ? completedPayload(receipt) : null
+      });
+      return { intentId, outcome: result.equivalent ? 'receipt_completed' : 'receipt_discrepancy' };
+    }
+    switch (classification) {
       case FINANCIAL_RECEIPT_CLASSIFICATION.COMPLETED:
-        await updateFinancialIntentForRecovery(intentId, {
+        await write({
           status: FINANCIAL_INTENT_STATUS.COMPLETED,
           lastReceiptStatus: 'COMPLETED',
           lastProtocolCode: receipt?.code || null,
           lastRecoveryCode: 'FINANCIAL_RECEIPT_REFRESH_COMPLETED',
           responsePayload: completedPayload(receipt),
           completedAt: now()
-        }, handle, { recoveryLeaseId: claim.recoveryLeaseId });
+        });
         return { intentId, outcome: 'receipt_completed' };
       case FINANCIAL_RECEIPT_CLASSIFICATION.PROCESSING:
-        await updateFinancialIntentForRecovery(intentId, {
+        await write({
           status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
           lastReceiptStatus: 'PROCESSING',
           lastProtocolCode: receipt?.code || null,
           lastRecoveryCode: 'FINANCIAL_RECEIPT_REFRESH_PROCESSING'
-        }, handle, { recoveryLeaseId: claim.recoveryLeaseId });
+        });
         return { intentId, outcome: 'receipt_processing' };
       case FINANCIAL_RECEIPT_CLASSIFICATION.CONFLICT:
-        await updateFinancialIntentForRecovery(intentId, {
+        await write({
           status: FINANCIAL_INTENT_STATUS.CONFLICT,
           lastReceiptStatus: 'CONFLICT',
           lastProtocolCode: receipt?.code || 'IDEMPOTENCY_CONFLICT',
           lastRecoveryCode: 'FINANCIAL_RECEIPT_REFRESH_CONFLICT'
-        }, handle, { recoveryLeaseId: claim.recoveryLeaseId });
+        });
         return { intentId, outcome: 'receipt_conflict' };
       case FINANCIAL_RECEIPT_CLASSIFICATION.NOT_FOUND:
         if (intent.status === FINANCIAL_INTENT_STATUS.PREPARED && Number(intent.dispatchAttemptCount || 0) === 0) {
-          await updateFinancialIntentForRecovery(intentId, {
+          await write({
             lastReceiptStatus: 'NOT_FOUND',
             lastProtocolCode: receipt?.code || null,
             lastRecoveryCode: 'FINANCIAL_RECEIPT_REFRESH_NOT_FOUND_PREPARED'
-          }, handle, { recoveryLeaseId: claim.recoveryLeaseId });
+          });
           return { intentId, outcome: 'receipt_not_found_prepared_no_dispatch' };
         }
-        await updateFinancialIntentForRecovery(intentId, {
+        await write({
           status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
           lastReceiptStatus: 'NOT_FOUND',
           lastProtocolCode: receipt?.code || null,
           lastRecoveryCode: 'FINANCIAL_RECEIPT_REFRESH_NOT_FOUND_AFTER_ATTEMPT'
-        }, handle, { recoveryLeaseId: claim.recoveryLeaseId });
+        });
         return { intentId, outcome: 'receipt_not_found_no_resend' };
       default:
-        await updateFinancialIntentForRecovery(intentId, {
+        await write({
           lastReceiptStatus: receipt?.status || null,
           lastProtocolCode: receipt?.code || null,
           lastRecoveryCode: 'FINANCIAL_RECEIPT_REFRESH_UNRECOGNIZED'
-        }, handle, { recoveryLeaseId: claim.recoveryLeaseId });
+        });
         return { intentId, outcome: 'receipt_unrecognized' };
     }
   } finally {
