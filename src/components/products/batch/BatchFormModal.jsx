@@ -16,6 +16,7 @@ import RetailBatchFields from './fieldsets/RetailBatchFields';
 import { getBatchStockInputProps } from './utils/batchStockInput';
 import { useDismissibleHistoryLayer } from '../../../hooks/useDismissibleHistoryLayer';
 import { isApparelCommercialVariantProduct, isCommercialVariantProduct } from '../../../services/products/commercialVariants';
+import { requiresDocumentedReceipt } from '../../../services/products/batchEditPolicy';
 import { getPharmacyClassification } from '../../../utils/pharmacyClassification';
 import { getBatchExpiryStatus } from '../../../utils/dateUtils';
 import './BatchFormModal.css';
@@ -103,6 +104,8 @@ export default function BatchFormModal({
   const isApparelVariant = isApparelCommercialVariantProduct(product);
   const pharmacyClassification = getPharmacyClassification(product);
   const isPharmacyMedicine = pharmacyClassification.recorded && pharmacyClassification.kind === 'medicine';
+  const documented = requiresDocumentedReceipt(product);
+  const receiptAction = isPharmacyMedicine ? 'Recepción de medicamento' : 'Agregar existencia';
   const pharmacyBatchExpired = isPharmacyMedicine && getBatchExpiryStatus(formValues.expiryDate) === 'expired';
   const isShelfLife = product?.expirationMode === 'SHELF_LIFE';
   const hasRecipe = Array.isArray(product?.recipe) && product.recipe.length > 0;
@@ -129,7 +132,7 @@ export default function BatchFormModal({
   }[rubroGroup] || 'Ej.: estante A-3';
   const modalTitle = isCommercialVariant
     ? `${isEditing ? 'Editar' : 'Registrar'} Variante`
-    : isPharmacyMedicine && !isEditing
+    : documented && !isEditing
       ? 'Registrar identidad del lote'
       : `${isEditing ? 'Editar' : 'Registrar'} lote`;
 
@@ -238,8 +241,8 @@ export default function BatchFormModal({
             <div className="batch-form-sections">
               <fieldset className="batch-form-section" disabled={isFormBusy}>
                 <legend>Identidad y trazabilidad</legend>
-                {isPharmacyMedicine && !isEditing && (
-                  <p className="batch-form-section-note">Registro de identidad sin entrada de unidades. Las existencias se documentan desde Recepción de medicamento.</p>
+                {documented && !isEditing && (
+                  <p className="batch-form-section-note">Registro de identidad sin entrada de unidades. Las existencias se documentan desde {receiptAction}.</p>
                 )}
                 {hasRecipe && !isEditing && (
                   <p className="batch-form-section-note">La producción seguirá el flujo de receta existente y descontará sus ingredientes.</p>
@@ -283,7 +286,7 @@ export default function BatchFormModal({
                 <div className="batch-form-fields-grid">
                   <div className="form-group field-with-icon batch-form-field--compact">
                     <label htmlFor={`${idPrefix}-stock`}>
-                      <Package size={16} aria-hidden="true" /> {isPharmacyMedicine ? 'Existencia del lote' : 'Cantidad inicial'}{!isPharmacyMedicine && ' *'}
+                      <Package size={16} aria-hidden="true" /> {documented ? 'Existencia del lote' : 'Cantidad inicial'}{!documented && ' *'}
                     </label>
                     <div className="batch-stock-field">
                       <input
@@ -293,8 +296,8 @@ export default function BatchFormModal({
                         min="0"
                         step={stockInputProps.step}
                         inputMode={stockInputProps.inputMode}
-                        value={isPharmacyMedicine && !isEditing ? '0' : formValues.stock}
-                        disabled={isPharmacyMedicine}
+                        value={documented && !isEditing ? '0' : formValues.stock}
+                        disabled={documented}
                         onChange={(event) => setFieldValue('stock', event.target.value)}
                         className="form-input batch-stock-input"
                         aria-describedby={`${idPrefix}-stock-help`}
@@ -302,8 +305,8 @@ export default function BatchFormModal({
                       {stockInputProps.unit && <span className="batch-stock-unit">{stockInputProps.unit}</span>}
                     </div>
                     <small id={`${idPrefix}-stock-help`}>
-                      {isPharmacyMedicine
-                        ? 'El lote se registra con cero unidades. Las entradas se documentan mediante Recepción de medicamento.'
+                      {documented
+                        ? `El lote se registra con cero unidades. Las entradas se documentan mediante ${receiptAction}.`
                         : stockInputProps.inputMode === 'decimal'
                           ? 'Admite cantidades decimales conforme a la unidad configurada.'
                           : 'Existencia física inicial de este lote o variante.'}

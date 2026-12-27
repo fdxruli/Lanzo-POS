@@ -9,6 +9,12 @@ on:
         options: [canonical, restaurant_backend_v1, pos_sync_593, loy_stabilization_614, loy_final_shadow, loy_fix_prod, loy_fix_residual, loy_fix_r2, loy_foundation_01, ecom_free_local_720, ecom_cloud_preparation_726, loy_qa_farmacia_pro_729, loy_fin01_discovery_730, loy_checkout_eligibility_731, loy_reporting_01, stats_business_only_02]
         default: canonical
         required: true
+      isolated_release:
+        description: For gen_batch_receipt_747 leave release_package at canonical. Requires Vercel production READY.
+        type: choice
+        options: [none, gen_batch_receipt_747]
+        default: none
+        required: false
       mode:
         description: DRY_RUN never applies migrations. APPLY requires exact confirmation.
         type: choice
@@ -42,7 +48,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gen-batch-receipt-747:
+    if: inputs.isolated_release == 'gen_batch_receipt_747'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: production
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: supabase/setup-cli@d347ba47d3fb7eeeddbbc793bc8d4779caf773ea
+        with:
+          version: 2.79.0
+      - name: Test isolated batch release guards
+        run: node --test scripts/supabase/gen-batch-receipt-747-overlay.node-test.mjs
+      - name: Verify reviewed main, production deployment and isolated ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STANDARD_PACKAGE: ${{ inputs.release_package }}
+          RELEASE_PACKAGE: ${{ inputs.isolated_release }}
+          MODE: ${{ inputs.mode }}
+          EXPECTED_GIT_SHA: ${{ inputs.expected_git_sha }}
+          EXPECTED_VERSIONS: ${{ inputs.expected_versions }}
+          APPLY_CONFIRMATION: ${{ inputs.apply_confirmation }}
+          DRY_RUN_RUN_ID: ${{ inputs.dry_run_run_id }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_PRODUCTION_DB_PASSWORD }}
+        run: node scripts/supabase/gen-batch-receipt-747-overlay.mjs
+
   canonical-migration-deploy:
+    if: inputs.isolated_release != 'gen_batch_receipt_747'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: production
@@ -67,6 +104,10 @@ jobs:
         run: |
           set -euo pipefail
           test "${GITHUB_REF}" = refs/heads/main
+          if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261227120000,* ]]; then
+            echo "Select isolated_release=gen_batch_receipt_747 for this version." >&2
+            exit 1
+          fi
           [[ "${EXPECTED_GIT_SHA}" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "${EXPECTED_GIT_SHA}"
           test "$(git ls-remote origin refs/heads/main | awk '{print $1}')" = "${EXPECTED_GIT_SHA}"

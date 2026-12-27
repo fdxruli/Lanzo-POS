@@ -34,6 +34,8 @@ on:
       - 'scripts/fin01/run-shadow-replication-tests.mjs'
       - 'scripts/supabase/restaurant-real-financial-lab.mjs'
       - 'scripts/supabase/run-loy-foundation-01-postgres.mjs'
+      - 'scripts/supabase/gen-batch-receipt-747-*'
+      - 'supabase/migrations/20261227120000_gen_batch_receipt_guards_01.sql'
       - 'scripts/supabase/loy-checkout-eligibility-731-*'
       - 'scripts/supabase/loy-reporting-01-*'
       - 'scripts/supabase/stats-business-only-02-*'
@@ -125,6 +127,8 @@ jobs:
             src/workers/__tests__/backup.portability.test.js \
             src/services/salesCloud/__tests__/salesCloudFinancialRetry.integration.test.js \
             src/services/financial/__tests__
+      - name: Verify isolated generic batch release package without database access
+        run: node --test scripts/supabase/gen-batch-receipt-747-overlay.node-test.mjs
       - name: Verify wallet reporting release package guards
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -887,6 +891,21 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          # PR 747 predates the #745 fixture required by the base workflow.
+          # Preserve the candidate checkout and run the combined test in runner temp.
+          if [[ "${{ github.event.pull_request.number }}" = 747 && ! -f supabase/migrations/20261226180000_stats_business_insights_02.sql ]]; then
+            fixture=scripts/supabase/pharmacy_stage3_deferred_pg_regression.py
+            stats=supabase/migrations/20261226180000_stats_business_insights_02.sql
+            base=aeed9300439dacc2ed2c07b7034f9635eefa44a4
+            test "$(git rev-parse "HEAD:$fixture")" = 04eea219e73966af4d94e9e61b5b1544d7134557
+            git merge-base --is-ancestor "$base" refs/remotes/origin/main
+            sandbox="$(mktemp -d "$RUNNER_TEMP/reporting-747.XXXXXX")"
+            git archive HEAD supabase/migrations supabase/tests/fixtures | tar -x -C "$sandbox"
+            git archive "$base" "$fixture" "$stats" | tar -x -C "$sandbox"
+            ln -s "$GITHUB_WORKSPACE/work" "$sandbox/work"
+            mkdir -p work
+            cd "$sandbox"
+          fi
           python3 scripts/supabase/pharmacy_stage3_deferred_pg_regression.py \
             --isolated-fixture --current-financial --far-001-reports --loy-reporting-01 --stats-business-only-02
       - name: Verify ecommerce reservation catalog events in isolated PostgreSQL 17

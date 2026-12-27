@@ -193,6 +193,25 @@ describe('product sync repeated cutover safety', () => {
     } }
   };
 
+  it('returns a legacy batch increase as a terminal conflict without replaying a purchase', async () => {
+    const operation = {
+      licenseKey: 'CUTOVER-HANDLER', entityType: SYNC_ENTITY_TYPES.PRODUCT_BATCH,
+      operation: SYNC_OPERATIONS.UPSERT, entityId: 'lot-a', id: 'outbox-a', idempotencyKey: 'old-key',
+      payload: { batch: { id: 'lot-a', product_id: 'product-a', stock: 3, cost: 90 }, expectedVersion: 1,
+        cashMovementId: 'original-cash' }
+    };
+    const response = { success: false, code: 'VERSION_CONFLICT', idempotency_key: 'old-key',
+      reason: 'PHARMACY_BATCH_STOCK_INCREASE_REQUIRES_DOCUMENTED_RECEIPT' };
+    mocks.upsertProductBatch.mockResolvedValueOnce(response);
+    await expect(productSyncHandler.pushOperation(operation)).resolves.toEqual({ success: false, conflict: response });
+    expect(mocks.upsertProductBatch).toHaveBeenCalledWith(expect.objectContaining({
+      batch: operation.payload.batch, expectedVersion: 1, idempotencyKey: 'old-key'
+    }));
+    expect(mocks.saveConflict).toHaveBeenCalledWith(expect.objectContaining({ operation, response }));
+    expect(mocks.applyCloudCatalog).not.toHaveBeenCalled();
+    expect(mocks.addInventoryEntry).not.toHaveBeenCalled();
+  });
+
   it('recovers a pending expiry patch with its original version and never replays a full batch upsert', async () => {
     const batchSnapshot = {
       id: 'batch-date-only', productId: 'product-date-only', stock: 8, committedStock: 2,
@@ -325,6 +344,16 @@ describe('product sync repeated cutover safety', () => {
     expect(mocks.markReceiptSynced).toHaveBeenCalledWith(op.idempotencyKey, response, {
       beforeWrite: expect.any(Function)
     });
+  });
+
+  it.each(['PHARMACY_EXPIRED_BATCH', 'BATCH_EXPIRY_CONFLICT', 'PHARMACY_EXISTING_BATCH_REQUIRED',
+    'PHARMACY_ARCHIVED_BATCH_EXISTS'])('releases a rejected generic receipt without stock projection for %s', async (code) => {
+    const op = { ...receiptOperation, payload: { cloudInventoryEntry: true,
+      entry: { productId: 'other', batchId: null } } };
+    mocks.addInventoryEntry.mockRejectedValueOnce({ code: 'P0001', message: code });
+    await expect(productSyncHandler.pushOperation(op)).resolves.toMatchObject({ success: false, code });
+    expect(mocks.markReceiptRejected).toHaveBeenCalledWith(op.idempotencyKey, code);
+    expect(mocks.applyCloudCatalog).not.toHaveBeenCalled();
   });
 
   it('records a definitive validation rejection without applying a stock projection', async () => {

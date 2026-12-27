@@ -1,5 +1,5 @@
 import { syncConflictService } from '../sync/syncConflictService';
-import { SYNC_ENTITY_TYPES } from '../sync/syncConstants';
+import { SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../sync/syncConstants';
 import { productLocalRepository } from './productLocalRepository';
 
 export const PRODUCT_CONFLICT_CODES = new Set([
@@ -57,9 +57,16 @@ export const productConflictService = {
   async saveConflict({ operation = {}, response = {}, localPayload = null, source = 'productConflictService' }) {
     const entityType = entityTypeFromOperation(operation, response);
     const entityId = entityIdFromOperation(operation, response);
-    const conflictType = response?.code || 'PRODUCT_SYNC_CONFLICT';
+    const heldIncrease = entityType === SYNC_ENTITY_TYPES.PRODUCT_BATCH
+      && operation.operation === SYNC_OPERATIONS.UPSERT && response?.code === 'VERSION_CONFLICT'
+      && response.reason === 'PHARMACY_BATCH_STOCK_INCREASE_REQUIRES_DOCUMENTED_RECEIPT'
+      && response.idempotency_key && response.idempotency_key === (operation.idempotencyKey || operation.id);
+    const conflictType = heldIncrease ? response.reason : response?.code || 'PRODUCT_SYNC_CONFLICT';
 
     const conflict = await syncConflictService.saveConflict({
+      // A lost acknowledgement can replay the same rejection before the
+      // orchestrator marks the outbox row as conflicted.
+      ...(heldIncrease ? { id: `batch-receipt:${response.idempotency_key}` } : {}),
       entityType,
       entityId,
       conflictType,
@@ -67,7 +74,8 @@ export const productConflictService = {
       serverPayload: response?.category || response?.product || response?.batch || response || null,
       metadata: {
         source,
-        outboxId: operation?.id || null
+        outboxId: operation?.id || null,
+        ...(heldIncrease ? { idempotencyKey: response.idempotency_key } : {})
       }
     });
 

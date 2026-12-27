@@ -194,6 +194,40 @@ describe('pharmacy stage 2 - local reception', () => {
   });
   afterEach(() => { closeTestTenantRuntime(); });
 
+  it('accepts the entire business expiry day even after UTC midnight', async () => {
+    const { isCurrentReceiptDate } = await import('../../products/batchStatus');
+    const now = new Date('2026-12-02T03:00:00Z');
+    const lot = { expiryDate: '2026-12-01' };
+    expect(isCurrentReceiptDate(lot, 'America/Mexico_City', now)).toBe(true);
+    expect(isCurrentReceiptDate(lot, 'UTC', now)).toBe(false);
+  });
+
+  it('receives other STRICT on one identity with idempotency, business dates and FAR evidence', async () => {
+    const products = db.table(STORES.MENU);
+    const batches = db.table(STORES.PRODUCT_BATCHES);
+    await products.put(medicine({ metadata: { pharmacy: { kind: 'other' } } }));
+    const lot = { productId: 'product-1', id: 'a', manufacturerBatchId: 'A', expiryDate: '2099-01-01',
+      stock: 0, isActive: false, status: 'inactive', trackStock: false,
+      metadata: { farCostAuthorityV1: { state: 'unknown', unitCost: null, hasAcquisitionHistory: false } } };
+    await batches.put(lot);
+    const receive = (operationId, quantity, patch = {}) => addInventoryEntry({
+      operationId, productId: lot.productId, quantity, baseQuantity: quantity, unitCost: 90, batchId: 'a',
+      metadata: { farCostRequestV1: { state: 'positive' } }, ...patch
+    });
+    await expect(receive('expired', 1, { batchId: null, manufacturerBatchId: 'X', expiryDate: '2000-01-01' }))
+      .rejects.toMatchObject({ code: 'PHARMACY_EXPIRED_BATCH' });
+    await expect(receive('conflict', 1, { batchId: null, manufacturerBatchId: ' a ', expiryDate: '2098-01-01' }))
+      .rejects.toMatchObject({ code: 'BATCH_EXPIRY_CONFLICT' });
+    expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(0);
+    await Promise.all([receive('first', 3), receive('first', 3)]);
+    expect(await batches.get('a')).toMatchObject({ stock: 3, trackStock: true, isActive: true });
+    await receive('second', 2);
+    expect((await batches.get('a')).stock).toBe(5);
+    await receive('third', 2, { batchId: null, manufacturerBatchId: 'B', expiryDate: '2099-01-01', unitCost: 70 });
+    expect(await products.get(lot.productId)).toMatchObject({ stock: 7, cost: 84.2857 });
+    expect(await db.table(STORES.INVENTORY_EVENTS).count()).toBe(3);
+  });
+
   it('matches Cloud multilot cost, confirmed zero and unknown acquisition evidence', async () => {
     const products = db.table(STORES.MENU);
     const batches = db.table(STORES.PRODUCT_BATCHES);
