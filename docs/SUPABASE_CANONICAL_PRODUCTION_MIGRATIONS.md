@@ -191,3 +191,35 @@ pinned hash. The overlay and fetched history are removed on every exit path.
   unresolved. Before commercial activation, assess version negotiation or
   capability admission that preserves receipts, pending operations, and outbox.
   Do not transfer the QA risk acceptance to real businesses.
+
+## Historical receipt rewards · PR #748
+
+The isolated package `sales_history_receipt_748` admits only
+`20261228120000_sales_history_receipt_loyalty.sql` from reviewed main
+`f7049c9849fbdc9649d174a97f7aca014d84d298`. Its raw SHA-256 is
+`1a9db5b9d13411dbb010019ddc5d57db3b6beac3b1795ca7cafdf7a17bd07af9`.
+
+The read-only Production probe found 411 history rows through
+`20261227120000`, no candidate row and both expected function definitions.
+The digest of the ordered version, name and statement arrays was
+`5d3a255b872e909d211e3e98008efa19593a24b59e3a448e4add88b5aa2c1dbc`.
+The private runner directory contains one aborting marker per recorded version
+and the pinned file. No historical SQL or Preview migration is copied.
+The workflow removes this directory on exit.
+
+1. After review and merge, wait for the Vercel Production deployment for
+   `lanzo-pos` to be READY at the current full main SHA. Dispatch the canonical
+   workflow on `main` with `release_package=canonical`,
+   `isolated_release=sales_history_receipt_748`, `expected_versions=20261228120000`
+   and that SHA in `expected_git_sha`. Select `DRY_RUN` and leave both
+   confirmation and prior run ID empty.
+2. Review the successful run and its single pending file. For a separately
+   authorized release, use a new dispatch with the same main SHA and inputs,
+   `mode=APPLY`, the successful run ID in `dry_run_run_id` and the exact
+   confirmation `APPLY 20261228120000`. A changed SHA requires a new review
+   and dry run.
+3. The workflow repeats the preflight, verifies the prior proof and checks
+   the recorded name and ordered SQL statements against the approved file.
+   It checks the RPC and delegate signatures, source hashes, owner, ACL,
+   security mode and search path. On any mismatch stop and inspect read-only.
+   Never retry a write while its outcome is uncertain.
