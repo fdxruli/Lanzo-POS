@@ -78,6 +78,22 @@ beforeEach(() => {
 });
 
 describe('Inventory catalog accumulation and concurrency', () => {
+  it('distinguishes superseded product reads even after a newer read has completed', async () => {
+    const first = Promise.withResolvers();
+    const last = Promise.withResolvers();
+    queryMocks.queryInventoryCatalogProductById.mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ id: 'p', stock: 3 }).mockReturnValueOnce(last.promise);
+    const read = () => useInventoryCatalogStore.getState().reconcileProductById('p', { detailed: true });
+    const stale = read();
+    expect(await read()).toEqual({ status: 'completed' });
+    const current = read();
+    first.resolve({ id: 'p', stock: 0 });
+    expect(await stale).toEqual({ status: 'superseded' });
+    last.resolve({ id: 'p', stock: 5 });
+    expect(await current).toEqual({ status: 'completed' });
+    expect(useInventoryCatalogStore.getState().items[0].stock).toBe(5);
+  });
+
   it('accumulates 50 + 2 products instead of replacing the first page', async () => {
     const firstPage = makeProducts(0, 50);
     const secondPage = makeProducts(50, 2);

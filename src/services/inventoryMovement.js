@@ -1,3 +1,4 @@
+import { db } from './db/dexie';
 import {
   loadData,
   queryByIndex,
@@ -46,7 +47,13 @@ export const loadBatchesForManager = async (productId, options = {}) => {
       }
     };
   }
-  return await queryBatchManagerSnapshot({ productId, status: 'all', ...options });
+  return db.transaction('r', STORES.MENU, STORES.PRODUCT_BATCHES, async () => {
+    const [product, snapshot] = await Promise.all([
+      db.table(STORES.MENU).get(productId),
+      queryBatchManagerSnapshot({ productId, status: 'all', ...options })
+    ]);
+    return { ...snapshot, product: product ?? null };
+  });
 };
 
 export const loadNextBatchManagerPage = async (productId, options = {}) => (

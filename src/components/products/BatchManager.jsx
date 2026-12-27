@@ -16,7 +16,7 @@ import './BatchManager.css';
 
 export default function BatchManager({ selectedProductId, onProductSelect }) {
   const menu = useInventoryCatalogStore((state) => state.menu);
-  const refreshData = useInventoryCatalogStore((state) => state.loadInitialProducts);
+  const refreshData = useInventoryCatalogStore((state) => state.reconcileProductById);
 
   const selectedProductFromMenu = useMemo(
     () => menu.find((product) => product.id === selectedProductId),

@@ -116,6 +116,24 @@ describe('useBatchManagerController pagination', () => {
 
   afterEach(() => cleanup());
 
+  it('starts a new read after save even when a pre-save refresh is in flight', async () => {
+    const previous = deferred();
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+    mocks.loadBatchesForManager.mockReturnValueOnce(previous.promise).mockResolvedValueOnce({
+      ...snapshot('after'), product: { ...products['product-a'], stock: 5 }
+    });
+    mocks.refreshData.mockResolvedValueOnce({ status: 'superseded' });
+    act(() => { void result.current.refreshBatches(); });
+    await act(async () => {
+      const saved = await result.current.handleSaveBatch({ productId: 'product-a', stock: 5, cost: 3, price: 8 });
+      expect(saved).toMatchObject({ success: true, refreshFailed: false });
+    });
+    await act(async () => previous.resolve(snapshot('before')));
+    expect(result.current.productBatches[0].id).toBe('after');
+    expect(result.current.selectedProduct.stock).toBe(5);
+  });
+
   it('ignora una respuesta tardía del producto anterior', async () => {
     const requestA = deferred();
     const requestB = deferred();

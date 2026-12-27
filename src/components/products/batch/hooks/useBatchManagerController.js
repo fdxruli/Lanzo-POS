@@ -1,12 +1,12 @@
+import { inventoryContext } from '../../../../services/products/inventoryView';
+import { subscribeProductCatalogEvents } from '../../../../services/products/productCatalogEvents';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebounce } from '../../../../hooks/useDebounce';
 import { useInventoryCatalogStore } from '../../../../store/useInventoryCatalogStore';
 import {
   executeBatchWithPaymentSafe,
   executeProductionBatchSafe,
-  loadData,
-  searchProductsInDB,
-  STORES
+  searchProductsInDB
 } from '../../../../services/database';
 import { productRepository } from '../../../../services/products/productRepository';
 import { showMessageModal } from '../../../../services/utils';
@@ -70,7 +70,7 @@ export function useBatchManagerController({
   const searchRequestVersionRef = useRef(0);
   const [selectedProductSnapshot, setSelectedProductSnapshot] = useState(null);
   const [selectedProductLoadState, setSelectedProductLoadState] = useState('idle');
-  const [hydrateRetryVersion, setHydrateRetryVersion] = useState(0);
+  const context = inventoryContext();
   const [archivingBatchId, setArchivingBatchId] = useState(null);
   const archiveInFlightRef = useRef(false);
   const localBatchesRef = useRef([]);
@@ -80,62 +80,15 @@ export function useBatchManagerController({
   selectedProductIdRef.current = selectedProductId;
 
   const resolvedSelectedProduct = useMemo(() => {
-    if (!selectedProductId) return null;
+    if (!selectedProductId || selectedProductLoadState === 'not-found') return null;
     if (selectedProductSnapshot?.id === selectedProductId) return selectedProductSnapshot;
     if (selectedProduct?.id === selectedProductId) return selectedProduct;
     return null;
-  }, [selectedProduct, selectedProductId, selectedProductSnapshot]);
+  }, [selectedProduct, selectedProductId, selectedProductSnapshot, selectedProductLoadState]);
+
 
   useEffect(() => {
-    let isActive = true;
-
-    const hydrateSelectedProduct = async () => {
-      if (!selectedProductId) {
-        if (isActive) {
-          setSelectedProductSnapshot(null);
-          setSelectedProductLoadState('idle');
-        }
-        return;
-      }
-
-      if (selectedProduct?.id === selectedProductId) {
-        if (isActive) {
-          setSelectedProductSnapshot(selectedProduct);
-          setSelectedProductLoadState('ready');
-        }
-        return;
-      }
-
-      if (selectedProductSnapshot?.id === selectedProductId) {
-        if (isActive) setSelectedProductLoadState('ready');
-        return;
-      }
-
-      if (isActive) setSelectedProductLoadState('loading');
-      try {
-        const productFromDB = await loadData(STORES.MENU, selectedProductId);
-        if (isActive) {
-          setSelectedProductSnapshot(productFromDB || null);
-          setSelectedProductLoadState(productFromDB ? 'ready' : 'not-found');
-        }
-      } catch (error) {
-        Logger.error('Error hidratando producto seleccionado en lotes:', error);
-        if (isActive) {
-          setSelectedProductSnapshot(null);
-          setSelectedProductLoadState('error');
-        }
-      }
-    };
-
-    hydrateSelectedProduct();
-
-    return () => {
-      isActive = false;
-    };
-  }, [hydrateRetryVersion, selectedProduct, selectedProductId, selectedProductSnapshot?.id]);
-
-  useEffect(() => {
-    if (resolvedSelectedProduct) {
+    if (resolvedSelectedProduct?.name) {
       setSearchTerm(resolvedSelectedProduct.name);
       setFilteredProducts([]);
       setSearchStatus('idle');
@@ -144,7 +97,7 @@ export function useBatchManagerController({
       setFilteredProducts([]);
       setSearchStatus('idle');
     }
-  }, [resolvedSelectedProduct, selectedProductId]);
+  }, [resolvedSelectedProduct?.name, selectedProductId]);
 
   useEffect(() => {
     let isActive = true;
@@ -154,7 +107,7 @@ export function useBatchManagerController({
       const term = debouncedSearchTerm.trim();
 
       if (!term) {
-        if (isActive && searchRequestVersion === searchRequestVersionRef.current) {
+        if (isActive && context === inventoryContext() && searchRequestVersion === searchRequestVersionRef.current) {
           setFilteredProducts([]);
           setSearchStatus('idle');
         }
@@ -163,27 +116,27 @@ export function useBatchManagerController({
 
       const selectedName = (resolvedSelectedProduct?.name || '').trim().toLowerCase();
       if (selectedName && term.toLowerCase() === selectedName) {
-        if (isActive && searchRequestVersion === searchRequestVersionRef.current) {
+        if (isActive && context === inventoryContext() && searchRequestVersion === searchRequestVersionRef.current) {
           setFilteredProducts([]);
           setSearchStatus('idle');
         }
         return;
       }
 
-      if (isActive && searchRequestVersion === searchRequestVersionRef.current) {
+      if (isActive && context === inventoryContext() && searchRequestVersion === searchRequestVersionRef.current) {
         setSearchStatus('loading');
         setFilteredProducts([]);
       }
       try {
         const results = await searchProductsInDB(term);
-        if (isActive && searchRequestVersion === searchRequestVersionRef.current) {
+        if (isActive && context === inventoryContext() && searchRequestVersion === searchRequestVersionRef.current) {
           const suggestions = results.slice(0, 10);
           setFilteredProducts(suggestions);
           setSearchStatus(suggestions.length > 0 ? 'results' : 'empty');
         }
       } catch (error) {
         Logger.error('Error buscando productos para lotes:', error);
-        if (isActive && searchRequestVersion === searchRequestVersionRef.current) {
+        if (isActive && context === inventoryContext() && searchRequestVersion === searchRequestVersionRef.current) {
           setFilteredProducts([]);
           setSearchStatus('error');
         }
@@ -195,7 +148,7 @@ export function useBatchManagerController({
     return () => {
       isActive = false;
     };
-  }, [debouncedSearchTerm, resolvedSelectedProduct?.name, searchRetryVersion]);
+  }, [context, debouncedSearchTerm, resolvedSelectedProduct?.name, searchRetryVersion, selectedProductId]);
 
   const updateSearchTerm = useCallback((value) => {
     searchRequestVersionRef.current += 1;
@@ -255,14 +208,15 @@ export function useBatchManagerController({
     });
   }, []);
 
-  const fetchBatches = useCallback(async ({ refresh = false } = {}) => {
+  const fetchBatches = useCallback(async ({ refresh = false, afterWrite = false, fallbackProduct } = {}) => {
     if (!selectedProductId) {
       requestVersionRef.current += 1;
       resetBatchView();
       return { success: true };
     }
 
-    if (initialRequestRef.current?.productId === selectedProductId) {
+    if (context !== inventoryContext() || selectedProductIdRef.current !== selectedProductId) return { stale: true };
+    if (!afterWrite && initialRequestRef.current?.productId === selectedProductId) {
       return initialRequestRef.current.promise;
     }
 
@@ -281,10 +235,13 @@ export function useBatchManagerController({
           pageSize: BATCH_MANAGER_PAGE_SIZE
         });
         if (
-          requestVersion !== requestVersionRef.current
+          context !== inventoryContext() || requestVersion !== requestVersionRef.current
           || selectedProductIdRef.current !== productId
         ) return { success: false, stale: true };
 
+        const product = data.product === undefined ? fallbackProduct : data.product;
+        if (product !== undefined) setSelectedProductSnapshot(product);
+        setSelectedProductLoadState(data.product === null ? 'not-found' : 'ready');
         localBatchesRef.current = data.items;
         setLocalBatches(data.items);
         setNextCursor(data.nextCursor);
@@ -298,9 +255,10 @@ export function useBatchManagerController({
         return { success: true };
       } catch (error) {
         if (
-          requestVersion !== requestVersionRef.current
+          context !== inventoryContext() || requestVersion !== requestVersionRef.current
           || selectedProductIdRef.current !== productId
         ) return { success: false, stale: true };
+        if (!hasBatchSummaryRef.current) setSelectedProductLoadState('error');
         Logger.error('Error cargando lotes:', error);
         if (hasBatchSummaryRef.current) markBatchSnapshotStale(productId);
         setBatchLoadError(hasBatchSummaryRef.current ? 'refresh' : 'initial');
@@ -321,7 +279,7 @@ export function useBatchManagerController({
       if (initialRequestRef.current?.promise === request) initialRequestRef.current = null;
     });
     return request;
-  }, [clearBatchSnapshotStale, markBatchSnapshotStale, resetBatchView, selectedProductId]);
+  }, [context, clearBatchSnapshotStale, markBatchSnapshotStale, resetBatchView, selectedProductId]);
 
   const loadMoreBatches = useCallback(async () => {
     if (!selectedProductId || !hasMore || !nextCursor || nextPageRequestRef.current) {
@@ -341,7 +299,7 @@ export function useBatchManagerController({
           pageSize: BATCH_MANAGER_PAGE_SIZE
         });
         if (
-          requestVersion !== requestVersionRef.current
+          context !== inventoryContext() || requestVersion !== requestVersionRef.current
           || selectedProductIdRef.current !== productId
         ) return { success: false, stale: true };
 
@@ -374,35 +332,41 @@ export function useBatchManagerController({
       if (nextPageRequestRef.current === request) nextPageRequestRef.current = null;
     });
     return request;
-  }, [hasMore, nextCursor, selectedProductId]);
+  }, [context, hasMore, nextCursor, selectedProductId]);
 
-  const refreshAfterMutation = useCallback(async () => {
-    let batchesRefreshed = null;
-    try {
-      batchesRefreshed = await fetchBatches({ refresh: true });
-    } catch (error) {
-      Logger.error('No se pudieron actualizar los lotes después del movimiento:', error);
-    }
-    let catalogRefreshed = true;
-    try {
-      catalogRefreshed = (await refreshData()) !== false;
-    } catch (error) {
-      Logger.error('No se pudo actualizar el catálogo después del movimiento de lotes:', error);
-      catalogRefreshed = false;
-    }
-    return batchesRefreshed?.success === true && catalogRefreshed;
-  }, [fetchBatches, refreshData]);
+  const refreshAfterMutation = useCallback(async (fallbackProduct) => {
+    if (context !== inventoryContext() || selectedProductIdRef.current !== selectedProductId) return true;
+    markBatchSnapshotStale(selectedProductId);
+    const [batches, catalog] = await Promise.allSettled([
+      fetchBatches({ refresh: true, afterWrite: true, fallbackProduct }),
+      Promise.resolve().then(() => refreshData(selectedProductId, { detailed: true }))
+    ]);
+    if (batches.value?.stale) return true;
+    return batches.value?.success === true && catalog.status === 'fulfilled'
+      && catalog.value !== false && catalog.value?.status !== 'failed';
+  }, [context, fetchBatches, markBatchSnapshotStale, refreshData, selectedProductId]);
 
   const refreshBatches = useCallback(() => fetchBatches({ refresh: true }), [fetchBatches]);
   const retrySelectedProductHydration = useCallback(() => {
     setSelectedProductLoadState('loading');
-    setHydrateRetryVersion((version) => version + 1);
-  }, []);
+    return fetchBatches();
+  }, [fetchBatches]);
+
+  useEffect(() => {
+    if (!selectedProductId) return;
+    return subscribeProductCatalogEvents((event) => {
+      if (event.productIds?.includes(selectedProductId)) {
+        void fetchBatches({ refresh: true, afterWrite: true });
+      }
+    });
+  }, [fetchBatches, selectedProductId]);
 
   useEffect(() => {
     requestVersionRef.current += 1;
     initialRequestRef.current = null;
     nextPageRequestRef.current = null;
+    setSelectedProductSnapshot(null);
+    setSelectedProductLoadState(selectedProductId ? 'loading' : 'idle');
     setIsLoadingInitial(Boolean(selectedProductId));
     setIsLoadingNextPage(false);
     setIsRefreshing(false);
@@ -478,6 +442,7 @@ export function useBatchManagerController({
 
     const originalBatchForEdit = isEditing ? batchToEdit : null;
     const isBatchSnapshotWritable = () => {
+      if (context !== inventoryContext() || selectedProductIdRef.current !== selectedProductId) return false;
       if (staleBatchRequestVersionByProductRef.current.has(String(selectedProductId))) return false;
       if (!isEditing) return true;
       const submittedProductId = batchData?.productId ?? batchData?.product_id;
@@ -532,9 +497,10 @@ export function useBatchManagerController({
         }
 
         productConfigPersisted = true;
+        if (context !== inventoryContext() || selectedProductIdRef.current !== selectedProductId) return false;
         setSelectedProductSnapshot(updatedProduct);
         try {
-          await useInventoryCatalogStore.getState().loadInitialProducts();
+          await useInventoryCatalogStore.getState().reconcileProductById(selectedProductId);
         } catch (error) {
           Logger.error('No se pudo actualizar el catálogo después de habilitar el control de lotes:', error);
         }
@@ -569,17 +535,10 @@ export function useBatchManagerController({
       rawMaterialsCost = saveBatchResult.rawMaterialsCost || 0;
 
       const authoritativeProduct = saveBatchResult?.response?.product;
-      if (authoritativeProduct?.id === resolvedSelectedProduct.id) {
-        setSelectedProductSnapshot(cloudProductToLocal(authoritativeProduct, resolvedSelectedProduct));
-      } else if (batchData.updateGlobalPrice) {
-        // Free/local and offline saves apply the same parent-price intent transactionally.
-        setSelectedProductSnapshot((current) => ({
-          ...(current || resolvedSelectedProduct),
-          price: batchData.price
-        }));
-      }
-
-      const refreshed = await refreshAfterMutation();
+      const fallbackProduct = authoritativeProduct?.id === resolvedSelectedProduct.id
+        ? cloudProductToLocal(authoritativeProduct, resolvedSelectedProduct)
+        : batchData.updateGlobalPrice ? { ...resolvedSelectedProduct, price: batchData.price } : undefined;
+      const refreshed = await refreshAfterMutation(fallbackProduct);
       const action = isEditing ? 'Lote actualizado' : 'Lote registrado';
       const previousStock = isEditing ? Number(originalBatchForEdit?.stock) || 0 : 0;
       const nextStock = Number(batchData.stock) || 0;
@@ -611,7 +570,7 @@ export function useBatchManagerController({
       showMessageModal(`Error: ${error.message}`);
       return false;
     }
-  }, [batchToEdit, findCurrentBatch, markBatchSnapshotStale, refreshAfterMutation, resolvedSelectedProduct, selectedProductId, summaryReady]);
+  }, [batchToEdit, context, findCurrentBatch, markBatchSnapshotStale, refreshAfterMutation, resolvedSelectedProduct, selectedProductId, summaryReady]);
 
   const handleDeleteBatch = useCallback(async (batch) => {
     const archiveBatch = findCurrentBatch(batch);
@@ -651,7 +610,13 @@ export function useBatchManagerController({
         required: false
       });
 
-      if (userNote === null) return false;
+      if (userNote === null || context !== inventoryContext() || selectedProductIdRef.current !== selectedProductId) return false;
+      const current = findCurrentBatch(archiveBatch);
+      if (!current || staleBatchRequestVersionByProductRef.current.has(String(selectedProductId))
+        || hasBatchChangedSinceSnapshot(archiveBatch, current)) {
+        showMessageModal(BATCH_EDIT_CONFLICT_MESSAGE);
+        return false;
+      }
 
       const finalNote = userNote.trim() ? ` - Nota del usuario: ${userNote.trim()}` : '';
       const archivedBatch = {
@@ -714,7 +679,7 @@ export function useBatchManagerController({
       archiveInFlightRef.current = false;
       setArchivingBatchId(null);
     }
-  }, [adjustInventoryValue, findCurrentBatch, markBatchSnapshotStale, refreshAfterMutation, selectedProductId, summaryReady]);
+  }, [adjustInventoryValue, context, findCurrentBatch, markBatchSnapshotStale, refreshAfterMutation, selectedProductId, summaryReady]);
 
   return {
     isModalOpen,

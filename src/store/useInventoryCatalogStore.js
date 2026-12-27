@@ -252,6 +252,7 @@ export const useInventoryCatalogStore = create((set, get) => ({
     const readRuntime = runtimeKey(captureRuntimeReadiness().runtime);
     const readActorGeneration = actorRuntimeController.getState().generation;
     const view = currentView(get());
+    const reconciliationGeneration = catalogReconciliationGeneration;
     const pageSize = get().pageSize;
     set({
       requestVersion: version,
@@ -273,6 +274,9 @@ export const useInventoryCatalogStore = create((set, get) => ({
         || (readRuntime && readRuntime !== runtimeKey(captureRuntimeReadiness().runtime))
         || readActorGeneration !== actorRuntimeController.getState().generation) return false;
 
+      if (reconciliationGeneration !== catalogReconciliationGeneration) {
+        return get().loadFirstPage({ includeCategories, assertCurrent });
+      }
       set({
         items: result.data,
         menu: result.data,
@@ -314,6 +318,9 @@ export const useInventoryCatalogStore = create((set, get) => ({
     ) return false;
 
     const version = state.requestVersion;
+    const generation = catalogReconciliationGeneration;
+    const readRuntime = runtimeKey(captureRuntimeReadiness().runtime);
+    const actor = actorRuntimeController.getState().generation;
     const view = currentView(state);
     set({ isLoadingNextPage: true, isLoading: true });
     try {
@@ -322,7 +329,13 @@ export const useInventoryCatalogStore = create((set, get) => ({
         cursor: state.nextCursor,
         pageSize: state.pageSize
       });
-      if (get().requestVersion !== version || !isSameView(get(), view)) return false;
+      if (get().requestVersion !== version || !isSameView(get(), view)
+        || readRuntime !== runtimeKey(captureRuntimeReadiness().runtime)
+        || actor !== actorRuntimeController.getState().generation) return false;
+      if (generation !== catalogReconciliationGeneration) {
+        set({ isLoadingNextPage: false });
+        return get().loadNextPage();
+      }
 
       set((current) => {
         const items = mergeCatalogItems(current.items, result.data);
@@ -454,9 +467,10 @@ export const useInventoryCatalogStore = create((set, get) => ({
       : get().loadFirstPage({ includeCategories: true })
   ),
 
-  reconcileProductById: async (productId) => {
-    if (!productId || isDatabaseRecoveryPending() || !captureRuntimeReadiness().ready) return false;
-    const version = (productReconciliationVersions.get(productId) || 0) + 1;
+  reconcileProductById: async (productId, { detailed = false } = {}) => {
+    const result = (status) => detailed ? { status } : status === 'completed';
+    if (!productId || isDatabaseRecoveryPending() || !captureRuntimeReadiness().ready) return result('pending');
+    const version = Symbol(productId);
     productReconciliationVersions.set(productId, version);
     catalogReconciliationGeneration += 1;
     const stateAtStart = get();
@@ -479,23 +493,23 @@ export const useInventoryCatalogStore = create((set, get) => ({
         ...view, assertCurrent: assertReadContextCurrent
       });
       assertReadContextCurrent();
-      if (productReconciliationVersions.get(productId) !== version) return false;
-      if (get().requestVersion !== requestVersion || !isSameView(get(), view)) return false;
+      if (productReconciliationVersions.get(productId) !== version) return result('superseded');
+      if (get().requestVersion !== requestVersion || !isSameView(get(), view)) return result('superseded');
       if ((readRuntime && readRuntime !== runtimeKey(captureRuntimeReadiness().runtime))
-        || readActorGeneration !== actorRuntimeController.getState().generation) return false;
+        || readActorGeneration !== actorRuntimeController.getState().generation) return result('superseded');
 
       set((state) => {
         const items = reconcileCatalogItems(state.items, productId, product);
         return { items, menu: items, ...(readRuntime ? { catalogReadEvidence: { epoch: readEpoch, productId, runtime: readRuntime, actorGeneration: readActorGeneration, requestVersion } } : {}) };
       });
-      return true;
+      return result('completed');
     } catch (error) {
       if (isExpectedTenantLifecycleError(error)) {
         resetInvalidationState(set);
       } else if (!handleStructuralError(error, set, 'inventory-catalog-reconcile-product')) {
         Logger.error('[InventoryCatalogStore] Error reconciliando producto:', error);
       }
-      return false;
+      return result(isExpectedTenantLifecycleError(error) || isDatabaseRecoveryPending() ? 'pending' : 'failed');
     } finally {
       if (productReconciliationVersions.get(productId) === version) {
         productReconciliationVersions.delete(productId);

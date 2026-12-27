@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { useBatchManagerController } from '../batch/hooks/useBatchManagerController';
 import ProductList from '../ProductList';
 import InventoryEntryModal from '../InventoryEntryModal';
-import { markInventoryEntrySynced } from '../../../services/inventory/inventoryEntryService';
+import * as inventoryEntry from '../../../services/inventory/inventoryEntryService';
+import * as inventoryView from '../../../services/products/inventoryView';
+import { posSyncOrchestrator } from '../../../services/sync/posSyncOrchestrator';
+import { addInventoryEntry, markInventoryEntrySynced } from '../../../services/inventory/inventoryEntryService';
 import { productCloudRepository } from '../../../services/products/productCloudRepository';
 import { db, STORES } from '../../../services/db/dexie';
 import { openTestTenantRuntime, closeTestTenantRuntime } from '../../../test/tenantRuntimeTestHarness';
@@ -63,7 +67,8 @@ vi.mock('../../../hooks/useFeatureConfig', () => ({
 vi.mock('../../../store/useInventoryCatalogStore', () => ({
   useInventoryCatalogStore: (selector) => selector(mocks.catalogState)
 }));
-vi.mock('../../../services/database', () => ({
+vi.mock('../../../services/database', async () => ({
+  STORES: (await import('../../../services/db/dexie')).STORES,
   searchProductsInDB: mocks.searchProductsInDB,
   queryBatchesByProductIdsAndActive: mocks.queryBatchesByProductIdsAndActive
 }));
@@ -106,6 +111,70 @@ describe('Free/Local pharmacy receipt from the product action', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([false, true])('keeps card, manager and destination in sync across receipts (search %s)', async (search) => {
+    const product = { id: 'view-stock', name: 'Vista', isActive: true, price: 100, cost: 0,
+      stock: 0, committedStock: 0, trackStock: true, expirationMode: 'STRICT',
+      recipe: [], batchManagement: { enabled: true },
+      metadata: { pharmacy: { version: 1, kind: 'other', status: 'confirmed' } } };
+    await db.table(STORES.MENU).put(product);
+    const manager = renderHook(() => useBatchManagerController({
+      selectedProductId: product.id, onProductSelect: vi.fn(), refreshData: vi.fn()
+    })).result;
+    render(<ProductList products={search ? [] : [product]} categories={[]} isLoading={false} />);
+    if (search) {
+      mocks.searchProductsInDB.mockResolvedValueOnce([product]);
+      fireEvent.change(screen.getByRole('textbox', { name: 'Buscar productos' }), { target: { value: 'Vista' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Buscar' }));
+      await screen.findByText('Vista');
+    }
+    await waitFor(() => expect(manager.current.selectedProduct?.stock).toBe(0), { timeout: 2000 });
+    fireEvent.click(screen.getByRole('button', { name: '＋ Agregar existencia' }));
+    await chooseNewMedicineBatch();
+    const receive = (operationId, quantity, unitCost, batchId = null) => addInventoryEntry({
+      productId: product.id, operationId, quantity, unitCost, batchId,
+      ...(!batchId ? { manufacturerBatchId: operationId, expiryDate: '2099-01-01' } : {})
+    });
+    const first = await receive('LOT-A', 3, 90);
+    expect(first.newStock).toBe(3);
+    await waitFor(() => expect(screen.getByRole('article').textContent).toContain('Físicas 3 ·'), { timeout: 2000 });
+    await waitFor(() => expect(manager.current.totalStock).toBe(3), { timeout: 2000 });
+    expect(manager.current.selectedProduct.stock).toBe(3);
+    const picker = screen.getByLabelText('Lote');
+    fireEvent.change(picker, { target: { value: first.batch.id } });
+    await receive('repeat-A', 2, 90, first.batch.id);
+    await waitFor(() => expect(screen.getByRole('article').textContent).toContain('Físicas 5 ·'), { timeout: 2000 });
+    await waitFor(() => expect(manager.current.totalStock).toBe(5), { timeout: 2000 });
+    expect(manager.current.selectedProduct.stock).toBe(5);
+    await screen.findByRole('option', { name: /LOT-A .*5 pza/ });
+    await receive('LOT-B', 2, 70);
+    await waitFor(() => expect(screen.getByRole('article').textContent).toContain('Físicas 7 ·'), { timeout: 2000 });
+    await waitFor(() => expect(manager.current.totalStock).toBe(7), { timeout: 2000 });
+    expect(manager.current.selectedProduct.stock).toBe(7);
+    await screen.findByRole('option', { name: /LOT-B .*2 pza/ });
+    expect(picker.value).toBe(first.batch.id);
+    expect(manager.current.inventoryValue).toBe(590);
+    expect(manager.current.productBatches).toHaveLength(2);
+    expect(screen.getByRole('article')).toHaveTextContent('15.7%');
+    expect(screen.getByRole('article')).toHaveTextContent('Vigentes para venta 7');
+    expect((await db.table(STORES.MENU).get(product.id)).cost).toBeCloseTo(590 / 7, 4);
+  });
+
+  it('does not add the entry twice while waiting for the catalog after commit', async () => {
+    const product = { id: 'quick', name: 'Entrada', price: 100, stock: 0, isActive: true, trackStock: true };
+    await db.table(STORES.MENU).put(product);
+    let release;
+    const completion = new Promise((resolve) => { release = resolve; });
+    render(<InventoryEntryModal product={product} onClose={vi.fn()} onCompleted={() => completion} />);
+    fireEvent.change(screen.getByLabelText(/Cantidad a recibir/i), { target: { value: '3' } });
+    const button = screen.getByRole('button', { name: 'Agregar existencia' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await screen.findByText(/Entrada registrada. Existencia: 3/);
+    expect(screen.queryByText(/Total estimado/)).toBeNull();
+    expect(await db.table(STORES.INVENTORY_EVENTS).where('productId').equals(product.id).count()).toBe(1);
+    await act(async () => release());
+  });
+
   it('opens the real receipt modal, receives 10 documented units and persists batch and history', async () => {
     render(<ProductList products={[{
       id: 'medicine-vi', name: 'Medicamento VI', stock: 0, cost: 5, price: 20,
@@ -138,11 +207,6 @@ describe('Free/Local pharmacy receipt from the product action', () => {
   });
 
   it('selects a zero-stock medicine identity for a documented local receipt', async () => {
-    await db.table(STORES.PRODUCT_BATCHES).put({
-      id: 'empty-ui-batch', productId: 'medicine-vi', stock: 0, isActive: false,
-      status: 'inactive', committedStock: 0, trackStock: false, attributes: null,
-      manufacturerBatchId: 'VI-UI-EMPTY-001', expiryDate: '2027-12-31'
-    });
     render(<ProductList products={[{
       id: 'medicine-vi', name: 'Medicamento VI', stock: 0, cost: 5, price: 20,
       trackStock: true, isActive: true, expirationMode: 'STRICT', recipe: [],
@@ -153,7 +217,14 @@ describe('Free/Local pharmacy receipt from the product action', () => {
     fireEvent.click(screen.getByRole('button', { name: '＋ Recibir medicamento' }));
     await screen.findByRole('dialog', { name: 'Recepción de medicamento' });
     const batchPicker = await screen.findByLabelText('Lote');
+    await screen.findByText(/Sin lotes registrados/);
+    await db.table(STORES.PRODUCT_BATCHES).put({
+      id: 'empty-ui-batch', productId: 'medicine-vi', stock: 0, isActive: false,
+      status: 'inactive', committedStock: 0, trackStock: false, attributes: null,
+      manufacturerBatchId: 'VI-UI-EMPTY-001', expiryDate: '2027-12-31'
+    });
     expect(await screen.findByRole('option', { name: /VI-UI-EMPTY-001/ })).toBeInTheDocument();
+    expect(screen.getByRole('article')).not.toHaveTextContent('Sin lotes registrados');
     expect(batchPicker).toHaveValue('');
     fireEvent.change(batchPicker, { target: { value: 'empty-ui-batch' } });
     fireEvent.change(screen.getByLabelText(/Cantidad a recibir/i), { target: { value: '3' } });
@@ -303,6 +374,40 @@ describe('Cloud pharmacy receipt history', () => {
     cleanup();
     closeTestTenantRuntime();
     vi.restoreAllMocks();
+  });
+
+  it('keeps a Cloud ACK separate from delayed projection and retries only the read', async () => {
+    list.mockResolvedValue(result());
+    await db.table(STORES.MENU).put({ ...medicine('A'), syncStatus: 'synced', serverVersion: 4,
+      lastSyncedAt: receipt.receivedAt, pendingOperationId: null });
+    const events = db.table(STORES.INVENTORY_EVENTS);
+    const submit = vi.spyOn(inventoryEntry, 'addInventoryEntry').mockImplementation(async ({ operationId }) => {
+      await events.put(localEvent(operationId, { cloudConfirmed: true, localReconciliationPending: true }));
+      return { pending: true };
+    });
+    const send = vi.spyOn(posSyncOrchestrator, 'processOutbox').mockResolvedValue(undefined);
+    render(view('A'));
+    await chooseNewMedicineBatch();
+    fireEvent.change(screen.getByLabelText(/Cantidad a recibir/i), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText(/Lote del fabricante/i), { target: { value: 'LOTE-QA' } });
+    fireEvent.change(screen.getByLabelText(/Caducidad del lote/i), { target: { value: '2099-12-31' } });
+    fireEvent.change(screen.getByLabelText(/^Proveedor/i), { target: { value: 'Distribuidora QA' } });
+    fireEvent.change(screen.getByLabelText(/Referencia del comprobante/i), { target: { value: 'FAC-CLOUD' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar recepción' }));
+    await screen.findByText(/Confirmada en Nube. Actualización local pendiente/);
+    expect(screen.queryByText('Verificar recepción')).toBeNull();
+    const [entry] = await events.toArray();
+    const delay = Promise.withResolvers();
+    const read = inventoryView.readInventoryView;
+    vi.spyOn(inventoryView, 'readInventoryView').mockRejectedValueOnce(new Error('temporary'))
+      .mockImplementationOnce(async (...args) => { await delay.promise; return read(...args); });
+    await events.update(entry.id, { synced: true, localReconciliationPending: false });
+    await db.table(STORES.MENU).update('A', { stock: 10, serverVersion: 5 });
+    delay.resolve();
+    await screen.findByText(/Vista actualizada. Existencia: 10/);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Confirmar recepción' })).toBeDisabled();
   });
 
   it('shows a historical Free actor-bound receipt as indeterminate while retaining its documentation', async () => {

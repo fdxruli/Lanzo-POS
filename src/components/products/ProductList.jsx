@@ -5,7 +5,9 @@ import { getLicenseKeyFromDetails, isCloudProductsSyncEnabled } from '../../serv
 import { useFeatureConfig } from '../../hooks/useFeatureConfig';
 import { useInventoryCatalogStore } from '../../store/useInventoryCatalogStore';
 import { useCatalogReconnect } from '../../hooks/useCatalogReconnect';
-import { queryBatchesByProductIdsAndActive, searchProductsInDB } from '../../services/database';
+import { useInventoryView } from '../../hooks/useInventoryView';
+import { isBatchArchived } from '../../services/products/batchStatus';
+import { searchProductsInDB } from '../../services/database';
 import {
   INVENTORY_UNCATEGORIZED_FILTER,
   isInventoryCatalogEligible,
@@ -74,6 +76,8 @@ export default function ProductList({ products, categories = [], isLoading, onEd
   const canVerifyCloud = cloudProductsEnabled && canManageProducts && canManageInventory && !reviewOnly;
   const isPharmacyBusiness = features.activeRubros?.includes('farmacia') === true;
   const { rows: laboratories, identity: laboratoryCatalogIdentity } = usePharmacyLaboratoryCatalog(isPharmacyBusiness);
+  // Catalog events may reload identical laboratory rows during a receipt.
+  const laboratoryRevision = useMemo(() => JSON.stringify(laboratories), [laboratories]);
   const laboratoriesById = useMemo(() => {
     const byId = new Map();
     for (const row of laboratories) {
@@ -112,7 +116,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
   const [productForWaste, setProductForWaste] = useState(null);
   const [productForInventoryEntry, setProductForInventoryEntry] = useState(null);
   const [productForRecovery, setProductForRecovery] = useState(null);
-  const [batchSummaries, setBatchSummaries] = useState(() => new Map());
+  const reconcile = useInventoryCatalogStore((state) => state.reconcileProductById);
 
   // LEER DE LA BD CENTRAL: Estado para el filtro desplegable de activos/inactivos
   const statusFilter = useInventoryCatalogStore((state) => state.filters.status || 'active');
@@ -120,6 +124,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
   const setFilters = useInventoryCatalogStore((state) => state.setFilters);
 
   useEffect(() => {
+    setProductForInventoryEntry(null);
     setSearchResults([]);
     setSearchResultsIdentity(null);
     setSearchConnection(null);
@@ -239,7 +244,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
         if (searchTimeout.current === timeoutId) searchTimeout.current = null;
       }
     };
-  }, [appliedSearchTerm, catalogBlocked, categoryFilter, isPharmacyBusiness, laboratoryCatalogIdentity, laboratories, pharmacyFilters, reconnect, reviewOnly, searchExecution, statusFilter]);
+  }, [appliedSearchTerm, catalogBlocked, categoryFilter, isPharmacyBusiness, laboratoryCatalogIdentity, laboratoryRevision, pharmacyFilters, reconnect, reviewOnly, searchExecution, statusFilter]);
 
   const isSearchMode = appliedSearchTerm.length > 0;
   const hasSearchFilters = isPharmacyBusiness && hasPharmacySearchFilters(pharmacyFilters);
@@ -259,49 +264,55 @@ export default function ProductList({ products, categories = [], isLoading, onEd
       categoryId: categoryFilter
     }));
   }, [catalogBlocked, categoryFilter, isCatalogSearchActive, laboratoryCatalogIdentity, products, reconnect, reviewOnly, searchConnection, searchResults, searchResultsIdentity, statusFilter]);
-  const visibleProductIds = useMemo(() => displayProducts.map((product) => product.id).filter(Boolean), [displayProducts]);
+  // A store reconciliation can replace the page without changing the observed keys.
+  const visibleKeys = useMemo(() => JSON.stringify(displayProducts.map((row) => row.id).filter(Boolean)), [displayProducts]);
+  const visibleProductIds = useMemo(() => JSON.parse(visibleKeys), [visibleKeys]);
 
-  useEffect(() => {
-    if (catalogBlocked) return;
-    let cancelled = false;
-    queryBatchesByProductIdsAndActive(visibleProductIds)
-      .then((batches) => {
-        if (cancelled) return;
-        const grouped = new Map();
-        for (const batch of batches) {
-          const id = batch?.productId ?? batch?.product_id;
-          if (!id) continue;
-          const rows = grouped.get(id) || [];
-          rows.push(batch);
-          grouped.set(id, rows);
-        }
-        const summaries = getProductBatchSummaryMap(batches);
-        setBatchSummaries(new Map(displayProducts.filter((product) => product?.id).map((product) => {
-          const rows = grouped.get(product.id) || [];
-          const strictExpiryGuard = isStrictExpiryBatchManagedProduct(product)
-            ? {
-                ...getStrictExpirySaleGuard({ product, batches: rows, businessTimeZone }),
-                batchRecordCount: rows.length
-              }
-            : null;
-          return [product.id, {
-            ...(summaries.get(product.id) || {}),
-            strictExpiryGuard,
-            strictExpiryVerificationPending: rows.some((batch) => (
-              batch?.localReconciliationPending === true
-              || ['pending_reconciliation', 'reconciliation_pending'].includes(batch?.localProjectionStatus)
-            )),
-            batchSummaryState: 'loaded'
-          }];
-        })));
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setBatchSummaries(new Map(displayProducts.filter((product) => product?.id)
-          .map((product) => [product.id, { batchSummaryState: 'error' }])));
-      });
-    return () => { cancelled = true; };
-  }, [businessTimeZone, catalogBlocked, displayProducts, visibleProductIds]);
+  const view = useInventoryView(visibleProductIds, laboratoryCatalogIdentity);
+  const cardProducts = useMemo(() => {
+    if (!view?.products || reviewOnly) return displayProducts;
+    const current = new Map(view.products.filter(Boolean).map((row) => [row.id, row]));
+    return displayProducts.map((row) => current.get(row.id) || row)
+      .filter((row) => !isCatalogSearchActive || isInventoryCatalogEligible(row, {
+        status: statusFilter, productType: 'sellable', categoryId: categoryFilter
+      }));
+  }, [categoryFilter, displayProducts, isCatalogSearchActive, reviewOnly, statusFilter, view]);
+  const batchSummaries = useMemo(() => {
+    if (!view) return new Map();
+    if (view.error) return new Map(visibleProductIds.map((id) => [id, { batchSummaryState: 'error' }]));
+    const counts = new Map();
+    for (const row of view.batches) {
+      if (!isBatchArchived(row)) counts.set(row.productId, (counts.get(row.productId) || 0) + 1);
+    }
+    const batches = view.batches.filter((row) => row.isActive === true);
+    const grouped = new Map();
+    for (const batch of batches) {
+      const id = batch?.productId ?? batch?.product_id;
+      if (!id) continue;
+      const rows = grouped.get(id) || [];
+      rows.push(batch);
+      grouped.set(id, rows);
+    }
+    const summaries = getProductBatchSummaryMap(batches);
+    return new Map(cardProducts.filter((product) => product?.id).map((product) => {
+      const rows = grouped.get(product.id) || [];
+      const strictExpiryGuard = isStrictExpiryBatchManagedProduct(product)
+        ? {
+            ...getStrictExpirySaleGuard({ product, batches: rows, businessTimeZone }),
+            batchRecordCount: counts.get(product.id) || 0
+          }
+        : null;
+      return [product.id, {
+        ...(summaries.get(product.id) || {}),
+        strictExpiryGuard,
+        strictExpiryVerificationPending: rows.some((batch) => (
+          batch?.localReconciliationPending === true
+          || ['pending_reconciliation', 'reconciliation_pending'].includes(batch?.localProjectionStatus)
+        )),
+        batchSummaryState: 'loaded'
+      }];
+    }));
+  }, [businessTimeZone, cardProducts, view, visibleProductIds]);
 
   const handleOpenWaste = (product) => {
     setProductForWaste(product);
@@ -383,7 +394,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
       <div className="list-header">
         <div className="title-group">
           <h3 className="subtitle">Inventario</h3>
-          <span className="product-count">{displayProducts.length} {displayProducts.length === 1 ? 'producto mostrado' : 'productos mostrados'}</span>
+          <span className="product-count">{cardProducts.length} {cardProducts.length === 1 ? 'producto mostrado' : 'productos mostrados'}</span>
         </div>
 
         {!reviewOnly && <div className="product-list-actions">
@@ -521,7 +532,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
           <div className="ui-spinner spinner" aria-hidden="true" />
           <p>Cargando inventario...</p>
         </div>
-      ) : (isSearchPending || showSearchError) && displayProducts.length === 0 ? null : displayProducts.length === 0 ? (
+      ) : (isSearchPending || showSearchError) && cardProducts.length === 0 ? null : cardProducts.length === 0 ? (
         <div className="ui-empty-state empty-state">
           <div className="ui-empty-state__icon empty-icon"><Icons.Empty /></div>
           <h3>No se encontraron productos</h3>
@@ -529,7 +540,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
         </div>
       ) : (
         <div className="product-grid">
-          {displayProducts.map((item) => {
+          {cardProducts.map((item) => {
             const rawCategoryId = [item.categoryId, item.category_id]
               .find((value) => value !== null && value !== undefined && value !== '') ?? null;
             const categoryName = rawCategoryId === null
@@ -696,7 +707,7 @@ export default function ProductList({ products, categories = [], isLoading, onEd
       )}
 
       <WasteModal show={showWaste} onClose={handleCloseWaste} product={productForWaste} onConfirm={handleWasteConfirmed} />
-      {productForInventoryEntry && <InventoryEntryModal key={productForInventoryEntry.id} product={productForInventoryEntry} onClose={() => setProductForInventoryEntry(null)} onCompleted={refreshData} />}
+      {productForInventoryEntry && <InventoryEntryModal key={productForInventoryEntry.id} product={productForInventoryEntry} onClose={() => setProductForInventoryEntry(null)} onCompleted={() => reconcile?.(productForInventoryEntry.id)} />}
       {productForRecovery && <IndividualProductRecoveryDialog key={productForRecovery.product.id} product={productForRecovery.product} expectedLicenseKey={productForRecovery.licenseKey} canVerify={canVerifyCloud} onClose={() => setProductForRecovery(null)} />}
     </div>
   );
