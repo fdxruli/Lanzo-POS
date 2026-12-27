@@ -379,7 +379,9 @@ export default function InventoryEntryModal({ product: productProp, onClose, onC
             {' · '}Entrada: <strong>+{incoming} {unit}</strong>
             {' · '}Total estimado: <strong>{nextStock} {unit}</strong>
           </div>}
-          {view?.error && <div role="alert">No se pudo actualizar la vista de existencias.</div>}
+          {view?.error && <div role="alert">No se pudo actualizar la vista de existencias.{' '}
+            <button type="button" className="ui-button ui-button--secondary" onClick={view.retry}>Reintentar lectura</button>
+          </div>}
           {credited && <div role="status">Entrada registrada. Existencia: {credited.newStock ?? '—'} {unit}</div>}
           {confirmedSubmission && <div role="status">
             {projectionReady && revision === cloudEvent.operationId && productLoaded

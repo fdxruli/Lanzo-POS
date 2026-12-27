@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { notifyProductsChanged } from '../../../../services/products/productEvents';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -109,12 +110,63 @@ describe('useBatchManagerController pagination', () => {
     mocks.searchProductsInDB.mockResolvedValue([]);
     mocks.saveBatch.mockResolvedValue({ success: true });
     mocks.deleteBatch.mockResolvedValue({ success: true });
-    mocks.refreshData.mockResolvedValue(undefined);
+    mocks.refreshData.mockReset().mockResolvedValue({ status: 'completed' });
     mocks.showInputPromptModal.mockResolvedValue('');
     mocks.adjustInventoryValue.mockResolvedValue(undefined);
   });
 
   afterEach(() => cleanup());
+
+  it.each(['pending', 'superseded'])('R2 waits for completed after %s without repeating the write', async (status) => {
+    const next = deferred();
+    mocks.refreshData.mockResolvedValueOnce({ status }).mockReturnValueOnce(next.promise);
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+    let saved;
+    act(() => { saved = result.current.handleSaveBatch({ productId: 'product-a', stock: 5, cost: 3, price: 8 }); });
+    await waitFor(() => expect(mocks.refreshData).toHaveBeenCalledTimes(2), { timeout: 1200 });
+    expect(mocks.showMessageModal).not.toHaveBeenCalled();
+    await act(async () => {
+      next.resolve({ status: 'completed' });
+      expect(await saved).toMatchObject({ success: true, refreshFailed: false, refreshStatus: 'completed' });
+    });
+    expect(mocks.saveBatch).toHaveBeenCalledTimes(1);
+    expect(mocks.loadBatchesForManager).toHaveBeenCalledTimes(2);
+  });
+
+  it('R2 never credits a stale batch read with a failed catalog', async () => {
+    const { result } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+    const old = deferred();
+    mocks.loadBatchesForManager.mockReturnValueOnce(old.promise);
+    mocks.refreshData.mockResolvedValue({ status: 'failed' });
+    let saved;
+    act(() => { saved = result.current.handleSaveBatch({ productId: 'product-a', stock: 5, cost: 3, price: 8 }); });
+    await waitFor(() => expect(mocks.refreshData).toHaveBeenCalled());
+    await act(async () => {
+      notifyProductsChanged({ productId: 'product-a' });
+      await Promise.resolve();
+      old.resolve(snapshot('old'));
+      expect(await saved).toMatchObject({ success: true, refreshFailed: true });
+    });
+    expect(mocks.saveBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('R2 discards completion after selecting another product', async () => {
+    const { result, rerender } = renderController();
+    await waitFor(() => expect(result.current.hasBatchSummary).toBe(true));
+    const catalog = deferred();
+    mocks.refreshData.mockReturnValueOnce(catalog.promise);
+    let saved;
+    act(() => { saved = result.current.handleSaveBatch({ productId: 'product-a', stock: 5, cost: 3, price: 8 }); });
+    await waitFor(() => expect(mocks.refreshData).toHaveBeenCalled());
+    rerender({ productId: 'product-b' });
+    await act(async () => {
+      catalog.resolve({ status: 'completed' });
+      expect(await saved).toMatchObject({ success: true, refreshStatus: 'superseded' });
+    });
+    expect(mocks.showMessageModal).not.toHaveBeenCalled();
+  });
 
   it('starts a new read after save even when a pre-save refresh is in flight', async () => {
     const previous = deferred();

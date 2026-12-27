@@ -1,3 +1,6 @@
+import { actorRuntimeController } from '../../../../services/auth/actorRuntimeController';
+import { getLicenseKeyFromDetails } from '../../../../services/sync/syncConstants';
+import { useAppStore } from '../../../../store/useAppStore';
 import { inventoryContext } from '../../../../services/products/inventoryView';
 import { subscribeProductCatalogEvents } from '../../../../services/products/productCatalogEvents';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -27,7 +30,7 @@ const BATCH_EDIT_CONFLICT_MESSAGE = 'Este lote cambió desde que abriste la edic
  * @param {Object | undefined} params.selectedProduct
  * @param {string | null} params.selectedProductId
  * @param {(productId: string | null) => void} params.onProductSelect
- * @param {() => Promise<void> | void} params.refreshData
+ * @param {(id: string, options: object) => Promise<{status: string}>} params.refreshData
  */
 export function useBatchManagerController({
   selectedProduct,
@@ -71,6 +74,11 @@ export function useBatchManagerController({
   const [selectedProductSnapshot, setSelectedProductSnapshot] = useState(null);
   const [selectedProductLoadState, setSelectedProductLoadState] = useState('idle');
   const context = inventoryContext();
+  const scope = useMemo(() => ({ context, selectedProductId }), [context, selectedProductId]);
+  const activeScope = useRef(null);
+  const latestReadRef = useRef(null);
+  const catalogRequestRef = useRef(0);
+  const [catalogReadStatus, setCatalogReadStatus] = useState('idle');
   const [archivingBatchId, setArchivingBatchId] = useState(null);
   const archiveInFlightRef = useRef(false);
   const localBatchesRef = useRef([]);
@@ -252,7 +260,7 @@ export function useBatchManagerController({
         setBatchSummaryProductId(productId);
         setBatchLoadError(null);
         clearBatchSnapshotStale(productId, requestVersion);
-        return { success: true };
+        return { success: data.product !== null, version: requestVersion };
       } catch (error) {
         if (
           context !== inventoryContext() || requestVersion !== requestVersionRef.current
@@ -262,7 +270,7 @@ export function useBatchManagerController({
         Logger.error('Error cargando lotes:', error);
         if (hasBatchSummaryRef.current) markBatchSnapshotStale(productId);
         setBatchLoadError(hasBatchSummaryRef.current ? 'refresh' : 'initial');
-        return { success: false, error };
+        return { success: false, error, version: requestVersion };
       } finally {
         if (
           requestVersion === requestVersionRef.current
@@ -274,6 +282,7 @@ export function useBatchManagerController({
       }
     })();
 
+    latestReadRef.current = request;
     initialRequestRef.current = { productId, promise: request };
     request.finally(() => {
       if (initialRequestRef.current?.promise === request) initialRequestRef.current = null;
@@ -334,19 +343,65 @@ export function useBatchManagerController({
     return request;
   }, [context, hasMore, nextCursor, selectedProductId]);
 
-  const refreshAfterMutation = useCallback(async (fallbackProduct) => {
-    if (context !== inventoryContext() || selectedProductIdRef.current !== selectedProductId) return true;
-    markBatchSnapshotStale(selectedProductId);
-    const [batches, catalog] = await Promise.allSettled([
-      fetchBatches({ refresh: true, afterWrite: true, fallbackProduct }),
-      Promise.resolve().then(() => refreshData(selectedProductId, { detailed: true }))
-    ]);
-    if (batches.value?.stale) return true;
-    return batches.value?.success === true && catalog.status === 'fulfilled'
-      && catalog.value !== false && catalog.value?.status !== 'failed';
-  }, [context, fetchBatches, markBatchSnapshotStale, refreshData, selectedProductId]);
+  const isCurrentSelection = useCallback(() => (
+    activeScope.current === scope && context === inventoryContext()
+    && selectedProductIdRef.current === selectedProductId
+  ), [context, scope, selectedProductId]);
 
-  const refreshBatches = useCallback(() => fetchBatches({ refresh: true }), [fetchBatches]);
+  const readCatalogAfterWrite = useCallback(async () => {
+    const generation = ++catalogRequestRef.current;
+    const current = () => isCurrentSelection() && generation === catalogRequestRef.current;
+    for (let attempt = 0; current(); attempt++) {
+      let status;
+      try {
+        const result = await refreshData(selectedProductId, { detailed: true });
+        status = result?.status;
+      } catch {
+        status = 'failed';
+      }
+      if (!current()) return 'superseded';
+      if (status === 'completed') {
+        setCatalogReadStatus('completed');
+        return 'completed';
+      }
+      if (status !== 'pending' && status !== 'superseded') {
+        setCatalogReadStatus('failed');
+        return 'failed';
+      }
+      setCatalogReadStatus('pending');
+      if (attempt) return 'pending';
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    return 'superseded';
+  }, [isCurrentSelection, refreshData, selectedProductId]);
+
+  const refreshAfterMutation = useCallback(async (fallbackProduct) => {
+    if (!isCurrentSelection()) return 'superseded';
+    markBatchSnapshotStale(selectedProductId);
+
+    // Both reads start after commit. Follow the replacement even if it already finished.
+    let read = fetchBatches({ refresh: true, afterWrite: true, fallbackProduct });
+    const catalogStatus = await readCatalogAfterWrite();
+    const generation = catalogRequestRef.current;
+    if (catalogStatus === 'superseded') return catalogStatus;
+    while (isCurrentSelection()) {
+      const result = await read;
+      if (!isCurrentSelection() || generation !== catalogRequestRef.current) return 'superseded';
+      if (result.stale || result.version !== requestVersionRef.current) {
+        const latest = latestReadRef.current;
+        if (!latest || latest === read) return catalogStatus === 'failed' ? 'failed' : 'pending';
+        read = latest;
+        continue;
+      }
+      return result.success ? catalogStatus : 'failed';
+    }
+    return 'superseded';
+  }, [fetchBatches, isCurrentSelection, markBatchSnapshotStale, readCatalogAfterWrite, selectedProductId]);
+
+  const refreshBatches = useCallback(() => {
+    if (catalogReadStatus === 'pending' || catalogReadStatus === 'failed') void readCatalogAfterWrite();
+    return fetchBatches({ refresh: true });
+  }, [catalogReadStatus, fetchBatches, readCatalogAfterWrite]);
   const retrySelectedProductHydration = useCallback(() => {
     setSelectedProductLoadState('loading');
     return fetchBatches();
@@ -354,14 +409,28 @@ export function useBatchManagerController({
 
   useEffect(() => {
     if (!selectedProductId) return;
-    return subscribeProductCatalogEvents((event) => {
-      if (event.productIds?.includes(selectedProductId)) {
-        void fetchBatches({ refresh: true, afterWrite: true });
-      }
+    let queued = false;
+    let active = true;
+    const unsubscribe = subscribeProductCatalogEvents((event) => {
+      const generalRepair = !event.productIds?.length
+        && event.source === 'productSyncHandler.confirmedProjectionReconciliation';
+      if (queued || (!generalRepair && !event.productIds?.includes(selectedProductId))) return;
+      if (event.licenseKey && event.licenseKey !== getLicenseKeyFromDetails(useAppStore.getState().licenseDetails)) return;
+      if (Number.isSafeInteger(event.actorGeneration)
+        && event.actorGeneration !== actorRuntimeController.getState().generation) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (active && context === inventoryContext()) void fetchBatches({ refresh: true, afterWrite: true });
+      });
     });
-  }, [fetchBatches, selectedProductId]);
+    return () => { active = false; unsubscribe(); };
+  }, [context, fetchBatches, selectedProductId]);
 
   useEffect(() => {
+    activeScope.current = scope;
+    setCatalogReadStatus('idle');
+    latestReadRef.current = null;
     requestVersionRef.current += 1;
     initialRequestRef.current = null;
     nextPageRequestRef.current = null;
@@ -373,9 +442,10 @@ export function useBatchManagerController({
     resetBatchView();
     fetchBatches();
     return () => {
+      activeScope.current = null;
       requestVersionRef.current += 1;
     };
-  }, [fetchBatches, resetBatchView, selectedProductId]);
+  }, [fetchBatches, resetBatchView, scope, selectedProductId]);
 
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -538,7 +608,7 @@ export function useBatchManagerController({
       const fallbackProduct = authoritativeProduct?.id === resolvedSelectedProduct.id
         ? cloudProductToLocal(authoritativeProduct, resolvedSelectedProduct)
         : batchData.updateGlobalPrice ? { ...resolvedSelectedProduct, price: batchData.price } : undefined;
-      const refreshed = await refreshAfterMutation(fallbackProduct);
+      const refreshStatus = await refreshAfterMutation(fallbackProduct);
       const action = isEditing ? 'Lote actualizado' : 'Lote registrado';
       const previousStock = isEditing ? Number(originalBatchForEdit?.stock) || 0 : 0;
       const nextStock = Number(batchData.stock) || 0;
@@ -553,10 +623,11 @@ export function useBatchManagerController({
           : cloudConfirmed
             ? `${action} y confirmado en Nube${stockChanged ? '; existencias confirmadas en Nube.' : zeroIdentity ? '; sin existencias iniciales.' : '; las existencias no cambiaron.'}`
             : `${action} en este dispositivo${stockChanged ? `; ${stockSummary}` : zeroIdentity ? ', sin existencias.' : '; las existencias no cambiaron.'}`;
-      showMessageModal(refreshed
-        ? completionMessage
+      if (refreshStatus !== 'superseded') showMessageModal(refreshStatus === 'pending'
+        ? 'Lote guardado. Actualización de la vista pendiente. No repitas el registro.'
+        : refreshStatus === 'completed' ? completionMessage
         : `${completionMessage} El lote quedó guardado, pero la pantalla no se pudo actualizar. Pulsa Actualizar antes de continuar; no registres el mismo lote otra vez.`);
-      return { success: true, rawMaterialsCost, refreshFailed: !refreshed };
+      return { success: true, rawMaterialsCost, refreshStatus, refreshFailed: refreshStatus === 'failed' };
     } catch (error) {
       Logger.error(error);
       if (batchPersisted) {
@@ -651,7 +722,8 @@ export function useBatchManagerController({
         }
       }
 
-      const refreshed = await refreshAfterMutation();
+      const refreshStatus = await refreshAfterMutation();
+      if (refreshStatus === 'superseded') return { success: true, refreshStatus, inventoryAdjustmentFailed: Boolean(inventoryAdjustmentError) };
       if (inventoryAdjustmentError) {
         showMessageModal('El lote quedó archivado, pero no se pudo confirmar el ajuste de valor de inventario. No repitas el archivo; actualiza la lista y revisa el resumen.');
       } else {
@@ -662,11 +734,12 @@ export function useBatchManagerController({
             : actionType === 'Merma'
               ? 'Lote archivado; la merma quedó documentada en el historial.'
               : 'Lote archivado; la corrección del descuadre quedó documentada en el historial.';
-        showMessageModal(refreshed
-          ? completionMessage
+        showMessageModal(refreshStatus === 'pending'
+          ? 'Lote archivado. Actualización de la vista pendiente. No repitas el archivo.'
+          : refreshStatus === 'completed' ? completionMessage
           : `${completionMessage} El lote quedó archivado, pero la pantalla no se pudo actualizar. Pulsa Actualizar; no repitas el archivo.`);
       }
-      return { success: true, refreshFailed: !refreshed, inventoryAdjustmentFailed: Boolean(inventoryAdjustmentError) };
+      return { success: true, refreshStatus, refreshFailed: refreshStatus === 'failed', inventoryAdjustmentFailed: Boolean(inventoryAdjustmentError) };
     } catch (error) {
       Logger.error(error);
       if (archivePersisted) {
@@ -700,6 +773,7 @@ export function useBatchManagerController({
     inventoryValue,
     hasBatchSummary: summaryReady,
     batchLoadError,
+    catalogPending: catalogReadStatus === 'pending',
     isLoadingBatches,
     isLoadingInitial,
     isLoadingNextPage,

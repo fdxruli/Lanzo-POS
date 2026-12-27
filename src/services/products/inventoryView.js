@@ -1,9 +1,12 @@
+import { useAppStore } from '../../store/useAppStore';
+import { getLicenseKeyFromDetails } from '../sync/syncConstants';
 import { db, STORES } from '../db/dexie';
 import { getActiveTenantRuntime } from '../db/tenantRuntimeRouter';
 import { actorRuntimeController } from '../auth/actorRuntimeController';
 
 export const inventoryContext = () => JSON.stringify([
-  actorRuntimeController.getState().generation, getActiveTenantRuntime()
+  actorRuntimeController.getState().generation, getActiveTenantRuntime(),
+  getLicenseKeyFromDetails(useAppStore.getState().licenseDetails)
 ]);
 
 // Dexie observes both sets of keys. Publish only a single committed generation.

@@ -271,12 +271,11 @@ export default function ProductList({ products, categories = [], isLoading, onEd
   const view = useInventoryView(visibleProductIds, laboratoryCatalogIdentity);
   const cardProducts = useMemo(() => {
     if (!view?.products || reviewOnly) return displayProducts;
-    const current = new Map(view.products.filter(Boolean).map((row) => [row.id, row]));
-    return displayProducts.map((row) => current.get(row.id) || row)
-      .filter((row) => !isCatalogSearchActive || isInventoryCatalogEligible(row, {
-        status: statusFilter, productType: 'sellable', categoryId: categoryFilter
-      }));
-  }, [categoryFilter, displayProducts, isCatalogSearchActive, reviewOnly, statusFilter, view]);
+    // bulkGet preserves key order. Missing rows in a successful read are authoritative.
+    return view.products.filter((row) => row && isInventoryCatalogEligible(row, {
+      ...filters, status: statusFilter, productType: filters.productType || 'sellable', categoryId: categoryFilter
+    }));
+  }, [categoryFilter, displayProducts, filters, reviewOnly, statusFilter, view]);
   const batchSummaries = useMemo(() => {
     if (!view) return new Map();
     if (view.error) return new Map(visibleProductIds.map((id) => [id, { batchSummaryState: 'error' }]));
@@ -524,6 +523,11 @@ export default function ProductList({ products, categories = [], isLoading, onEd
           </button>
         </div>
       )}
+
+      {!reviewOnly && view?.error && <div role="status" className="ui-alert ui-alert--info">
+        No se pudo actualizar la vista de existencias.{' '}
+        <button type="button" className="ui-button ui-button--secondary" onClick={view.retry}>Reintentar lectura</button>
+      </div>}
 
       {!reviewOnly && catalogUnavailable ? (
         <p role="status">El catálogo local no está disponible.</p>
