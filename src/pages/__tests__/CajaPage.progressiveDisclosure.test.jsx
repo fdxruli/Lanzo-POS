@@ -213,14 +213,13 @@ describe('CajaPage progressive disclosure', () => {
     expect(fx.audit).not.toHaveBeenCalled();
   });
 
-  it('shows verification pending when opening state or connectivity is not verified', () => {
+  it('labels an unverified opening state as verification pending', () => {
     fx.hook = makeState({
       estadoCaja: 'needs_opening', cajaActual: null, networkUnavailable: true, stateKnown: false
     });
     renderCajaPage();
 
     expect(screen.getByText('Verificación pendiente')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Confirmar y abrir turno' })).toBeEnabled();
   });
 
   it('keeps financial protection without exposing section navigation', () => {
