@@ -11,10 +11,10 @@ const emptyWallet = { loading: true, summary: null, error: false, contextKey: nu
 
 const unavailableMessage = (summary) => {
   const status = String(summary?.program_status || '').toLowerCase();
+  if (status === 'closed') return 'El programa está cerrado; no se puede canjear.';
   if (summary?.available !== true || status === 'draft') {
     return 'El programa está en borrador o no está disponible para esta licencia; no se puede canjear.';
   }
-  if (status === 'closed') return 'El programa está cerrado; no se puede canjear.';
   const balance = Money.init(summary?.spendable_balance || 0);
   const minimum = Money.init(summary?.minimum_available_balance || 0);
   if (minimum.gt(0) && balance.lt(minimum)) {

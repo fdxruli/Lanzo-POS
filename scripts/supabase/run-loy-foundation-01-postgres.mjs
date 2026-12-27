@@ -526,20 +526,108 @@ if (lifecycleRestitutionOnly) {
   process.exit(0);
 }
 
-const budgetSale1 = makeSale({ saleId: 'loy-budget-sale-1', customerId: 'loy-budget-customer-1', productId: 'loy-budget-product-1', total: 100 });
-const budgetSale2 = makeSale({ saleId: 'loy-budget-sale-2', customerId: 'loy-budget-customer-2', productId: 'loy-budget-product-2', total: 100 });
-const budgetRace = await Promise.allSettled([
-  runSale(budgetSale1, 'loy-budget-sale-1-key', { barrier: true }),
-  runSale(budgetSale2, 'loy-budget-sale-2-key', { barrier: true })
-]);
-for (const result of budgetRace) if (result.status === 'rejected') throw result.reason;
-const budgetRaceResult = await query(`select
-  (select coalesce(sum(amount),0) from private.pos_loyalty_entries where event_type='earn' and source_sale_id in ('loy-budget-sale-1','loy-budget-sale-2')) || '|' ||
-  (select used_amount from private.pos_loyalty_period_budgets where license_id='00000000-0000-0000-0000-000000000001' and period_start=date_trunc('month',clock_timestamp())::date)`);
-assert.equal(budgetRaceResult, '5.000000|5.000000', `Concurrent budget cap was not atomic: ${budgetRaceResult}`);
+// Only after the loopback, database and PG17 checks above. Replace just the
+// budget clock in this disposable clone. Expirations keep their real clock.
+{
+  await runFile(resolve(root, 'supabase/migrations/20261220001155_loy_int_01_program_lifecycle.sql'), 'lifecycle');
+  await runFile(resolve(root, 'supabase/migrations/20261220003000_loy_int_01_pending_restitution_close_guard.sql'), 'guard');
+  const cad = await readFile(resolve(root, 'supabase/migrations/20261207232757_20261207120000_cad_reliability_01.sql'), 'utf8');
+  await runSql(`alter table public.business_profiles add column if not exists timezone text;
+    insert into public.business_profiles(license_id,business_name,timezone)
+    values ('00000000-0000-0000-0000-000000000001','Calendar A','America/Merida'),
+           ('00000000-0000-0000-0000-000000000002','Calendar B','Asia/Tokyo') on conflict (license_id) do update set timezone=excluded.timezone;
+    ${cad.slice(cad.indexOf('create or replace function'), cad.indexOf('service_role;') + 'service_role;'.length)}`, 'cad');
+  const clock = (green, instant, from = 'clock_timestamp()') => `do $clock$
+    declare f record; anchor text;
+    begin
+      for f in select proname, pg_get_functiondef(oid) as body from pg_proc
+        where proname in ('pos_loyalty_process_financial_sale_v1','pos_loyalty_get_program_policy_v1','pos_loyalty_transition_program_v1')
+      loop
+        anchor := ${green ? `'private.pos_loyalty_budget_month_v1(' ||
+          case when f.proname like '%process%' then 'p' else 'v' end || '_license_id, clock_timestamp())'` :
+          `$a$date_trunc('month', clock_timestamp())::date$a$`};
+        anchor := replace(anchor, 'clock_timestamp()', $old$${from}$old$);
+        if position(anchor in f.body)=0 then raise exception 'clock anchor missing'; end if;
+        execute replace(f.body, anchor, replace(anchor, $old$${from}$old$, $t$'${instant}'::timestamptz$t$));
+      end loop;
+    end $clock$;`;
+  const policy = "public.pos_loyalty_get_program_policy_v1('lab-license-a','lab-device-a','lab-device-token-a','lab-admin-session')";
+  const usage = `select (${policy}->>'monthly_budget_used')::numeric::int`;
+  const before = '2027-01-01 05:59:59+00';
+  const sale = makeSale({ saleId: 'loy-calendar-red', customerId: 'loy-budget-customer-1', productId: 'loy-budget-product-1', total: 100 });
+  const red = await query(`begin; set local timezone='UTC'; ${clock(false, before)}
+    ${transactionBody(saleOperationSql(sale, 'loy-calendar-red-key'))}
+    select period_start from private.pos_loyalty_period_budgets; rollback;`);
+  assert.match(red, /2027-01-01/);
+  console.log('RED FIN01 at 23:59:59 Merida', red);
+  // Simulate only the two recorded CLI arrays. The older inventory digest is
+  // checked by the overlay tests, never fabricated in the database.
+  const { parseSqlStatements } = await import('./ecom-free-local-720-overlay.mjs');
+  const probe = await readFile(resolve(root, 'scripts/supabase/loy-monthly-budget-timezone-01-catalog-probe.sql'), 'utf8');
+  const record = async (file) => {
+    const statements = parseSqlStatements(await readFile(resolve(root, 'supabase/migrations', file), 'utf8'));
+    return `insert into supabase_migrations.schema_migrations values
+      ('${file.slice(0,14)}','${file.slice(15,-4)}',array[${statements.map(sqlLiteral).join(',')}]);`;
+  };
+  const candidate = '20261229120000_loy_monthly_budget_timezone_01.sql';
+  const checkCatalog = async (applied) => {
+    const result = await query(`begin;
+      create schema supabase_migrations;
+      create table supabase_migrations.schema_migrations(version text, name text, statements text[]);
+      ${await record('20261228120000_sales_history_receipt_loyalty.sql')}
+      ${applied ? await record(candidate) : ''}
+      ${probe}
+      rollback;`);
+    assert.match(result, applied ? /\|t\|[a-f0-9]{64}/ : /\|t\|pending/);
+  };
+  await checkCatalog(false);
+  await runFile(resolve(root, 'supabase/migrations', candidate), 'budget-migration');
+  await checkCatalog(true);
+  await runFile(join(fixture, '02-budget-calendar.sql'), 'calendar-matrix');
+  await runSql(clock(true, before), 'clock-december');
+  assert.equal(await query(usage), '0');
+  const race = [1, 2].map(i => makeSale({ saleId: `loy-budget-sale-${i}`, customerId: `loy-budget-customer-${i}`,
+    productId: `loy-budget-product-${i}`, total: 100 }));
+  // The pilot is already seeded. Avoid serializing contenders on its upsert.
+  await Promise.all(race.map(request => runSql(saleOperationSql(request, request.sale.id + '-key',
+    'sale.cashier_inventory', { barrier: true }).replace(pilotUpsertSql, ''), request.sale.id)));
+  assert.equal(await query(usage), '5');
+  await runSale(sale, 'loy-calendar-red-key');
+  const reconcile = `select
+    (select count(*) from public.pos_sales where id like 'loy-budget-%' or id='loy-calendar-red'),
+    (select sum(amount)::int from public.pos_sale_payments where sale_id like 'loy-budget-%' or sale_id='loy-calendar-red'),
+    (select sum(amount)::int from public.pos_cash_movements where sale_id like 'loy-budget-%' or sale_id='loy-calendar-red'),
+    (select sum(stock)::int from public.pos_products where id like 'loy-budget-%'),
+    (select array_agg(amount::int order by amount) from private.pos_loyalty_entries where event_type='earn'),
+    (select sum(available_amount)::int from private.pos_loyalty_rights_lots where expires_at>clock_timestamp()),
+    (select sum(deficit_balance)::int from private.pos_loyalty_accounts),
+    (select string_agg(period_start||'='||used_amount::int,',' order by period_start) from private.pos_loyalty_period_budgets)`;
+  const december = await query(reconcile);
+  assert.equal(december, '3|300|300|19997|{2,3}|5|0|2026-12-01=5');
+  const transition = async (action, key, version) => JSON.parse(await query('select ' + lifecycleTransitionExpression({
+    transition: action, expectedStatus: action === 'suspend' ? 'active' : 'suspended',
+    expectedPolicyVersion: version, idempotencyKey: 'calendar-transition-' + key,
+    confirmation: action === 'resume' ? 'ACTIVATE PHARMACY WALLET' : null
+  })));
+  assert.equal((await transition('suspend', 'pause', 1)).success, true);
+  await savePolicy(1, { monthly_budget: 2, issuance_enabled: true, redemption_enabled: true }, 'lower-budget');
+  assert.equal((await transition('resume', 'december', 2)).code, 'LOYALTY_MONTHLY_BUDGET_BELOW_USAGE');
+  await runSql(clock(true, '2027-01-01 06:00:00+00', `'${before}'::timestamptz`), 'clock-january');
+  assert.equal(await query(usage), '0');
+  assert.equal((await transition('resume', 'january', 2)).success, true);
+  await runSale(race[0], 'loy-budget-sale-1-key');
+  assert.equal(await query(reconcile), december);
+  const january = makeSale({ saleId: 'loy-budget-january', customerId: 'loy-budget-customer-1', productId: 'loy-budget-product-1', total: 100 });
+  await runSale(january, 'loy-budget-january-key');
+  assert.equal(await query(usage), '2');
+  assert.equal(await query(reconcile), '4|400|400|19996|{2,2,3}|7|0|2026-12-01=5,2027-01-01=2');
+  await runCancelSale(january.sale.id);
+  assert.equal(await query(usage), '2');
+  console.log('GREEN FIN01', december, 'January cap 2, unchanged after cancellation');
+}
 
 let policyVersion = Number(await query("select current_policy_version from private.pos_loyalty_programs where license_id='00000000-0000-0000-0000-000000000001' and program_key='pharmacy.wallet'"));
-await savePolicy(policyVersion, { monthly_budget: 1000, minimum_available_balance: 10 }, 'policy-budget-open');
+await savePolicy(policyVersion, { monthly_budget: 1000, minimum_available_balance: 10, issuance_enabled: true, redemption_enabled: true }, 'policy-budget-open');
 policyVersion += 1;
 
 const mainFunding = makeSale({ saleId: 'loy-wallet-funding-main', customerId: 'loy-wallet-customer', productId: 'loy-wallet-product', total: 1000 });
@@ -654,7 +742,7 @@ await runRejectedSale(insufficient, 'loy-wallet-insufficient-key', 'LOYALTY_BALA
 assert.equal(await query("select stock from public.pos_products where id='loy-wallet-product'"), insufficientStock, 'Rejected redemption changed product inventory');
 
 policyVersion = Number(await query("select current_policy_version from private.pos_loyalty_programs where license_id='00000000-0000-0000-0000-000000000001' and program_key='pharmacy.wallet'"));
-await savePolicy(policyVersion, { monthly_budget: 1000, issuance_enabled: false }, 'policy-issuance-paused');
+await savePolicy(policyVersion, { monthly_budget: 1000, issuance_enabled: false, redemption_enabled: true }, 'policy-issuance-paused');
 policyVersion += 1;
 const raceBalance = Number(await query("select spendable_balance from private.pos_loyalty_accounts where license_id='00000000-0000-0000-0000-000000000001' and customer_id='loy-wallet-tenders'"));
 const raceWalletAmount = Number(((Math.floor(raceBalance * 100 / 2) + 1) / 100).toFixed(2));
@@ -673,7 +761,7 @@ const walletRaceEffects = await query("select count(*) from public.pos_sales whe
 assert.equal(walletRaceEffects, '1', 'Wallet race left more or fewer than one committed sale');
 
 policyVersion = Number(await query("select current_policy_version from private.pos_loyalty_programs where license_id='00000000-0000-0000-0000-000000000001' and program_key='pharmacy.wallet'"));
-await savePolicy(policyVersion, { monthly_budget: 1000, issuance_enabled: true }, 'policy-issuance-resumed');
+await savePolicy(policyVersion, { monthly_budget: 1000, issuance_enabled: true, redemption_enabled: true }, 'policy-issuance-resumed');
 
 const expirySale = makeSale({ saleId: 'loy-expiry-sale', customerId: 'loy-expiry-customer', productId: 'loy-expiry-product', total: 100 });
 await runSale(expirySale, 'loy-expiry-sale-key');
@@ -777,8 +865,10 @@ assert.equal(await query("select count(*) from private.pos_loyalty_entries where
 await writeFile(join(evidence, 'result.json'), JSON.stringify({
   status: 'PASS',
   base: '77fe3096dd2e203afd77dbe24934ec264b36c3e8',
+  candidate: process.env.CANDIDATE,
   database: endpoint,
   assertions: [
+    'Local December cap, resume, replay into January and cancellation',
     'FIN01 sale earn and replay', 'cash/card/transfer wallet redemption', 'minimum available balance vs transaction amount',
     'uncategorized wallet rejection rolls back sale, payments, cash, inventory and loyalty while preserving balance and stock',
     'mixed $3 wallet plus $97 cash replay creates one sale and each tender once',

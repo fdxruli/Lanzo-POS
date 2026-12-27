@@ -36,6 +36,8 @@ on:
       - 'scripts/supabase/run-loy-foundation-01-postgres.mjs'
       - 'scripts/supabase/gen-batch-receipt-747-*'
       - 'scripts/supabase/sales-history-receipt-748-*'
+      - 'scripts/supabase/loy-monthly-budget-timezone-01-*'
+      - 'supabase/migrations/20261229120000_loy_monthly_budget_timezone_01.sql'
       - 'supabase/migrations/20261227120000_gen_batch_receipt_guards_01.sql'
       - 'scripts/supabase/loy-checkout-eligibility-731-*'
       - 'scripts/supabase/loy-reporting-01-*'
@@ -132,6 +134,8 @@ jobs:
         run: node --test scripts/supabase/gen-batch-receipt-747-overlay.node-test.mjs
       - name: Verify isolated historical receipt release without database access
         run: node --test scripts/supabase/sales-history-receipt-748-overlay.node-test.mjs
+      - name: Check monthly wallet release guards offline
+        run: node --test scripts/supabase/loy-monthly-budget-timezone-01-overlay.node-test.mjs
       - name: Verify wallet reporting release package guards
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
