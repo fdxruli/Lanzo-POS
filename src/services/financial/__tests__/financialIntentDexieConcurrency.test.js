@@ -515,7 +515,7 @@ describe('financial intent real Dexie fencing', () => {
       expect(storedIntent).toMatchObject({ status: 'ABORTED', lastReceiptStatus: 'SERVER_ROLLBACK', idempotencyKey: intent.idempotencyKey });
       expect(activeIntents).toEqual([]);
     } else {
-      expect(release).toEqual({ outcome: 'pending' });
+      expect(release).toEqual({ outcome: 'pending', reason: 'execution_not_excluded' });
       expect(storedOrder.isLockedForCheckout).toBe(true);
       expect(activeIntents.map((row) => row.id)).toEqual([intent.id]);
     }
@@ -535,7 +535,7 @@ describe('financial intent real Dexie fencing', () => {
 
     await expect(releaseUnsentCheckoutFinancialIntent({
       intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle
-    })).resolves.toEqual({ outcome: 'pending' });
+    })).resolves.toEqual({ outcome: 'pending', reason: 'execution_not_excluded' });
     expect(await runtime.database.table('sales').get(orderId)).toMatchObject({ isLockedForCheckout: true });
     expect(await getFinancialIntent(intent.id)).toMatchObject({ status: 'BLOCKED', dispatchAttemptCount: 1 });
     expect(runtime.rpcCalls.filter(({ name }) => name === 'pos_execute_financial_operation_v2')).toHaveLength(1);
@@ -557,7 +557,7 @@ describe('financial intent real Dexie fencing', () => {
       orderId,
       attemptId,
       actorHandle: runtime.handle
-    })).resolves.toEqual({ outcome: 'pending' });
+    })).resolves.toEqual({ outcome: 'pending', reason: 'execution_not_excluded' });
     expect(await runtime.database.table('sales').get(orderId)).toMatchObject({ isLockedForCheckout: true });
     expect(await getFinancialIntent(intent.id)).toMatchObject({
       status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
@@ -579,7 +579,7 @@ describe('financial intent real Dexie fencing', () => {
       orderId,
       attemptId,
       actorHandle: runtime.handle
-    })).resolves.toEqual({ outcome: 'pending' });
+    })).resolves.toEqual({ outcome: 'pending', reason: 'execution_not_excluded' });
     expect(await runtime.database.table('sales').get(orderId)).toMatchObject({ isLockedForCheckout: true });
     expect((await getFinancialIntent(intent.id)).status).toBe(FINANCIAL_INTENT_STATUS.PREPARED);
   });
