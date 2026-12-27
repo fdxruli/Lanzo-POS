@@ -821,7 +821,14 @@ export const buildHistoricalReceiptModel = ({
   const loyaltyRewardEvidence = firstEvidence(sale,
     ['loyaltyEarnedAmount', 'loyalty_earned_amount'], 'loyaltyEarnedAmountKnown');
   const loyaltyReward = loyaltyRewardEvidence.known ? normalizeExactMoney(loyaltyRewardEvidence.value) : null;
-  if (loyaltyRewardEvidence.known && !loyaltyReward) {
+  const rewardStatus = sale.loyalty_reward_status;
+  const conflictingAliases = hasValue(sale.loyaltyEarnedAmount) && hasValue(sale.loyalty_earned_amount)
+    && normalizeExactMoney(sale.loyaltyEarnedAmount)?.exact !== normalizeExactMoney(sale.loyalty_earned_amount)?.exact;
+  if (rewardStatus === 'conflict' || conflictingAliases
+      || (['credited', 'reversed'].includes(rewardStatus) && !loyaltyReward?.amount.gt(0))
+      || (rewardStatus === 'zero' && !loyaltyReward?.amount.eq(0))) {
+    financialConflict ||= 'La evidencia histórica de la recompensa es contradictoria.';
+  } else if (loyaltyRewardEvidence.known && !loyaltyReward) {
     financialConflict ||= 'La recompensa registrada contiene un importe histórico inválido.';
   }
   const financialFields = [];
@@ -842,7 +849,10 @@ export const buildHistoricalReceiptModel = ({
     financialFields.push(fieldDisplay(paidLabel, paidInitially.exact, currency));
   }
   if (initialCredit) financialFields.push(fieldDisplay('Crédito originado al vender', initialCredit.exact, currency));
-  if (loyaltyReward) financialFields.push(fieldDisplay('Recompensa registrada (hecho separado)', loyaltyReward.exact, currency));
+  if (loyaltyReward) financialFields.push(fieldDisplay(
+    rewardStatus === 'reversed' ? 'Recompensa original (revertida posteriormente)' : 'Recompensa registrada (hecho separado)',
+    loyaltyReward.exact, currency
+  ));
 
   if (!durableId || !status.known) return {
     state: 'unavailable', canExport: false, title: RECEIPT_TITLES.unavailable,
@@ -920,8 +930,8 @@ export const buildHistoricalReceiptModel = ({
     && (payment.receivedAmount === null || payment.changeAmount === null))) {
     addWarning(warnings, 'No todos los pagos en efectivo incluyen recibido y cambio históricos.');
   }
-  if (paymentRowsIncludeCreditWallet && !loyaltyRewardEvidence.known) {
-    addWarning(warnings, 'La recompensa de monedero no está acreditada en esta fuente y no se calculó.');
+  if ((isCloud || paymentRowsIncludeCreditWallet) && !loyaltyRewardEvidence.known) {
+    addWarning(warnings, 'Recompensa no disponible en esta fuente histórica');
   }
   financialConsistency.warnings.forEach((warning) => addWarning(warnings, warning));
   if (paymentMethodKey.includes('credit') || paymentMethodKey === 'fiado' || paymentMethodKey === 'credito' || paymentMethodKey === 'crédito') {
