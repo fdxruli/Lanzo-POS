@@ -584,14 +584,115 @@ if (lifecycleRestitutionOnly) {
   await runFile(resolve(root, 'supabase/migrations', candidate), 'budget-migration');
   await checkCatalog(true);
   await runFile(join(fixture, '02-budget-calendar.sql'), 'calendar-matrix');
-  await runSql(clock(true, before), 'clock-december');
+  await runFile(resolve(root, 'supabase/migrations/20261220061144_loyalty_fin01_v2_activation_gate.sql'), 'fin01-gate');
+  // Reconstruct the actor-bound settings_data RPC and its legacy delegate.
+  const migration = (file) => readFile(resolve(root, 'supabase/migrations', file), 'utf8');
+  const legacy = await migration('20260615223751_harden_license_storage_and_trials.sql');
+  const profile = await migration('20261112192000_apparel_layaway_timezone_and_payment_deadline.sql');
+  const writer = 'function public.save_business_profile_secure(';
+  await runSql(legacy.slice(legacy.indexOf('create or replace ' + writer), legacy.indexOf('$$;', legacy.indexOf(writer)) + 3)
+    .replace(writer, 'function public.save_business_profile_secure_unlimited(') + '\n' +
+    profile.slice(profile.indexOf('CREATE OR REPLACE FUNCTION public.save_business_profile_secure('),
+      profile.indexOf('$function$;', profile.indexOf('CREATE OR REPLACE FUNCTION public.save_business_profile_secure(')) + 11),
+  'settings-writer');
+  const changeZone = (tz, staff = false) => `public.save_business_profile_secure('lab-license-a',
+    ${staff ? "'lab-device-b','lab-device-token-b','lab-staff-session'" : "'lab-device-a','lab-device-token-a','lab-admin-session'"},
+    '{"name":"Calendar A","business_type":["farmacia"],"timezone":"${tz}"}'::jsonb)`;
+  const draft = "update private.pos_loyalty_programs set status='draft' where program_key='pharmacy.wallet'";
+  const activate = lifecycleTransitionExpression({ transition: 'activate', expectedStatus: 'draft', expectedPolicyVersion: 1,
+    idempotencyKey: 'calendar-activate-first', confirmation: 'ACTIVATE PHARMACY WALLET' });
+  const attackTime = '2026-12-31 15:00:00+00';
+  const contenders = (month) => [1, 2].map(i => makeSale({
+    saleId: `loy-budget-${month}-${i}`, customerId: `loy-budget-customer-${i}`,
+    productId: `loy-budget-product-${i}`, total: 100
+  }));
+  const race = contenders('sale');
+  const legacySales = (instrument) => `${draft}; select ${activate};
+    ${instrument ? clock(true, attackTime) : ''}
+    ${race.map(r => transactionBody(saleOperationSql(r, r.sale.id + '-key'))).join('\n')}`;
+  const early = await query(`begin; ${legacySales(true)}
+    ${usage}; select ${changeZone('Asia/Tokyo')};
+    select private.pos_loyalty_budget_month_v1('00000000-0000-0000-0000-000000000001','${attackTime}');
+    ${usage}; rollback;`);
+  assert.match(early, /\n5\n.*Asia\/Tokyo.*\n2027-01-01\n0\n/);
+  console.log('RED #751: settings moved December usage 5 to January usage 0');
+  const pinFile = '20261230120000_loy_budget_timezone_pin_01.sql';
+  const pinSql = await migration(pinFile);
+  const pinProbe = await readFile(resolve(root, 'scripts/supabase/loy-budget-timezone-pin-01-catalog-probe.sql'), 'utf8');
+  const licenseB = '00000000-0000-0000-0000-000000000002';
+  const second = `insert into private.pos_loyalty_programs(license_id,program_key,adapter_key,unit_code,status)
+    values ('${licenseB}','pharmacy.wallet','pharmacy.margin_v1','MXN',`;
+  // Apply inside a rollback against real historical consumption. Do not
+  // instrument the clock until after the definition guards have run.
+  const fingerprint = `select md5(concat_ws('|',${['entries', 'accounts', 'rights_lots', 'period_budgets', 'program_policies']
+    .map(table => `(select jsonb_agg(to_jsonb(t) order by to_jsonb(t)) from private.pos_loyalty_${table} t)`).join(',')}))`;
+  const migrated = await query(`begin;
+    ${legacySales(false)}
+    ${second}'closed');
+    ${fingerprint};
+    ${pinSql.slice(pinSql.indexOf('set local'), pinSql.lastIndexOf('commit;'))}
+    ${fingerprint};
+    select status,budget_timezone from private.pos_loyalty_programs order by status;
+    rollback;`);
+  const hashes = migrated.match(/^[a-f0-9]{32}$/gm);
+  assert.equal(hashes?.length, 2);
+  assert.equal(hashes[0], hashes[1]);
+  assert.match(migrated, /active\|America\/Merida\nclosed\|Asia\/Tokyo/);
+
+  const verifyPin = async (applied) => {
+    const result = await query(`begin;
+      create schema supabase_migrations;
+      create table supabase_migrations.schema_migrations(version text, name text, statements text[]);
+      ${await record('20261228120000_sales_history_receipt_loyalty.sql')}
+      ${await record(candidate)}
+      ${applied ? await record(pinFile) : ''}
+      ${pinProbe}
+      rollback;`);
+    assert.match(result, applied ? /\|t\|[a-f0-9]{64}/ : /\|t\|pending/);
+  };
+  // Seed the pre-pilot historical sale before enrolling B for both activation tests.
+  await runSql("insert into public.pos_sales (id,license_id,subtotal,total,amount_paid,balance_due) values ('loy-fk-sale-b','00000000-0000-0000-0000-000000000002',1,1,1,0);", 'seed-cross-tenant-sale');
+  await runSql(`${draft}; ${pilotUpsertSql.replace('000000000001', '000000000002')}`, 'pre-pin');
+  await verifyPin(false);
+  await runFile(resolve(root, 'supabase/migrations', pinFile), 'pin-migration');
+  await verifyPin(true);
+  assert.equal(await query("select budget_timezone is null from private.pos_loyalty_programs where status='draft'"), 't');
+  const profileChange = async (tz) => {
+    const result = JSON.parse(await query('select ' + changeZone(tz)));
+    assert.equal(result.timezone, tz);
+  };
+  await profileChange('Asia/Tokyo');
+  assert.equal(await query(`select ${policy}->>'budget_timezone'`), 'Asia/Tokyo');
+  await profileChange('America/Merida');
+  assert.equal(await query(`select ${activate}->>'budget_timezone'`), 'America/Merida');
+  assert.match(await query(`begin;
+    update public.license_devices set is_active=true,security_token='lab-device-token-b' where device_fingerprint='lab-device-b';
+    update public.license_staff_sessions set revoked_at=null where staff_user_id='00000000-0000-0000-0000-0000000000ab';
+    select ${changeZone('Asia/Tokyo', true)}->>'code'; rollback;`), /SETTINGS_PERMISSION_DENIED/);
+  await expectedFailure("update private.pos_loyalty_programs set budget_timezone='Europe/Paris';",
+    'immutable-calendar', /LOYALTY_BUDGET_CALENDAR_IMMUTABLE/);
+  await expectedFailure("select private.pos_loyalty_budget_month_v1(gen_random_uuid(),now());",
+    'missing-calendar', /query returned no rows/);
+  await runSql(clock(true, attackTime), 'clock-december');
   assert.equal(await query(usage), '0');
-  const race = [1, 2].map(i => makeSale({ saleId: `loy-budget-sale-${i}`, customerId: `loy-budget-customer-${i}`,
-    productId: `loy-budget-product-${i}`, total: 100 }));
   // The pilot is already seeded. Avoid serializing contenders on its upsert.
-  await Promise.all(race.map(request => runSql(saleOperationSql(request, request.sale.id + '-key',
+  const compete = (requests) => Promise.all(requests.map(request => runSql(saleOperationSql(request, request.sale.id + '-key',
     'sale.cashier_inventory', { barrier: true }).replace(pilotUpsertSql, ''), request.sale.id)));
+  await compete(race);
   assert.equal(await query(usage), '5');
+  await profileChange('Asia/Tokyo');
+  const calendarPolicy = JSON.parse(await query('select ' + policy));
+  assert.equal(calendarPolicy.business_timezone, 'Asia/Tokyo');
+  assert.equal(calendarPolicy.budget_timezone, 'America/Merida');
+  assert.equal(calendarPolicy.monthly_budget_used, 5);
+  // Exercise a second, newly created draft under the real activation trigger.
+  const isolated = await query(`begin;
+    ${second}'draft');
+    update private.pos_loyalty_programs set status='active' where license_id='${licenseB}';
+    select budget_timezone,private.pos_loyalty_budget_month_v1(license_id,'${attackTime}')
+      from private.pos_loyalty_programs order by license_id;
+    rollback;`);
+  assert.match(isolated, /America\/Merida\|2026-12-01\nAsia\/Tokyo\|2027-01-01/);
   await runSale(sale, 'loy-calendar-red-key');
   const reconcile = `select
     (select count(*) from public.pos_sales where id like 'loy-budget-%' or id='loy-calendar-red'),
@@ -609,19 +710,26 @@ if (lifecycleRestitutionOnly) {
     expectedPolicyVersion: version, idempotencyKey: 'calendar-transition-' + key,
     confirmation: action === 'resume' ? 'ACTIVATE PHARMACY WALLET' : null
   })));
-  assert.equal((await transition('suspend', 'pause', 1)).success, true);
+  await profileChange('America/Merida');
+  assert.equal(await query(reconcile), december);
+  await profileChange('Asia/Tokyo');
+  assert.equal((await transition('suspend', 'pause', 1)).budget_timezone, 'America/Merida');
   await savePolicy(1, { monthly_budget: 2, issuance_enabled: true, redemption_enabled: true }, 'lower-budget');
   assert.equal((await transition('resume', 'december', 2)).code, 'LOYALTY_MONTHLY_BUDGET_BELOW_USAGE');
+  await runSql(clock(true, before, `'${attackTime}'::timestamptz`), 'clock-last-second');
+  assert.equal(await query(usage), '5');
   await runSql(clock(true, '2027-01-01 06:00:00+00', `'${before}'::timestamptz`), 'clock-january');
   assert.equal(await query(usage), '0');
-  assert.equal((await transition('resume', 'january', 2)).success, true);
+  assert.equal((await transition('resume', 'january', 2)).budget_timezone, 'America/Merida');
   await runSale(race[0], 'loy-budget-sale-1-key');
   assert.equal(await query(reconcile), december);
-  const january = makeSale({ saleId: 'loy-budget-january', customerId: 'loy-budget-customer-1', productId: 'loy-budget-product-1', total: 100 });
-  await runSale(january, 'loy-budget-january-key');
+  await compete(contenders('january'));
   assert.equal(await query(usage), '2');
-  assert.equal(await query(reconcile), '4|400|400|19996|{2,2,3}|7|0|2026-12-01=5,2027-01-01=2');
-  await runCancelSale(january.sale.id);
+  assert.equal(await query(reconcile), '5|500|500|19995|{2,2,3}|7|0|2026-12-01=5,2027-01-01=2');
+  const winner = await query(`select source_sale_id from private.pos_loyalty_entries
+    where source_sale_id like 'loy-budget-january-%' and event_type='earn'`);
+  assert.match(winner, /^loy-budget-january-[12]$/);
+  await runCancelSale(winner);
   assert.equal(await query(usage), '2');
   console.log('GREEN FIN01', december, 'January cap 2, unchanged after cancellation');
 }
@@ -811,7 +919,6 @@ const creditSale = makeSale({
 });
 await runRejectedSale(creditSale, 'loy-wallet-excluded-credit-key', 'LOYALTY_OPERATION_UNSUPPORTED', 'sale.credit');
 
-await runSql("insert into public.pos_sales (id,license_id,subtotal,total,amount_paid,balance_due) values ('loy-fk-sale-b','00000000-0000-0000-0000-000000000002',1,1,1,0);", 'seed-cross-tenant-sale');
 await runFile(resolve(root, 'supabase/tests/loy_foundation_01_composite_fk_test.sql'), 'composite-foreign-keys');
 const crossTenantSummary = `
 begin;
