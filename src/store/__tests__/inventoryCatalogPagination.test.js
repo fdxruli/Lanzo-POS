@@ -135,6 +135,78 @@ describe('Inventory catalog accumulation and concurrency', () => {
     expect(useInventoryCatalogStore.getState().items).toHaveLength(52);
   });
 
+  it('keeps next-page loading owned while reconciliation replaces a pending read', async () => {
+    const stalePage = Promise.withResolvers();
+    const replacement = Promise.withResolvers();
+    const cursor = { createdAt: '2026-08-01T12:00:00.000Z', id: 'product-000' };
+    const nextCursor = { ...cursor, id: 'product-050' };
+    const firstPage = makeProducts(0, 50);
+    useInventoryCatalogStore.setState({
+      items: firstPage, menu: firstPage, nextCursor: cursor,
+      cursorStack: [null, cursor], loadedPageCount: 1, initialized: true
+    });
+    queryMocks.queryInventoryCatalogPage
+      .mockReturnValueOnce(stalePage.promise)
+      .mockReturnValueOnce(replacement.promise)
+      .mockResolvedValue({ data: makeProducts(50, 50), nextCursor, hasMore: true });
+    queryMocks.queryInventoryCatalogProductById.mockResolvedValueOnce({ ...firstPage[0], stock: 7 });
+    const load = useInventoryCatalogStore.getState().loadNextPage();
+
+    expect(await useInventoryCatalogStore.getState().reconcileProductById(firstPage[0].id)).toBe(true);
+    stalePage.resolve({ data: [{ id: 'stale-product' }], nextCursor, hasMore: true });
+    await vi.waitFor(() => expect(queryMocks.queryInventoryCatalogPage).toHaveBeenCalledTimes(2));
+    const loading = useInventoryCatalogStore.getState().isLoadingNextPage;
+    const busy = useInventoryCatalogStore.getState().isLoading;
+    const competing = useInventoryCatalogStore.getState().loadNextPage();
+    replacement.resolve({ data: makeProducts(50, 50), nextCursor, hasMore: true });
+    const outcomes = await Promise.all([load, competing]);
+
+    expect(loading).toBe(true);
+    expect(busy).toBe(true);
+    expect(outcomes).toEqual([true, false]);
+    expect(queryMocks.queryInventoryCatalogPage).toHaveBeenCalledTimes(2);
+    expect(queryMocks.queryInventoryCatalogPage.mock.calls.map(([args]) => args.cursor)).toEqual([cursor, cursor]);
+    expect(useInventoryCatalogStore.getState()).toMatchObject({
+      loadedPageCount: 2, currentPageIndex: 1, nextCursor,
+      cursorStack: [null, cursor, nextCursor], isLoadingNextPage: false, isLoading: false
+    });
+    expect(useInventoryCatalogStore.getState().items).toHaveLength(100);
+    expect(useInventoryCatalogStore.getState().items.find(({ id }) => id === firstPage[0].id).stock).toBe(7);
+    expect(useInventoryCatalogStore.getState().items.some(({ id }) => id === 'stale-product')).toBe(false);
+  });
+
+  it('releases next-page loading after a replacement read fails and allows a read-only retry', async () => {
+    const stalePage = Promise.withResolvers();
+    const replacement = Promise.withResolvers();
+    const cursor = { createdAt: '2026-08-01T12:00:00.000Z', id: 'product-000' };
+    const firstPage = makeProducts(0, 50);
+    useInventoryCatalogStore.setState({
+      items: firstPage, menu: firstPage, nextCursor: cursor,
+      cursorStack: [null, cursor], loadedPageCount: 1, initialized: true
+    });
+    queryMocks.queryInventoryCatalogPage
+      .mockReturnValueOnce(stalePage.promise)
+      .mockReturnValueOnce(replacement.promise)
+      .mockResolvedValueOnce({ data: makeProducts(50, 2), nextCursor: null, hasMore: false });
+    queryMocks.queryInventoryCatalogProductById.mockResolvedValueOnce({ ...firstPage[0], stock: 7 });
+    const load = useInventoryCatalogStore.getState().loadNextPage();
+    await useInventoryCatalogStore.getState().reconcileProductById(firstPage[0].id);
+    stalePage.resolve({ data: [], nextCursor: null, hasMore: false });
+    await vi.waitFor(() => expect(queryMocks.queryInventoryCatalogPage).toHaveBeenCalledTimes(2));
+    replacement.reject(new Error('temporary read failure'));
+
+    expect(await load).toBe(false);
+    expect(useInventoryCatalogStore.getState()).toMatchObject({
+      loadedPageCount: 1, currentPageIndex: 0, nextCursor: cursor,
+      isLoadingNextPage: false, isLoading: false
+    });
+    expect(await useInventoryCatalogStore.getState().loadNextPage()).toBe(true);
+    expect(useInventoryCatalogStore.getState()).toMatchObject({
+      loadedPageCount: 2, currentPageIndex: 1, hasMore: false
+    });
+    expect(useInventoryCatalogStore.getState().items).toHaveLength(52);
+  });
+
   it('ignores a stale category response after the view changes', async () => {
     let resolveOldView;
     const oldView = new Promise((resolve) => { resolveOldView = resolve; });

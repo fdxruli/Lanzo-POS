@@ -318,23 +318,25 @@ export const useInventoryCatalogStore = create((set, get) => ({
     ) return false;
 
     const version = state.requestVersion;
-    const generation = catalogReconciliationGeneration;
     const readRuntime = runtimeKey(captureRuntimeReadiness().runtime);
     const actor = actorRuntimeController.getState().generation;
     const view = currentView(state);
     set({ isLoadingNextPage: true, isLoading: true });
     try {
-      const result = await queryInventoryCatalogPage({
-        ...view,
-        cursor: state.nextCursor,
-        pageSize: state.pageSize
-      });
-      if (get().requestVersion !== version || !isSameView(get(), view)
-        || readRuntime !== runtimeKey(captureRuntimeReadiness().runtime)
-        || actor !== actorRuntimeController.getState().generation) return false;
-      if (generation !== catalogReconciliationGeneration) {
-        set({ isLoadingNextPage: false });
-        return get().loadNextPage();
+      // Keep one loading-state owner while a reconciliation invalidates this read.
+      let result;
+      for (;;) {
+        const generation = catalogReconciliationGeneration;
+        result = await queryInventoryCatalogPage({
+          ...view,
+          cursor: state.nextCursor,
+          pageSize: state.pageSize
+        });
+        if (get().requestVersion !== version || !isSameView(get(), view)
+          || readRuntime !== runtimeKey(captureRuntimeReadiness().runtime)
+          || actor !== actorRuntimeController.getState().generation) return false;
+        if (generation === catalogReconciliationGeneration) break;
+        if (isDatabaseRecoveryPending() || !captureRuntimeReadiness().ready) return false;
       }
 
       set((current) => {
