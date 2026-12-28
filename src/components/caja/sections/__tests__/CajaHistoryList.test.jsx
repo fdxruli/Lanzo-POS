@@ -25,7 +25,8 @@ describe('CajaHistoryList', () => {
     { estado: 'closed' },
     { estado: undefined, status: 'closed' }
   ])('renders a closed session in Spanish without changing the original record (%j)', (state) => {
-    const session = Object.freeze({ ...baseSession, ...state, monto_cierre: '100', diferencia: '0' });
+    const session = Object.freeze({ ...baseSession, ...state, monto_cierre: '100', diferencia: '0',
+      detalle_cierre: { total_teorico: '100' } });
     render(<CajaHistoryList historial={[session]} />);
     expect(screen.getByText('Estado: cerrada')).toBeVisible();
     expect(screen.queryByText('Estado: closed')).not.toBeInTheDocument();
@@ -248,7 +249,7 @@ describe('CajaHistoryList', () => {
 
     expect(screen.getByText('Dato no disponible', { selector: '.status-badge' })).toBeVisible();
     expect(screen.getByText('Efectivo contado: Dato no disponible')).toBeVisible();
-    expect(screen.getByText('Diferencia: Diferencia no determinada')).toBeVisible();
+    expect(screen.getByText('Diferencia: Dato no disponible')).toBeVisible();
   });
 
   it('marks an invalid closing difference unavailable while retaining a confirmed zero count', () => {
@@ -269,6 +270,7 @@ describe('CajaHistoryList', () => {
       ...baseSession,
       monto_cierre: '0',
       diferencia: '0',
+      detalle_cierre: { total_teorico: '0' },
       closingMode: 'admin_audited'
     }]} />);
 
@@ -306,7 +308,8 @@ describe('CajaHistoryList', () => {
       ...baseSession,
       closing_mode: 'future_contract_value',
       monto_cierre: '0',
-      diferencia: '0'
+      diferencia: '0',
+      detalle_cierre: { total_teorico: '0' }
     }]} />);
 
     fireEvent.click(screen.getByText('Detalles'));
@@ -640,5 +643,74 @@ describe('closed movement selection', () => {
     expect(await screen.findByText(/Consulta parcial/)).toBeVisible();
     expect(screen.getByText('Retiro parcial')).toBeVisible();
     expect(screen.queryByText('No hay movimientos registrados.')).not.toBeInTheDocument();
+  });
+
+  it('uses receipt reconciliation for the History card when persisted difference conflicts with counted and expected cash', async () => {
+    const session = {
+      ...baseSession,
+      status: 'closed',
+      expected_cash_total: '100',
+      detalle_cierre: { total_teorico: '100' },
+      monto_cierre: '90',
+      diferencia: '0',
+      closing_mode: 'admin_audited'
+    };
+    render(<CajaHistoryList historial={[session]} />);
+
+    expect(screen.queryByText('Caja cuadrada')).not.toBeInTheDocument();
+    expect(screen.getByText('Diferencia: Dato contradictorio')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /Ver comprobante/ }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+    expect(dialog).toHaveTextContent('Dato contradictorio');
+    expect(dialog).not.toHaveTextContent('Caja cuadrada · $0.00');
+  });
+
+  it('passes global and selected-turn partial Cloud coverage to the receipt and print view', async () => {
+    const session = {
+      ...baseSession,
+      status: 'closed',
+      expected_cash_total: '100',
+      monto_cierre: '100',
+      diferencia: '0',
+      closing_mode: 'normal',
+      historyCoverage: { complete: false, truncated: true, syncDeferred: true, omittedCount: 2 }
+    };
+    const readCashHistory = vi.fn().mockResolvedValue({
+      success: true,
+      source: 'cloud',
+      cashSessions: [session],
+      historyCoverage: { complete: true, truncated: false, syncDeferred: false, omittedCount: 1 }
+    });
+    render(<CajaHistoryList historial={[]} isCloudCash readCashHistory={readCashHistory} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await screen.findByText('Diferencia: Caja cuadrada · $0.00');
+    fireEvent.click(screen.getByRole('button', { name: /Ver comprobante/ }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+    expect(dialog).toHaveTextContent('Caja Cloud');
+    expect(dialog).toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+    expect(dialog).toHaveTextContent('Se omitieron 2 registros.');
+    const printRoot = document.querySelector('#cash-close-receipt-print-root');
+    expect(printRoot).toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+    expect(printRoot).toHaveTextContent('Se omitieron 2 registros.');
+    expect(dialog).not.toHaveTextContent('Consulta Cloud actual verificada');
+  });
+
+  it('keeps a complete Cloud History receipt free of partial-coverage warnings', async () => {
+    const readCashHistory = vi.fn().mockResolvedValue({
+      success: true,
+      source: 'cloud',
+      cashSessions: [{ ...baseSession, status: 'closed', expected_cash_total: '100', monto_cierre: '100', diferencia: '0' }],
+      historyCoverage: { complete: true, truncated: false, syncDeferred: false, omittedCount: 0 }
+    });
+    render(<CajaHistoryList historial={[]} isCloudCash readCashHistory={readCashHistory} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await screen.findByText('Diferencia: Caja cuadrada · $0.00');
+    fireEvent.click(screen.getByRole('button', { name: /Ver comprobante/ }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+    expect(dialog).toHaveTextContent('Corte confirmado en Cloud');
+    expect(dialog).not.toHaveTextContent('consulta Cloud fue parcial');
   });
 });

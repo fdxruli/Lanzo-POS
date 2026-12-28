@@ -287,12 +287,22 @@ const CajaStaffAuditPanel = ({
           : previousCoverage.complete === true && historyCoverage.complete === true ? { complete: true } : {})
       } : historyCoverage;
       const currentRows = currentAuditResult?.sessions || [];
-      if (append && (localOnly || rows.some((row) => currentRows.some((previous) => previous.id === row.id)))) {
+      const duplicatePageRows = append && rows.some((row) => currentRows.some((previous) => previous.id === row.id));
+      if (append && (localOnly || duplicatePageRows)) {
         setAuditPage(null);
+        if (duplicatePageRows) {
+          setAuditResult({
+            scopeKey: auditContextKey,
+            filterKey,
+            source: currentAuditResult?.source || source,
+            historyCoverage: { ...(currentAuditResult?.historyCoverage || {}), ...combinedCoverage, complete: false },
+            sessions: currentRows
+          });
+        }
         setAuditStatus(localOnly ? 'cached' : 'cloud');
         setMessage(localOnly
           ? 'Cloud no disponible. Actualiza para consultar el historial local.'
-          : 'La lista cambió durante la consulta. Actualiza para volver a empezar sin duplicados.');
+          : 'La lista cambió durante la consulta. Se conserva la lista anterior como copia parcial no verificada; actualiza para volver a empezar sin duplicados.');
         return;
       }
 

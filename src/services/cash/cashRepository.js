@@ -235,12 +235,15 @@ const isValidHistoricalCashSession = (session, mode, currentStationId, { cloudAd
     && (!currentStationId || areCashStationsEquivalent(stationId, currentStationId)));
 };
 
-const getMovementSessionId = (movement) => {
-  const ids = [movement?.cash_session_id, movement?.cashSessionId, movement?.caja_id, movement?.sessionId]
+const getMovementSessionIds = (movement) => [...new Set(
+  [movement?.cash_session_id, movement?.cashSessionId, movement?.caja_id, movement?.sessionId]
     .filter((candidate) => candidate !== null && candidate !== undefined && String(candidate).trim() !== '')
-    .map((candidate) => String(candidate).trim());
-  if (ids.length === 0 || ids.some((candidate) => candidate !== ids[0])) return null;
-  return ids[0];
+    .map((candidate) => String(candidate).trim())
+)];
+
+const getMovementSessionId = (movement) => {
+  const ids = getMovementSessionIds(movement);
+  return ids.length === 1 ? ids[0] : null;
 };
 
 const sortCashMovementsByCreditedTime = (movements = []) => [...movements].sort((left, right) => {
@@ -2858,9 +2861,22 @@ export const cashRepository = {
     let omitted = result.sessions.length - valid.length;
     const movementOmissionsBySession = new Map();
     for (const row of result.movements || []) {
+      if (row.deleted_at) continue;
+      const movementSessionIds = getMovementSessionIds(row);
       const movementSessionId = getMovementSessionId(row);
       const session = byId.get(movementSessionId);
-      if (!session || row.deleted_at) continue;
+      if (!movementSessionId) {
+        if (movementSessionIds.length > 1) {
+          omitted += 1;
+          const candidateSessions = [...new Set(movementSessionIds.map(id => byId.get(id)).filter(Boolean))];
+          for (const candidateSession of candidateSessions) {
+            movementOmissionsBySession.set(candidateSession.id,
+              (movementOmissionsBySession.get(candidateSession.id) || 0) + 1);
+          }
+        }
+        continue;
+      }
+      if (!session) continue;
       const amount = resolveHistoricalMovementAmount(row);
       const timestamp = getCreditedHistoricalTimestamp(row);
       const movementStationId = getUnambiguousStationIdentity(row);
