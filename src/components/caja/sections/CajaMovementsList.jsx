@@ -19,7 +19,7 @@ import {
   isCashMovementOutflow
 } from './cashMovementPresentation';
 
-const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCash = false, businessTimezone = null }) => {
+const CajaMovementsList = ({ movimientos, historical = false, initialFilterType = 'todos', isCloudCash = false, businessTimezone = null, historyCoverage = null }) => {
   const [filtroTipo, setFiltroTipo] = useState(initialFilterType);
   const [busqueda, setBusqueda] = useState('');
 
@@ -47,7 +47,7 @@ const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCa
     }
 
     return filtrados.map(mov => {
-      const presentation = getCashMovementPresentation(mov);
+      const presentation = getCashMovementPresentation(mov, { historical });
 
       return {
         id: mov.id,
@@ -65,7 +65,7 @@ const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCa
         tone: presentation.tone
       };
     });
-  }, [movimientos, filtroTipo, busqueda, isCloudCash]);
+  }, [movimientos, filtroTipo, busqueda, isCloudCash, historical]);
 
   const handleLimpiarFiltros = () => {
     setFiltroTipo('todos');
@@ -82,8 +82,8 @@ const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCa
             <ReceiptText size={19} />
           </span>
           <div>
-            <p className="section-eyebrow">Actividad reciente</p>
-            <h3 id="movements-title" className="section-title">Movimientos del turno</h3>
+            <p className="section-eyebrow">{historical ? 'Solo lectura' : 'Actividad reciente'}</p>
+            <h3 id="movements-title" className="section-title">{historical ? 'Movimientos del turno cerrado' : 'Movimientos del turno'}</h3>
           </div>
         </div>
         <span className="ui-badge ui-badge--neutral items-count">{movimientosRender.length} de {movimientos.length}</span>
@@ -122,10 +122,19 @@ const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCa
       </div>
 
       <div id="caja-movements-list" className="movements-list">
+        {historical && historyCoverage?.complete === false && (
+          <p className="cash-history-status__detail" role="status">
+            {historyCoverage.message || 'Consulta parcial. Se muestran los movimientos disponibles; pueden faltar registros.'}
+          </p>
+        )}
         {movimientosRender.length === 0 ? (
           <div className="ui-empty-state empty-state">
             <ReceiptText className="empty-state-icon" size={30} aria-hidden="true" />
-            <p>{movimientos.length === 0 ? 'No hay movimientos registrados.' : 'No se encontraron movimientos con los filtros actuales.'}</p>
+            <p>{movimientos.length === 0
+              ? historical && historyCoverage?.complete === false
+                ? 'No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.'
+                : 'No hay movimientos registrados.'
+              : 'No se encontraron movimientos con los filtros actuales.'}</p>
           </div>
         ) : (
           movimientosRender.map(mov => (
