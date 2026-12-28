@@ -4,7 +4,8 @@ insert into public.pos_categories (id, license_id, name, name_key)
 values
   ('loy-excl-cat-active', '00000000-0000-0000-0000-000000000001', 'Exclusiones categoria activa', 'exclusiones categoria activa'),
   ('loy-excl-cat-archived', '00000000-0000-0000-0000-000000000001', 'Exclusiones categoria archivada', 'exclusiones categoria archivada'),
-  ('loy-excl-cat-other', '00000000-0000-0000-0000-000000000002', 'Categoría de otra licencia', 'categoria de otra licencia')
+  ('loy-excl-cat-other', '00000000-0000-0000-0000-000000000002', 'Categoría de otra licencia', 'categoria de otra licencia'),
+  (repeat('c', 257), '00000000-0000-0000-0000-000000000001', 'Categoría LOY filtro largo 759', 'categoria loy filtro largo 759')
 on conflict (id) do nothing;
 update public.pos_categories set is_active = false, deleted_at = clock_timestamp()
 where id = 'loy-excl-cat-archived' and license_id = '00000000-0000-0000-0000-000000000001';
@@ -13,7 +14,9 @@ insert into public.pos_laboratories (id, license_id, name, name_key)
 values
   ('loy-excl-lab-active', '00000000-0000-0000-0000-000000000001', 'Laboratorios Prismex', 'prismex'),
   ('loy-excl-lab-archived', '00000000-0000-0000-0000-000000000001', 'Laboratorios Archivados', 'archivados'),
-  ('loy-excl-lab-other', '00000000-0000-0000-0000-000000000002', 'Laboratorio de otra licencia', 'de otra licencia')
+  ('loy-excl-lab-other', '00000000-0000-0000-0000-000000000002', 'Laboratorio de otra licencia', 'de otra licencia'),
+  (repeat('l', 257), '00000000-0000-0000-0000-000000000001',
+    'Laboratorios LOY Filtro Largo 759 Reaudit', 'loy filtro largo 759 reaudit')
 on conflict (id) do nothing;
 update public.pos_laboratories set is_active = false, deleted_at = clock_timestamp()
 where id = 'loy-excl-lab-archived' and license_id = '00000000-0000-0000-0000-000000000001';
@@ -44,6 +47,33 @@ values
   ('loy-excl-product-long-' || repeat('b', 300), '00000000-0000-0000-0000-000000000001',
     left('LOY-LONG-CURSOR-' || repeat('x', 300), 257), lower(left('LOY-LONG-CURSOR-' || repeat('x', 300), 257)), false, 'otc')
 on conflict (id) do nothing;
+
+-- Long filter IDs are valid PostgreSQL text keys. Distractors prove both IDs
+-- and status are applied before keyset LIMIT; the two Z rows exercise continuation.
+insert into public.pos_products (
+  id, license_id, category_id, name, name_key, laboratory, laboratory_id,
+  requires_prescription, prescription_type
+)
+values
+  ('loy-long-filter-category-mismatch', '00000000-0000-0000-0000-000000000001',
+    'loy-excl-cat-active', 'LOY-LONG-FILTER-A-CATEGORY', 'loy-long-filter-a-category',
+    'Laboratorios LOY Filtro Largo 759 Reaudit', repeat('l', 257), false, 'otc'),
+  ('loy-long-filter-laboratory-mismatch', '00000000-0000-0000-0000-000000000001',
+    repeat('c', 257), 'LOY-LONG-FILTER-A-LABORATORY', 'loy-long-filter-a-laboratory',
+    'Laboratorios Prismex', 'loy-excl-lab-active', false, 'otc'),
+  ('loy-long-filter-archived', '00000000-0000-0000-0000-000000000001',
+    repeat('c', 257), 'LOY-LONG-FILTER-A-ARCHIVED', 'loy-long-filter-a-archived',
+    'Laboratorios LOY Filtro Largo 759 Reaudit', repeat('l', 257), false, 'otc'),
+  ('loy-long-filter-z-001', '00000000-0000-0000-0000-000000000001',
+    repeat('c', 257), 'LOY-LONG-FILTER-Z-001', 'loy-long-filter-z-001',
+    'Laboratorios LOY Filtro Largo 759 Reaudit', repeat('l', 257), false, 'otc'),
+  ('loy-long-filter-z-002', '00000000-0000-0000-0000-000000000001',
+    repeat('c', 257), 'LOY-LONG-FILTER-Z-002', 'loy-long-filter-z-002',
+    'Laboratorios LOY Filtro Largo 759 Reaudit', repeat('l', 257), false, 'otc')
+on conflict (id) do nothing;
+update public.pos_products set is_active = false, deleted_at = clock_timestamp()
+where license_id = '00000000-0000-0000-0000-000000000001'
+  and id = 'loy-long-filter-archived';
 
 insert into public.pos_products (id, license_id, category_id, name, name_key)
 select 'loy-bulk-' || lpad(n::text, 4, '0'), '00000000-0000-0000-0000-000000000001',
@@ -112,6 +142,10 @@ declare
   v_turn integer := 0;
   v_item jsonb;
   v_long_id text := 'loy-unknown-historical-' || repeat('x', 300);
+  v_long_category_id text := repeat('c', 257);
+  v_long_laboratory_id text := repeat('l', 257);
+  v_cursor_scope jsonb;
+  v_bad_cursor jsonb;
 begin
   v_response := public.pos_loyalty_search_exclusion_catalog_v1(
     'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
@@ -226,6 +260,105 @@ begin
     raise exception 'LOY_EXCLUSION_UNSCOPED_CURSOR_ACCEPTED';
   exception when raise_exception then
     if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID' then raise; end if;
+  end;
+  -- Every cursor position property is required even when its scope is valid.
+  v_cursor_scope := jsonb_build_object(
+    'entity_type', 'product', 'query', 'LOY-FILTER-CATEGORY-',
+    'category_id', null, 'laboratory_id', null, 'status', null);
+  for v_bad_cursor in
+    select value from jsonb_array_elements(jsonb_build_array(
+      jsonb_build_object('sort_name', 'legacy', 'scope', v_cursor_scope),
+      jsonb_build_object('id', 'legacy-id', 'scope', v_cursor_scope),
+      jsonb_build_object('sort_name', null, 'id', 'legacy-id', 'scope', v_cursor_scope),
+      jsonb_build_object('sort_name', 'legacy', 'id', null, 'scope', v_cursor_scope),
+      jsonb_build_object('sort_name', '', 'id', 'legacy-id', 'scope', v_cursor_scope),
+      jsonb_build_object('sort_name', 'legacy', 'id', '', 'scope', v_cursor_scope),
+      jsonb_build_object('sort_name', 7, 'id', 'legacy-id', 'scope', v_cursor_scope),
+      jsonb_build_object('sort_name', 'legacy', 'id', 7, 'scope', v_cursor_scope)
+    )) as invalid_cursors(value)
+  loop
+    begin
+      perform public.pos_loyalty_search_exclusion_catalog_v1(
+        'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+        'product', 'LOY-FILTER-CATEGORY-', 10, v_bad_cursor);
+      raise exception 'LOY_EXCLUSION_INCOMPLETE_CURSOR_ACCEPTED: %', v_bad_cursor;
+    exception when raise_exception then
+      if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID' then raise; end if;
+    end;
+  end loop;
+
+  -- 257-byte category and laboratory IDs remain intact through a filtered
+  -- keyset page. Distractors also prove both filters and status run before LIMIT.
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-LONG-FILTER-', 1, null,
+    v_long_category_id, v_long_laboratory_id, 'active');
+  if jsonb_array_length(v_response->'items') <> 1 or v_response->>'has_more' is distinct from 'true'
+     or v_response #>> '{items,0,id}' is distinct from 'loy-long-filter-z-001'
+     or v_response #>> '{items,0,category,id}' is distinct from v_long_category_id
+     or v_response #>> '{items,0,laboratory,id}' is distinct from v_long_laboratory_id
+     or v_response #>> '{next_cursor,scope,category_id}' is distinct from v_long_category_id
+     or v_response #>> '{next_cursor,scope,laboratory_id}' is distinct from v_long_laboratory_id then
+    raise exception 'LOY_EXCLUSION_LONG_FILTER_FIRST_PAGE_FAILED: %', v_response;
+  end if;
+  v_cursor := v_response->'next_cursor';
+  v_page := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-LONG-FILTER-', 1, v_cursor,
+    v_long_category_id, v_long_laboratory_id, 'active');
+  if jsonb_array_length(v_page->'items') <> 1 or v_page->>'has_more' is distinct from 'false'
+     or v_page #>> '{items,0,id}' is distinct from 'loy-long-filter-z-002'
+     or v_page #>> '{items,0,id}' = v_response #>> '{items,0,id}' then
+    raise exception 'LOY_EXCLUSION_LONG_FILTER_CURSOR_CONTINUATION_FAILED: %', v_page;
+  end if;
+
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-LONG-FILTER-', 1, null, repeat('n', 257), null, null);
+    raise exception 'LOY_EXCLUSION_UNKNOWN_LONG_CATEGORY_FILTER_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID' then raise; end if;
+  end;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-LONG-FILTER-', 1, null, null, repeat('n', 257), null);
+    raise exception 'LOY_EXCLUSION_UNKNOWN_LONG_LAB_FILTER_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID' then raise; end if;
+  end;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-LONG-FILTER-', 1, null, repeat('x', 2049), null, null);
+    raise exception 'LOY_EXCLUSION_OVERSIZED_CATEGORY_FILTER_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' then raise; end if;
+  end;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-LONG-FILTER-', 1, null, null, repeat('x', 2049), null);
+    raise exception 'LOY_EXCLUSION_OVERSIZED_LAB_FILTER_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' then raise; end if;
+  end;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-LONG-FILTER-', 1, null, '', null, null);
+    raise exception 'LOY_EXCLUSION_EMPTY_CATEGORY_FILTER_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' then raise; end if;
+  end;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-LONG-FILTER-', 1, null, null, ' ', null);
+    raise exception 'LOY_EXCLUSION_WHITESPACE_LAB_FILTER_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' then raise; end if;
   end;
 
   -- Names and IDs are PostgreSQL text. A full 257-character sort key and a

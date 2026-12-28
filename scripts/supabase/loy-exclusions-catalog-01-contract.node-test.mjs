@@ -66,8 +66,14 @@ test('search is normalized, indexed, deterministic and bounded with a keyset cur
   assert.match(migration, /v_cursor_name collate "C", v_cursor_id collate "C"/u);
   assert.match(migration, /'next_cursor', case when v_has_more/u);
   assert.match(migration, /'scope', v_cursor_scope/u);
+  assert.match(migration, /not \(p_cursor \? 'sort_name'\)/u);
+  assert.match(migration, /not \(p_cursor \? 'id'\)/u);
+  assert.match(migration, /jsonb_typeof\(p_cursor->'sort_name'\) is distinct from 'string'/u);
+  assert.match(migration, /jsonb_typeof\(p_cursor->'id'\) is distinct from 'string'/u);
   assert.match(migration, /or not \(p_cursor \? 'scope'\)/u);
   assert.match(migration, /p_cursor->'scope' is distinct from v_cursor_scope/u);
+  assert.match(migration, /octet_length\(p_category_id\) > 2048/u);
+  assert.match(migration, /octet_length\(p_laboratory_id\) > 2048/u);
   assert.doesNotMatch(migration, /not \(p_cursor \? 'scope'\) and \(p_category_id/u);
   assert.match(migration, /where c\.license_id = v_license_id and c\.id = p_category_id/u);
   assert.match(migration, /where l\.license_id = v_license_id and l\.id = p_laboratory_id/u);
@@ -77,6 +83,8 @@ test('search is normalized, indexed, deterministic and bounded with a keyset cur
   assert.match(service, /source: 'cloud',[\s\S]*verified: true/u);
   assert.match(service, /p_cursor: normalizedRequestCursor/u);
   assert.match(service, /cursorReset,/u);
+  assert.match(service, /LOYALTY_EXCLUSION_FILTER_ID_MAX_BYTES = 2048/u);
+  assert.match(service, /new TextEncoder\(\)\.encode\(value\)\.byteLength/u);
   assert.match(service, /actorRuntimeController\.capture\('settings_controls'\)/u);
   assert.match(service, /if \(cursor\.scope === undefined\) \{\s*return null;/u);
 });
@@ -112,7 +120,12 @@ test('the focused disposable PostgreSQL fixture and service tests cover the expo
     'LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE', 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID',
     'LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID', 'archived',
     'LOY_EXCLUSION_UNSCOPED_CURSOR_ACCEPTED', 'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID',
+    'LOY_EXCLUSION_INCOMPLETE_CURSOR_ACCEPTED',
     'LOY_EXCLUSION_LONG_CURSOR_EMISSION_FAILED', 'LOY_EXCLUSION_LONG_CURSOR_CONTINUATION_FAILED',
+    'LOY_EXCLUSION_LONG_FILTER_FIRST_PAGE_FAILED', 'LOY_EXCLUSION_LONG_FILTER_CURSOR_CONTINUATION_FAILED',
+    'LOY_EXCLUSION_UNKNOWN_LONG_CATEGORY_FILTER_ACCEPTED', 'LOY_EXCLUSION_UNKNOWN_LONG_LAB_FILTER_ACCEPTED',
+    'LOY_EXCLUSION_OVERSIZED_CATEGORY_FILTER_ACCEPTED', 'LOY_EXCLUSION_OVERSIZED_LAB_FILTER_ACCEPTED',
+    'LOY_EXCLUSION_EMPTY_CATEGORY_FILTER_ACCEPTED', 'LOY_EXCLUSION_WHITESPACE_LAB_FILTER_ACCEPTED',
     'LOY_EXCLUSION_HISTORICAL_RESOLUTION_FAILED', 'loy-unknown-historical-long-',
     'LOYALTY_EXCLUSION_DUPLICATE', 'LOYALTY_POLICY_VERSION_CONFLICT'
   ]) {

@@ -188,14 +188,14 @@ begin
     raise exception 'LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID' using errcode = 'P0001';
   end if;
   if p_category_id is not null then
-    if p_category_id = '' or btrim(p_category_id) <> p_category_id or char_length(p_category_id) > 256 then
+    if p_category_id = '' or btrim(p_category_id) <> p_category_id or octet_length(p_category_id) > 2048 then
       raise exception 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' using errcode = 'P0001';
     end if;
     perform 1 from public.pos_categories c where c.license_id = v_license_id and c.id = p_category_id;
     if not found then raise exception 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID' using errcode = 'P0001'; end if;
   end if;
   if p_laboratory_id is not null then
-    if p_laboratory_id = '' or btrim(p_laboratory_id) <> p_laboratory_id or char_length(p_laboratory_id) > 256 then
+    if p_laboratory_id = '' or btrim(p_laboratory_id) <> p_laboratory_id or octet_length(p_laboratory_id) > 2048 then
       raise exception 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' using errcode = 'P0001';
     end if;
     perform 1 from public.pos_laboratories l where l.license_id = v_license_id and l.id = p_laboratory_id;
@@ -210,12 +210,14 @@ begin
   );
   if p_cursor is not null then
     if jsonb_typeof(p_cursor) <> 'object'
-       or jsonb_typeof(p_cursor->'sort_name') <> 'string'
-       or jsonb_typeof(p_cursor->'id') <> 'string'
+       or not (p_cursor ? 'sort_name')
+       or jsonb_typeof(p_cursor->'sort_name') is distinct from 'string'
+       or not (p_cursor ? 'id')
+       or jsonb_typeof(p_cursor->'id') is distinct from 'string'
        or not (p_cursor ? 'scope')
-       or jsonb_typeof(p_cursor->'scope') <> 'object'
-       or char_length(p_cursor->>'sort_name') < 1
-       or char_length(p_cursor->>'id') < 1 then
+       or jsonb_typeof(p_cursor->'scope') is distinct from 'object'
+       or coalesce(char_length(p_cursor->>'sort_name'), 0) < 1
+       or coalesce(char_length(p_cursor->>'id'), 0) < 1 then
       raise exception 'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID' using errcode = 'P0001';
     end if;
     if p_cursor->'scope' is distinct from v_cursor_scope then

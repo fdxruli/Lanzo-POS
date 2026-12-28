@@ -331,12 +331,54 @@ describe('loyalty wallet exclusion Cloud catalog', () => {
     expect(mocks.callRpc.mock.calls[2][0].params.p_cursor).toBeNull();
   });
 
+  it('preserves 257-character category and laboratory IDs across combined keyset pages', async () => {
+    const categoryId = 'c'.repeat(257);
+    const laboratoryId = 'l'.repeat(257);
+    const search = {
+      entityType: 'product', query: 'long-filter', categoryId, laboratoryId, status: 'active'
+    };
+    mocks.callRpc.mockResolvedValueOnce({
+      success: true, entity_type: 'product', has_more: true, page_size: 1,
+      next_cursor: {
+        sort_name: 'long-filter-a', id: 'product-long-1', scope: cursorScope(search)
+      },
+      items: [product('product-long-1', { name: 'long-filter a' })]
+    }).mockResolvedValueOnce({
+      success: true, entity_type: 'product', has_more: false, page_size: 1, next_cursor: null,
+      items: [product('product-long-2', { name: 'long-filter b' })]
+    });
+
+    const firstPage = await searchLoyaltyExclusionCatalog({ licenseKey: 'license-1', ...search, pageSize: 1 });
+    const secondPage = await searchLoyaltyExclusionCatalog({
+      licenseKey: 'license-1', ...search, pageSize: 1, cursor: firstPage.nextCursor
+    });
+
+    expect(mocks.callRpc.mock.calls[0][0].params).toMatchObject({
+      p_query: 'long-filter', p_category_id: categoryId, p_laboratory_id: laboratoryId, p_status: 'active'
+    });
+    expect(mocks.callRpc.mock.calls[1][0].params).toMatchObject({
+      p_category_id: categoryId, p_laboratory_id: laboratoryId, p_status: 'active',
+      p_cursor: {
+        sort_name: 'long-filter-a', id: 'product-long-1', scope: cursorScope(search)
+      }
+    });
+    expect(firstPage.items.map((item) => item.id)).toEqual(['product-long-1']);
+    expect(secondPage.items.map((item) => item.id)).toEqual(['product-long-2']);
+    expect(secondPage.hasMore).toBe(false);
+  });
+
   it('rejects filters that are malformed or incompatible with the entity type', async () => {
     await expect(searchLoyaltyExclusionCatalog({
       licenseKey: 'license-1', entityType: 'category', categoryId: 'category-1'
     })).rejects.toMatchObject({ code: 'LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID' });
     await expect(searchLoyaltyExclusionCatalog({
       licenseKey: 'license-1', entityType: 'product', laboratoryId: ' '
+    })).rejects.toMatchObject({ code: 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' });
+    await expect(searchLoyaltyExclusionCatalog({
+      licenseKey: 'license-1', entityType: 'product', categoryId: 257
+    })).rejects.toMatchObject({ code: 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' });
+    await expect(searchLoyaltyExclusionCatalog({
+      licenseKey: 'license-1', entityType: 'product', laboratoryId: 'x'.repeat(2049)
     })).rejects.toMatchObject({ code: 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' });
     await expect(searchLoyaltyExclusionCatalog({
       licenseKey: 'license-1', entityType: 'laboratory', status: 'deleted'

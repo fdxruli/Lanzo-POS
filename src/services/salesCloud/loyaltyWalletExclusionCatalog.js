@@ -13,6 +13,7 @@ export const LOYALTY_EXCLUSION_ENTITY_TYPES = Object.freeze(['product', 'categor
 export const LOYALTY_EXCLUSION_PAGE_SIZE_DEFAULT = 25;
 export const LOYALTY_EXCLUSION_PAGE_SIZE_MAX = 50;
 export const LOYALTY_EXCLUSION_IDS_MAX = 500;
+export const LOYALTY_EXCLUSION_FILTER_ID_MAX_BYTES = 2048;
 
 const POLICY_FIELDS = Object.freeze({
   product: 'excluded_product_ids',
@@ -135,7 +136,9 @@ const normalizeCursor = (cursor, scope) => {
 
 const normalizeCatalogFilterId = (value, fieldName) => {
   if (value === null || value === undefined) return null;
-  if (typeof value !== 'string' || !value || value.trim() !== value || value.length > 256) {
+  if (typeof value !== 'string' || !value || value.trim() !== value
+      || value.length > LOYALTY_EXCLUSION_FILTER_ID_MAX_BYTES
+      || new TextEncoder().encode(value).byteLength > LOYALTY_EXCLUSION_FILTER_ID_MAX_BYTES) {
     throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', `Filtro ${fieldName} inválido.`);
   }
   return value;
