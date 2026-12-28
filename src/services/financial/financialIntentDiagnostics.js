@@ -3,7 +3,13 @@ import { classifyCheckoutLease, isCheckoutSaleIntent } from './checkoutLease';
 export const FINANCIAL_DIAGNOSTIC_PENDING_THRESHOLD_MS = 15 * 60 * 1000;
 export const FINANCIAL_DIAGNOSTIC_DEFAULT_LIMIT = 50;
 export const FINANCIAL_DIAGNOSTIC_MAX_LIMIT = 100;
-export const FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE = 'Venta confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.';
+const RECEIPT_DISCREPANCY_SUFFIX = 'confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.';
+export const getFinancialReceiptDiscrepancyMessage = (diagnostic = {}) => (
+  String(typeof diagnostic === 'string' ? diagnostic : diagnostic?.operationType || '').startsWith('sale.')
+    ? `Venta ${RECEIPT_DISCREPANCY_SUFFIX}`
+    : `Operación ${RECEIPT_DISCREPANCY_SUFFIX}`
+);
+export const FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE = getFinancialReceiptDiscrepancyMessage('sale.cashier');
 const RECEIPT_MISMATCH_CODE = 'FINANCIAL_RECEIPT_MISMATCH';
 
 export const FINANCIAL_DIAGNOSTIC_HEALTH = Object.freeze({
@@ -243,7 +249,7 @@ export const getFinancialIntentOperationalGuidance = (diagnostic = {}) => {
     return 'Inicia sesión con el actor de origen antes de usar las opciones de revisión. No vuelvas a ejecutar esta operación.';
   }
   if (diagnostic.receiptDiscrepancy === true) {
-    return FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE;
+    return getFinancialReceiptDiscrepancyMessage(diagnostic);
   }
 
   if (status === 'BLOCKED') {
@@ -283,7 +289,7 @@ export const getFinancialDiagnosticActionGuidance = (diagnostic = {}, action, { 
     return 'Inicia sesión con el actor de origen para habilitar esta acción.';
   }
   if (diagnostic.receiptDiscrepancy === true && action === 'receipt') {
-    return FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE;
+    return getFinancialReceiptDiscrepancyMessage(diagnostic);
   }
   if (String(diagnostic.recoveryLeaseState || '').toUpperCase() === 'ACTIVE') {
     return 'Hay una verificación en curso. Espera a que termine antes de intentar esta acción.';
@@ -325,7 +331,7 @@ export const buildFinancialDiagnosticText = (diagnostic, {
   `Estado local: ${diagnostic?.projectionStatus || 'No disponible'}`,
   `Salud: ${diagnostic?.healthStatus || 'No disponible'}`,
   diagnostic?.receiptDiscrepancy === true
-    ? `Observación: ${FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE}` : null,
+    ? `Observación: ${getFinancialReceiptDiscrepancyMessage(diagnostic)}` : null,
   `K: ${diagnostic?.idempotencyKeyFingerprint || 'No disponible'}`,
   `H: ${diagnostic?.requestHashFingerprint || 'No disponible'}`,
   `Creado: ${diagnostic?.createdAt || 'No disponible'}`,

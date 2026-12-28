@@ -3,14 +3,13 @@ import { actorRuntimeController } from '../../../services/auth/actorRuntimeContr
 import { useActorRuntimeSnapshot } from '../../../services/auth/useActorRuntimeSnapshot';
 import {
   buildFinancialDiagnosticText,
-  FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE,
+  getFinancialReceiptDiscrepancyMessage,
   getFinancialDiagnosticActionGuidance,
   getFinancialIntentOperationalGuidance
 } from '../../../services/financial/financialIntentDiagnostics';
 import {
-  getFinancialDiagnosticSummary,
-  getFinancialIntentDiagnostic,
-  listFinancialIntentDiagnostics
+  getFinancialDiagnosticSnapshot,
+  getFinancialIntentDiagnostic
 } from '../../../services/financial/financialIntentObservability';
 import { retryFinancialIntentProjection } from '../../../services/financial/financialProjectionRepair';
 import { refreshFinancialIntentReceipt } from '../../../services/financial/financialReceiptReconciliation';
@@ -41,21 +40,18 @@ const HEALTH_LABELS = Object.freeze({
 });
 
 const date = (value) => value ? new Date(value).toLocaleString() : 'Sin registro';
+const discrepancyLabel = (diagnostic) => (
+  `${String(diagnostic?.operationType || '').startsWith('sale.') ? 'Venta' : 'Operación'} confirmada · requiere revisión`
+);
 
 const diagnosticsOptions = (filter) => {
   if (filter === 'all') return { scope: 'all' };
   if (filter === 'pending') return { scope: 'all', statuses: ['PREPARED', 'DISPATCHING', 'PENDING_RECEIPT'] };
-  if (filter === 'projection') return { scope: 'all', statuses: ['COMPLETED'] };
-  if (filter === 'discrepancy') return { scope: 'all', statuses: ['COMPLETED'] };
+  if (filter === 'projection') return { scope: 'projection', statuses: ['COMPLETED'] };
+  if (filter === 'discrepancy') return { scope: 'discrepancy', statuses: ['COMPLETED'] };
   if (filter === 'conflict') return { scope: 'all', statuses: ['CONFLICT'] };
   if (filter === 'blocked') return { scope: 'all', statuses: ['BLOCKED'] };
   return { scope: 'attention' };
-};
-
-const matchesFilter = (diagnostic, filter) => {
-  if (filter === 'projection') return diagnostic.healthStatus === 'PROJECTION_ATTENTION';
-  if (filter === 'discrepancy') return diagnostic.receiptDiscrepancy === true;
-  return true;
 };
 
 const FINANCIAL_UNCERTAIN_STATUSES = new Set(['DISPATCHING', 'PENDING_RECEIPT', 'CONFLICT', 'BLOCKED']);
@@ -173,13 +169,10 @@ const FinancialDiagnosticsPanel = ({
     setMessage('');
     try {
       const options = diagnosticsOptions(filter);
-      const [rows, nextSummary] = await Promise.all([
-        listFinancialIntentDiagnostics({ ...options, limit: 50 }),
-        getFinancialDiagnosticSummary({ limit: 50 })
-      ]);
-      const visible = rows.filter((diagnostic) => matchesFilter(diagnostic, filter));
+      const snapshot = await getFinancialDiagnosticSnapshot({ ...options, limit: 50 });
+      const visible = snapshot.diagnostics;
       setDiagnostics(visible);
-      setSummary(nextSummary);
+      setSummary(snapshot.summary);
       if (notifyParent) onDiagnosticsRefreshedRef.current?.();
       return visible;
     } catch (error) {
@@ -329,33 +322,42 @@ const FinancialDiagnosticsPanel = ({
   }
 
   const attentionCount = Number(summary?.requiringAttention || 0);
-  const staffStatusUnavailable = !loading && !summary;
+  const coverageIncomplete = summary?.coverage?.complete === false;
+  const statusUnavailable = !loading && (!summary || coverageIncomplete);
+  const coverageNotice = coverageIncomplete
+    ? `Cobertura parcial: se revisaron ${Number(summary.coverage.scannedRows || 0)} registros. Los conteos son mínimos y no acreditan ausencia de operaciones.`
+    : null;
+  const countText = (value) => coverageIncomplete
+    ? Number(value || 0) > 0 ? `≥${Number(value)}` : '—'
+    : Number(value || 0);
   if (!expanded) {
     return (
       <section className="financial-diagnostics financial-diagnostics--compact" aria-label="Verificación financiera">
         <div className="financial-diagnostics__compact-copy">
-          <span className={`financial-diagnostics__compact-indicator${attentionCount > 0 || staffStatusUnavailable ? ' is-attention' : ''}`} aria-hidden="true" />
+          <span className={`financial-diagnostics__compact-indicator${attentionCount > 0 || statusUnavailable ? ' is-attention' : ''}`} aria-hidden="true" />
           <div>
             <strong>
               {loading
                 ? 'Verificando operaciones financieras…'
-                : staffStatusUnavailable
-                  ? 'No se pudo verificar el estado financiero'
+                : statusUnavailable
+                  ? 'No se pudo completar la verificación financiera'
                   : attentionCount > 0
                     ? attentionCount === 1 ? 'Hay una operación pendiente de verificar' : `Hay ${attentionCount} operaciones pendientes de verificar`
                     : 'Operaciones financieras al día'}
             </strong>
             <p>
-              {attentionCount > 0
+              {coverageIncomplete
+                ? 'La cobertura quedó incompleta; los conteos no confirman que no existan más operaciones.'
+                : attentionCount > 0
                 ? 'Revisa el detalle antes de continuar con una operación relacionada.'
-                : staffStatusUnavailable
-                  ? 'Abre el detalle para actualizar o revisar el diagnóstico.'
+                : statusUnavailable
+                  ? 'La cobertura fue parcial. Abre el detalle para revisar lo consultado.'
                   : 'No hay operaciones propias que requieran atención.'}
             </p>
           </div>
         </div>
         <button type="button" aria-expanded="false" onClick={() => setExpanded(true)}>
-          {attentionCount > 0 || staffStatusUnavailable ? 'Revisar detalles' : 'Ver diagnóstico'}
+          {attentionCount > 0 || statusUnavailable ? 'Revisar detalles' : 'Ver diagnóstico'}
         </button>
       </section>
     );
@@ -372,19 +374,22 @@ const FinancialDiagnosticsPanel = ({
       </header>
       {summary && (
         <div className="financial-diagnostics__summary" aria-label="Resumen de salud financiera">
-          <span><small>Requieren revisión</small><strong>{summary.requiringAttention}</strong></span>
-          <span><small>Recibos pendientes</small><strong>{summary.pendingReceipt + summary.pendingProlonged}</strong></span>
-          <span><small>Conflictos / bloqueadas</small><strong>{summary.conflict + summary.blocked}</strong></span>
-          <span><small>Actualización local fallida</small><strong>{summary.projectionFailed}</strong></span>
-          <span><small>Discrepancias posteriores</small><strong>{summary.receiptDiscrepancy || 0}</strong></span>
+          <span><small>Requieren revisión</small><strong>{countText(summary.requiringAttention)}</strong></span>
+          <span><small>Recibos pendientes</small><strong>{countText(summary.pendingReceipt + summary.pendingProlonged)}</strong></span>
+          <span><small>Conflictos / bloqueadas</small><strong>{countText(summary.conflict + summary.blocked)}</strong></span>
+          <span><small>Actualización local fallida</small><strong>{countText(summary.projectionFailed)}</strong></span>
+          <span><small>Discrepancias posteriores</small><strong>{countText(summary.receiptDiscrepancy)}</strong></span>
         </div>
       )}
       <div className="financial-diagnostics__filters" aria-label="Filtros de diagnóstico">
         {FILTERS.map(([value, label]) => <button key={value} type="button" className={filter === value ? 'is-selected' : ''} onClick={() => setFilter(value)}>{label}</button>)}
       </div>
+      {coverageNotice && <p className="financial-diagnostics__message" role="status">{coverageNotice}</p>}
       {message && <p className="financial-diagnostics__message" role="status">{message}</p>}
       {loading && <p>Cargando diagnóstico financiero…</p>}
-      {!loading && diagnostics.length === 0 && <p>No hay intents financieros relevantes en esta vista.</p>}
+      {!loading && diagnostics.length === 0 && <p>{coverageIncomplete
+        ? 'No se encontraron coincidencias en los registros consultados; la cobertura es parcial.'
+        : 'No hay intents financieros relevantes en esta vista.'}</p>}
       <div className="financial-diagnostics__list">
         {diagnostics.map((diagnostic) => {
           const feedback = actionFeedback[diagnostic.intentId];
@@ -403,7 +408,9 @@ const FinancialDiagnosticsPanel = ({
             <article key={diagnostic.intentId} className="financial-diagnostics__item">
               <div>
                 <strong>{diagnostic.operationLabel}</strong>
-                <p>{HEALTH_LABELS[diagnostic.healthStatus] || diagnostic.healthStatus}</p>
+                <p>{diagnostic.healthStatus === 'RECEIPT_DISCREPANCY'
+                  ? discrepancyLabel(diagnostic)
+                  : HEALTH_LABELS[diagnostic.healthStatus] || diagnostic.healthStatus}</p>
                 {operationalGuidance && <p className="financial-diagnostics__item-feedback" role="status">{operationalGuidance}</p>}
                 {feedback?.text && feedback.text !== message && <p className="financial-diagnostics__item-feedback" role="status">{feedback.text}</p>}
                 {needsSupport && (
@@ -451,7 +458,7 @@ const FinancialDiagnosticsPanel = ({
         <section className="financial-diagnostics__detail" aria-label="Detalle de intent financiero">
           <header><h3>Detalle sanitizado</h3><button type="button" onClick={() => setSelectedId(null)}>Cerrar</button></header>
           <dl>
-            {selected.receiptDiscrepancy && <div><dt>Estado de verificación</dt><dd>{FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE}</dd></div>}
+            {selected.receiptDiscrepancy && <div><dt>Estado de verificación</dt><dd>{getFinancialReceiptDiscrepancyMessage(selected)}</dd></div>}
             <div><dt>Operación</dt><dd>{selected.operationLabel}</dd></div>
             <div><dt>Estado financiero</dt><dd>{selected.financialStatus}</dd></div>
             <div><dt>Estado local</dt><dd>{selected.projectionStatus}</dd></div>

@@ -7,7 +7,7 @@ const TICKET_ID = '123e4567-e89b-42d3-a456-426614174000';
 const CORRELATION_ID = `financial:v1:${'a'.repeat(40)}`;
 
 const fixtures = vi.hoisted(() => ({
-  list: vi.fn(), summary: vi.fn(), getDiagnostic: vi.fn(), receipt: vi.fn(), projection: vi.fn(),
+  list: vi.fn(), summary: vi.fn(), snapshot: vi.fn(), getDiagnostic: vi.fn(), receipt: vi.fn(), projection: vi.fn(),
   listTickets: vi.fn(), actorChanged: false, tenantChanged: false,
   mode: null,
   actorAccess: null,
@@ -36,6 +36,7 @@ vi.mock('../../../../store/useAppStore', () => ({
   useAppStore: (selector) => selector(fixtures.store)
 }));
 vi.mock('../../../../services/financial/financialIntentObservability', () => ({
+  getFinancialDiagnosticSnapshot: (...args) => fixtures.snapshot(...args),
   listFinancialIntentDiagnostics: (...args) => fixtures.list(...args),
   getFinancialDiagnosticSummary: (...args) => fixtures.summary(...args),
   getFinancialIntentDiagnostic: (...args) => fixtures.getDiagnostic(...args)
@@ -85,6 +86,13 @@ beforeEach(() => {
   };
   fixtures.list.mockReset().mockResolvedValue([]);
   fixtures.summary.mockReset().mockResolvedValue({ requiringAttention: 0, pendingReceipt: 0, pendingProlonged: 0, conflict: 0, blocked: 0, projectionFailed: 0 });
+  fixtures.snapshot.mockReset().mockImplementation(async (options) => {
+    const [diagnostics, summary] = await Promise.all([
+      fixtures.list(options),
+      fixtures.summary({ limit: 50 })
+    ]);
+    return { diagnostics, summary };
+  });
   fixtures.getDiagnostic.mockReset().mockImplementation(async ({ intentId }) => diagnostic({ intentId, financialStatus: 'COMPLETED', projectionStatus: 'PENDING' }));
   fixtures.receipt.mockReset().mockResolvedValue({ outcome: 'receipt_completed' });
   fixtures.projection.mockReset().mockResolvedValue({ outcome: 'projection_applied' });
@@ -250,6 +258,42 @@ describe('FinancialDiagnosticsPanel', () => {
     expect(await screen.findByText('Venta confirmada · requiere revisión')).toBeVisible();
     expect(fixtures.receipt).not.toHaveBeenCalled();
     expect(fixtures.projection).not.toHaveBeenCalled();
+  });
+
+  it('labels a cash discrepancy as a confirmed operation', async () => {
+    const mismatch = diagnostic({
+      operationType: 'cash.movement', operationLabel: 'Movimiento de caja',
+      financialStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      healthStatus: 'RECEIPT_DISCREPANCY', receiptDiscrepancy: true,
+      allowedActions: { refreshReceipt: false, retryProjection: false, copyDiagnostic: true, requiresOriginActorLogin: false }
+    });
+    fixtures.list.mockResolvedValue([mismatch]);
+    fixtures.summary.mockResolvedValue({ ...attentionSummary(), receiptDiscrepancy: 1 });
+    render(<FinancialDiagnosticsPanel enabled />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revisar detalles' }));
+
+    expect(await screen.findAllByText('Operación confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.')).not.toHaveLength(0);
+    expect(screen.getByText('Operación confirmada · requiere revisión')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Consultar recibo' })).toBeDisabled();
+    expect(fixtures.receipt).not.toHaveBeenCalled();
+  });
+
+  it('reports partial query coverage without presenting an incomplete zero as confirmed', async () => {
+    fixtures.snapshot.mockResolvedValue({
+      diagnostics: [],
+      summary: {
+        requiringAttention: 0, pendingReceipt: 0, pendingProlonged: 0, conflict: 0,
+        blocked: 0, projectionFailed: 0, receiptDiscrepancy: 0,
+        coverage: { complete: false, scannedRows: 100, partialStatuses: ['COMPLETED'], failedStatuses: ['COMPLETED'] }
+      }
+    });
+    render(<FinancialDiagnosticsPanel enabled />);
+
+    expect(await screen.findByText('No se pudo completar la verificación financiera')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar detalles' }));
+    expect(await screen.findByText(/Cobertura parcial: se revisaron 100 registros/)).toBeVisible();
+    expect(screen.getByText('No se encontraron coincidencias en los registros consultados; la cobertura es parcial.')).toBeVisible();
+    expect(screen.getAllByText('—')).toHaveLength(5);
   });
 
   it('explains a confirmed receipt and verifies the local projection state', async () => {
