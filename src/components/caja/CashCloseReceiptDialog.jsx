@@ -149,7 +149,9 @@ const CashCloseReceiptDialog = ({
   onRecoverBackup = null,
   onSync = null,
   returnFocusRef = null,
-  initiallyOpen = true
+  initiallyOpen = true,
+  presentationMode: controlledPresentationMode = null,
+  onPresentationChange = null
 }) => {
   const receipt = useMemo(() => suppliedReceipt || (receiptInput ? buildCashCloseReceipt(receiptInput) : null), [receiptInput, suppliedReceipt]);
   const dialogRef = useRef(null);
@@ -159,14 +161,24 @@ const CashCloseReceiptDialog = ({
   const printAttemptRef = useRef(null);
   const printAttemptSequenceRef = useRef(0);
   const onCloseRef = useRef(onClose);
+  const onPresentationChangeRef = useRef(onPresentationChange);
   const returnFocusTargetRef = useRef(null);
   const hasActionWarningRef = useRef(Boolean(backup?.requiresAction || sync?.status === 'pending'));
-  const [isOpen, setIsOpen] = useState(initiallyOpen);
-  const [isReceiptView, setIsReceiptView] = useState(!backup);
+  const [localPresentationMode, setLocalPresentationMode] = useState(() => (
+    initiallyOpen ? (backup ? 'result' : 'receipt') : 'minimized'
+  ));
   const [printMessage, setPrintMessage] = useState('');
   const [printPreparationPending, setPrintPreparationPending] = useState(false);
   const hasActionWarning = Boolean(backup?.requiresAction || sync?.status === 'pending');
   const safeBackup = backup || null;
+  const presentationMode = controlledPresentationMode || localPresentationMode;
+  const isOpen = presentationMode !== 'minimized';
+  const isReceiptView = presentationMode === 'receipt';
+  const isPresentationControlled = Boolean(controlledPresentationMode);
+  const requestPresentationChange = useCallback((nextMode) => {
+    if (isPresentationControlled) onPresentationChangeRef.current?.(nextMode);
+    else setLocalPresentationMode(nextMode);
+  }, [isPresentationControlled]);
 
   const clearPrintPreparation = useCallback((expectedAttemptId = null, { updateState = true } = {}) => {
     const attempt = printAttemptRef.current;
@@ -198,15 +210,17 @@ const CashCloseReceiptDialog = ({
 
   useEffect(() => {
     onCloseRef.current = onClose;
+    onPresentationChangeRef.current = onPresentationChange;
     returnFocusTargetRef.current = returnFocusRef?.current || null;
     hasActionWarningRef.current = hasActionWarning;
-  }, [hasActionWarning, onClose, returnFocusRef]);
+  }, [hasActionWarning, onClose, onPresentationChange, returnFocusRef]);
 
   const handleClose = useCallback(() => {
+    if (!isOpen) return;
     clearPrintPreparation();
-    setIsOpen(false);
+    requestPresentationChange('minimized');
     onCloseRef.current?.({ keepVisible: hasActionWarningRef.current });
-  }, [clearPrintPreparation]);
+  }, [clearPrintPreparation, isOpen, requestPresentationChange]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -243,7 +257,9 @@ const CashCloseReceiptDialog = ({
       clearPrintPreparation(null, { updateState: false });
       const previous = previousFocusRef.current;
       if (previous?.isConnected) previous.focus();
-      else document.querySelector('.caja-page__title')?.focus();
+      if (!previous?.isConnected || previous === document.body || document.activeElement !== previous) {
+        document.querySelector('.caja-page__title[tabindex="-1"]')?.focus();
+      }
     };
   }, [clearPrintPreparation, handleClose, isOpen]);
 
@@ -330,7 +346,7 @@ const CashCloseReceiptDialog = ({
     <>
       <div className="cash-close-receipt-dialog__toolbar">
         {safeBackup && (
-          <button type="button" className="ui-button ui-button--ghost" onClick={() => setIsReceiptView(false)}>
+          <button type="button" className="ui-button ui-button--ghost" onClick={() => requestPresentationChange('result')}>
             <ArrowLeft size={16} aria-hidden="true" /> Volver al resultado
           </button>
         )}
@@ -350,10 +366,10 @@ const CashCloseReceiptDialog = ({
 
   if (!receipt) return null;
   if (!isOpen) {
-    return hasActionWarning ? (
+    return hasActionWarning || isPresentationControlled ? (
       <aside className="cash-close-outcome-notice" role="status" aria-live="polite">
-        <div><strong>Corte confirmado</strong><span>{sync?.status === 'pending' ? sync.message : safeBackup?.message}</span></div>
-        <button type="button" className="ui-button ui-button--secondary" onClick={() => { setIsReceiptView(false); setIsOpen(true); }}>Ver resultado</button>
+        <div><strong>Corte confirmado</strong><span>{sync?.status === 'pending' ? sync.message : safeBackup?.message || 'El resultado financiero sigue disponible para consulta.'}</span></div>
+        <button type="button" className="ui-button ui-button--secondary" onClick={() => requestPresentationChange('result')}>Ver resultado</button>
       </aside>
     ) : null;
   }
@@ -386,7 +402,7 @@ const CashCloseReceiptDialog = ({
                 receipt={receipt}
                 backup={safeBackup}
                 sync={sync}
-                onViewReceipt={() => setIsReceiptView(true)}
+                onViewReceipt={() => requestPresentationChange('receipt')}
                 onPrint={printReceipt}
                 printMessage={printMessage}
                 printPreparationPending={printPreparationPending}

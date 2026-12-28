@@ -44,9 +44,17 @@ const ReceiptUnavailable = ({
   onRetry,
   onCheckVersion,
   isCheckingVersion,
-  versionMessage
+  versionMessage,
+  presentationMode: controlledPresentationMode = null,
+  onPresentationChange = null
 }) => {
-  const [isOpen, setIsOpen] = useState(true);
+  const [localPresentationMode, setLocalPresentationMode] = useState('receipt');
+  const presentationMode = controlledPresentationMode || localPresentationMode;
+  const isOpen = presentationMode !== 'minimized';
+  const requestPresentationChange = (nextMode) => {
+    if (controlledPresentationMode) onPresentationChange?.(nextMode);
+    else setLocalPresentationMode(nextMode);
+  };
   const requiresAction = Boolean(backup?.requiresAction || sync?.status === 'pending');
   const failureKind = getFailureKind(error);
   const confirmedLabel = getConfirmedLabel(receiptInput);
@@ -55,10 +63,10 @@ const ReceiptUnavailable = ({
     ?? receiptInput?.confirmedSessionId
     ?? null;
   if (!isOpen) {
-    return requiresAction ? (
+    return requiresAction || controlledPresentationMode ? (
       <aside className="cash-close-outcome-notice" role="status" aria-live="polite">
-        <div><strong>{confirmedLabel}</strong><span>{sync?.message || backup?.message || 'El comprobante no está disponible por el momento.'}</span></div>
-        <button type="button" className="ui-button ui-button--secondary" onClick={() => setIsOpen(true)}>Ver resultado</button>
+        <div><strong>{confirmedLabel}</strong><span>{sync?.message || backup?.message || 'El resultado financiero sigue disponible para consulta.'}</span></div>
+        <button type="button" className="ui-button ui-button--secondary" onClick={() => requestPresentationChange('result')}>Ver resultado</button>
       </aside>
     ) : null;
   }
@@ -101,7 +109,10 @@ const ReceiptUnavailable = ({
         <button
           type="button"
           className="ui-button ui-button--ghost"
-          onClick={() => { setIsOpen(false); onClose({ keepVisible: requiresAction }); }}
+          onClick={() => {
+            requestPresentationChange('minimized');
+            onClose({ keepVisible: requiresAction });
+          }}
         >
           Cerrar
         </button>
@@ -126,6 +137,10 @@ class ReceiptLoadErrorBoundary extends Component {
 const LazyCashCloseReceiptDialog = ({
   loadReceiptModule = loadCashCloseReceiptModule,
   checkCurrentAppVersion = checkForCurrentAppVersion,
+  presentationMode = null,
+  onPresentationChange = null,
+  initiallyOpen = true,
+  backup = null,
   ...dialogProps
 }) => {
   const [attempt, setAttempt] = useState(0);
@@ -176,6 +191,9 @@ const LazyCashCloseReceiptDialog = ({
       renderError={(error) => (
         <ReceiptUnavailable
           {...dialogProps}
+          backup={backup}
+          presentationMode={presentationMode}
+          onPresentationChange={onPresentationChange}
           error={error}
           onRetry={retryLoad}
           onCheckVersion={checkVersion}
@@ -185,7 +203,13 @@ const LazyCashCloseReceiptDialog = ({
       )}
     >
       <Suspense fallback={<div className="ui-loading-state" role="status">Cargando comprobante…</div>}>
-        <ReceiptDialog {...dialogProps} />
+        <ReceiptDialog
+          {...dialogProps}
+          backup={backup}
+          initiallyOpen={initiallyOpen}
+          presentationMode={presentationMode}
+          onPresentationChange={onPresentationChange}
+        />
       </Suspense>
     </ReceiptLoadErrorBoundary>
   );
