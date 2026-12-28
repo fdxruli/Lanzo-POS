@@ -12,7 +12,7 @@ export function adminStringPool() {
         function visit(node, parent) {
           if (!node?.type) return;
           if (node.type === 'Literal' && typeof node.value === 'string'
-            && node.value.length >= 6 && (
+            && node.value.length >= 3 && (
               (parent.type === 'Property' && parent.value === node)
               || (parent.type === 'CallExpression' && parent.callee !== node)
               || parent.type === 'ArrayExpression'
@@ -29,12 +29,22 @@ export function adminStringPool() {
         visit(this.parse(code));
         const declarations = [];
         const edits = [];
-        for (const [literal, nodes] of groups) {
-          const name = '$$Q' + declarations.length.toString(36);
+        let nextNameIndex = 0;
+        let name = null;
+        // Give the shortest names to the most repeated values, and don't consume
+        // a name for a singleton or a replacement that increases output size.
+        for (const [literal, nodes] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
+          if (nodes.length < 2) continue;
+          if (name === null) {
+            do {
+              name = '$' + (nextNameIndex++).toString(36);
+            } while (code.includes(name));
+          }
           const declaration = name + '=' + literal;
           if (nodes.length * (literal.length - name.length) <= declaration.length + 1) continue;
           declarations.push(declaration);
           for (const { start, end } of nodes) edits.push({ start, end, name });
+          name = null;
         }
         if (!edits.length) return null;
         const parts = ['const ', declarations.join(','), ';'];

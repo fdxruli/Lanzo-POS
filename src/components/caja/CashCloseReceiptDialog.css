@@ -1,0 +1,560 @@
+.cash-close-receipt-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal-overlay, 10000);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(15 23 42 / 56%);
+}
+
+.cash-close-receipt-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 760px);
+  max-height: min(92dvh, 920px);
+  overflow: hidden;
+  border: 1px solid var(--ui-border, #dbe2ea);
+  border-radius: 18px;
+  background: var(--ui-surface, #fff);
+  color: var(--ui-text, #17212f);
+  box-shadow: 0 24px 72px rgb(15 23 42 / 28%);
+}
+
+.cash-close-receipt-dialog__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--ui-border, #dbe2ea);
+}
+
+.cash-close-receipt-dialog__header h2,
+.cash-close-outcome h3,
+.cash-close-receipt h1,
+.cash-close-receipt h2 {
+  margin: 0;
+}
+
+.cash-close-receipt-dialog__eyebrow,
+.cash-close-outcome__eyebrow,
+.cash-close-receipt__eyebrow {
+  margin: 0 0 5px;
+  color: var(--ui-text-muted, #526174);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+}
+
+.cash-close-receipt-dialog__close {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 1px solid var(--ui-border, #dbe2ea);
+  border-radius: 11px;
+  background: var(--ui-surface, #fff);
+  color: inherit;
+  cursor: pointer;
+}
+
+.cash-close-receipt-dialog__close:hover,
+.cash-close-receipt-dialog__close:focus-visible {
+  border-color: var(--ui-primary, #2563eb);
+  outline: 3px solid color-mix(in srgb, var(--ui-primary, #2563eb) 24%, transparent);
+  outline-offset: 1px;
+}
+
+.cash-close-receipt-dialog__body {
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 24px;
+}
+
+.cash-close-receipt-dialog__toolbar {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.cash-close-receipt-dialog__toolbar .ui-button,
+.cash-close-outcome__actions .ui-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.cash-close-receipt {
+  width: 100%;
+  padding: 26px;
+  border: 1px solid var(--ui-border, #dbe2ea);
+  border-radius: 14px;
+  background: #fff;
+  color: #17212f;
+  overflow-wrap: anywhere;
+}
+
+.cash-close-receipt__header {
+  padding-bottom: 18px;
+  border-bottom: 2px solid #dbe2ea;
+}
+
+.cash-close-receipt__header h1 {
+  font-size: clamp(1.35rem, 4vw, 1.8rem);
+  line-height: 1.2;
+}
+
+.cash-close-receipt__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 12px 0 0;
+  color: #176b43;
+  font-weight: 750;
+}
+
+.cash-close-receipt__identity,
+.cash-close-receipt__financial,
+.cash-close-receipt__comments,
+.cash-close-receipt__warnings {
+  margin-top: 20px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.cash-close-receipt__identity h2,
+.cash-close-receipt__financial h2,
+.cash-close-receipt__comments h2,
+.cash-close-receipt__warnings h2 {
+  margin-bottom: 10px;
+  font-size: 1rem;
+}
+
+.cash-close-receipt dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  margin: 0;
+}
+
+.cash-close-receipt dl > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e5eaf0;
+}
+
+.cash-close-receipt dt {
+  color: #526174;
+  font-size: 0.82rem;
+}
+
+.cash-close-receipt dd {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 650;
+}
+
+.cash-close-receipt__financial {
+  padding: 16px;
+  border: 1px solid #dbe2ea;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.cash-close-receipt__financial dl {
+  grid-template-columns: 1fr;
+}
+
+.cash-close-receipt__financial dl > div {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.cash-close-receipt__financial dd {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.cash-close-receipt__financial-primary dd {
+  font-size: 1.25rem;
+  font-weight: 800;
+}
+
+.cash-close-receipt__financial-difference dd {
+  color: #17212f;
+  font-size: 1.08rem;
+  font-weight: 750;
+}
+
+.cash-close-receipt__comments p {
+  margin: 0;
+  padding: 12px 14px;
+  border-left: 3px solid #94a3b8;
+  background: #f8fafc;
+  white-space: pre-wrap;
+}
+
+.cash-close-receipt__warnings {
+  padding: 12px 14px;
+  border: 1px solid #e7c87b;
+  border-radius: 10px;
+  background: #fff9e8;
+  color: #5e4714;
+}
+
+.cash-close-receipt__warnings ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+
+.cash-close-receipt__warnings li + li {
+  margin-top: 4px;
+}
+
+.cash-close-receipt__footer {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid #e5eaf0;
+  color: #526174;
+  font-size: 0.78rem;
+}
+
+.cash-close-receipt__print-status {
+  margin: 0 0 12px;
+  color: var(--ui-text-muted, #526174);
+  font-size: 0.88rem;
+}
+
+.cash-close-outcome {
+  display: grid;
+  gap: 16px;
+}
+
+.cash-close-outcome__financial {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 16px;
+  border: 1px solid #b8dfcc;
+  border-radius: 13px;
+  background: #f0faf4;
+  color: #174c35;
+}
+
+.cash-close-outcome__financial h3 {
+  font-size: 1.3rem;
+}
+
+.cash-close-outcome__financial p:last-child {
+  margin: 4px 0 0;
+  color: #3d5e4d;
+}
+
+.cash-close-outcome__icon {
+  display: grid;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border-radius: 50%;
+  background: #d6f2e2;
+}
+
+.cash-close-outcome__amounts,
+.cash-close-outcome__backup dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.cash-close-outcome__amounts > div,
+.cash-close-outcome__backup dl > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--ui-border, #dbe2ea);
+  border-radius: 11px;
+}
+
+.cash-close-outcome__amounts dt,
+.cash-close-outcome__backup dt {
+  color: var(--ui-text-muted, #526174);
+  font-size: 0.84rem;
+}
+
+.cash-close-outcome__amounts dd,
+.cash-close-outcome__backup dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+}
+
+.cash-close-outcome__receipt,
+.cash-close-outcome__backup {
+  padding: 15px;
+  border: 1px solid var(--ui-border, #dbe2ea);
+  border-radius: 13px;
+  background: var(--ui-surface, #fff);
+}
+
+.cash-close-outcome__receipt > div:first-child,
+.cash-close-outcome__backup-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.cash-close-outcome__receipt h3,
+.cash-close-outcome__backup h3 {
+  font-size: 1rem;
+}
+
+.cash-close-outcome__receipt p,
+.cash-close-outcome__backup > p {
+  margin: 4px 0 0;
+  color: var(--ui-text-muted, #526174);
+  line-height: 1.45;
+}
+
+.cash-close-outcome__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 14px;
+}
+
+.cash-close-outcome__backup-heading {
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.cash-close-outcome__backup-heading h3 {
+  margin: 0;
+}
+
+.cash-close-outcome__backup dl {
+  margin-bottom: 10px;
+}
+
+.cash-close-outcome__backup.is-warning {
+  border-color: #e7c87b;
+  background: #fffaf0;
+}
+
+.cash-close-outcome__sync {
+  padding: 14px 15px;
+  border: 1px solid var(--ui-border, #dbe2ea);
+  border-radius: 13px;
+  background: #f8fafc;
+}
+
+.cash-close-outcome__sync h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.cash-close-outcome__sync p {
+  margin: 5px 0 0;
+  color: var(--ui-text-muted, #526174);
+  line-height: 1.45;
+}
+
+.cash-close-outcome__sync.is-warning {
+  border-color: #e7c87b;
+  background: #fffaf0;
+}
+
+.cash-close-outcome__sync .ui-button {
+  margin-top: 12px;
+}
+
+.cash-close-backup-status {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: #e8edf3;
+  color: #334155;
+  font-size: 0.8rem;
+  font-weight: 750;
+}
+
+.cash-close-backup-status.is-confirmed { background: #dcf3e6; color: #176b43; }
+.cash-close-backup-status.is-pending,
+.cash-close-backup-status.is-pending_verification,
+.cash-close-backup-status.is-partial { background: #fff0c8; color: #704f0c; }
+.cash-close-backup-status.is-failed { background: #ffe1de; color: #8f2922; }
+.cash-close-backup-status.is-unavailable,
+.cash-close-backup-status.is-not_configured { background: #edf1f5; color: #465568; }
+
+.cash-close-outcome__backup .ui-button {
+  margin-top: 12px;
+}
+
+.cash-close-outcome__backup .cash-close-outcome__permission {
+  color: #704f0c;
+  font-weight: 650;
+}
+
+.cash-close-outcome-notice {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px;
+  border: 1px solid #e7c87b;
+  border-radius: 12px;
+  background: #fffaf0;
+}
+
+.cash-close-outcome-notice > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.cash-close-outcome-notice span {
+  color: #704f0c;
+  font-size: 0.88rem;
+}
+
+.cash-close-receipt-print-only {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .cash-close-receipt-dialog-backdrop {
+    align-items: stretch;
+    padding: 0;
+  }
+
+  .cash-close-receipt-dialog {
+    width: 100%;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .cash-close-receipt-dialog__header {
+    padding: 16px 16px 13px;
+  }
+
+  .cash-close-receipt-dialog__body {
+    padding: 15px 14px 20px;
+  }
+
+  .cash-close-receipt {
+    padding: 17px 14px;
+  }
+
+  .cash-close-receipt dl {
+    grid-template-columns: 1fr;
+  }
+
+  .cash-close-outcome__amounts,
+  .cash-close-outcome__backup dl {
+    grid-template-columns: 1fr;
+  }
+
+  .cash-close-outcome__actions {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .cash-close-outcome-notice {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+@media print {
+  body.cash-close-receipt-printing {
+    min-width: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body.cash-close-receipt-printing > * {
+    display: none !important;
+  }
+
+  body.cash-close-receipt-printing > .cash-close-receipt-dialog-backdrop.cash-close-receipt-print-active,
+  body.cash-close-receipt-printing .cash-close-receipt-dialog,
+  body.cash-close-receipt-printing .cash-close-receipt-dialog__body,
+  body.cash-close-receipt-printing .cash-close-receipt-print-only {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: #fff !important;
+    box-shadow: none !important;
+  }
+
+  body.cash-close-receipt-printing > .cash-close-receipt-dialog-backdrop.cash-close-receipt-print-active {
+    position: static !important;
+    inset: auto !important;
+    z-index: auto !important;
+  }
+
+  body.cash-close-receipt-printing .cash-close-receipt-dialog__header,
+  body.cash-close-receipt-printing .cash-close-receipt-dialog__toolbar,
+  body.cash-close-receipt-printing .cash-close-outcome,
+  body.cash-close-receipt-printing .cash-close-outcome__sync,
+  body.cash-close-receipt-printing .cash-close-receipt__print-status,
+  body.cash-close-receipt-printing .cash-close-outcome-notice {
+    display: none !important;
+  }
+
+  body.cash-close-receipt-printing #cash-close-receipt-print-root {
+    position: static !important;
+    inset: auto !important;
+    z-index: auto !important;
+    width: 100% !important;
+    max-width: none !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    color: #111827 !important;
+    box-shadow: none !important;
+    font-size: 10pt !important;
+    background: #fff !important;
+  }
+
+  body.cash-close-receipt-printing .cash-close-receipt__financial {
+    background: #fff !important;
+  }
+
+  body.cash-close-receipt-printing .cash-close-receipt__header,
+  body.cash-close-receipt-printing .cash-close-receipt__footer {
+    display: block !important;
+  }
+
+  body.cash-close-receipt-printing .cash-close-receipt__financial,
+  body.cash-close-receipt-printing .cash-close-receipt__identity,
+  body.cash-close-receipt-printing .cash-close-receipt__comments,
+  body.cash-close-receipt-printing .cash-close-receipt__warnings {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

@@ -52,9 +52,13 @@ def check_boot(browser, origin, catalog_first=False, preview=False, baseline=Fal
             return keys.flat().map(req => new URL(req.url).pathname);
         }""")
         chunks = [path for path in cached if path.startswith("/assets/usePosCatalogStore-")]
-        print("Precache", len(cached), chunks)
+        receipts = [path for path in cached if path.startswith("/assets/CashCloseReceiptDialog-")]
+        print("Precache", len(cached), chunks, "cash receipt", receipts)
         if not cached or (not baseline and not chunks):
             raise AssertionError("Missing POS precache")
+        if not baseline and (not any(path.endswith(".js") for path in receipts)
+                             or not any(path.endswith(".css") for path in receipts)):
+            raise AssertionError("Missing cold-offline cash receipt assets")
         page.close()  # Release the POS single-tab lock before a cold navigation.
         context.set_offline(True)
         offline = context.new_page()
@@ -62,11 +66,16 @@ def check_boot(browser, origin, catalog_first=False, preview=False, baseline=Fal
         if not response or not response.from_service_worker or offline.evaluate("navigator.onLine"):
             raise AssertionError("Expected offline navigation served by the worker")
         check_login(offline)
-        for chunk in chunks:
+        for chunk in [*chunks, *receipts]:
             with offline.expect_response(origin.rstrip("/") + chunk) as received:
                 offline.evaluate("path => fetch(path).then(r => r.text())", chunk)
             if not received.value.from_service_worker or not received.value.ok:
                 raise AssertionError(chunk)
+        if receipts:
+            receipt_js = next(path for path in receipts if path.endswith(".js"))
+            if not offline.evaluate("path => import(path).then(m => typeof m.default === 'function')", receipt_js):
+                raise AssertionError("Cash receipt module was not available on the first offline use")
+            print("PASS first offline cash receipt module and stylesheet")
         print("PASS offline boot and worker responses")
     context.close()
 

@@ -286,6 +286,13 @@
 .caja-page .caja-grid .movement-details .history-responsible > small { flex: 0 0 auto; font-size: inherit; }
 .caja-page .caja-grid .movement-details .history-responsible > strong { min-width: 0; color: var(--ui-text-strong); font-weight: 600; overflow-wrap: anywhere; }
 .caja-page .caja-grid .history-content { min-width: 0; }
+.caja-page .caja-grid .history-receipt-action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 11px;
+}
+.caja-page .caja-grid .history-receipt-action .ui-button { min-height: 36px; }
 .caja-page .caja-grid .history-technical-details,
 .caja-page .caja-grid .caja-subdisclosure,
 .caja-page .caja-grid .caja-disclosure {

@@ -224,3 +224,12 @@ describe('cashMapper cloud opening contract', () => {
     });
   });
 });
+
+it('preserves missing Cloud cash aggregates separately from confirmed zero', () => {
+  const missing = cloudCashSessionToLocal({ id: 'partial', status: 'open', opening_amount: null, cash_sales_total: null, customer_payments_total: null, cash_entries_total: null, cash_exits_total: null });
+  const zero = cloudCashSessionToLocal({ id: 'zero', status: 'open', opening_amount: 0, cash_sales_total: 0, customer_payments_total: 0, cash_entries_total: 0, cash_exits_total: 0 });
+  for (const key of ['monto_inicial','ventas_efectivo','abonos_fiado','entradas_efectivo','salidas_efectivo']) {
+    expect(missing[key]).toBeNull();
+    expect(zero[key]).toBe('0');
+  }
+});

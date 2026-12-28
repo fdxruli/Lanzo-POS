@@ -36,6 +36,27 @@ afterEach(() => {
 });
 
 describe('CajaStatusCard progressive disclosure', () => {
+  it('keeps the general Caja print action available without a receipt open', () => {
+    const printCurrentView = vi.fn();
+    render(
+      <CajaStatusCard
+        cajaActual={{ id: 'cash-general-print', monto_inicial: '100', fecha_apertura: '2026-08-14T10:00:00.000Z' }}
+        totalesTurno={{ ventasContado: '0', abonosFiado: '0' }}
+        porcentajeLiquidez={0}
+        CAJA_CONFIG={{ MAX_CASH_THRESHOLD: 50000 }}
+        isBackupLoading={false}
+        isCloudCash={false}
+        onImprimir={printCurrentView}
+      />
+    );
+
+    fireEvent.click(screen.getByText('Más herramientas'));
+    fireEvent.click(screen.getByRole('button', { name: 'Imprimir vista actual de Caja' }));
+
+    expect(printCurrentView).toHaveBeenCalledTimes(1);
+    expect(document.body).not.toHaveClass('cash-close-receipt-printing');
+  });
+
   it('renders the complete opening instant in the business timezone', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-09T00:00:00.000Z'));
@@ -148,7 +169,7 @@ describe('CajaStatusCard progressive disclosure', () => {
     expect(screen.getByRole('button', { name: 'Respaldo' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Reporte' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Resumen' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Imprimir' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Imprimir vista actual de Caja' })).toBeVisible();
   });
 
   it('keeps the operational status distinct from the recent activity timestamp', () => {

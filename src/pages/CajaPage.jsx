@@ -20,6 +20,7 @@ import { backupManager } from '../services/backup/backupManager';
 import { useSettingsAccess } from '../services/auth/useSettingsAccess';
 import { LOCAL_BACKUP_ROUTE } from '../utils/backupRuntimeNotice';
 import * as googleDriveService from '../services/googleDriveService';
+import LazyCashCloseReceiptDialog from '../components/caja/LazyCashCloseReceiptDialog';
 import { Money } from '../utils/moneyMath';
 import { resolveCashSessionAmounts } from '../services/cajaProjection';
 import { generateIdempotencyKey } from '../services/sync/idempotency';
@@ -79,13 +80,14 @@ const CASH_MOVEMENT_REFRESH_PENDING_MESSAGE = 'El movimiento fue confirmado, per
 const CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE = 'Caja conserva el bloqueo porque todavía no pudo vincular esta operación con un intent verificable. Revisa Diagnóstico financiero; no repitas el movimiento.';
 const CASH_MOVEMENT_RECOVERY_COMPLETE_MESSAGE = 'La recuperación financiera quedó confirmada y Caja verificó el saldo actualizado.';
 
-const CajaPageShell = ({ status, statusTone = 'info', sectionLabel = 'Contenido de Caja', children }) => (
+const CajaPageShell = ({ status, statusTone = 'info', sectionLabel = 'Contenido de Caja', cashClosePresentation = null, children }) => (
   <main className="ui-page caja-page" aria-label="Caja">
     <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
-      <h1 className="caja-page__title">Caja</h1>
+      <h1 className="caja-page__title" tabIndex={-1}>Caja</h1>
       <span className={`ui-badge ui-badge--${statusTone} caja-page__status`}>{status}</span>
     </header>
     <section className="ui-section caja-grid" aria-label={sectionLabel}>
+      {cashClosePresentation}
       {children}
     </section>
   </main>
@@ -317,29 +319,6 @@ const cashSessionResponsibleLabel = (cashSession) => {
   return 'Otro usuario';
 };
 
-const formatCashAmount = (value) => `$${Money.toNumber(value || 0).toFixed(2)}`;
-
-const formatCashDifference = (value) => {
-  const difference = Money.init(value || 0);
-  const sign = difference.gt(0) ? '+' : difference.lt(0) ? '-' : '';
-  return `${sign}${formatCashAmount(difference.abs())}`;
-};
-
-const buildCashCloseSummary = (summary = {}) => {
-  const lines = [
-    'Corte guardado.',
-    `Responsable: ${summary.responsable || 'Responsable no disponible'}`,
-    `Estación: ${summary.estacion || 'No disponible'}`,
-    `Efectivo teórico: ${formatCashAmount(summary.teorico)}`,
-    `Efectivo contado: ${formatCashAmount(summary.contado)}`,
-    `Diferencia: ${formatCashDifference(summary.diferencia)}`,
-    `Fondo declarado para el siguiente turno: ${formatCashAmount(summary.fondoSiguiente)}`,
-    'El siguiente responsable debe confirmar el efectivo físico recibido.'
-  ];
-  if (summary.comentarios) lines.push(`Comentario: ${summary.comentarios}`);
-  return lines.join('\n');
-};
-
 const getBackupFailureCode = (error = {}) => error.code || error.message || error.name || 'BACKUP_FAILED';
 
 const getBackupRecoveryLabel = (code) => code === 'BACKUP_NOT_CONFIGURED'
@@ -438,12 +417,12 @@ export default function CajaPage() {
     () => actorRuntimeController.getState().generation
   );
   const isBackupLoading = useAppStore((state) => state.isBackupLoading);
+  const businessName = useAppStore((state) => state.companyProfile?.name || null);
   const businessTimezone = useAppStore((state) => state.companyProfile?.timezone || null);
   const setBackupLoading = useAppStore((state) => state.setBackupLoading);
   const driveAuthValue = useAppStore((state) => state[['drive', 'Access', 'Token'].join('')]);
   const driveExpiryValue = useAppStore((state) => state[['drive', 'Token', 'ExpiresAt'].join('')]);
   const isDriveConnected = useAppStore((state) => state.isDriveConnected);
-  const needsDriveReauth = useAppStore((state) => state.needsDriveReauth);
   const markDriveNeedsReauth = useAppStore((state) => state.markDriveNeedsReauth);
 
   // ============================================================
@@ -455,6 +434,7 @@ export default function CajaPage() {
   // ESTADOS DE UI - VISIBILIDAD DE MODALES
   // ============================================================
   const [isAuditOpen, setIsAuditOpen] = useState(false);
+  const [cashClosePresentationState, setCashClosePresentationState] = useState(null);
   const cashCloseInFlightRef = useRef(false);
   const cashMovementInFlightRef = useRef(false);
   const cashMovementLockRef = useRef(null);
@@ -479,6 +459,40 @@ export default function CajaPage() {
   const [cashAttentionFocusToken, setCashAttentionFocusToken] = useState(0);
   const handledCashAttentionLocationKeyRef = useRef(null);
   const focusedCashAttentionRef = useRef(null);
+  const cashClosePresentationScope = JSON.stringify([
+    cashHistoryGeneration,
+    isCloudCash ? 'cloud' : 'local',
+    cashHistoryPreferenceScope || null,
+    cashActor?.actorKey || null
+  ]);
+  const cashClosePresentation = cashClosePresentationState?.scopeKey === cashClosePresentationScope
+    ? (
+      <LazyCashCloseReceiptDialog
+        receiptInput={cashClosePresentationState.receiptInput}
+        backup={cashClosePresentationState.backup}
+        sync={cashClosePresentationState.sync}
+        initiallyOpen={cashClosePresentationState.initiallyOpen}
+        onRecoverBackup={cashClosePresentationState.backup?.canRecover
+          ? () => {
+            if (actorRuntimeController.getState().generation === cashHistoryGeneration) navigate(LOCAL_BACKUP_ROUTE);
+          }
+          : null}
+        onSync={() => handleRetryPostCloseSync(cashClosePresentationState?.receiptInput)}
+        onClose={({ keepVisible } = {}) => {
+          if (!keepVisible) setCashClosePresentationState(null);
+          else setCashClosePresentationState((current) => current
+            ? { ...current, initiallyOpen: false }
+            : current);
+        }}
+      />
+    )
+    : null;
+
+  useEffect(() => {
+    setCashClosePresentationState((current) => (
+      current && current.scopeKey !== cashClosePresentationScope ? null : current
+    ));
+  }, [cashClosePresentationScope]);
 
   // Hooks de modales para cada modal
   const editInitialModal = useModal();
@@ -1301,15 +1315,62 @@ export default function CajaPage() {
     setReviewCashSessionId(null);
     if (result?.closed) {
       notifyCashSessionAttentionRefresh();
-      showMessageModal(
-        result.syncPending
-          ? 'Cierre administrativo confirmado. La actualización local está pendiente; verifica la Caja nuevamente.'
-          : 'Cierre administrativo completado.',
-        null,
-        { type: result.syncPending ? 'warning' : 'success' }
-      );
+      const receiptInput = {
+        session: result.cashSession || null,
+        confirmedSessionId: result.cashSessionId || null,
+        operationConfirmed: true,
+        operationClosingMode: result.closingMode || null,
+        source: 'close_cloud',
+        cashAuthority: 'cloud',
+        businessName,
+        businessTimezone
+      };
+      setCashClosePresentationState({
+        scopeKey: cashClosePresentationScope,
+        receiptInput,
+        initiallyOpen: true,
+        sync: result.syncPending
+          ? { status: 'pending', label: 'Pendiente de actualización', message: 'El cierre administrativo está confirmado; la actualización local todavía no se verificó.' }
+          : { status: 'confirmed', label: 'Actualización confirmada', message: 'Caja verificó el cierre administrativo.' },
+        backup: {
+          local: { status: 'unavailable' },
+          drive: { status: 'not_configured' },
+          message: 'Este cierre administrativo no generó un respaldo automático. El resultado financiero quedó confirmado.',
+          requiresAction: false,
+          canRecover: false
+        }
+      });
     }
   };
+
+  async function handleRetryPostCloseSync(receipt) {
+    if (!receipt) return;
+    const presentationScope = cashClosePresentationScope;
+    setCashClosePresentationState((current) => current?.receiptInput === receipt
+      ? { ...current, sync: { status: 'pending', label: 'Actualizando', message: 'Se está verificando el estado de Caja.' } }
+      : current);
+    try {
+      const syncResult = await sincronizarEstadoCaja();
+      if (actorRuntimeController.getState().generation !== cashHistoryGeneration) return;
+      const isPending = !syncResult
+        || syncResult.success === false
+        || syncResult.networkUnavailable === true
+        || syncResult.stateKnown === false;
+      setCashClosePresentationState((current) => current?.receiptInput === receipt && current.scopeKey === presentationScope
+        ? {
+          ...current,
+          sync: isPending
+            ? { status: 'pending', label: 'Pendiente de actualización', message: syncResult?.message || 'Todavía no se confirmó la actualización local.' }
+            : { status: 'confirmed', label: 'Actualización confirmada', message: 'Caja verificó el estado actual.' }
+        }
+        : current);
+    } catch {
+      if (actorRuntimeController.getState().generation !== cashHistoryGeneration) return;
+      setCashClosePresentationState((current) => current?.receiptInput === receipt && current.scopeKey === presentationScope
+        ? { ...current, sync: { status: 'pending', label: 'Pendiente de actualización', message: 'No se pudo verificar el estado de Caja. El corte sigue confirmado.' } }
+        : current);
+    }
+  }
 
   // ============================================================
   // KEYBOARD SHORTCUTS
@@ -1704,6 +1765,7 @@ export default function CajaPage() {
     if (operationDisabled || cashCloseInFlightRef.current) return;
     cashCloseInFlightRef.current = true;
     setBackupLoading(true);
+    let backgroundBackupStarted = false;
 
     try {
       const result = await realizarAuditoriaYCerrar(montoFisicoTotal, montoFondoSiguienteTurno, comentarios);
@@ -1717,125 +1779,220 @@ export default function CajaPage() {
         return;
       }
 
-      // Confirm the financial result immediately, independently of how long
-      // the encrypted file or optional Drive upload takes.
-      showMessageModal('Corte guardado.', null, { type: 'success' });
-      let backupSummary = 'No se completó el respaldo automático.';
-      let backupWarning = true;
-      let backupFailureCode = 'BACKUP_FAILED';
-      try {
-        const hasValidDriveSession = Boolean(
-          isDriveConnected
-          && driveAuthValue
-          && driveExpiryValue
-          && driveExpiryValue > Date.now()
-        );
+      const confirmedSessionId = result.cashSessionId || cajaActual?.id || null;
+      const summary = result.summary
+        ? { ...result.summary, cashSessionId: result.summary.cashSessionId || confirmedSessionId }
+        : null;
+      const receiptInput = {
+        session: result.cashSession || null,
+        summary,
+        confirmedSessionId,
+        operationConfirmed: true,
+        operationClosingMode: 'normal',
+        source: isCloudCash ? 'close_cloud' : 'close_local',
+        cashAuthority: isCloudCash ? 'cloud' : 'local',
+        businessName,
+        businessTimezone
+      };
 
-        if (isDriveConnected && !hasValidDriveSession) {
-          markDriveNeedsReauth();
-        }
-
-        const backupResult = await backupManager.backup({
-          reason: 'cash_close',
-          manual: true,
-          includeBlob: hasValidDriveSession
-        });
-
-        if (hasCreatedBackupFile(backupResult)) {
-          showBackupPerformanceWarning(backupResult);
-          const partialCoverage = backupResult.warnings?.includes(BACKUP_WARNING_PARTIAL_COVERAGE);
-          backupWarning = Boolean(partialCoverage);
-          backupSummary = partialCoverage
-            ? 'Respaldo local generado con cobertura parcial: hay operaciones protegidas pendientes de conciliación. Resuelve esas operaciones por su vía FIN01 y genera una copia completa después.'
-            : 'Respaldo creado correctamente.';
-
-          if (hasValidDriveSession) {
-            try {
-              const driveResult = await googleDriveService.uploadBackup(
-                driveAuthValue,
-                backupResult.blob,
-                backupResult.fileName
-              );
-              if (driveResult?.uploadStatus === 'verification_pending') {
-                backupWarning = true;
-                backupSummary = driveResult.transferStatus === 'pending'
-                  ? 'El respaldo local se guardó. No se pudo determinar si Google Drive terminó la transferencia; revisa Drive antes de volver a intentarlo.'
-                  : driveResult.transferStatus === 'not_started'
-                    ? 'El respaldo local se guardó. No se pudo iniciar una sesión utilizable en Google Drive; revisa Drive antes de volver a intentarlo.'
-                    : driveResult.transferStatus === 'failed'
-                      ? 'El respaldo local se guardó. La sesión de subida expiró y no se pudo completar la transferencia; revisa Drive antes de volver a intentarlo.'
-                    : driveResult.verificationStatus === 'failed'
-                      ? 'El respaldo local se guardó. Google Drive terminó la transferencia, pero el nombre, el negocio o el tamaño remoto no coincidieron. Se conservaron las copias anteriores; revisa Drive antes de volver a intentarlo.'
-                      : 'El respaldo local se guardó. Google Drive terminó la transferencia, pero la verificación remota quedó pendiente. Revisa Drive antes de volver a intentarlo.';
-              } else if (driveResult?.uploadStatus !== 'confirmed') {
-                throw new Error('DRIVE_UPLOAD_UNCONFIRMED');
-              } else if (driveResult.cleanupStatus === 'pending') {
-                backupWarning = true;
-                backupSummary = driveResult.cleanupReason === 'reauth_required'
-                  ? 'El respaldo local y la subida a Google Drive quedaron confirmados. La sesión expiró antes de limpiar copias anteriores; se conservaron. Reconecta para reintentar la limpieza.'
-                  : 'El respaldo local y la subida a Google Drive quedaron confirmados, pero la limpieza de copias anteriores está pendiente; se conservaron.';
-              } else {
-                backupSummary = partialCoverage
-                  ? 'Respaldo local generado con cobertura parcial y guardado en Google Drive. Hay operaciones protegidas pendientes de conciliación; genera una copia completa después de resolverlas por su vía FIN01.'
-                  : 'Respaldo guardado localmente y en Google Drive.';
-              }
-            } catch (driveError) {
-              Logger.error('Fallo respaldo automatico en Google Drive', driveError);
-              backupWarning = true;
-              backupSummary = driveError.status === 401 || driveError.code === 'AUTH_REQUIRED'
-                ? 'El respaldo local quedó guardado, pero la sesión de Google expiró y no se confirmó la subida.'
-                : driveError.code === 'BACKUP_PERMISSION_REQUIRED'
-                  ? 'El respaldo local quedó guardado, pero el usuario actual no tiene permiso para subir copias a Google Drive.'
-                  : 'El respaldo local quedó guardado, pero no se confirmó la subida a Google Drive.';
-            }
-          } else {
-            const reauthMessage = needsDriveReauth || isDriveConnected
-              ? ' La sesión de Google requiere reconexión.'
-              : '';
-            backupSummary += reauthMessage;
-          }
-        } else {
-          backupFailureCode = 'BACKUP_FILE_NOT_CONFIRMED';
-          backupSummary = getCashCloseBackupFailureMessage({ code: backupFailureCode });
-        }
-      } catch (backupError) {
-        if (backupError.name === 'AbortError') {
-          backupWarning = true;
-          backupSummary = 'El cierre se confirmó, pero el respaldo fue cancelado. Puedes generar otra copia desde Configuración > Respaldos sin repetir el corte.';
-        } else {
-          backupFailureCode = getBackupFailureCode(backupError);
-          if (!['BACKUP_NOT_CONFIGURED', 'BACKUP_SESSION_LOCKED'].includes(backupFailureCode)) {
-            Logger.error('Fallo respaldo automatico', backupError);
-          }
-          backupWarning = true;
-          backupSummary = getCashCloseBackupFailureMessage(backupError);
-        }
-      }
-
-      // The financial result has already been committed. Close the audit
-      // form before presenting any backup recovery action.
-      setIsAuditOpen(false);
-      if (backupWarning && !settingsAccess.canAccessSection('backup')) {
-        backupSummary += ' Pide a una persona con permiso de respaldos que revise la copia.';
-      }
-      showMessageModal(
-        `${buildCashCloseSummary(result.summary)}\n\nRespaldo:\n${backupSummary}`,
-        () => {},
-        {
-          type: backupWarning ? 'warning' : 'success',
-          title: 'Corte guardado',
-          confirmButtonText: 'Aceptar',
-          showCancel: false,
-          isDismissible: true,
-          ...(backupWarning ? getBackupRecoveryAction(backupFailureCode) : {})
-        }
+      const sync = result.syncPending
+        ? { status: 'pending', label: 'Pendiente de actualización', message: 'El corte está confirmado; la actualización local todavía no se verificó.' }
+        : { status: 'confirmed', label: 'Actualización confirmada', message: 'Caja verificó el estado del cierre.' };
+      const hasValidDriveSession = Boolean(
+        isDriveConnected
+        && driveAuthValue
+        && driveExpiryValue
+        && driveExpiryValue > Date.now()
       );
+      if (isDriveConnected && !hasValidDriveSession) markDriveNeedsReauth();
 
-      await sincronizarEstadoCaja();
+      const canRecoverBackup = settingsAccess.canAccessSection('backup');
+      const initialBackup = {
+        local: { status: 'pending' },
+        drive: { status: hasValidDriveSession ? 'pending' : isDriveConnected ? 'unavailable' : 'not_configured' },
+        message: 'El corte está confirmado. Se está preparando la copia local; Google Drive se verifica por separado.',
+        requiresAction: true,
+        canRecover: false,
+        recoveryLabel: getBackupRecoveryLabel('BACKUP_FAILED')
+      };
+      setIsAuditOpen(false);
+      setCashClosePresentationState({
+        scopeKey: cashClosePresentationScope,
+        receiptInput,
+        backup: initialBackup,
+        sync,
+        initiallyOpen: true
+      });
       notifyCashSessionAttentionRefresh();
+
+      const closeGeneration = cashHistoryGeneration;
+      const closeScope = cashClosePresentationScope;
+      const isCurrentCloseContext = () => actorRuntimeController.getState().generation === closeGeneration;
+      const updateBackup = (backup) => {
+        if (!isCurrentCloseContext()) return;
+        setCashClosePresentationState((current) => current?.receiptInput === receiptInput && current.scopeKey === closeScope
+          ? { ...current, backup }
+          : current);
+      };
+
+      backgroundBackupStarted = true;
+      void (async () => {
+        let backupResult;
+        let localBackup;
+        setBackupLoading(true);
+        try {
+          if (!isCurrentCloseContext()) return;
+          backupResult = await backupManager.backup({
+            reason: 'cash_close',
+            manual: true,
+            includeBlob: hasValidDriveSession
+          });
+          if (!hasCreatedBackupFile(backupResult)) {
+            const code = 'BACKUP_FILE_NOT_CONFIRMED';
+            updateBackup({
+              local: { status: 'failed' },
+              drive: { status: 'unavailable' },
+              message: getCashCloseBackupFailureMessage({ code }),
+              requiresAction: true,
+              canRecover: canRecoverBackup,
+              recoveryLabel: getBackupRecoveryLabel(code)
+            });
+            return;
+          }
+          const partialCoverage = backupResult.warnings?.includes(BACKUP_WARNING_PARTIAL_COVERAGE);
+          localBackup = { status: partialCoverage ? 'partial' : 'confirmed' };
+          const coverageMessage = partialCoverage
+            ? 'La copia local tiene cobertura parcial; resuelve las operaciones protegidas por su vía FIN01 antes de restaurarla.'
+            : 'La copia local quedó confirmada.';
+          updateBackup({
+            local: localBackup,
+            drive: { status: hasValidDriveSession ? 'pending_verification' : isDriveConnected ? 'unavailable' : 'not_configured' },
+            message: `${coverageMessage}${hasValidDriveSession ? ' Google Drive todavía no está confirmado.' : isDriveConnected ? ' Google Drive requiere reconexión.' : ' Google Drive no estaba conectado.'}`,
+            requiresAction: Boolean(partialCoverage || isDriveConnected || hasValidDriveSession),
+            canRecover: canRecoverBackup,
+            recoveryLabel: getBackupRecoveryLabel(partialCoverage ? 'BACKUP_PARTIAL_COVERAGE' : 'BACKUP_FAILED')
+          });
+        } catch (backupError) {
+          const code = getBackupFailureCode(backupError);
+          if (!['BACKUP_NOT_CONFIGURED', 'BACKUP_SESSION_LOCKED'].includes(code)) Logger.error('Fallo respaldo automatico', backupError);
+          updateBackup({
+            local: { status: backupError?.name === 'AbortError' ? 'unavailable' : 'failed' },
+            drive: { status: 'unavailable' },
+            message: backupError?.name === 'AbortError'
+              ? 'El corte está confirmado, pero se canceló el respaldo local. Puedes revisar Configuración > Respaldos sin repetir el corte.'
+              : getCashCloseBackupFailureMessage(backupError),
+            requiresAction: true,
+            canRecover: canRecoverBackup,
+            recoveryLabel: getBackupRecoveryLabel(code)
+          });
+          return;
+        } finally {
+          setBackupLoading(false);
+        }
+
+        if (!hasValidDriveSession || !backupResult || !isCurrentCloseContext()) {
+          if (hasValidDriveSession && !isCurrentCloseContext()) {
+            updateBackup({
+              local: localBackup,
+              drive: { status: 'unavailable' },
+              message: 'La copia local quedó confirmada, pero cambió el contexto antes de verificar Google Drive. Revisa Respaldos en el negocio activo.',
+              requiresAction: true,
+              canRecover: canRecoverBackup,
+              recoveryLabel: getBackupRecoveryLabel('DRIVE_UPLOAD_UNCONFIRMED')
+            });
+          } else if (!hasValidDriveSession && !isDriveConnected) {
+            updateBackup({
+              local: localBackup,
+              drive: { status: 'not_configured' },
+              message: localBackup.status === 'partial'
+                ? 'La copia local quedó confirmada con cobertura parcial; resuelve las operaciones protegidas por FIN01. Google Drive no estaba conectado.'
+                : 'La copia local quedó confirmada. Google Drive no estaba conectado.',
+              requiresAction: localBackup.status === 'partial',
+              canRecover: localBackup.status === 'partial' && canRecoverBackup,
+              recoveryLabel: getBackupRecoveryLabel('BACKUP_PARTIAL_COVERAGE')
+            });
+          }
+          return;
+        }
+
+        updateBackup({
+          local: localBackup,
+          drive: { status: 'pending_verification' },
+          message: 'La copia local quedó confirmada. Google Drive está pendiente de verificación.',
+          requiresAction: true,
+          canRecover: false,
+          recoveryLabel: getBackupRecoveryLabel('DRIVE_UPLOAD_UNCONFIRMED')
+        });
+        try {
+          const driveResult = await googleDriveService.uploadBackup(
+            driveAuthValue,
+            backupResult.blob,
+            backupResult.fileName
+          );
+          if (driveResult?.uploadStatus === 'verification_pending') {
+            const failed = driveResult.transferStatus === 'failed'
+              || driveResult.transferStatus === 'not_started'
+              || driveResult.verificationStatus === 'failed';
+            updateBackup({
+              local: localBackup,
+              drive: { status: failed ? 'failed' : 'pending_verification' },
+              message: driveResult.transferStatus === 'pending'
+                ? 'La copia local quedó confirmada. No se pudo determinar si Google Drive terminó la transferencia; revisa Drive antes de volver a intentarlo.'
+                : driveResult.transferStatus === 'not_started'
+                  ? 'La copia local quedó confirmada. No se pudo iniciar una sesión utilizable en Google Drive; revisa Drive antes de volver a intentarlo.'
+                  : driveResult.transferStatus === 'failed'
+                    ? 'La copia local quedó confirmada. La sesión de subida expiró y Google Drive no confirmó la transferencia.'
+                    : driveResult.verificationStatus === 'failed'
+                      ? 'La copia local quedó confirmada. Google Drive no pudo verificar nombre, negocio o tamaño remoto; se conservaron las copias anteriores.'
+                      : 'La copia local quedó confirmada. La transferencia a Google Drive terminó, pero su verificación sigue pendiente.',
+              requiresAction: true,
+              canRecover: canRecoverBackup,
+              recoveryLabel: getBackupRecoveryLabel(failed ? 'DRIVE_UPLOAD_FAILED' : 'DRIVE_UPLOAD_UNCONFIRMED')
+            });
+          } else if (driveResult?.uploadStatus !== 'confirmed') {
+            throw new Error('DRIVE_UPLOAD_UNCONFIRMED');
+          } else if (driveResult.cleanupStatus === 'pending') {
+            updateBackup({
+              local: localBackup,
+              drive: { status: 'confirmed' },
+              message: driveResult.cleanupReason === 'reauth_required'
+                ? 'La copia local y la subida a Google Drive quedaron confirmadas. Se conservaron copias anteriores porque la sesión expiró antes de limpiarlas.'
+                : 'La copia local y la subida a Google Drive quedaron confirmadas. La limpieza de copias anteriores está pendiente; se conservaron.',
+              requiresAction: true,
+              canRecover: canRecoverBackup,
+              recoveryLabel: getBackupRecoveryLabel('DRIVE_CLEANUP_PENDING')
+            });
+          } else {
+            updateBackup({
+              local: localBackup,
+              drive: { status: 'confirmed' },
+              message: localBackup.status === 'partial'
+                ? 'La copia local y la subida a Google Drive quedaron confirmadas; la copia local conserva cobertura parcial. Resuelve las operaciones protegidas por FIN01.'
+                : 'La copia local y la subida a Google Drive quedaron confirmadas.',
+              requiresAction: localBackup.status === 'partial',
+              canRecover: localBackup.status === 'partial' && canRecoverBackup,
+              recoveryLabel: getBackupRecoveryLabel('BACKUP_PARTIAL_COVERAGE')
+            });
+          }
+        } catch (driveError) {
+          Logger.error('Fallo respaldo automatico en Google Drive', driveError);
+          updateBackup({
+            local: localBackup,
+            drive: { status: 'failed' },
+            message: driveError.status === 401 || driveError.code === 'AUTH_REQUIRED'
+              ? 'La copia local quedó confirmada, pero la sesión de Google expiró y no se confirmó la subida.'
+              : driveError.code === 'BACKUP_PERMISSION_REQUIRED'
+                ? 'La copia local quedó confirmada, pero este usuario no tiene permiso para subir copias a Google Drive.'
+                : 'La copia local quedó confirmada, pero no se confirmó la subida a Google Drive.',
+            requiresAction: true,
+            canRecover: canRecoverBackup,
+            recoveryLabel: getBackupRecoveryLabel(getBackupFailureCode(driveError))
+          });
+        }
+      })();
     } finally {
       cashCloseInFlightRef.current = false;
-      setBackupLoading(false);
+      if (!backgroundBackupStarted) setBackupLoading(false);
     }
   };
 
@@ -1881,7 +2038,7 @@ export default function CajaPage() {
   // ============================================================
   if (isLoading) {
     return (
-      <CajaPageShell status="Sincronizando" statusTone="info">
+      <CajaPageShell status="Sincronizando" statusTone="info" cashClosePresentation={cashClosePresentation}>
         <div className="ui-loading-state caja-loading" role="status" aria-live="polite">
           <div className="ui-spinner spinner-loader"></div>
           <p>Sincronizando caja inteligente...</p>
@@ -1896,6 +2053,7 @@ export default function CajaPage() {
         status={networkUnavailable ? 'Verificación pendiente' : 'No disponible'}
         statusTone={networkUnavailable ? 'warning' : 'danger'}
         sectionLabel="Estado de Caja"
+        cashClosePresentation={cashClosePresentation}
       >
         <div className="ui-error-state caja-loading" role="alert">
           {networkUnavailable ? (
@@ -1923,6 +2081,7 @@ export default function CajaPage() {
         status={handoffRequired ? 'Pendiente de cierre' : networkUnavailable ? 'Solo consulta' : 'Operaciones protegidas'}
         statusTone={handoffRequired || networkUnavailable ? 'warning' : 'danger'}
         sectionLabel="Resolución financiera"
+        cashClosePresentation={cashClosePresentation}
       >
           <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
           {networkUnavailable ? (
@@ -1972,7 +2131,7 @@ export default function CajaPage() {
             />
           )}
           <CajaLegacyCashTransition sessions={legacyAdminCashSessions} pendingAdoptions={legacyCashAdoptionRecoveries} isReadOnly={isCloudCashReadOnly} isAdopting={isLegacyCashAdoptionInFlight} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onRecover={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
-          <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />
+          <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessName={businessName} businessTimezone={businessTimezone} />
           <FinancialDiagnosticsPanel
             enabled={Boolean(isCloudCash)}
             onFinancialIntentUpdated={handleFinancialIntentUpdated}
@@ -2014,6 +2173,7 @@ export default function CajaPage() {
         status={openingHeaderStatus.label}
         statusTone={openingHeaderStatus.tone}
         sectionLabel="Gestión de Caja"
+        cashClosePresentation={cashClosePresentation}
       >
         <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
         {networkUnavailable && (
@@ -2073,6 +2233,7 @@ export default function CajaPage() {
               isReadOnly={isCloudCashReadOnly}
               readCashHistory={readCashHistory}
               historyPreferenceScope={cashHistoryPreferenceScope}
+              businessName={businessName}
               businessTimezone={businessTimezone}
             />
           )}
@@ -2149,6 +2310,7 @@ export default function CajaPage() {
           : estadoCaja === 'open' ? 'Turno activo' : 'Estado no disponible'}
       statusTone={isCloudCashReadOnly || isCashMovementLocked || stateKnown === false || estadoCaja !== 'open' ? 'warning' : 'success'}
       sectionLabel="Gestión de Caja"
+      cashClosePresentation={cashClosePresentation}
     >
         <CajaPostDowngradeReconciliationPanel businessTimezone={businessTimezone} />
         {networkUnavailable && (
@@ -2295,7 +2457,7 @@ export default function CajaPage() {
           className="caja-section-panel caja-section-panel--list"
         >
           {visibleVisitedSections.has('historial') && (
-            <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />
+            <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessName={businessName} businessTimezone={businessTimezone} />
           )}
         </div>
 

@@ -254,6 +254,13 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     expect(worker).toMatch(/isPublicNavigationRequest[\s\S]*new NetworkOnly\(\)/);
   });
 
+  itWithAdminBuild('precaches lazy cash close receipt JavaScript and styles for first offline use', async () => {
+    const inventory = await precacheInventory();
+    for (const extension of ['.js', '.css']) {
+      expect(inventory.files.some(({ url }) => url.startsWith('assets/CashCloseReceiptDialog-') && url.endsWith(extension))).toBe(true);
+    }
+  });
+
   itWithAdminBuild('keeps the reviewed administrative offline precache within the legacy production envelope', async () => {
     const [inventory, manifestSource] = await Promise.all([
       precacheInventory(),

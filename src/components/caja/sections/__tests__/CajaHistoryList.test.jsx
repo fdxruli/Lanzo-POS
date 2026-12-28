@@ -33,6 +33,83 @@ describe('CajaHistoryList', () => {
     expect(screen.getByText('Diferencia: Caja cuadrada · $0.00')).toBeVisible();
     expect(session.estado).toBe(state.estado);
   });
+
+  it('opens and prints the authorized closed-session receipt without another history request', async () => {
+    const print = vi.fn();
+    const hadPrint = Object.prototype.hasOwnProperty.call(window, 'print');
+    const originalPrint = window.print;
+    Object.defineProperty(window, 'print', { configurable: true, writable: true, value: print });
+    const readCashHistory = vi.fn();
+    try {
+      render(<CajaHistoryList historial={[{
+        ...baseSession,
+        cloudCash: false,
+        monto_inicial: '25',
+        detalle_cierre: { total_teorico: '125' },
+        monto_cierre: '120',
+        diferencia: '-5',
+        monto_fondo_siguiente_turno: '20',
+        comentarios_auditoria: '<conteo> confirmado',
+        closingMode: 'normal'
+      }]} readCashHistory={readCashHistory} businessName="Negocio de prueba" />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante del corte de Estación no verificada' }));
+
+      expect(await screen.findByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Negocio de prueba' })).toBeVisible();
+      expect(screen.getAllByText('Cierre ordinario').length).toBeGreaterThan(0);
+      expect(screen.getByText('$125.00')).toBeVisible();
+      expect(screen.getByText('Faltante · $5.00')).toBeVisible();
+      expect(screen.getByText('<conteo> confirmado')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Imprimir / guardar PDF' }));
+      expect(print).toHaveBeenCalledTimes(1);
+      expect(readCashHistory).not.toHaveBeenCalled();
+    } finally {
+      if (hadPrint) Object.defineProperty(window, 'print', { configurable: true, writable: true, value: originalPrint });
+      else delete window.print;
+    }
+  });
+
+  it('does not offer a receipt for an open session', () => {
+    render(<CajaHistoryList historial={[{
+      ...baseSession,
+      estado: 'abierta',
+      fecha_cierre: null
+    }]} />);
+
+    expect(screen.queryByRole('button', { name: /ver comprobante/i })).not.toBeInTheDocument();
+  });
+
+  it('invalidates an open local receipt when the security scope changes', async () => {
+    const session = { ...baseSession, monto_cierre: '100', diferencia: '0' };
+    const view = render(<CajaHistoryList historial={[session]} historyPreferenceScope="actor-a" />);
+    fireEvent.click(screen.getByRole('button', { name: /ver comprobante/i }));
+    expect(await screen.findByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
+
+    view.rerender(<CajaHistoryList historial={[session]} historyPreferenceScope="actor-b" />);
+    expect(screen.queryByRole('dialog', { name: 'Comprobante de corte' })).not.toBeInTheDocument();
+  });
+
+  it('labels a current Cloud record as Cloud confirmed and keeps the lazy query count', async () => {
+    const cloudRow = {
+      id: 'cloud-close', status: 'closed',
+      opened_at: '2026-08-14T10:00:00.000Z', closed_at: '2026-08-14T11:00:00.000Z',
+      opening_amount: '20', expected_cash_total: '30', total_teorico_cloud: '30',
+      closing_counted_amount: '30', cash_difference: '0', next_shift_fund: '10',
+      closing_mode: 'normal', responsible_name: 'Ana', station_name: 'Caja Cloud'
+    };
+    const readCashHistory = vi.fn().mockResolvedValue({ success: true, cashSessions: [cloudRow] });
+    render(<CajaHistoryList historial={[]} isCloudCash readCashHistory={readCashHistory} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(readCashHistory).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: /ver comprobante/i }));
+
+    expect(await screen.findByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
+    expect(await screen.findByText('Historial Cloud confirmado')).toBeVisible();
+    expect(screen.getAllByText('Caja Cloud').length).toBeGreaterThan(0);
+    expect(readCashHistory).toHaveBeenCalledTimes(1);
+  });
+
   it('distinguishes local and Cloud history and navigates past 100 cuts', async () => {
     const rows = Array.from({ length: 102 }, (_, index) => ({
       ...baseSession,

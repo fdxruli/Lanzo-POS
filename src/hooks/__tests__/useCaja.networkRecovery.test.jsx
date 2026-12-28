@@ -613,6 +613,94 @@ describe('useCaja network recovery', () => {
     expect(runtime.close).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a confirmed Cloud close successful when the post-close refresh is unavailable', async () => {
+    const sessionWithExpected = {
+      ...cachedSession,
+      expected_cash_total: '100',
+      total_teorico_cloud: '100'
+    };
+    runtime.getCurrent.mockResolvedValueOnce({
+      ...validResult(),
+      cashSession: sessionWithExpected,
+      cashSessions: [sessionWithExpected]
+    }).mockResolvedValueOnce(networkResult());
+    runtime.close.mockResolvedValue({
+      success: true,
+      cashSession: { ...sessionWithExpected, status: 'closed', closing_counted_amount: '100', cash_difference: '0' },
+      diferencia: '0'
+    });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let closeResult;
+    await act(async () => {
+      closeResult = await result.current.realizarAuditoriaYCerrar('100', '0');
+    });
+
+    expect(closeResult).toMatchObject({
+      success: true,
+      cashSessionId: 'cash-known',
+      syncPending: true,
+      summary: { contado: '100', diferencia: '0' }
+    });
+    expect(runtime.close).toHaveBeenCalledTimes(1);
+    expect(result.current.networkUnavailable).toBe(true);
+  });
+
+  it('exports the active turn without converting unknown expected cash to zero', async () => {
+    const sessionWithoutExpected = {
+      ...cachedSession,
+      expected_cash_total: null,
+      total_teorico_cloud: null
+    };
+    runtime.getCurrent.mockResolvedValue({
+      ...validResult(),
+      cashSession: sessionWithoutExpected,
+      cashSessions: [sessionWithoutExpected]
+    });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let report;
+    await act(async () => {
+      report = await result.current.exportarReporteCajaCSV();
+    });
+    const csv = await report.blob.text();
+    const theoreticalRow = csv.split('\n').find((row) => row.startsWith('"Total Teórico Caja"'));
+    const sourceRow = csv.split('\n').find((row) => row.startsWith('"Procedencia del efectivo esperado"'));
+
+    expect(report.success).toBe(true);
+    expect(report.filename).toMatch(/^reporte_turno_caja_2026-09-06_[a-z0-9_-]+\.csv$/i);
+    expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(await report.blob.arrayBuffer()).startsWith('\ufeff')).toBe(true);
+    expect(theoreticalRow).toContain('"Dato no disponible"');
+    expect(theoreticalRow).not.toContain('$0.00');
+    expect(sourceRow).toContain('"Agregado Cloud"');
+    expect(csv).toContain('"Tipo de reporte","Turno activo"');
+  });
+
+  it('keeps a legitimately recorded zero expected Cloud amount as zero in the active-turn export', async () => {
+    const zeroSession = {
+      ...cachedSession,
+      expected_cash_total: '0',
+      total_teorico_cloud: '0'
+    };
+    runtime.getCurrent.mockResolvedValue({
+      ...validResult(),
+      cashSession: zeroSession,
+      cashSessions: [zeroSession]
+    });
+    const { result } = renderHook(() => useCaja());
+    await waitFor(() => expect(result.current.stateKnown).toBe(true));
+
+    let report;
+    await act(async () => {
+      report = await result.current.exportarReporteCajaCSV();
+    });
+    const csv = await report.blob.text();
+    const theoreticalRow = csv.split('\n').find((row) => row.startsWith('"Total Teórico Caja"'));
+    expect(theoreticalRow).toContain('"$0.00"');
+  });
+
   it('preserves valid Local cash close behavior', async () => {
     runtime.mode.cloudEnabled = false;
     const localSession = {
@@ -723,4 +811,21 @@ describe('useCaja network recovery', () => {
     });
     expect(runtime.adminClose).toHaveBeenCalledOnce();
   });
+});
+
+it.each([null, '0'])('preserves Cloud monetary aggregate %s in the actual exported CSV', async (amount) => {
+  const session = {
+    ...cachedSession, expected_cash_total: '125', total_teorico_cloud: '125',
+    monto_inicial: amount, ventas_efectivo: amount, abonos_fiado: amount,
+    entradas_efectivo: amount, salidas_efectivo: amount
+  };
+  runtime.getCurrent.mockResolvedValue({ ...validResult(), cashSession: session, cashSessions: [session], totals: {} });
+  const { result } = renderHook(() => useCaja());
+  await waitFor(() => expect(result.current.stateKnown).toBe(true));
+  let report;
+  await act(async () => { report = await result.current.exportarReporteCajaCSV(); });
+  const csv = await report.blob.text();
+  const rows = csv.split('\n').filter((row) => /^"(Fondo Inicial|Ventas directas en efectivo|Cobros de fiado|Entradas de efectivo \(agregado\)|Salidas)"/.test(row));
+  expect(rows).toHaveLength(5);
+  for (const row of rows) expect(row).toContain(amount === null ? '"No disponible"' : '"$0.00"');
 });

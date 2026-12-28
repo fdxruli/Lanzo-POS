@@ -227,6 +227,11 @@ jobs:
           NODE
 
       - name: Production builds
+        # Match the POS boot workflow: without these compile-time values App
+        # always throws and Vite can discard its functional route chunks.
+        env:
+          VITE_SUPABASE_URL: https://qa.invalid
+          VITE_SUPABASE_PUBLISHABLE_KEY: synthetic-qa
         run: |
           npm run build
           npm run build:store
