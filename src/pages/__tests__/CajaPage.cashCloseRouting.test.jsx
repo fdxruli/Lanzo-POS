@@ -373,6 +373,43 @@ afterEach(() => {
 });
 
 describe('CajaPage cash close routing', () => {
+  it('enables entries, exits, and close only after a clean preflight and verified Caja sync', async () => {
+    renderCajaPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Abrir entrada' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Corte de caja' })).toBeEnabled();
+    });
+    expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledWith({ force: true });
+  });
+
+  it.each([
+    {
+      label: 'ambiguous evidence',
+      result: () => ({ complete: true, ambiguous: true, moreBlocking: false, blocking: [] })
+    },
+    {
+      label: 'a pending cash movement',
+      result: () => ({
+        complete: true,
+        ambiguous: false,
+        moreBlocking: false,
+        blocking: [cashDiagnostic({ financialStatus: 'PENDING_RECEIPT', projectionStatus: 'PENDING' })]
+      })
+    }
+  ])('keeps entry, exit, and close blocked for $label', async ({ result }) => {
+    fixtures.scanCashIntents.mockResolvedValueOnce(result());
+    renderCajaPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Abrir entrada' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Corte de caja' })).toBeDisabled();
+    });
+    expect(fixtures.hookState.sincronizarEstadoCaja).not.toHaveBeenCalledWith({ force: true });
+  });
+
   it('explains the protected wait while financial intents are being checked', async () => {
     const pending = deferred();
     fixtures.listCashIntents.mockReturnValue(pending.promise);

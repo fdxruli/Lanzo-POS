@@ -142,6 +142,48 @@ describe('financial diagnostics Dexie snapshot consistency', () => {
     expect(result.blocking.map(row => row.intentId)).toContain(id);
   });
 
+  it.each([
+    'customer.payment', 'layaway.create', 'layaway.payment', 'layaway.cancel',
+    'sale.layaway_complete', 'sale.split', 'cash.identity_adopt',
+    'customer.allocation_refund', 'sale.credit_cancel_refunded'
+  ])('does not classify completed canonical operation %s as a Caja blocker', async (operationType) => {
+    await runtime.database.table('financial_intents').put({
+      ...makeRow(`completed-${operationType}`), operationType, cashSessionId: 'turn-old',
+      originTenantGeneration: 0, status: 'COMPLETED', projectionStatus: 'APPLIED'
+    });
+
+    expect(await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' }))
+      .toMatchObject({ complete: true, ambiguous: false, blocking: [] });
+  });
+
+  it('ignores a completed customer payment from a prior turn on both preflight and retry', async () => {
+    await runtime.database.table('financial_intents').put({
+      ...makeRow('prior-turn-payment'), operationType: 'customer.payment', cashSessionId: 'turn-old',
+      originTenantGeneration: 0, status: 'COMPLETED', projectionStatus: 'APPLIED'
+    });
+
+    const initial = await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' });
+    const retry = await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' });
+    expect(initial).toMatchObject({ complete: true, ambiguous: false, blocking: [] });
+    expect(retry).toMatchObject({ complete: true, ambiguous: false, blocking: [] });
+  });
+
+  it.each(['constructor', 'toString', 'unknown.financial.operation', undefined])(
+    'keeps a potentially related unknown operation type protected (%s)', async (operationType) => {
+      const row = {
+        ...makeRow(`unknown-type-${String(operationType)}`), cashSessionId: 'turn-a',
+        originTenantGeneration: 0, status: 'PENDING_RECEIPT', projectionStatus: 'PENDING'
+      };
+      if (operationType === undefined) delete row.operationType;
+      else row.operationType = operationType;
+      await runtime.database.table('financial_intents').put(row);
+
+      const result = await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' });
+      expect(result).toMatchObject({ complete: true, ambiguous: true });
+      expect(result.blocking).toEqual([]);
+    }
+  );
+
   it('rejects a cursor failure and an authority change during the cursor read', async () => {
     await runtime.database.table('financial_intents').put({ ...makeRow('candidate'), operationType: 'cash.movement', cashSessionId: 'turn-a', originTenantGeneration: 1 });
     runtime.handle.assertCurrent.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('ACTOR_CHANGED'); });

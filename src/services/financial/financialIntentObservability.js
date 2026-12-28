@@ -1,6 +1,7 @@
 import { actorRuntimeController, createActorKey } from '../auth/actorRuntimeController';
 import { db, STORES } from '../db/dexie';
 import { assertFinancialIntentRecoveryAuthority } from './financialIntentLedger';
+import { isCanonicalFinancialOperationType } from './financialCanonicalV1';
 import {
   FINANCIAL_DIAGNOSTIC_DEFAULT_LIMIT,
   FINANCIAL_DIAGNOSTIC_MAX_LIMIT,
@@ -243,7 +244,7 @@ export const scanCashMovementPreflight = async ({ actorHandle, cashSessionId } =
       try { actorKey = createActorKey(row.originActorType, row.originActorId); } catch { /* incomplete identity */ }
       const tenantValid = Boolean(row.originTenantOpaqueId && row.originTenantDatabaseName);
       const actorValid = Boolean(actorKey && actorKey === row.originActorKey);
-      const operationValid = Boolean(FINANCIAL_OPERATION_LABELS[type]);
+      const operationValid = isCanonicalFinancialOperationType(type);
       const otherTenant = tenantValid && row.originTenantOpaqueId !== handle.tenant.opaqueId && row.originTenantDatabaseName !== handle.tenant.databaseName;
       if (otherTenant && actorValid && operationValid && row.cashSessionId) return;
       if (operationValid && type !== 'cash.movement') return;
