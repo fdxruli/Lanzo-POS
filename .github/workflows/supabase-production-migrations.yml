@@ -12,7 +12,7 @@ on:
       isolated_release:
         description: For isolated releases leave release_package at canonical. Requires Vercel production READY.
         type: choice
-        options: [none, gen_batch_receipt_747, sales_history_receipt_748, loy_monthly_budget_timezone_01, loy_budget_timezone_pin_01, loy_exclusions_catalog_01]
+        options: [none, gen_batch_receipt_747, sales_history_receipt_748, loy_monthly_budget_timezone_01, loy_budget_timezone_pin_01, loy_exclusions_catalog_01, loy_policy_closed_guard_01]
         default: none
         required: false
       mode:
@@ -107,6 +107,36 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_PRODUCTION_DB_PASSWORD }}
         run: node scripts/supabase/loy-exclusions-catalog-01-overlay.mjs
+
+  loy-policy-closed-guard-01:
+    if: inputs.isolated_release == 'loy_policy_closed_guard_01'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: production
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: supabase/setup-cli@d347ba47d3fb7eeeddbbc793bc8d4779caf773ea
+        with:
+          version: 2.79.0
+      - name: Test isolated terminal policy guard release
+        run: node --test scripts/supabase/loy-policy-closed-guard-01-overlay.node-test.mjs
+      - name: Verify reviewed main, production deployment and isolated ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STANDARD_PACKAGE: ${{ inputs.release_package }}
+          RELEASE_PACKAGE: ${{ inputs.isolated_release }}
+          MODE: ${{ inputs.mode }}
+          EXPECTED_GIT_SHA: ${{ inputs.expected_git_sha }}
+          EXPECTED_VERSIONS: ${{ inputs.expected_versions }}
+          APPLY_CONFIRMATION: ${{ inputs.apply_confirmation }}
+          DRY_RUN_RUN_ID: ${{ inputs.dry_run_run_id }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_PRODUCTION_DB_PASSWORD }}
+        run: node scripts/supabase/loy-policy-closed-guard-01-overlay.mjs
 
   loy-budget-timezone-pin-01:
     if: inputs.isolated_release == 'loy_budget_timezone_pin_01'
@@ -226,6 +256,10 @@ jobs:
           test "${GITHUB_REF}" = refs/heads/main
           if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261230130000,* ]]; then
             echo "Select isolated_release=loy_exclusions_catalog_01 for this version." >&2
+            exit 1
+          fi
+          if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261230133000,* ]]; then
+            echo "Select isolated_release=loy_policy_closed_guard_01 for this version." >&2
             exit 1
           fi
           if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261230120000,* ]]; then
@@ -1188,7 +1222,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pr352-backend."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pos-sync-593."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-stabilization-614."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-final-shadow."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-prod."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-residual."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-r2."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-foundation-01."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/ecom-free-local-720."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/ecom-cloud-preparation-726."* ]]; then
+          if [[ "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pr352-backend."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/pos-sync-593."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-stabilization-614."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-final-shadow."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-prod."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-residual."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-fix-r2."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-foundation-01."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/loy-policy-closed-guard-01."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/ecom-free-local-720."* || "${RELEASE_ROOT:-}" == "${RUNNER_TEMP}/ecom-cloud-preparation-726."* ]]; then
             test ! -L "${RELEASE_ROOT}"
             rm -rf -- "${RELEASE_ROOT}"
           fi

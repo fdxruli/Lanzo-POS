@@ -250,3 +250,30 @@ version/name/statement ledger SHA-256 is
    extensions, eight valid indexes, function ACLs and no new catalog
    table access. No commercial test writes, repair, include-all or
    Preview migration. Stop on any uncertainty; reconcile read-only.
+
+## Loyalty policy closed guard · LOY-POLICY-CLOSED-GUARD-01
+
+The independent package `loy_policy_closed_guard_01` admits only
+`20261230133000_loy_policy_closed_guard_01.sql`. Its raw SHA-256 is
+`2a379d0857aa1d5478c28258353894f06c2b2e500a359af31e2a13e6fd65f558`.
+The migration requires the deployed #759 save RPC source MD5
+`d4f56c33d07139c2e7197f68944706e6`, owner `postgres`, `SECURITY DEFINER`,
+empty `search_path`, and its exact execute ACL before replacement. The
+postflight requires the new body MD5 `614d2148bde370a5ef00c101030f42c7` and
+the same owner, ACL and security attributes.
+
+At release time, its read-only probe must verify the 414-row historical ledger
+excluding #759 and this migration, the recorded #759 migration statements,
+the complete 415-version baseline, and the function catalog. A mismatch stops
+before dry-run or apply. The package uses its own overlay and does not reuse or
+broaden the #759 release package.
+
+After review and merge, wait for Vercel POS Production READY at the current
+exact `main` SHA. Dispatch this workflow on `main` with
+`release_package=canonical`, `isolated_release=loy_policy_closed_guard_01`,
+`expected_versions=20261230133000`, and `mode=DRY_RUN` first. The private
+overlay contains 415 historical aborting markers and the single pinned
+candidate. Review the probe and exact CLI dry-run. A separately successful
+DRY_RUN proof for the same SHA and baseline is required before an authorized
+APPLY using `APPLY 20261230133000` and its `dry_run_run_id`. This PR does not
+run the workflow or modify Supabase remotely.
