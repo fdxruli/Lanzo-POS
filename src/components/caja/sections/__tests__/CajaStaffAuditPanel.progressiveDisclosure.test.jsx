@@ -392,6 +392,46 @@ it('requests a bounded closed page and discards the previous tenant response', a
   expect(read).toHaveBeenCalledTimes(2);
 });
 
+it('keeps Cloud authority and exposes partial, failed, and recovered verification consistently', async () => {
+  const closedSession = { ...staffSession, id: 'partial-cloud-close', status: 'closed', estado: 'cerrada',
+    fecha_cierre: '2026-08-27T08:00:00Z', closing_mode: 'normal', closing_counted_amount: '100',
+    expected_cash_total: '100', cash_difference: '0' };
+  const complete = { success: true, source: 'cloud', cashSessions: [closedSession] };
+  const partial = { ...complete, syncDeferred: true, omittedCount: 1,
+    historyCoverage: { complete: false, syncDeferred: true, omittedCount: 1 } };
+  const read = vi.fn().mockResolvedValueOnce(partial)
+    .mockRejectedValueOnce(new Error('Cloud temporalmente no disponible'))
+    .mockResolvedValueOnce(complete);
+  render(<CajaStaffAuditPanel initialStatus="closed" isCloudCash listCashSessionsForAudit={read} />);
+
+  await screen.findByText(/Consulta parcial/);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const partialDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(partialDialog).toHaveTextContent('Caja Cloud');
+  expect(partialDialog).toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+  expect(partialDialog).toHaveTextContent('Se omitió 1 registro');
+  const printRoot = document.querySelector('#cash-close-receipt-print-root');
+  expect(printRoot).toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+  expect(printRoot).toHaveTextContent('Se omitió 1 registro');
+  fireEvent.click(within(partialDialog).getByRole('button', { name: 'Cerrar comprobante' }));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+  await screen.findByText(/No se pudo verificar la consulta actual/);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const failedDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(failedDialog).toHaveTextContent('Consulta más reciente fallida; última copia disponible');
+  expect(failedDialog).toHaveTextContent('Caja Cloud');
+  fireEvent.click(within(failedDialog).getByRole('button', { name: 'Cerrar comprobante' }));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+  await screen.findByText(/Fuente: consulta Cloud confirmada/);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const recoveredDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(recoveredDialog).toHaveTextContent('Consulta Cloud actual verificada');
+  expect(recoveredDialog).toHaveTextContent('Caja Cloud');
+});
+
 it('reconciles every closed session from expected and counted amounts, regardless of initial filter', () => {
   const sessions = [
     { ...staffSession, id: 'correct-shortage', status: 'closed', closing_mode: 'admin_audited', responsible_name: 'Reconciled close',

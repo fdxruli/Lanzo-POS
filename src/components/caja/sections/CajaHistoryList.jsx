@@ -97,8 +97,9 @@ function LocalRead({ read, id, children }) {
   }}>Reintentar</button></p>;
   if (!value) return <p role="status">Consultando historial…</p>;
   const hasMovementWrapper = !Array.isArray(value) && Array.isArray(value?.movements);
-  const historyCoverage = hasMovementWrapper ? value.historyCoverage || { complete: false } : null;
-  const rows = hasMovementWrapper ? value.movements : value;
+  const hasSessionWrapper = !Array.isArray(value) && Array.isArray(value?.sessions);
+  const historyCoverage = hasMovementWrapper || hasSessionWrapper ? value.historyCoverage || { complete: false } : null;
+  const rows = hasMovementWrapper ? value.movements : hasSessionWrapper ? value.sessions : value;
   return children(rows, historyCoverage);
 }
 
@@ -473,8 +474,8 @@ const CajaHistoryList = ({
   );
 
   if (movementMode) {
-    const turns = sessions => <ClosedTurns sessions={sessions} cloud={scopedCloudHistory !== null}
-      read={readClosedMovements} historyCoverage={cloudCoverage}
+    const turns = (sessions, localCoverage = null) => <ClosedTurns sessions={sessions} cloud={scopedCloudHistory !== null}
+      read={readClosedMovements} historyCoverage={scopedCloudHistory !== null ? cloudCoverage : localCoverage}
       businessTimezone={businessTimezone} isCloudCash={isCloudCash} />;
     return <>
       {historyControls}

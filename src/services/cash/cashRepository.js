@@ -125,6 +125,8 @@ const getStationIdentityEvidence = (record = {}) => [
   record?.localStationKey,
   record?.cash_station?.id,
   record?.cashStation?.id,
+  record?.metadata?.cash_station?.id,
+  record?.metadata?.cashStation?.id,
   record?.metadata?.cash_station_id,
   record?.metadata?.cashStationId,
   record?.metadata?.resolved_cash_station_id,
@@ -140,6 +142,99 @@ const getUnambiguousStationIdentity = (record) => {
   return evidence.every((candidate) => areCashStationsEquivalent(candidate, evidence[0])) ? evidence[0] : null;
 };
 
+const getHistoricalActorIdentity = (record) => {
+  const aliases = [record?.actor_key, record?.actorKey]
+    .filter(hasCloudValue)
+    .map((candidate) => String(candidate).trim());
+  if (aliases.some((candidate) => candidate !== aliases[0])) return null;
+  return aliases[0] || getCloudRecordActorKey(record);
+};
+
+const isHistoricalActorAllowed = (record, mode, { cloudAdminScope = false } = {}) => {
+  const actorIdentity = getHistoricalActorIdentity(record);
+  if (!actorIdentity) return false;
+  return cloudAdminScope || actorIdentity === mode.actor?.actorKey;
+};
+
+const getHistoricalSessionState = (session) => {
+  const explicitStatuses = [session?.status, session?.estado].filter(hasCloudValue)
+    .map((value) => String(value).trim().toLowerCase());
+  if (explicitStatuses.length === 0) return null;
+  const states = explicitStatuses.map((value) => (
+    value === 'closed' || value === 'cerrada' ? 'closed'
+      : value === 'open' || value === 'abierta' ? 'open'
+        : value === 'cancelled' || value === 'cancelada' ? 'cancelled'
+          : null
+  ));
+  if (states.some((state) => state === null) || states.some((state) => state !== states[0])) return null;
+  return states[0];
+};
+
+const getCreditedHistoricalTimestamp = (record) => {
+  const rawValues = [record?.created_at, record?.createdAt, record?.fecha]
+    .filter(hasCloudValue);
+  if (rawValues.length === 0) return { status: 'missing', value: null, time: null };
+  const parsed = rawValues.map((value) => ({ value, time: Date.parse(value) }));
+  if (parsed.some((item) => !Number.isFinite(item.time))) return { status: 'invalid', value: null, time: null };
+  if (parsed.some((item) => item.time !== parsed[0].time)) return { status: 'conflicting', value: null, time: null };
+  return { status: 'available', value: parsed[0].value, time: parsed[0].time };
+};
+
+const readHistoricalMoney = (value) => {
+  if (!hasCloudValue(value)) return { status: 'missing', amount: null };
+  try {
+    return { status: 'available', amount: Money.init(value) };
+  } catch {
+    return { status: 'invalid', amount: null };
+  }
+};
+
+const resolveHistoricalMovementAmount = (movement = {}) => {
+  const amountAliases = [movement.monto, movement.amount]
+    .filter(hasCloudValue)
+    .map(readHistoricalMoney);
+  if (amountAliases.some((result) => result.status !== 'available')) return { status: 'invalid', amount: null };
+  if (amountAliases.length > 1 && amountAliases.some(({ amount }) => !amount.eq(amountAliases[0].amount))) {
+    return { status: 'conflicting', amount: null };
+  }
+  const amount = amountAliases[0]?.amount || null;
+  const sourceValue = [movement.monto, movement.amount].find(hasCloudValue);
+  const movementType = String(movement.type || movement.tipo || '').trim().toLowerCase();
+  if (movementType !== 'fondo_inicial_ajuste') {
+    return amount ? { status: 'available', amount, sourceValue } : { status: 'missing', amount: null };
+  }
+
+  const deltaAliases = [movement.audit?.delta, movement.metadata?.delta]
+    .filter(hasCloudValue)
+    .map(readHistoricalMoney);
+  if (deltaAliases.some((result) => result.status !== 'available')) return { status: 'invalid', amount: null };
+  if (deltaAliases.length > 1 && deltaAliases.some(({ amount: delta }) => !delta.eq(deltaAliases[0].amount))) {
+    return { status: 'conflicting', amount: null };
+  }
+  const delta = deltaAliases[0]?.amount || null;
+  if (delta && amount && !delta.abs().eq(amount)) return { status: 'conflicting', amount: null };
+  if (amount) return { status: 'available', amount, sourceValue };
+  return delta ? { status: 'available', amount: delta.abs(), sourceValue: Money.toExactString(delta.abs()) }
+    : { status: 'missing', amount: null };
+};
+
+const isCompleteHistoricalCloudMovement = (movement) => Boolean(
+  isRecord(movement)
+  && hasCloudValue(movement.id)
+  && getMovementSessionId(movement)
+  && hasCloudValue(movement.type || movement.tipo)
+  && getHistoricalActorIdentity(movement)
+  && getUnambiguousStationIdentity(movement)
+);
+
+const isValidHistoricalCashSession = (session, mode, currentStationId, { cloudAdminScope = false } = {}) => {
+  const state = getHistoricalSessionState(session);
+  const stationId = getUnambiguousStationIdentity(session);
+  return Boolean(state && stationId
+    && isHistoricalActorAllowed(session, mode, { cloudAdminScope })
+    && (!currentStationId || areCashStationsEquivalent(stationId, currentStationId)));
+};
+
 const getMovementSessionId = (movement) => {
   const ids = [movement?.cash_session_id, movement?.cashSessionId, movement?.caja_id, movement?.sessionId]
     .filter((candidate) => candidate !== null && candidate !== undefined && String(candidate).trim() !== '')
@@ -149,10 +244,12 @@ const getMovementSessionId = (movement) => {
 };
 
 const sortCashMovementsByCreditedTime = (movements = []) => [...movements].sort((left, right) => {
-  const leftDate = Date.parse(left?.created_at ?? left?.createdAt ?? left?.fecha ?? '');
-  const rightDate = Date.parse(right?.created_at ?? right?.createdAt ?? right?.fecha ?? '');
-  const leftValid = Number.isFinite(leftDate);
-  const rightValid = Number.isFinite(rightDate);
+  const leftTimestamp = getCreditedHistoricalTimestamp(left);
+  const rightTimestamp = getCreditedHistoricalTimestamp(right);
+  const leftDate = leftTimestamp.time;
+  const rightDate = rightTimestamp.time;
+  const leftValid = leftTimestamp.status === 'available';
+  const rightValid = rightTimestamp.status === 'available';
   if (leftValid !== rightValid) return leftValid ? -1 : 1;
   if (leftValid && leftDate !== rightDate) return rightDate - leftDate;
   return String(left?.id ?? '').localeCompare(String(right?.id ?? ''));
@@ -2645,15 +2742,31 @@ export const cashRepository = {
       localStationKey: isLocalMode(mode) ? station.localStationKey : null
     });
     await check();
-    const closed = sessions.filter(s => isClosedCashSession(s) && !s.deletedAt && !s.deleted_at);
-    if (id === undefined) return closed;
+    const candidateSessions = sessions.filter((session) => isClosedCashSession(session)
+      && !session.deletedAt && !session.deleted_at);
+    const currentStationId = isCloudMode(mode) ? station.cashStationId : station.localStationKey;
+    const closed = candidateSessions.filter((session) => getHistoricalSessionState(session) === 'closed'
+      && isValidHistoricalCashSession(session, mode, currentStationId));
+    const omittedSessions = candidateSessions.length - closed.length;
+    if (id === undefined) return {
+      sessions: closed,
+      historyCoverage: {
+        complete: false,
+        source: 'local_projection',
+        omittedCount: omittedSessions,
+        message: omittedSessions === 1
+          ? '1 sesión histórica se omitió por identidad contradictoria o incompleta.'
+          : omittedSessions > 1
+            ? `${omittedSessions} sesiones históricas se omitieron por identidad contradictoria o incompleta.`
+          : 'La proyección local puede estar incompleta.'
+      }
+    };
     if (!id || !closed.some(s => s.id === id)) {
       throw new Error('CASH_HISTORY_UNAVAILABLE');
     }
     const authorizedSession = closed.find(s => s.id === id);
     const rows = await cashLocalRepository.getMovementsForSession(id);
     await check();
-    const currentStationId = isCloudMode(mode) ? station.cashStationId : station.localStationKey;
     const sessionStationId = getUnambiguousStationIdentity(authorizedSession);
     let omittedCount = 0;
     const movements = [];
@@ -2665,9 +2778,9 @@ export const cashRepository = {
         && areCashStationsEquivalent(currentStationId, sessionStationId)
         && areCashStationsEquivalent(currentStationId, movementStationId)
         && areCashStationsEquivalent(sessionStationId, movementStationId));
-      const matchesActor = !mode.actor.isStaff
-        || (row.actorKey || row.actor_key) === mode.actor.actorKey;
-      if (movementSessionId !== String(id) || !matchesStation || !matchesActor) {
+      const amount = resolveHistoricalMovementAmount(row);
+      if (movementSessionId !== String(id) || !matchesStation
+        || !isHistoricalActorAllowed(row, mode) || amount.status !== 'available') {
         omittedCount += 1;
         continue;
       }
@@ -2724,11 +2837,17 @@ export const cashRepository = {
         return response;
       }
     });
-    const valid = result.sessions.filter(session => isCompleteCloudCashSession(session)
-      && (!isClosedCashSession(session) || (Number.isFinite(Date.parse(session.opened_at))
-        && Number.isFinite(Date.parse(session.closed_at)) && hasCloudValue(session.opening_amount)
-        && Number.isFinite(Number(session.opening_amount)))));
-    const cashSessions = valid.filter((session) => !session.deleted_at && isClosedCashSession(session))
+    const valid = result.sessions.filter((session) => {
+      const state = getHistoricalSessionState(session);
+      if (state === 'open' || state === 'cancelled') return true;
+      return state === 'closed'
+        && isCompleteCloudCashSession(session)
+        && isValidHistoricalCashSession(session, mode, null, { cloudAdminScope: scope === 'all' })
+        && Number.isFinite(Date.parse(session.opened_at))
+        && Number.isFinite(Date.parse(session.closed_at))
+        && readHistoricalMoney(session.opening_amount).status === 'available';
+    });
+    const cashSessions = valid.filter((session) => !session.deleted_at && getHistoricalSessionState(session) === 'closed')
       .map((session) => ({ ...session, ...cloudCashSessionToLocal(session),
         monto_conteo_inicial: session.opening_counted_amount ?? null,
         monto_fondo_sugerido: session.opening_suggested_amount ?? null,
@@ -2739,16 +2858,27 @@ export const cashRepository = {
     let omitted = result.sessions.length - valid.length;
     const movementOmissionsBySession = new Map();
     for (const row of result.movements || []) {
-      const session = byId.get(row.cash_session_id);
+      const movementSessionId = getMovementSessionId(row);
+      const session = byId.get(movementSessionId);
       if (!session || row.deleted_at) continue;
-      if (!isCompleteCloudCashMovement(row) || !row.type || !hasCloudValue(row.amount)
-        || !Number.isFinite(Number(row.amount)) || !(row.created_at || row.createdAt || row.fecha)
-        || !areCashStationsEquivalent(getCloudRecordStationId(row), getCloudRecordStationId(session))) {
+      const amount = resolveHistoricalMovementAmount(row);
+      const timestamp = getCreditedHistoricalTimestamp(row);
+      const movementStationId = getUnambiguousStationIdentity(row);
+      const sessionStationId = getUnambiguousStationIdentity(session);
+      if (!isCompleteHistoricalCloudMovement(row) || !row.type || amount.status !== 'available'
+        || timestamp.status !== 'available' || !isHistoricalActorAllowed(row, mode, { cloudAdminScope: scope === 'all' })
+        || !movementStationId || !sessionStationId
+        || !areCashStationsEquivalent(movementStationId, sessionStationId)) {
         omitted++;
         movementOmissionsBySession.set(session.id, (movementOmissionsBySession.get(session.id) || 0) + 1);
         continue;
       }
-      (session.historyMovements ??= []).push(cloudCashMovementToLocal(row));
+      const normalizedMovement = {
+        ...row,
+        amount: String(amount.sourceValue),
+        created_at: timestamp.value
+      };
+      (session.historyMovements ??= []).push(cloudCashMovementToLocal(normalizedMovement));
     }
     const historyCoverageComplete = !result.truncated && !result.syncDeferred && omitted === 0;
     for (const session of cashSessions) {

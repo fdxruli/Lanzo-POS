@@ -678,10 +678,99 @@ it('orders Cloud history movements by verified timestamp and stable identifier w
     const first = await cashRepository.readCashHistory({ includeMovements: true });
     const second = await cashRepository.readCashHistory({ includeMovements: true });
     const rows = first.cashSessions[0].historyMovements;
-    expect(rows.map(row => row.id)).toEqual(['z-12', 'hour-11', 'same-a', 'same-z', 'invalid']);
-    expect(rows.at(-1).fecha).toBe('not-a-date');
+    expect(rows.map(row => row.id)).toEqual(['z-12', 'hour-11', 'same-a', 'same-z']);
+    expect(rows.at(-1).fecha).toBe('2026-09-06T10:00:00Z');
     expect(rows.some(row => row.id === 'missing')).toBe(false);
-    expect(first.omittedCount).toBe(1);
+    expect(rows.some(row => row.id === 'invalid')).toBe(false);
+    expect(first.omittedCount).toBe(2);
     expect(second.cashSessions[0].historyMovements.map(row => row.id)).toEqual(rows.map(row => row.id));
+  } finally { capture.mockRestore(); }
+});
+
+it('rejects contradictory Staff actor aliases in Cloud historical sessions and movements', async () => {
+  runtime.mode.actor = { actorKey: 'staff:one', isStaff: true, staffUserId: 'one' };
+  const actorHandle = { actorType: 'staff', actorKey: 'staff:one', assertCurrent: vi.fn() };
+  const capture = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(actorHandle);
+  const session = { id: 'owned', status: 'closed', actor_key: 'staff:one', actorKey: 'staff:other',
+    cash_station_id: STATION_A, opened_at: '2026-09-06T09:00:00Z', closed_at: '2026-09-06T10:00:00Z', opening_amount: '10' };
+  const page = { success: true, scope: 'mine', snapshot_contract: 'keyset_reference_v1', snapshot_contract_version: 1,
+    snapshot_reference_change_seq: 24, safe_change_seq: 24, sync_deferred: false, limit: 500,
+    cash_sessions: [session], movements: [], has_more: false, snapshot_complete: true, next_page_cursor: null };
+  runtime.snapshot.mockResolvedValueOnce(page);
+  try {
+    const result = await cashRepository.readCashHistory({ includeMovements: true });
+    expect(result.cashSessions).toEqual([]);
+    expect(result.historyCoverage).toMatchObject({ complete: false, omittedCount: 1 });
+  } finally { capture.mockRestore(); }
+});
+
+it('rejects station aliases that contradict session or movement metadata', async () => {
+  const actorHandle = { actorType: 'admin', actorKey: 'admin:one', assertCurrent: vi.fn() };
+  const capture = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(actorHandle);
+  const session = { id: 'conflicting-session', status: 'closed', actor_key: 'admin:one', cash_station_id: STATION_A,
+    metadata: { cash_station_id: STATION_B }, opened_at: '2026-09-06T09:00:00Z',
+    closed_at: '2026-09-06T10:00:00Z', opening_amount: '10' };
+  const validSession = { ...session, id: 'valid-session', metadata: {} };
+  const page = { success: true, scope: 'all', snapshot_contract: 'keyset_reference_v1', snapshot_contract_version: 1,
+    snapshot_reference_change_seq: 25, safe_change_seq: 25, sync_deferred: false, limit: 500,
+    cash_sessions: [session, validSession], movements: [{ id: 'conflicting-movement', cash_session_id: 'valid-session',
+      actor_key: 'admin:one', cash_station_id: STATION_A, metadata: { cashStationId: STATION_B },
+      type: 'salida', amount: '1', created_at: '2026-09-06T09:30:00Z' }],
+    has_more: false, snapshot_complete: true, next_page_cursor: null };
+  runtime.snapshot.mockResolvedValueOnce(page);
+  try {
+    const result = await cashRepository.readCashHistory({ includeMovements: true });
+    expect(result.cashSessions.map(row => row.id)).toEqual(['valid-session']);
+    expect(result.historyCoverage).toMatchObject({ complete: false, omittedCount: 2 });
+    expect(result.cashSessions[0].historyMovements).toEqual([]);
+  } finally { capture.mockRestore(); }
+});
+
+it('omits Cloud historical amounts without evidence and preserves explicit zero and adjustment delta', async () => {
+  const actorHandle = { actorType: 'admin', actorKey: 'admin:one', assertCurrent: vi.fn() };
+  const capture = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(actorHandle);
+  const session = { id: 'amounts', status: 'closed', actor_key: 'admin:one', cash_station_id: STATION_A,
+    opened_at: '2026-09-06T09:00:00Z', closed_at: '2026-09-06T10:00:00Z', opening_amount: '10' };
+  const row = (id, extra) => ({ id, cash_session_id: 'amounts', actor_key: 'admin:one', cash_station_id: STATION_A,
+    type: 'salida', created_at: '2026-09-06T09:30:00Z', ...extra });
+  const page = { success: true, scope: 'all', snapshot_contract: 'keyset_reference_v1', snapshot_contract_version: 1,
+    snapshot_reference_change_seq: 26, safe_change_seq: 26, sync_deferred: false, limit: 500,
+    cash_sessions: [session], movements: [
+      row('zero', { amount: '0' }), row('valid-alias', { monto: '2.50' }), row('missing', {}),
+      row('null', { amount: null }), row('empty', { amount: '' }), row('invalid', { amount: 'NaN' }),
+      row('conflict', { amount: '11', monto: '10' }),
+      row('delta-adjustment', { type: 'fondo_inicial_ajuste', metadata: { delta: '-3.25' } })
+    ], has_more: false, snapshot_complete: true, next_page_cursor: null };
+  runtime.snapshot.mockResolvedValueOnce(page);
+  try {
+    const result = await cashRepository.readCashHistory({ includeMovements: true });
+    expect(Object.fromEntries(result.cashSessions[0].historyMovements.map(row => [row.id, row.monto]))).toEqual({
+      'zero': '0', 'valid-alias': '2.50', 'delta-adjustment': '3.25'
+    });
+    expect(result.omittedCount).toBe(5);
+  } finally { capture.mockRestore(); }
+});
+
+it('normalizes createdAt history timestamps before mapping and keeps invalid dates out', async () => {
+  const actorHandle = { actorType: 'admin', actorKey: 'admin:one', assertCurrent: vi.fn() };
+  const capture = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(actorHandle);
+  const session = { id: 'timestamps', status: 'closed', actor_key: 'admin:one', cash_station_id: STATION_A,
+    opened_at: '2026-09-06T09:00:00Z', closed_at: '2026-09-06T13:00:00Z', opening_amount: '10' };
+  const row = (id, extra) => ({ id, cash_session_id: 'timestamps', actor_key: 'admin:one', cash_station_id: STATION_A,
+    type: 'salida', amount: '1', ...extra });
+  const createdAt = '2026-09-06T12:00:00.000Z';
+  const page = { success: true, scope: 'all', snapshot_contract: 'keyset_reference_v1', snapshot_contract_version: 1,
+    snapshot_reference_change_seq: 27, safe_change_seq: 27, sync_deferred: false, limit: 500,
+    cash_sessions: [session], movements: [row('createdAt', { createdAt }), row('created_at', { created_at: '2026-09-06T11:00:00Z' }),
+      row('invalid', { createdAt: 'not-a-date' }), row('missing', {})],
+    has_more: false, snapshot_complete: true, next_page_cursor: null };
+  runtime.snapshot.mockResolvedValueOnce(page);
+  try {
+    const result = await cashRepository.readCashHistory({ includeMovements: true });
+    const rows = result.cashSessions[0].historyMovements;
+    expect(rows.map(row => row.id)).toEqual(['createdAt', 'created_at']);
+    expect(rows[0].fecha).toBe(createdAt);
+    expect(rows[1].fecha).toBe('2026-09-06T11:00:00Z');
+    expect(result.omittedCount).toBe(2);
   } finally { capture.mockRestore(); }
 });

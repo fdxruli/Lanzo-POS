@@ -449,7 +449,7 @@ describe('cashRepository cloud station alignment', () => {
 
 it('only reads a closed session in current station history and rejects late generations', async () => {
   runtime.station.cashStationId = STATION_A;
-  const closed = { id: 'mine', estado: 'cerrada', actorKey: runtime.mode.actor.actorKey };
+  const closed = { id: 'mine', estado: 'cerrada', actorKey: runtime.mode.actor.actorKey, cash_station_id: STATION_A };
   cashLocalRepository.getHistory.mockResolvedValue([closed, { ...closed, id: 'active', estado: 'abierta' }]);
   await expect(cashRepository.readClosedMovements('active')).rejects.toThrow('CASH_HISTORY_UNAVAILABLE');
   await expect(cashRepository.readClosedMovements('other')).rejects.toThrow('CASH_HISTORY_UNAVAILABLE');
@@ -466,6 +466,72 @@ it('only reads a closed session in current station history and rejects late gene
   await expect(result).rejects.toThrow('CASH_CONTEXT_STALE');
 });
 
+it('rejects contradictory historical status and station evidence before exposing turns', async () => {
+  const localStationA = 'local:device:station-a';
+  const localStationB = 'local:device:station-b';
+  runtime.mode.authority = 'local';
+  runtime.mode.cloudEnabled = false;
+  runtime.station = { ...runtime.station, cashStationId: null, localStationKey: localStationA };
+  const actorKey = runtime.mode.actor.actorKey;
+  cashLocalRepository.getHistory.mockResolvedValue([
+    { id: 'valid', status: 'closed', estado: 'cerrada', actorKey, actor_key: actorKey, localStationKey: localStationA },
+    { id: 'status-conflict', status: 'open', estado: 'cerrada', actorKey, localStationKey: localStationA },
+    { id: 'station-conflict', status: 'closed', estado: 'cerrada', actorKey, localStationKey: localStationA,
+      metadata: { local_station_key: localStationB } }
+  ]);
+
+  const result = await cashRepository.readClosedMovements();
+
+  expect(result.sessions.map(row => row.id)).toEqual(['valid']);
+  expect(result.historyCoverage).toMatchObject({ complete: false, omittedCount: 2 });
+});
+
+it('requires Staff actor aliases to agree for the session and each historical movement', async () => {
+  const localStationA = 'local:device:station-a';
+  runtime.mode.authority = 'local';
+  runtime.mode.cloudEnabled = false;
+  runtime.mode.actor = { actorKey: 'staff:one', isStaff: true, staffUserId: 'one' };
+  runtime.station = { ...runtime.station, cashStationId: null, localStationKey: localStationA };
+  cashLocalRepository.getHistory.mockResolvedValue([
+    { id: 'valid', status: 'closed', actorKey: 'staff:one', actor_key: 'staff:one', localStationKey: localStationA },
+    { id: 'conflicting-session', status: 'closed', actorKey: 'staff:one', actor_key: 'staff:two', localStationKey: localStationA }
+  ]);
+  cashLocalRepository.getMovementsForSession.mockResolvedValue([
+    { id: 'same-aliases', cash_session_id: 'valid', actorKey: 'staff:one', actor_key: 'staff:one', localStationKey: localStationA, monto: '1' },
+    { id: 'conflicting-aliases', cash_session_id: 'valid', actorKey: 'staff:one', actor_key: 'staff:two', localStationKey: localStationA, monto: '1' }
+  ]);
+
+  const turns = await cashRepository.readClosedMovements();
+  const detail = await cashRepository.readClosedMovements('valid');
+
+  expect(turns.sessions.map(row => row.id)).toEqual(['valid']);
+  expect(turns.historyCoverage).toMatchObject({ complete: false, omittedCount: 1 });
+  expect(detail.movements.map(row => row.id)).toEqual(['same-aliases']);
+  expect(detail.historyCoverage).toMatchObject({ complete: false, omittedCount: 1 });
+});
+
+it('discards a historical response when station identity changes during the read', async () => {
+  const localStationA = 'local:device:station-a';
+  const localStationB = 'local:device:station-b';
+  runtime.mode.authority = 'local';
+  runtime.mode.cloudEnabled = false;
+  runtime.station = { ...runtime.station, cashStationId: null, localStationKey: localStationA };
+  cashLocalRepository.getHistory.mockResolvedValue([{
+    id: 'closed-a', status: 'closed', actorKey: runtime.mode.actor.actorKey, localStationKey: localStationA
+  }]);
+  const pending = Promise.withResolvers();
+  cashLocalRepository.getMovementsForSession.mockImplementationOnce(() => {
+    runtime.station = { ...runtime.station, localStationKey: localStationB };
+    return pending.promise;
+  });
+
+  const read = cashRepository.readClosedMovements('closed-a');
+  await vi.waitFor(() => expect(cashLocalRepository.getMovementsForSession).toHaveBeenCalledWith('closed-a'));
+  pending.resolve([{ id: 'late', cash_session_id: 'closed-a', actorKey: runtime.mode.actor.actorKey, localStationKey: localStationA }]);
+
+  await expect(read).rejects.toMatchObject({ code: 'CASH_STATION_CONTEXT_STALE' });
+});
+
 it('filters local historical movements by unambiguous session and current station identity', async () => {
   const localStationA = 'local:device:station-a';
   const localStationB = 'local:device:station-b';
@@ -475,7 +541,7 @@ it('filters local historical movements by unambiguous session and current statio
   const session = { id: 'closed-a', status: 'closed', actorKey: 'admin:shared', localStationKey: localStationA };
   cashLocalRepository.getHistory.mockResolvedValue([session]);
   const rows = Object.freeze([
-    Object.freeze({ id: 'station-a', cash_session_id: 'closed-a', localStationKey: localStationA }),
+    Object.freeze({ id: 'station-a', cash_session_id: 'closed-a', actorKey: 'admin:shared', localStationKey: localStationA, monto: '1' }),
     Object.freeze({ id: 'station-b', cash_session_id: 'closed-a', local_station_key: localStationB }),
     Object.freeze({ id: 'station-missing', cash_session_id: 'closed-a' }),
     Object.freeze({ id: 'station-ambiguous', cashStationId: localStationA, local_station_key: localStationB, cash_session_id: 'closed-a' })
@@ -485,5 +551,5 @@ it('filters local historical movements by unambiguous session and current statio
   const result = await cashRepository.readClosedMovements('closed-a');
   expect(result.movements.map(row => row.id)).toEqual(['station-a']);
   expect(result.historyCoverage).toMatchObject({ complete: false, omittedCount: 3 });
-  expect(rows[0]).toEqual({ id: 'station-a', cash_session_id: 'closed-a', localStationKey: localStationA });
+  expect(rows[0]).toEqual({ id: 'station-a', cash_session_id: 'closed-a', actorKey: 'admin:shared', localStationKey: localStationA, monto: '1' });
 });

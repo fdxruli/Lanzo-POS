@@ -47,7 +47,7 @@ const CajaMovementsList = ({ movimientos, historical = false, initialFilterType 
     }
 
     return filtrados.map(mov => {
-      const presentation = getCashMovementPresentation(mov);
+      const presentation = getCashMovementPresentation(mov, { historical });
 
       return {
         id: mov.id,
@@ -65,7 +65,7 @@ const CajaMovementsList = ({ movimientos, historical = false, initialFilterType 
         tone: presentation.tone
       };
     });
-  }, [movimientos, filtroTipo, busqueda, isCloudCash]);
+  }, [movimientos, filtroTipo, busqueda, isCloudCash, historical]);
 
   const handleLimpiarFiltros = () => {
     setFiltroTipo('todos');

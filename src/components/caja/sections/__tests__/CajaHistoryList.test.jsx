@@ -598,6 +598,20 @@ describe('closed movement selection', () => {
     expect(screen.getByText('2 registros no se muestran porque falta identidad de estación verificable.')).toBeVisible();
   });
 
+  it('propagates partial session-selector coverage into a partial empty movement state', async () => {
+    const read = vi.fn(id => id
+      ? { movements: [], historyCoverage: { complete: false, omittedCount: 1,
+        message: '1 movimiento histórico se omitió por falta de identidad verificable.' } }
+      : { sessions, historyCoverage: { complete: false, omittedCount: 1,
+        message: '1 sesión histórica se omitió por identidad contradictoria o incompleta.' } });
+    render(<CajaHistoryList movementMode readClosedMovements={read} />);
+
+    expect(await screen.findByText('1 movimiento histórico se omitió por falta de identidad verificable.')).toBeVisible();
+    expect(screen.getByText('No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.')).toBeVisible();
+    expect(screen.getByRole('combobox', { name: /Turno cerrado/ })).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it('does not claim a partial empty movement snapshot proves an empty turn', async () => {
     const cloud = vi.fn(async () => ({ success: true, truncated: true,
       cashSessions: [{ ...baseSession, historyMovements: [] }] }));

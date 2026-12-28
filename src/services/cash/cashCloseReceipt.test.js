@@ -212,6 +212,24 @@ describe('buildCashCloseReceipt', () => {
     expect(receipt.latestVerificationLabel).toBe(label);
   });
 
+  it('marks a deferred Cloud snapshot as partial without changing financial authority', () => {
+    const receipt = buildCashCloseReceipt({
+      session: cloudSession(),
+      source: 'history_cloud',
+      cashAuthority: 'cloud',
+      verificationStatus: 'partial',
+      syncDeferred: true,
+      omittedCount: 2,
+      historyCoverage: { complete: false, syncDeferred: true, omittedCount: 2 }
+    });
+
+    expect(receipt.cashType).toBe('Caja Cloud');
+    expect(receipt.sourceLabel).toContain('Historial Cloud');
+    expect(receipt.latestVerificationLabel).toBe('Consulta Cloud parcial; cobertura incompleta');
+    expect(receipt.warnings).toContain('La consulta Cloud fue parcial; la cobertura completa del historial no está confirmada. Se omitieron 2 registros.');
+    expect(receipt.operationStatus).toBe('confirmed');
+  });
+
   it('does not mix summary values from a different session', () => {
     const receipt = buildCashCloseReceipt({
       session: null,
