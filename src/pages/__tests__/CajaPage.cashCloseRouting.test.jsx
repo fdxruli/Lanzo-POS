@@ -146,7 +146,7 @@ vi.mock('../../components/caja/modals', () => ({
       </div>
     ) : null;
   },
-  CashExitModal: ({ show, onSubmit, isDisabled, operationMessage, operationMessageType, onReviewFinancialStatus, onRetryCashVerification }) => show ? (
+  CashExitModal: ({ show, onClose, onSubmit, isDisabled, operationMessage, operationMessageType, onReviewFinancialStatus, onRetryCashVerification }) => show ? (
     <div role="dialog" aria-label="Registrar salida">
       <form aria-label="Formulario de salida" onSubmit={onSubmit}>
         <input name="salida-monto-input" aria-label="Monto de salida" defaultValue="25" />
@@ -155,6 +155,7 @@ vi.mock('../../components/caja/modals', () => ({
         {operationMessageType === 'pending' && <button type="button" onClick={onReviewFinancialStatus}>Revisar diagnóstico financiero</button>}
         {operationMessageType === 'refresh' && <button type="button" onClick={onRetryCashVerification}>Reintentar verificación de Caja</button>}
         <button type="submit" disabled={isDisabled}>Registrar salida</button>
+        <button type="button" onClick={onClose}>Cerrar salida</button>
       </form>
     </div>
   ) : null,
@@ -408,6 +409,118 @@ describe('CajaPage cash close routing', () => {
     expect(screen.getByRole('dialog', { name: 'Registrar entrada' })).toBeInTheDocument();
   });
 
+  it('opens, closes, and submits one identified entry through the keyboard shortcut', async () => {
+    renderCajaPage();
+    await waitForCashPageReady();
+
+    fireEvent.keyDown(window, { key: 'E', ctrlKey: true, shiftKey: true });
+    expect(screen.getByRole('dialog', { name: 'Registrar entrada' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar entrada' }));
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
+    expect(fixtures.hookState.registrarMovimiento).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'E', ctrlKey: true, shiftKey: true });
+    fireEvent.submit(screen.getByRole('form', { name: 'Formulario de entrada' }));
+    await waitFor(() => expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1));
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledWith(
+      'entrada', '25', 'Cambio', { idempotencyKey: expect.any(String) }
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
+  });
+
+  it('opens, closes, and submits one identified exit through the keyboard shortcut', async () => {
+    renderCajaPage();
+    await waitForCashPageReady();
+
+    fireEvent.keyDown(window, { key: 'S', ctrlKey: true, shiftKey: true });
+    expect(screen.getByRole('dialog', { name: 'Registrar salida' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar salida' }));
+    expect(screen.queryByRole('dialog', { name: 'Registrar salida' })).not.toBeInTheDocument();
+    expect(fixtures.hookState.registrarMovimiento).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'S', ctrlKey: true, shiftKey: true });
+    fireEvent.submit(screen.getByRole('form', { name: 'Formulario de salida' }));
+    await waitFor(() => expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1));
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledWith(
+      'salida', '25', 'Gasto', { idempotencyKey: expect.any(String) }
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar salida' })).not.toBeInTheDocument());
+  });
+
+  it.each([
+    { authority: 'Local', isCloudCash: false, change: 'actor generation' },
+    { authority: 'Cloud', isCloudCash: true, change: 'actor generation' },
+    { authority: 'Local', isCloudCash: false, change: 'cash session' },
+    { authority: 'Cloud', isCloudCash: true, change: 'cash session' }
+  ])('keeps a late $authority entry result out of a new $change context', async ({ isCloudCash, change }) => {
+    const response = deferred();
+    fixtures.hookState = makeHookState({ isCloudCash });
+    const originatingRegistrarMovimiento = fixtures.hookState.registrarMovimiento;
+    originatingRegistrarMovimiento.mockReturnValue(response.promise);
+    const view = renderCajaPage();
+    await waitForCashPageReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.submit(screen.getByRole('form', { name: 'Formulario de entrada' }));
+    expect(originatingRegistrarMovimiento).toHaveBeenCalledTimes(1);
+
+    if (change === 'actor generation') {
+      fixtures.actorRuntime = {
+        ...fixtures.actorRuntime,
+        generation: fixtures.actorRuntime.generation + 1,
+        sessionId: 'admin-session-next'
+      };
+    } else {
+      fixtures.hookState = makeHookState({
+        isCloudCash,
+        cajaActual: { id: 'cash-session-next', actor_key: 'admin:stable-admin', estado: 'abierta' }
+      });
+    }
+    view.rerender(cajaPageTree());
+    await act(async () => fixtures.actorListeners.forEach((listener) => listener()));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument());
+
+    await act(async () => response.resolve({ success: true }));
+
+    expect(fixtures.showMessage).not.toHaveBeenCalled();
+    expect(originatingRegistrarMovimiento).toHaveBeenCalledTimes(1);
+    if (change === 'cash session') expect(fixtures.hookState.registrarMovimiento).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeEnabled();
+  });
+
+  it.each([
+    { authority: 'Local', isCloudCash: false },
+    { authority: 'Cloud', isCloudCash: true }
+  ])('shows the movement success message while the originating $authority context is still current', async ({ isCloudCash }) => {
+    fixtures.hookState = makeHookState({ isCloudCash });
+    renderCajaPage();
+    await waitForCashPageReady();
+    await waitForCashPageReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    fireEvent.submit(screen.getByRole('form', { name: 'Formulario de entrada' }));
+
+    await waitFor(() => expect(fixtures.showMessage).toHaveBeenCalledExactlyOnceWith(
+      'Entrada registrada correctamente.', null, { type: 'success' }
+    ));
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replace an open form identity or overlay it when the shortcut repeats', async () => {
+    renderCajaPage();
+    await waitForCashPageReady();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    const originalClose = fixtures.entryCloseCallbacks.at(-1);
+
+    fireEvent.keyDown(window, { key: 'S', ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: 'E', ctrlKey: true, shiftKey: true });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.getByRole('dialog', { name: 'Registrar entrada' })).toBeVisible();
+    expect(screen.queryByRole('dialog', { name: 'Registrar salida' })).not.toBeInTheDocument();
+
+    await act(async () => originalClose());
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
+    expect(fixtures.hookState.registrarMovimiento).not.toHaveBeenCalled();
+  });
+
   it('sends one exit for repeated Enter submissions while its response is delayed', async () => {
     const response = deferred();
     fixtures.hookState.registrarMovimiento.mockReturnValue(response.promise);
@@ -651,19 +764,21 @@ describe('CajaPage cash close routing', () => {
     expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(1);
   });
 
-  it('recognizes an already reconciled intent on diagnostic refresh and unlocks without resending', async () => {
+  it('recognizes a reconciled intent and clears its presentation before the next operation', async () => {
     fixtures.hookState = makeHookState({ actorKey: 'staff:recovery-actor', isStaff: true });
     const pending = cashDiagnostic({ intentId: 'financial:v1:reconciled-entry' });
     const reconciled = { ...pending, financialStatus: 'COMPLETED', projectionStatus: 'APPLIED' };
     fixtures.getCashIntentDiagnostic
       .mockResolvedValueOnce(pending)
       .mockResolvedValueOnce(reconciled);
-    fixtures.hookState.registrarMovimiento.mockResolvedValue({
-      success: false,
-      isFinancialOperationAmbiguous: true,
-      financialStatus: 'PENDING_RECEIPT',
-      financialIntentId: pending.intentId
-    });
+    fixtures.hookState.registrarMovimiento
+      .mockResolvedValueOnce({
+        success: false,
+        isFinancialOperationAmbiguous: true,
+        financialStatus: 'PENDING_RECEIPT',
+        financialIntentId: pending.intentId
+      })
+      .mockResolvedValueOnce({ success: true });
     fixtures.hookState.sincronizarEstadoCaja
       .mockResolvedValueOnce({
         success: true,
@@ -678,7 +793,7 @@ describe('CajaPage cash close routing', () => {
         cashSession: fixtures.hookState.cajaActual,
         financialStatus: 'OPEN'
       }));
-    renderCajaPage();
+    const view = renderCajaPage();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir entrada' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
     fireEvent.submit(screen.getByRole('form', { name: 'Formulario de entrada' }));
@@ -695,6 +810,27 @@ describe('CajaPage cash close routing', () => {
     expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledTimes(3);
     expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenNthCalledWith(1, { force: true });
     expect(screen.getByRole('status')).toHaveTextContent('La recuperación financiera quedó confirmada');
+
+    fixtures.actorRuntime = {
+      ...fixtures.actorRuntime,
+      generation: fixtures.actorRuntime.generation + 1,
+      sessionId: 'staff-session-recovered'
+    };
+    view.rerender(cajaPageTree());
+    await act(async () => fixtures.actorListeners.forEach((listener) => listener()));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeEnabled());
+    expect(screen.queryByText('La recuperación financiera quedó confirmada')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir salida' }));
+    expect(screen.getByRole('dialog', { name: 'Registrar salida' })).toBeVisible();
+    expect(screen.queryByText('La recuperación financiera quedó confirmada')).not.toBeInTheDocument();
+    fireEvent.submit(screen.getByRole('form', { name: 'Formulario de salida' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Registrar salida' })).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir ajuste' }));
+    expect(screen.getByRole('dialog', { name: 'Ajuste de caja' })).toBeVisible();
+    expect(screen.queryByText('La recuperación financiera quedó confirmada')).not.toBeInTheDocument();
+    expect(fixtures.hookState.registrarMovimiento).toHaveBeenCalledTimes(2);
   });
 
   it('resolves a missing intent id through its idempotency key without repeating the movement', async () => {
@@ -855,6 +991,8 @@ describe('CajaPage cash close routing', () => {
     view.rerender(cajaPageTree());
     await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled());
     expect(fixtures.listCashIntents).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Movimiento pendiente de verificación'));
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
     const nextSessionLockMessage = screen.getByRole('alert').textContent;
 
     await act(async () => priorResponse.resolve({
@@ -1163,6 +1301,133 @@ describe('CajaPage cash close routing', () => {
     expect(dispatchSpy.mock.calls.some(([event]) => event.type === 'lanzo:cash-sync-updated')).toBe(true);
   });
 
+  it('keeps confirmed close A available when its reactive sync changes Caja to needs_opening and null', async () => {
+    const closeResponse = deferred();
+    fixtures.hookState = makeHookState({
+      isCloudCash: false,
+      cajaActual: { id: 'cash-session-a', actor_key: 'admin:stable-admin', estado: 'abierta', monto_inicial: '100' }
+    });
+    fixtures.ownerClose.mockReturnValue(closeResponse.promise);
+    const view = renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+
+    // This is the reactive state published by the post-close sync before the close promise resolves.
+    fixtures.hookState = makeHookState({ isCloudCash: false, cajaActual: null, estadoCaja: 'needs_opening' });
+    view.rerender(cajaPageTree());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Corte de caja del propietario' })).not.toBeInTheDocument());
+
+    await act(async () => closeResponse.resolve({
+      success: true,
+      cashSessionId: 'cash-session-a',
+      cashSession: { id: 'cash-session-a', status: 'closed' },
+      summary: { cashSessionId: 'cash-session-a', contado: '100', teorico: '100', diferencia: '0' }
+    }));
+
+    expect(await screen.findByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Comprobante' })).toBeVisible();
+    expect(await screen.findByRole('region', { name: 'Respaldo' })).toHaveTextContent('Confirmado');
+    expect(backupManager.backup).toHaveBeenCalledTimes(1);
+    expect(backupManager.backup).toHaveBeenCalledWith({ reason: 'cash_close', manual: true, includeBlob: false });
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish a confirmed owner close over a different active cash session', async () => {
+    const closeResponse = deferred();
+    fixtures.hookState = makeHookState({
+      isCloudCash: false,
+      cajaActual: { id: 'cash-session-a', actor_key: 'admin:stable-admin', estado: 'abierta' }
+    });
+    fixtures.ownerClose.mockReturnValue(closeResponse.promise);
+    const view = renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+
+    fixtures.hookState = makeHookState({
+      isCloudCash: false,
+      cajaActual: { id: 'cash-session-b', actor_key: 'admin:stable-admin', estado: 'abierta' }
+    });
+    view.rerender(cajaPageTree());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Corte de caja del propietario' })).not.toBeInTheDocument());
+
+    await act(async () => closeResponse.resolve({
+      success: true,
+      cashSessionId: 'cash-session-a',
+      summary: { cashSessionId: 'cash-session-a', contado: '100', teorico: '100', diferencia: '0' }
+    }));
+
+    expect(screen.queryByRole('dialog', { name: 'Corte confirmado' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Ver resultado' })).not.toBeInTheDocument();
+    expect(backupManager.backup).not.toHaveBeenCalled();
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish an owner close after actor generation changes with the same session id', async () => {
+    const closeResponse = deferred();
+    fixtures.hookState = makeHookState({
+      isCloudCash: false,
+      cajaActual: { id: 'cash-session-same', actor_key: 'admin:stable-admin', estado: 'abierta' }
+    });
+    fixtures.ownerClose.mockReturnValue(closeResponse.promise);
+    const view = renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+
+    fixtures.actorRuntime = { ...fixtures.actorRuntime, generation: fixtures.actorRuntime.generation + 1, sessionId: 'admin-session-b' };
+    view.rerender(cajaPageTree());
+    await act(async () => fixtures.actorListeners.forEach((listener) => listener()));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Corte de caja del propietario' })).not.toBeInTheDocument());
+
+    await act(async () => closeResponse.resolve({
+      success: true,
+      cashSessionId: 'cash-session-same',
+      summary: { cashSessionId: 'cash-session-same', contado: '100', teorico: '100', diferencia: '0' }
+    }));
+
+    expect(screen.queryByRole('dialog', { name: 'Corte confirmado' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Ver resultado' })).not.toBeInTheDocument();
+    expect(backupManager.backup).not.toHaveBeenCalled();
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish an administrative close result after its context changes', async () => {
+    const closeResponse = deferred();
+    fixtures.closeAdmin.mockReturnValue(closeResponse.promise);
+    fixtures.hookState = makeHookState({
+      actorKey: 'admin:stable-admin',
+      cajaActual: null,
+      estadoCaja: 'financial_handoff_required',
+      aperturaPendiente: { stationOpenCashSession: { id: 'cash-foreign-staff', actor_key: 'staff:stable-staff' } }
+    });
+    const view = renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar caja ajena' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre administrativo' }));
+    expect(fixtures.closeAdmin).toHaveBeenCalledTimes(1);
+
+    fixtures.actorRuntime = { ...fixtures.actorRuntime, generation: fixtures.actorRuntime.generation + 1, sessionId: 'admin-session-b' };
+    fixtures.hookState = makeHookState({
+      actorKey: 'admin:stable-admin',
+      cajaActual: null,
+      estadoCaja: 'financial_handoff_required',
+      aperturaPendiente: { stationOpenCashSession: { id: 'cash-foreign-staff', actor_key: 'staff:stable-staff' } }
+    });
+    view.rerender(cajaPageTree());
+    await act(async () => fixtures.actorListeners.forEach((listener) => listener()));
+
+    await act(async () => closeResponse.resolve({
+      success: true,
+      cashSession: { id: 'cash-foreign-staff', status: 'closed' }
+    }));
+
+    expect(screen.queryByRole('dialog', { name: 'Corte confirmado' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Ver resultado' })).not.toBeInTheDocument();
+    expect(backupManager.backup).not.toHaveBeenCalled();
+    expect(fixtures.closeAdmin).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
   it('keeps a confirmed cash close successful when the Drive upload fails', async () => {
     fixtures.driveSession = {
       accessToken: 'temporary-drive-token',
@@ -1297,11 +1562,73 @@ describe('CajaPage cash close routing', () => {
     await waitFor(() => expect(backupManager.backup).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('region', { name: 'Respaldo' })).toHaveTextContent('Copia localPendiente');
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
+    expect(document.querySelector('.cash-close-receipt-dialog-backdrop')).not.toBeInTheDocument();
     expect(await screen.findByRole('button', { name: 'Ver resultado' })).toBeVisible();
-    await act(async () => finishBackup({ success: true, fileName: 'cash-close.lzbk' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir entrada' }));
+    expect(screen.getByRole('dialog', { name: 'Registrar entrada' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar entrada' }));
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
+
+    await act(async () => finishBackup({ success: false }));
+    expect(document.querySelector('.cash-close-receipt-dialog-backdrop')).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Ver resultado' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Ver resultado' }));
+    expect(screen.getByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.querySelector('.cash-close-receipt-dialog-backdrop')).not.toBeInTheDocument();
     expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Ver resultado' })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Ver resultado' })).toBeVisible();
     expect(screen.queryByText('Reintentar corte')).not.toBeInTheDocument();
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates a minimized close result when the active cash session changes', async () => {
+    let finishBackup;
+    backupManager.backup.mockReturnValue(new Promise(resolve => { finishBackup = resolve; }));
+    fixtures.hookState = makeHookState({
+      isCloudCash: false,
+      cajaActual: { id: 'cash-session-before-reopen', actor_key: 'admin:stable-admin', estado: 'abierta' }
+    });
+    const view = renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    expect(await screen.findByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    await waitFor(() => expect(backupManager.backup).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
+    expect(await screen.findByRole('button', { name: 'Ver resultado' })).toBeVisible();
+
+    fixtures.hookState = makeHookState({
+      isCloudCash: false,
+      cajaActual: { id: 'cash-session-after-reopen', actor_key: 'admin:stable-admin', estado: 'abierta' }
+    });
+    view.rerender(cajaPageTree());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Ver resultado' })).not.toBeInTheDocument());
+    await act(async () => finishBackup({ success: false }));
+
+    expect(document.querySelector('.cash-close-receipt-dialog-backdrop')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Ver resultado' })).not.toBeInTheDocument();
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the confirmed close result available after its backup finishes late', async () => {
+    let finishBackup;
+    backupManager.backup.mockReturnValue(new Promise(resolve => { finishBackup = resolve; }));
+    fixtures.hookState = makeHookState({ isCloudCash: false });
+    renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    expect(await screen.findByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    await waitFor(() => expect(backupManager.backup).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
+    expect(await screen.findByRole('button', { name: 'Ver resultado' })).toBeVisible();
+
+    await act(async () => finishBackup({ success: true, fileName: 'cash-close.lzbk' }));
+    expect(document.querySelector('.cash-close-receipt-dialog-backdrop')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Ver resultado' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Ver resultado' }));
+    expect(screen.getByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Resultado financiero' })).toHaveTextContent('Corte confirmado');
     expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
   });
 

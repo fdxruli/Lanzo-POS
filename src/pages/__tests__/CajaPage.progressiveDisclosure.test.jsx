@@ -14,9 +14,15 @@ vi.mock('../../hooks/useModal', () => ({
   useModal: () => {
     const modalRef = React.useRef(null);
     if (!modalRef.current) {
-      modalRef.current = { isOpen: false, open: vi.fn(), close: vi.fn() };
+      modalRef.current = {
+        isOpen: false,
+        open: vi.fn(() => setIsOpen(true)),
+        close: vi.fn(() => setIsOpen(false))
+      };
       fx.modals.push(modalRef.current);
     }
+    const [isOpen, setIsOpen] = React.useState(false);
+    modalRef.current.isOpen = isOpen;
     return modalRef.current;
   }
 }));
@@ -50,11 +56,25 @@ vi.mock('../../services/cash/cashSessionAgeAttention', () => ({
 }));
 vi.mock('../../services/cash/cashDeviceLabel', () => ({ buildLegacyCashAdoptionConfirmation: () => '' }));
 vi.mock('../../components/common/AuditModal', () => ({
-  default: ({ show }) => show ? <div role="dialog" aria-label="Corte de caja del propietario">Corte</div> : null
+  default: ({ show, onClose }) => show ? (
+    <div role="dialog" aria-label="Corte de caja del propietario">
+      Corte
+      <button type="button" onClick={onClose}>Cerrar corte</button>
+    </div>
+  ) : null
 }));
 vi.mock('../../components/caja/modals', () => ({
-  EditInitialModal: () => null, CashAdjustmentModal: () => null,
-  CashEntryModal: () => null, CashExitModal: () => null, ResumenEstadisticoModal: () => null
+  EditInitialModal: () => null,
+  CashAdjustmentModal: ({ show, onClose }) => show ? (
+    <div role="dialog" aria-label="Ajuste de caja"><button type="button" onClick={onClose}>Cerrar ajuste</button></div>
+  ) : null,
+  CashEntryModal: ({ show, onClose }) => show ? (
+    <div role="dialog" aria-label="Registrar entrada"><button type="button" onClick={onClose}>Cerrar entrada</button></div>
+  ) : null,
+  CashExitModal: ({ show, onClose }) => show ? (
+    <div role="dialog" aria-label="Registrar salida"><button type="button" onClick={onClose}>Cerrar salida</button></div>
+  ) : null,
+  ResumenEstadisticoModal: () => null
 }));
 vi.mock('../../components/caja/sections', () => ({
   CajaSectionTabs: ({ sections, activeSection, onChange }) => (
@@ -349,20 +369,45 @@ describe('CajaPage progressive disclosure', () => {
     expect(screen.getByRole('tab', { name: 'Turno' })).toHaveAttribute('aria-selected', 'true');
   });
 
-  it('preserves primary action callbacks and read-only disablement', () => {
+  it('enforces mutual exclusion, preserves each primary action, and keeps read-only actions disabled', async () => {
     renderCajaPage();
     fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
     fireEvent.click(screen.getByRole('button', { name: 'Entrada' }));
     fireEvent.click(screen.getByRole('button', { name: 'Salida' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ajuste de caja' }));
     expect(screen.getByRole('dialog', { name: 'Corte de caja del propietario' })).toBeVisible();
-    expect(fx.modals[1].open).toHaveBeenCalledTimes(1);
-    expect(fx.modals[2].open).toHaveBeenCalledTimes(1);
-    expect(fx.modals[3].open).toHaveBeenCalledTimes(1);
+    expect(fx.modals.slice(1).every((modal) => modal.open.mock.calls.length === 0)).toBe(true);
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar corte' }));
+    expect(screen.queryByRole('dialog', { name: 'Corte de caja del propietario' })).not.toBeInTheDocument();
+
+    const individualActions = [
+      { button: 'Entrada', dialog: 'Registrar entrada', close: 'Cerrar entrada', modalIndex: 1 },
+      { button: 'Salida', dialog: 'Registrar salida', close: 'Cerrar salida', modalIndex: 2 },
+      { button: 'Ajuste de caja', dialog: 'Ajuste de caja', close: 'Cerrar ajuste', modalIndex: 3 }
+    ];
+    for (const action of individualActions) {
+      fireEvent.click(screen.getByRole('button', { name: action.button }));
+      expect(await screen.findByRole('dialog', { name: action.dialog })).toBeVisible();
+      expect(fx.modals[action.modalIndex].open).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: action.close }));
+      expect(screen.queryByRole('dialog', { name: action.dialog })).not.toBeInTheDocument();
+    }
+
+    fireEvent.keyDown(window, { key: 'E', ctrlKey: true, shiftKey: true });
+    expect(await screen.findByRole('dialog', { name: 'Registrar entrada' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar entrada' }));
+    expect(screen.queryByRole('dialog', { name: 'Registrar entrada' })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'S', ctrlKey: true, shiftKey: true });
+    expect(await screen.findByRole('dialog', { name: 'Registrar salida' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar salida' }));
+    expect(screen.queryByRole('dialog', { name: 'Registrar salida' })).not.toBeInTheDocument();
+
     cleanup(); fx.hook = makeState({ isCloudCash: true, isCloudCashReadOnly: true, actorKey: 'admin:ro' });
     renderCajaPage();
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getByRole('alert')).toHaveTextContent('Los movimientos, la apertura y el cierre están bloqueados');
+    expect(screen.getByRole('button', { name: 'Corte de caja' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Entrada' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Salida' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Ajuste de caja' })).toBeDisabled();

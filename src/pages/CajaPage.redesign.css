@@ -401,6 +401,8 @@
 .caja-page .caja-grid .business-cash-session-value__label { color: var(--ui-text-muted); font-size: .76rem; }
 .caja-page .caja-grid .business-cash-age-explanation { grid-column: 1 / -1; margin: 0; color: var(--ui-text-secondary); font-size: .76rem; line-height: 1.45; overflow-wrap: anywhere; }
 .caja-page .caja-grid .business-cash-session-value > strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: 1.1rem;
   color: var(--ui-text-strong);
   font-variant-numeric: tabular-nums;
@@ -665,6 +667,15 @@
   .caja-page .caja-grid .staff-audit-primary,
   .caja-page .caja-grid .staff-audit-grid { grid-template-columns: minmax(0, 1fr); }
   .caja-page .caja-grid .actions-row { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1023px) {
+  .ui-page.caja-page { padding-bottom: 0; }
+  .ui-page.caja-page .caja-grid {
+    padding-bottom: var(--mobile-navigation-clearance);
+  }
+  .ui-page.caja-page .caja-grid :is(button, a, input, select, textarea, summary) {
+    scroll-margin-bottom: var(--mobile-navigation-clearance);
+  }
 }
 @media print {
   .caja-page .caja-grid .caja-section-navigation,
