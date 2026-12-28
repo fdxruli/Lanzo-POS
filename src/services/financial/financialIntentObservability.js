@@ -251,7 +251,7 @@ export const scanCashMovementPreflight = async ({ actorHandle, cashSessionId } =
       if (tenantValid && actorValid && operationValid && row.cashSessionId && row.cashSessionId !== cashSessionId) return;
       if (!tenantValid || row.originTenantOpaqueId !== handle.tenant.opaqueId || row.originTenantDatabaseName !== handle.tenant.databaseName || !actorValid || type !== 'cash.movement' || !row.cashSessionId
         || row.originActorType !== handle.actorType || row.originActorId !== handle.actorId
-        || row.originTenantGeneration !== handle.tenant.generation || !row.id || !ALL_STATUSES.includes(row.status)) {
+        || !row.id || !ALL_STATUSES.includes(row.status)) {
         ambiguous = true;
         return;
       }

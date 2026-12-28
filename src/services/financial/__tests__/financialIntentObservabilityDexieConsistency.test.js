@@ -118,7 +118,31 @@ describe('financial diagnostics Dexie snapshot consistency', () => {
     expect(await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' })).toMatchObject({ complete: true, ambiguous: true });
   });
 
-  it('rejects a cursor failure and a change of authority', async () => {
+  it('allows a resolved cash movement from an older tenant generation when durable scope matches', async () => {
+    await runtime.database.table('financial_intents').put({
+      ...makeRow('old-generation-completed'), operationType: 'cash.movement', cashSessionId: 'turn-a',
+      originTenantGeneration: 0, status: 'COMPLETED', projectionStatus: 'APPLIED'
+    });
+
+    expect(await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' }))
+      .toMatchObject({ complete: true, ambiguous: false, blocking: [] });
+  });
+
+  it.each([
+    { id: 'old-generation-pending', status: 'PENDING_RECEIPT', projectionStatus: 'PENDING' },
+    { id: 'old-generation-projection-failed', status: 'COMPLETED', projectionStatus: 'FAILED' }
+  ])('keeps an unresolved older-generation cash movement protected ($id)', async ({ id, status, projectionStatus }) => {
+    await runtime.database.table('financial_intents').put({
+      ...makeRow(id), operationType: 'cash.movement', cashSessionId: 'turn-a',
+      originTenantGeneration: 0, status, projectionStatus
+    });
+
+    const result = await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' });
+    expect(result).toMatchObject({ complete: true, ambiguous: false });
+    expect(result.blocking.map(row => row.intentId)).toContain(id);
+  });
+
+  it('rejects a cursor failure and an authority change during the cursor read', async () => {
     await runtime.database.table('financial_intents').put({ ...makeRow('candidate'), operationType: 'cash.movement', cashSessionId: 'turn-a', originTenantGeneration: 1 });
     runtime.handle.assertCurrent.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('ACTOR_CHANGED'); });
     await expect(scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' })).rejects.toThrow('ACTOR_CHANGED');
