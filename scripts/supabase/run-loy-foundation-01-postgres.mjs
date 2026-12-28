@@ -656,6 +656,8 @@ if (lifecycleRestitutionOnly) {
   await verifyPin(false);
   await runFile(resolve(root, 'supabase/migrations', pinFile), 'pin-migration');
   await verifyPin(true);
+  await runFile(resolve(root, 'supabase/migrations/20261230130000_loy_exclusions_catalog_01.sql'), 'loy-exclusions-catalog-01-migration');
+  await runFile(resolve(root, 'supabase/tests/loy_exclusions_catalog_01_postgres.sql'), 'loy-exclusions-catalog-01-postgres-contract');
   assert.equal(await query("select budget_timezone is null from private.pos_loyalty_programs where status='draft'"), 't');
   const profileChange = async (tz) => {
     const result = JSON.parse(await query('select ' + changeZone(tz)));

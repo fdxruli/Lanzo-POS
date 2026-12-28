@@ -82,6 +82,8 @@ Administración de programa usa RPC autenticada por la sesión POS y `settings_c
 
 Consulta de cliente usa RPC autenticada por `pos` o `reports`. Las tablas privadas mantienen RLS y no otorgan acceso directo a `anon`, `authenticated` ni `service_role`. Configuración expone estado y resumen de obligaciones/presupuesto; Clientes expone saldo gastable, déficit, próximo vencimiento y últimos movimientos. El resultado financiero confirmado incluye `loyalty` para que la capa de comprobante pueda mostrar emisión y canje cuando corresponda.
 
+El contrato de búsqueda, paginación, resolución histórica y validación de IDs de las tres listas de exclusión está en [LOY-EXCLUSIONS-CATALOG-01](EXCLUSIONS-CATALOG.md). No altera el evaluador económico existente.
+
 La migración LOY-FOUNDATION-01 figura aplicada en el proyecto Lanzo de producción. La comprobación de cierre leyó cero programas, políticas, presupuestos y movimientos; no se modificaron datos comerciales. El fixture PostgreSQL aislado de la candidata sigue siendo la evidencia para carreras entre cajas y cancelación/restauración; requiere el runner loopback `loy_foundation_01_fixture` y no se ejecuta contra producción.
 
 ## Contrato de réplica Shadow
