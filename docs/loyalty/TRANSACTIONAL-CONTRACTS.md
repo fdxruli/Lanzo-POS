@@ -84,6 +84,8 @@ Consulta de cliente usa RPC autenticada por `pos` o `reports`. Las tablas privad
 
 El contrato de búsqueda, paginación, resolución histórica y validación de IDs de las tres listas de exclusión está en [LOY-EXCLUSIONS-CATALOG-01](EXCLUSIONS-CATALOG.md). No altera el evaluador económico existente.
 
+El cierre del programa Farmacia Wallet es terminal para la política en servidor. `pos_loyalty_save_program_policy_v1` rechaza `closed` después de bloquear la fila y antes de aceptar `expectedVersion`, con `LOYALTY_PROGRAM_CLOSED`. Cierre primero rechaza cualquier guardado que espere el lock; guardado primero hace que el cierre con una versión obsoleta devuelva `LOYALTY_POLICY_VERSION_CONFLICT`. La evidencia y el contrato del guard están en [LOY-POLICY-CLOSED-GUARD-01](POLICY-CLOSED-GUARD.md). La aplicación debe conservar un borrador ante el error terminal y no reintentar automáticamente.
+
 La migración LOY-FOUNDATION-01 figura aplicada en el proyecto Lanzo de producción. La comprobación de cierre leyó cero programas, políticas, presupuestos y movimientos; no se modificaron datos comerciales. El fixture PostgreSQL aislado de la candidata sigue siendo la evidencia para carreras entre cajas y cancelación/restauración; requiere el runner loopback `loy_foundation_01_fixture` y no se ejecuta contra producción.
 
 ## Contrato de réplica Shadow

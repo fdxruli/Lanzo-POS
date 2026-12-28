@@ -658,6 +658,13 @@ if (lifecycleRestitutionOnly) {
   await verifyPin(true);
   await runFile(resolve(root, 'supabase/migrations/20261230130000_loy_exclusions_catalog_01.sql'), 'loy-exclusions-catalog-01-migration');
   await runFile(resolve(root, 'supabase/tests/loy_exclusions_catalog_01_postgres.sql'), 'loy-exclusions-catalog-01-postgres-contract');
+  await runFile(resolve(root, 'supabase/migrations/20261230133000_loy_policy_closed_guard_01.sql'), 'loy-policy-closed-guard-01-migration');
+  await runFile(resolve(root, 'supabase/tests/loy_policy_closed_guard_01_postgres.sql'), 'loy-policy-closed-guard-01-postgres-contract');
+  const concurrency = await exec(process.execPath, [
+    resolve(root, 'scripts/supabase/loy-policy-closed-guard-01-concurrency.mjs'), '--isolated-fixture'
+  ], { env, windowsHide: true, maxBuffer: 10_000_000 });
+  await writeFile(join(evidence, 'loy-policy-closed-guard-01-concurrency-runner.log'),
+    `${concurrency.stdout || ''}\n${concurrency.stderr || ''}`, 'utf8');
   assert.equal(await query("select budget_timezone is null from private.pos_loyalty_programs where status='draft'"), 't');
   const profileChange = async (tz) => {
     const result = JSON.parse(await query('select ' + changeZone(tz)));
@@ -985,7 +992,10 @@ await writeFile(join(evidence, 'result.json'), JSON.stringify({
     'cancel earn and redemption', 'deficit and recovery', 'expired unvisited aggregate', 'expiry event',
     'expired restitution', 'tenant and program composite foreign keys', 'cross-tenant RPC isolation',
     'deferred authorization sale tenant foreign key', 'ecommerce/restaurant/layaway/partial-inventory/credit exclusions',
-    'FIN01 replay after program closure'
+    'FIN01 replay after program closure',
+    'closed Pharmacy Wallet rejects expectedVersion 1 without changing status, policy rows or v1 contents',
+    'draft, active and suspended policy saves remain accepted',
+    'deterministic PostgreSQL 17 two-session close-first and save-first OCC races'
   ]
 }, null, 2) + '\n', 'utf8');
 process.stdout.write('[LOY-FOUNDATION-01 PostgreSQL] PASS: isolated PostgreSQL 17 economic integration fixture completed.\n');
