@@ -17,10 +17,13 @@ const candidateSql = digest(JSON.stringify(parseSqlStatements(candidate.toString
 const sha = 'a'.repeat(40);
 const version = spec.candidateVersion;
 const baseRows = execFileSync('git', ['ls-tree', 'HEAD:supabase/migrations'], { cwd: workspace, encoding: 'utf8' })
-  .trimEnd().split('\n').filter(row => row.split('\t')[1].slice(0, 14) <= version);
+  .trimEnd().split('\n').filter(row => {
+    const rowVersion = row.split('\t')[1].slice(0, 14);
+    return rowVersion <= version && rowVersion !== spec.candidateVersion;
+  });
 const tree = [...baseRows, '100644 blob ' + '1'.repeat(40) + '\t' + spec.candidateFile].join('\n');
 const expected = baseRows.map(row => row.split('\t')[1].slice(0, 14))
-  .filter(value => value !== '20261230130000' && !gitOnly.includes(value))
+  .filter(value => value !== spec.candidateVersion && value !== '20261230130000' && !gitOnly.includes(value))
   .concat(remoteOnly, '20261230130000').sort();
 const csv = (recorded = 'pending', baseline = '31d29f62e5d8ab76fd852a831a732693ae8e9b3b5dc09486f3d00c82cbaa4e2d', verified = 'true') =>
   'baseline_ledger,baseline_ok,save_rpc_ok,candidate_sql\n' + [baseline, verified, verified, recorded].join(',');

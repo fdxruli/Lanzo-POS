@@ -23,7 +23,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const baselineLedgerPin = '31d29f62e5d8ab76fd852a831a732693ae8e9b3b5dc09486f3d00c82cbaa4e2d';
 const baselineVersionsPin = 'a768cfb7059b7aef9ab85541f99ffaa38239d28019abf0a8b857dcc34937e311';
 const catalogStatementsPin = '09c0312308d672bdc77d36d68605e6cd758ecb70e12d8dae8373ec995684f774';
-const probePin = '389f82839148dc4b457d5c6784c98b9cd0abb54d2c63968d8ed828c926c9bec1';
+const probePin = '8039f6c5a6e27f9df04a640aa92ed6ab5ca248bb03688d42549efe327fafb7af';
 
 export function checkHistory(tree, remote, applied) {
   const rows = tree.trimEnd().split('\n').filter(Boolean);
