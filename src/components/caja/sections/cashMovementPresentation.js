@@ -38,6 +38,42 @@ const formatAmount = (amount, prefix = '') => {
   return `${sign}${formatCurrencyMXN(Money.toNumber(value.abs()))}`;
 };
 
+const hasAmountEvidence = (value) => value !== null && value !== undefined
+  && String(value).trim() !== '';
+
+const parseAmountEvidence = (value) => {
+  if (!hasAmountEvidence(value)) return null;
+  try {
+    return Money.init(value);
+  } catch {
+    return false;
+  }
+};
+
+const resolveHistoricalAmount = (movement, type) => {
+  const amountValues = [movement.monto, movement.amount].filter(hasAmountEvidence);
+  const amounts = amountValues.map(parseAmountEvidence);
+  if (amounts.some((amount) => amount === false)) return { status: 'invalid', amount: null };
+  if (amounts.length > 1 && amounts.some((amount) => !amount.eq(amounts[0]))) {
+    return { status: 'conflicting', amount: null };
+  }
+  const amount = amounts[0] || null;
+  if (type !== 'fondo_inicial_ajuste') {
+    return amount ? { status: 'available', amount } : { status: 'missing', amount: null };
+  }
+
+  const deltaValues = [movement.audit?.delta, movement.metadata?.delta].filter(hasAmountEvidence);
+  const deltas = deltaValues.map(parseAmountEvidence);
+  if (deltas.some((delta) => delta === false)) return { status: 'invalid', amount: null };
+  if (deltas.length > 1 && deltas.some((delta) => !delta.eq(deltas[0]))) {
+    return { status: 'conflicting', amount: null };
+  }
+  const delta = deltas[0] || null;
+  if (delta && amount && !delta.abs().eq(amount)) return { status: 'conflicting', amount: null };
+  if (amount) return { status: 'available', amount };
+  return delta ? { status: 'available', amount: delta.abs() } : { status: 'missing', amount: null };
+};
+
 const getPaymentSummary = (sale, type) => {
   if (!sale || typeof sale !== 'object') {
     if (type === 'venta' || type === 'venta_efectivo') return 'Efectivo';
@@ -103,16 +139,29 @@ const typeLabel = (type) => {
 };
 
 /** Builds safe display semantics only; it never changes the cash ledger amount. */
-export const getCashMovementPresentation = (movement = {}) => {
+export const getCashMovementPresentation = (movement = {}, { historical = false } = {}) => {
   const type = getMovementType(movement);
   const inflow = CASH_INFLOW_TYPES.has(type);
   const outflow = CASH_OUTFLOW_TYPES.has(type);
   const initialFundAdjustment = type === 'fondo_inicial_ajuste';
-  const delta = Money.init(movement.audit?.delta ?? movement.metadata?.delta ?? 0);
+  const historicalAmount = historical ? resolveHistoricalAmount(movement, type) : null;
+  const rawDelta = movement.audit?.delta ?? movement.metadata?.delta ?? 0;
+  let delta;
+  if (!historical) delta = Money.init(rawDelta);
+  else {
+    delta = Money.init(0);
+    try {
+      delta = Money.init(rawDelta);
+    } catch {
+      // Historical amounts render as unavailable when the recorded delta is invalid.
+    }
+  }
   const prefix = inflow ? '+' : outflow ? '-' : initialFundAdjustment
     ? delta.gt(0) ? '+' : delta.lt(0) ? '-' : ''
     : '';
-  const amount = initialFundAdjustment ? delta.abs() : movement.monto ?? movement.amount ?? 0;
+  const amount = historical
+    ? historicalAmount?.amount
+    : initialFundAdjustment ? delta.abs() : movement.monto ?? movement.amount ?? 0;
   const tone = inflow ? 'positive' : outflow ? 'negative' : initialFundAdjustment
     ? delta.gt(0) ? 'positive' : delta.lt(0) ? 'negative' : 'neutral'
     : type === 'venta_tarjeta' ? 'card' : 'neutral';
@@ -138,7 +187,9 @@ export const getCashMovementPresentation = (movement = {}) => {
 
   return {
     type,
-    amount: formatAmount(amount, prefix),
+    amount: historical && historicalAmount?.status !== 'available'
+      ? 'No disponible'
+      : formatAmount(amount, prefix),
     tone,
     label,
     title,

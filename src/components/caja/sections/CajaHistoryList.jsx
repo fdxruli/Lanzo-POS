@@ -9,6 +9,8 @@ import {
   FileText,
   UserRound
 } from 'lucide-react';
+import CajaMovementsList from './CajaMovementsList';
+import { getBusinessInstantPresentation } from '../../../utils/businessTime';
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
@@ -16,6 +18,7 @@ import BusinessInstantValue from '../BusinessInstantValue';
 import { getCashClosingModeLabel } from './cashClosingPresentation';
 import { getCashStatusLabel } from './cashStatusLabel';
 import LazyCashCloseReceiptDialog from '../LazyCashCloseReceiptDialog';
+import { buildCashCloseReceipt } from '../../../services/cash/cashCloseReceipt';
 
 const HISTORY_PREFERENCE_KEY = 'lanzo:caja-history-source:v1';
 
@@ -76,7 +79,77 @@ const amountOrNull = (value) => {
   }
 };
 
+const mergeHistoryCoverage = (...coverageValues) => {
+  const sources = coverageValues.flat().filter(source => source && typeof source === 'object');
+  if (sources.length === 0) return null;
+  const truncated = sources.some(source => source.truncated === true);
+  const syncDeferred = sources.some(source => source.syncDeferred === true);
+  const omittedCount = Math.max(0, ...sources.map(source => (
+    Number.isSafeInteger(source.omittedCount) && source.omittedCount > 0 ? source.omittedCount : 0
+  )));
+  return {
+    ...Object.assign({}, ...sources),
+    complete: sources.some(source => source.complete === true)
+      && sources.every(source => source.complete !== false)
+      && !truncated && !syncDeferred && omittedCount === 0,
+    truncated,
+    syncDeferred,
+    omittedCount,
+    message: [...sources].reverse().find(source => typeof source.message === 'string' && source.message)?.message
+  };
+};
+
+// A keyed instance owns each read, including retries and A → B → A.
+function LocalRead({ read, id, children }) {
+  const [value, setValue] = useState(null);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => read(id)).then(rows => {
+      if (active) setValue(rows);
+    }).catch(() => {
+      if (active) setValue(false);
+    });
+    return () => { active = false; };
+  }, [read, id, attempt]);
+  if (value === false) return <p role="alert">Historial no disponible. <button type="button" onClick={() => {
+    setValue(null);
+    retry(n => n + 1);
+  }}>Reintentar</button></p>;
+  if (!value) return <p role="status">Consultando historial…</p>;
+  const hasMovementWrapper = !Array.isArray(value) && Array.isArray(value?.movements);
+  const hasSessionWrapper = !Array.isArray(value) && Array.isArray(value?.sessions);
+  const historyCoverage = hasMovementWrapper || hasSessionWrapper ? value.historyCoverage || { complete: false } : null;
+  const rows = hasMovementWrapper ? value.movements : hasSessionWrapper ? value.sessions : value;
+  return children(rows, historyCoverage);
+}
+
+function ClosedTurns({ sessions, read, cloud, historyCoverage = null, ...props }) {
+  const [selected, select] = useState('');
+  const turns = [...sessions].sort((a, b) => Date.parse(b.fecha_cierre || b.closed_at) - Date.parse(a.fecha_cierre || a.closed_at));
+  const turn = turns.find(s => s.id === selected) || turns[0];
+  if (!turn) return <p role="status">Historial no disponible. No hay turnos cerrados en esta vista.</p>;
+  const list = (rows, localCoverage = null) => {
+    const coverage = mergeHistoryCoverage(historyCoverage, localCoverage, turn.historyCoverage) || { complete: false };
+    return <CajaMovementsList key={turn.id} historical movimientos={rows || []} historyCoverage={coverage} {...props} />;
+  };
+  return <>
+    <label style={{ display: 'grid', gap: 4, marginBlock: 12 }}>Turno cerrado
+      <select className="filter-select" style={{ minWidth: 0, width: '100%', minHeight: 44 }} value={turn.id} onChange={e => select(e.target.value)}>
+        {turns.map(s => <option key={s.id} value={s.id}>
+          {[getBusinessInstantPresentation(s.fecha_cierre || s.closed_at, props.businessTimezone).formatted,
+            s.responsable_apertura || s.responsibleName || s.responsible_name || s.staff_display_name,
+            getCashSessionStationLabel(s)].filter(Boolean).join(' · ')}
+        </option>)}
+      </select>
+    </label>
+    {cloud ? list(turn.historyMovements || []) : <LocalRead key={turn.id} read={read} id={turn.id}>{list}</LocalRead>}
+  </>;
+}
+
 const CajaHistoryList = ({
+  movementMode = false,
+  readClosedMovements,
   historial: localHistory,
   itemsPerPage = 10,
   title = 'Historial de cortes',
@@ -94,6 +167,7 @@ const CajaHistoryList = ({
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [preferCloud, setPreferCloud] = useState(false);
   const [cloudIncomplete, setCloudIncomplete] = useState(false);
+  const [cloudCoverage, setCloudCoverage] = useState(null);
   const [cloudUnavailable, setCloudUnavailable] = useState(false);
   const [historyMessage, setHistoryMessage] = useState('');
   const [selectedReceipt, setSelectedReceipt] = useState(null);
@@ -119,15 +193,24 @@ const CajaHistoryList = ({
     && selectedReceipt?.source === currentReceiptSource
     ? historial.find((session) => String(session?.id || session?.cash_session_id || '') === selectedReceipt.id)
     : null;
+  const selectedReceiptCoverage = useMemo(() => selectedReceiptSession
+    ? mergeHistoryCoverage(
+      currentReceiptSource === 'history_cloud' ? cloudCoverage : null,
+      selectedReceiptSession.historyCoverage
+    )
+    : null, [cloudCoverage, currentReceiptSource, selectedReceiptSession]);
   const selectedReceiptInput = useMemo(() => selectedReceiptSession
     ? ({
       session: selectedReceiptSession,
       source: currentReceiptSource,
       cashAuthority: isCloudCash ? 'cloud' : 'local',
+      historyCoverage: selectedReceiptCoverage,
+      syncDeferred: selectedReceiptCoverage?.syncDeferred,
+      omittedCount: selectedReceiptCoverage?.omittedCount,
       businessName,
       businessTimezone
     })
-    : null, [businessName, businessTimezone, currentReceiptSource, isCloudCash, selectedReceiptSession]);
+    : null, [businessName, businessTimezone, currentReceiptSource, isCloudCash, selectedReceiptCoverage, selectedReceiptSession]);
   useLayoutEffect(() => {
     setSelectedReceipt(null);
   }, [currentReceiptSource, isCloudCash, isReadOnly, preferenceScopeHash]);
@@ -151,6 +234,7 @@ const CajaHistoryList = ({
     setLoadingCloud(true);
     setCloudHistory(null);
     setCloudHistoryScopeHash(null);
+    setCloudCoverage(null);
     setCloudIncomplete(false);
     setCloudUnavailable(false);
     setPaginaActual(1);
@@ -160,23 +244,37 @@ const CajaHistoryList = ({
       writeCloudPreference(requestScopeHash);
     }
     try {
-      const response = await readCashHistory();
+      const response = movementMode ? await readCashHistory({ includeMovements: true }) : await readCashHistory();
       if (requestSequence !== requestSequenceRef.current || requestScopeHash !== currentScopeHashRef.current) return;
       if (response?.success !== true || !Array.isArray(response.cashSessions)) {
         throw new Error(response?.message || 'No se pudo consultar el historial Cloud.');
       }
       setCloudHistory(response.cashSessions);
       setCloudHistoryScopeHash(requestScopeHash);
-      const incomplete = Boolean(response.syncDeferred || response.omittedCount);
+      const previousCoverage = response.historyCoverage || {};
+      const truncated = Boolean(response.truncated || previousCoverage.truncated);
+      const syncDeferred = Boolean(response.syncDeferred || response.response?.sync_deferred || previousCoverage.syncDeferred);
+      const omittedCount = Number(response.omittedCount ?? previousCoverage.omittedCount) || 0;
+      const coverage = {
+        ...previousCoverage,
+        truncated,
+        syncDeferred,
+        omittedCount,
+        complete: previousCoverage.complete !== false && !truncated && !syncDeferred && omittedCount === 0
+      };
+      setCloudCoverage(coverage);
+      const incomplete = coverage.complete === false;
       setCloudIncomplete(incomplete);
       setHistoryMessage([
-        response.syncDeferred ? 'Existen cambios todavía pendientes de sincronización.' : '',
-        response.omittedCount ? `${response.omittedCount} sesiones sin identidad financiera verificable no se muestran.` : ''
+        truncated ? 'Se alcanzó el límite de la consulta. Pueden faltar turnos o movimientos.' : '',
+        syncDeferred ? 'Existen cambios todavía pendientes de sincronización.' : '',
+        omittedCount ? `${omittedCount} ${movementMode ? 'registros' : 'sesiones'} sin identidad financiera verificable no se muestran.` : ''
       ].filter(Boolean).join(' '));
     } catch (error) {
       if (requestSequence !== requestSequenceRef.current || requestScopeHash !== currentScopeHashRef.current) return;
       setCloudHistory(null);
       setCloudHistoryScopeHash(null);
+      setCloudCoverage(null);
       setCloudIncomplete(false);
       setCloudUnavailable(true);
       const detail = String(error?.message || '').trim();
@@ -190,7 +288,7 @@ const CajaHistoryList = ({
         setLoadingCloud(false);
       }
     }
-  }, [isCloudCash, isReadOnly, preferenceScopeHash, readCashHistory]);
+  }, [isCloudCash, isReadOnly, movementMode, preferenceScopeHash, readCashHistory]);
 
   useEffect(() => {
     requestSequenceRef.current += 1;
@@ -199,6 +297,7 @@ const CajaHistoryList = ({
     setLoadingCloud(false);
     setCloudHistory(null);
     setCloudHistoryScopeHash(null);
+    setCloudCoverage(null);
     setCloudIncomplete(false);
     setCloudUnavailable(false);
     setPaginaActual(1);
@@ -217,6 +316,7 @@ const CajaHistoryList = ({
     setLoadingCloud(false);
     setCloudHistory(null);
     setCloudHistoryScopeHash(null);
+    setCloudCoverage(null);
     setCloudIncomplete(false);
     setCloudUnavailable(false);
     setPreferCloud(false);
@@ -246,7 +346,10 @@ const CajaHistoryList = ({
     <div className={historyNoticeClass}>
       <div>
         <div className="cash-history-status" role="status" aria-live="polite" aria-atomic="true">
-          <p>{historyStatusLabel}</p>
+          <p>{movementMode && !scopedCloudHistory
+            ? isLoadingCurrentCloudHistory ? 'Consultando movimientos Cloud…'
+              : (cloudUnavailable || isReadOnly ? 'Cloud no disponible. ' : '') + 'Consulta parcial · Vista local de esta estación. Puede estar incompleta.'
+            : historyStatusLabel}</p>
           {historyMessage && <p className="cash-history-status__detail">{historyMessage}</p>}
         </div>
         <div className="cash-history-controls">
@@ -272,16 +375,14 @@ const CajaHistoryList = ({
   );
 
   const historialRender = useMemo(() => {
+    if (movementMode) return [];
     const startIndex = (paginaActual - 1) * itemsPerPage;
     const historialPaginado = historialOrdenado.slice(startIndex, startIndex + itemsPerPage);
 
     return historialPaginado.map((c) => {
       const rawDifference = c.diferencia ?? c.cash_difference;
       const countedAmount = c.monto_cierre ?? c.closing_counted_amount;
-      const countedSafe = amountOrNull(countedAmount);
       const hasCountValue = countedAmount !== null && countedAmount !== undefined && countedAmount !== '';
-      const hasPhysicalCount = hasCountValue && countedSafe !== null && countedSafe.gte(0);
-      const diffSafe = amountOrNull(rawDifference);
       const openingDifference = c.diferencia_apertura ?? c.opening_difference;
       const openingCounted = c.monto_conteo_inicial ?? c.opening_counted_amount;
       const openingSuggested = c.monto_fondo_sugerido ?? c.opening_suggested_amount;
@@ -308,20 +409,65 @@ const CajaHistoryList = ({
       const isOpenSession = sessionStatus === 'abierta' || sessionStatus === 'open';
       const closingMode = String(c.closingMode ?? c.closing_mode ?? '').toLowerCase();
       const isExplicitUnverifiedClose = isClosedSession && closingMode === 'admin_unverified';
-      const hasDeterminedDifference = hasPhysicalCount && diffSafe !== null;
-      const differenceDisplay = !hasCountValue
-        ? isClosedSession
-          ? 'Diferencia no determinada'
-          : isOpenSession
-            ? 'Pendiente de conteo'
+      const receiptCoverage = mergeHistoryCoverage(
+        currentReceiptSource === 'history_cloud' ? cloudCoverage : null,
+        c.historyCoverage
+      );
+      const closeReceipt = isClosedSession ? buildCashCloseReceipt({
+        session: c,
+        source: currentReceiptSource,
+        cashAuthority: isCloudCash ? 'cloud' : 'local',
+        historyCoverage: receiptCoverage,
+        syncDeferred: receiptCoverage?.syncDeferred,
+        omittedCount: receiptCoverage?.omittedCount,
+        businessName,
+        businessTimezone
+      }) : null;
+      const closeDifference = closeReceipt?.amounts?.difference;
+      const closeCounted = closeReceipt?.amounts?.counted;
+      const closeExpected = closeReceipt?.amounts?.expected;
+      const countedSafe = isClosedSession
+        ? closeCounted?.status === 'available' ? closeCounted.amount : null
+        : amountOrNull(countedAmount);
+      const hasPhysicalCount = isClosedSession
+        ? closeCounted?.status === 'available' && closeCounted.amount.gte(0)
+        : hasCountValue && countedSafe !== null && countedSafe.gte(0);
+      const diffSafe = isClosedSession
+        ? closeDifference?.status === 'available' ? closeDifference.amount : null
+        : amountOrNull(rawDifference);
+      const hasDeterminedDifference = isClosedSession
+        ? closeDifference?.status === 'available' && (
+          !closeDifference.amount.eq(0)
+          || (hasPhysicalCount && closeExpected?.status === 'available')
+        )
+        : hasPhysicalCount && diffSafe !== null;
+      const isCuadrada = isClosedSession
+        ? hasDeterminedDifference && hasPhysicalCount && closeExpected?.status === 'available' && diffSafe.eq(0)
+        : hasDeterminedDifference && diffSafe.eq(0);
+      const differenceDisplay = isClosedSession
+        ? closeDifference?.label || (isExplicitUnverifiedClose ? 'Diferencia no determinada' : 'Dato no disponible')
+        : !hasCountValue
+          ? isOpenSession ? 'Pendiente de conteo' : 'Dato no disponible'
+          : !hasPhysicalCount || !hasDeterminedDifference
+            ? 'Dato no disponible'
+            : diffSafe.eq(0)
+              ? `Caja cuadrada · ${formatCurrencyMXN(0)}`
+              : `${diffSafe.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatCurrencyMXN(Money.toNumber(diffSafe.abs()))}`;
+      const statusLabel = isClosedSession
+        ? closeDifference?.status === 'available'
+          ? closeDifference.amount.eq(0)
+            ? isCuadrada ? 'Caja cuadrada' : 'Diferencia registrada'
+            : closeDifference.amount.gt(0) ? 'Sobrante' : 'Faltante'
+          : closeDifference?.status === 'conflicting'
+            ? 'Dato contradictorio'
+          : isExplicitUnverifiedClose
+            ? 'Cierre sin conteo'
             : 'Dato no disponible'
-        : !hasPhysicalCount
-          ? 'Dato no disponible'
-        : !hasDeterminedDifference
-          ? 'Dato no disponible'
-          : diffSafe.eq(0)
-            ? `Caja cuadrada · ${formatCurrencyMXN(0)}`
-            : `${diffSafe.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatCurrencyMXN(Money.toNumber(diffSafe.abs()))}`;
+        : !hasCountValue
+          ? isOpenSession ? 'Pendiente de conteo' : 'Dato no disponible'
+          : !hasPhysicalCount || !hasDeterminedDifference
+            ? 'Dato no disponible'
+            : diffSafe.eq(0) ? 'Caja cuadrada' : diffSafe.gt(0) ? 'Sobrante' : 'Faltante';
 
       return {
         id: c.id,
@@ -333,7 +479,7 @@ const CajaHistoryList = ({
         station: getCashSessionStationLabel(c),
         responsible,
         actor: isCloudSession ? (isStaffSession ? 'Caja de staff' : 'Caja admin') : 'Caja local',
-        isCuadrada: hasDeterminedDifference && diffSafe.eq(0),
+        isCuadrada,
         hasPhysicalCount,
         hasDeterminedDifference,
         cierre: hasPhysicalCount
@@ -344,17 +490,7 @@ const CajaHistoryList = ({
               ? 'No contado'
               : 'Dato no disponible',
         dif: differenceDisplay,
-        statusLabel: !hasCountValue
-          ? isExplicitUnverifiedClose
-            ? 'Cierre sin conteo'
-            : isOpenSession
-              ? 'Pendiente de conteo'
-              : 'Dato no disponible'
-          : !hasPhysicalCount
-            ? 'Dato no disponible'
-          : !hasDeterminedDifference
-            ? 'Dato no disponible'
-            : diffSafe.eq(0) ? 'Caja cuadrada' : diffSafe.gt(0) ? 'Sobrante' : 'Faltante',
+        statusLabel,
         difTone: !hasDeterminedDifference || diffSafe.eq(0)
           ? 'neutral'
           : diffSafe.gt(0)
@@ -368,7 +504,8 @@ const CajaHistoryList = ({
         comentarios: c.comentarios_auditoria || c.audit_comments || ''
       };
     });
-  }, [historialOrdenado, paginaActual, itemsPerPage, isCloudCash]);
+  }, [businessName, businessTimezone, cloudCoverage, currentReceiptSource, historialOrdenado,
+    paginaActual, itemsPerPage, isCloudCash, movementMode]);
 
   const totalPaginas = Math.ceil(historialOrdenado.length / itemsPerPage);
 
@@ -389,6 +526,19 @@ const CajaHistoryList = ({
       {historial.length > 0 && <span className="ui-badge ui-badge--neutral items-count">{historial.length}</span>}
     </div>
   );
+
+  if (movementMode) {
+    const turns = (sessions, localCoverage = null) => <ClosedTurns sessions={sessions} cloud={scopedCloudHistory !== null}
+      read={readClosedMovements} historyCoverage={scopedCloudHistory !== null ? cloudCoverage : localCoverage}
+      businessTimezone={businessTimezone} isCloudCash={isCloudCash} />;
+    return <>
+      {historyControls}
+      {!isLoadingCurrentCloudHistory && (scopedCloudHistory !== null ? turns(scopedCloudHistory) : <>
+        {!isCloudCash && <p role="status">Consulta parcial · Vista local de esta estación. Puede estar incompleta.</p>}
+        <LocalRead read={readClosedMovements}>{turns}</LocalRead>
+      </>)}
+    </>;
+  }
 
   if (historial.length === 0) {
     return (

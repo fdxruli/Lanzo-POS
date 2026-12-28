@@ -25,7 +25,8 @@ describe('CajaHistoryList', () => {
     { estado: 'closed' },
     { estado: undefined, status: 'closed' }
   ])('renders a closed session in Spanish without changing the original record (%j)', (state) => {
-    const session = Object.freeze({ ...baseSession, ...state, monto_cierre: '100', diferencia: '0' });
+    const session = Object.freeze({ ...baseSession, ...state, monto_cierre: '100', diferencia: '0',
+      detalle_cierre: { total_teorico: '100' } });
     render(<CajaHistoryList historial={[session]} />);
     expect(screen.getByText('Estado: cerrada')).toBeVisible();
     expect(screen.queryByText('Estado: closed')).not.toBeInTheDocument();
@@ -248,7 +249,7 @@ describe('CajaHistoryList', () => {
 
     expect(screen.getByText('Dato no disponible', { selector: '.status-badge' })).toBeVisible();
     expect(screen.getByText('Efectivo contado: Dato no disponible')).toBeVisible();
-    expect(screen.getByText('Diferencia: Diferencia no determinada')).toBeVisible();
+    expect(screen.getByText('Diferencia: Dato no disponible')).toBeVisible();
   });
 
   it('marks an invalid closing difference unavailable while retaining a confirmed zero count', () => {
@@ -269,6 +270,7 @@ describe('CajaHistoryList', () => {
       ...baseSession,
       monto_cierre: '0',
       diferencia: '0',
+      detalle_cierre: { total_teorico: '0' },
       closingMode: 'admin_audited'
     }]} />);
 
@@ -306,7 +308,8 @@ describe('CajaHistoryList', () => {
       ...baseSession,
       closing_mode: 'future_contract_value',
       monto_cierre: '0',
-      diferencia: '0'
+      diferencia: '0',
+      detalle_cierre: { total_teorico: '0' }
     }]} />);
 
     fireEvent.click(screen.getByText('Detalles'));
@@ -545,5 +548,169 @@ describe('CajaHistoryList', () => {
     fireEvent.click(screen.getByText('Detalles'));
     expect(screen.queryByText('staff-123456789')).not.toBeInTheDocument();
     expect(screen.queryByText('staff:traceable')).not.toBeInTheDocument();
+  });
+});
+
+describe('closed movement selection', () => {
+  const sessions = [baseSession, { ...baseSession, id: 'older', fecha_cierre: '2025-01-01T12:00:00Z' }];
+  const movement = concepto => ({ id: concepto, concepto, tipo: 'salida', monto: '25' });
+
+  it('isolates late A → B → A reads and replaces failed requests on retry', async () => {
+    const pending = [];
+    const read = vi.fn(id => id ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : sessions);
+    render(<CajaHistoryList movementMode isCloudCash isReadOnly readClosedMovements={read} />);
+    expect(screen.getByText(/Consulta parcial/)).toBeVisible();
+    const selector = await screen.findByRole('combobox', { name: /Turno cerrado/ });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    fireEvent.change(selector, { target: { value: 'older' } });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    fireEvent.change(selector, { target: { value: baseSession.id } });
+    await waitFor(() => expect(pending).toHaveLength(3));
+    pending[2].reject(new Error());
+    fireEvent.click(await screen.findByText('Reintentar'));
+    await waitFor(() => expect(pending).toHaveLength(4));
+    pending[3].resolve([movement('vigente')]);
+    pending[0].resolve([movement('obsoleto')]);
+    pending[1].resolve([movement('ajeno')]);
+    expect(await screen.findByText(/vigente/)).toBeVisible();
+    expect(screen.queryByText(/obsoleto|ajeno/)).toBeNull();
+  });
+
+  it('clears local detail on Cloud selection and reports truncated results', async () => {
+    const read = vi.fn(id => id ? [] : sessions);
+    const cloud = vi.fn(async () => ({ success: true, truncated: true,
+      cashSessions: [{ ...baseSession, historyMovements: [movement('Nube')] }] }));
+    render(<CajaHistoryList movementMode isCloudCash readClosedMovements={read} readCashHistory={cloud} />);
+    expect(await screen.findByText('No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.')).toBeVisible();
+    fireEvent.click(screen.getByText('Consultar historial Cloud'));
+    expect(await screen.findByText(/Consulta Cloud parcial/)).toBeVisible();
+    expect(screen.getByText(/Nube/)).toBeVisible();
+    expect(cloud).toHaveBeenCalledWith({ includeMovements: true });
+  });
+
+  it('shows local station omissions beside the authorized movement detail', async () => {
+    const sessions = [baseSession];
+    const read = vi.fn(id => id
+      ? { movements: [movement('Local autorizado')], historyCoverage: {
+        complete: false, source: 'local_projection', omittedCount: 2,
+        message: '2 registros no se muestran porque falta identidad de estación verificable.'
+      } }
+      : sessions);
+    render(<CajaHistoryList movementMode readClosedMovements={read} />);
+    expect(await screen.findByText('Local autorizado')).toBeVisible();
+    expect(screen.getByText('2 registros no se muestran porque falta identidad de estación verificable.')).toBeVisible();
+  });
+
+  it('propagates partial session-selector coverage into a partial empty movement state', async () => {
+    const read = vi.fn(id => id
+      ? { movements: [], historyCoverage: { complete: false, omittedCount: 1,
+        message: '1 movimiento histórico se omitió por falta de identidad verificable.' } }
+      : { sessions, historyCoverage: { complete: false, omittedCount: 1,
+        message: '1 sesión histórica se omitió por identidad contradictoria o incompleta.' } });
+    render(<CajaHistoryList movementMode readClosedMovements={read} />);
+
+    expect(await screen.findByText('1 movimiento histórico se omitió por falta de identidad verificable.')).toBeVisible();
+    expect(screen.getByText('No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.')).toBeVisible();
+    expect(screen.getByRole('combobox', { name: /Turno cerrado/ })).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not claim a partial empty movement snapshot proves an empty turn', async () => {
+    const cloud = vi.fn(async () => ({ success: true, truncated: true,
+      cashSessions: [{ ...baseSession, historyMovements: [] }] }));
+    render(<CajaHistoryList movementMode isCloudCash readCashHistory={cloud} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(cloud).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.')).toBeVisible();
+    expect(screen.queryByText('No hay movimientos registrados.')).not.toBeInTheDocument();
+  });
+
+  it('only calls a Cloud turn empty when the movement snapshot is complete', async () => {
+    const cloud = vi.fn(async () => ({ success: true,
+      cashSessions: [{ ...baseSession, historyMovements: [] }],
+      historyCoverage: { complete: true, truncated: false, syncDeferred: false, omittedCount: 0 } }));
+    render(<CajaHistoryList movementMode isCloudCash readCashHistory={cloud} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByText('No hay movimientos registrados.')).toBeVisible();
+    expect(screen.queryByText('No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.')).not.toBeInTheDocument();
+  });
+
+  it('shows returned Cloud movements with an explicit partial coverage notice', async () => {
+    const cloud = vi.fn(async () => ({ success: true, syncDeferred: true,
+      cashSessions: [{ ...baseSession, historyMovements: [{ id: 'one', tipo: 'salida', monto: '25', concepto: 'Retiro parcial' }] }] }));
+    render(<CajaHistoryList movementMode isCloudCash readCashHistory={cloud} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByText(/Consulta parcial/)).toBeVisible();
+    expect(screen.getByText('Retiro parcial')).toBeVisible();
+    expect(screen.queryByText('No hay movimientos registrados.')).not.toBeInTheDocument();
+  });
+
+  it('uses receipt reconciliation for the History card when persisted difference conflicts with counted and expected cash', async () => {
+    const session = {
+      ...baseSession,
+      status: 'closed',
+      expected_cash_total: '100',
+      detalle_cierre: { total_teorico: '100' },
+      monto_cierre: '90',
+      diferencia: '0',
+      closing_mode: 'admin_audited'
+    };
+    render(<CajaHistoryList historial={[session]} />);
+
+    expect(screen.queryByText('Caja cuadrada')).not.toBeInTheDocument();
+    expect(screen.getByText('Diferencia: Dato contradictorio')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /Ver comprobante/ }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+    expect(dialog).toHaveTextContent('Dato contradictorio');
+    expect(dialog).not.toHaveTextContent('Caja cuadrada · $0.00');
+  });
+
+  it('passes global and selected-turn partial Cloud coverage to the receipt and print view', async () => {
+    const session = {
+      ...baseSession,
+      status: 'closed',
+      expected_cash_total: '100',
+      monto_cierre: '100',
+      diferencia: '0',
+      closing_mode: 'normal',
+      historyCoverage: { complete: false, truncated: true, syncDeferred: true, omittedCount: 2 }
+    };
+    const readCashHistory = vi.fn().mockResolvedValue({
+      success: true,
+      source: 'cloud',
+      cashSessions: [session],
+      historyCoverage: { complete: true, truncated: false, syncDeferred: false, omittedCount: 1 }
+    });
+    render(<CajaHistoryList historial={[]} isCloudCash readCashHistory={readCashHistory} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await screen.findByText('Diferencia: Caja cuadrada · $0.00');
+    fireEvent.click(screen.getByRole('button', { name: /Ver comprobante/ }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+    expect(dialog).toHaveTextContent('Caja Cloud');
+    expect(dialog).toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+    expect(dialog).toHaveTextContent('Se omitieron 2 registros.');
+    const printRoot = document.querySelector('#cash-close-receipt-print-root');
+    expect(printRoot).toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+    expect(printRoot).toHaveTextContent('Se omitieron 2 registros.');
+    expect(dialog).not.toHaveTextContent('Consulta Cloud actual verificada');
+  });
+
+  it('keeps a complete Cloud History receipt free of partial-coverage warnings', async () => {
+    const readCashHistory = vi.fn().mockResolvedValue({
+      success: true,
+      source: 'cloud',
+      cashSessions: [{ ...baseSession, status: 'closed', expected_cash_total: '100', monto_cierre: '100', diferencia: '0' }],
+      historyCoverage: { complete: true, truncated: false, syncDeferred: false, omittedCount: 0 }
+    });
+    render(<CajaHistoryList historial={[]} isCloudCash readCashHistory={readCashHistory} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await screen.findByText('Diferencia: Caja cuadrada · $0.00');
+    fireEvent.click(screen.getByRole('button', { name: /Ver comprobante/ }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+    expect(dialog).toHaveTextContent('Corte confirmado en Cloud');
+    expect(dialog).not.toHaveTextContent('consulta Cloud fue parcial');
   });
 });

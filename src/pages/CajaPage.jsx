@@ -398,6 +398,7 @@ export default function CajaPage() {
     legacyAdminCashSessions,
     legacyCashAdoptionRecoveries,
     readCashHistory,
+    readClosedMovements,
     listCashSessionsForAudit,
     getCashSessionDetailForAudit,
     cerrarCajaAdministrativamente,
@@ -1281,7 +1282,10 @@ export default function CajaPage() {
     && !showBusinessCashSummary;
   const staffAuditPanel = showAdminAuditPanel ? (
     <CajaStaffAuditPanel
-      key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+      key={JSON.stringify([currentCashPresentationContext.contextKey, isCloudCashReadOnly])}
+      businessName={businessName}
+      isCloudCash={isCloudCash}
+      initialStatus={showBusinessCashSummary ? 'closed' : 'open'}
       businessTimezone={businessTimezone}
       adminCashSessions={adminCashSessions}
       adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
@@ -1293,7 +1297,7 @@ export default function CajaPage() {
   ) : null;
   const cajaSections = [
     { id: 'turno', label: 'Turno' },
-    ...(estadoCaja === 'open' && cajaActual ? [{ id: 'movimientos', label: 'Movimientos' }] : []),
+    ...(estadoCaja === 'needs_opening' || (estadoCaja === 'open' && cajaActual) ? [{ id: 'movimientos', label: 'Movimientos' }] : []),
     { id: 'historial', label: 'Historial' },
     ...(showBusinessCashSummary ? [{ id: 'negocio', label: 'Negocio' }] : []),
     ...(showStandaloneStaffAudit ? [{ id: 'auditoria', label: 'Auditoría' }] : [])
@@ -2373,6 +2377,7 @@ export default function CajaPage() {
             <CajaStaffAuditPanel
               key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
               businessTimezone={businessTimezone}
+              isCloudCash={isCloudCash}
               adminCashSessions={adminCashSessions}
               adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
               auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
@@ -2451,6 +2456,18 @@ export default function CajaPage() {
         </div>
 
         <div
+          id="caja-section-movimientos" role="tabpanel" aria-labelledby="caja-tab-movimientos"
+          hidden={activeCajaSection !== 'movimientos'} className="caja-section-panel caja-section-panel--list"
+        >
+          {visibleVisitedSections.has('movimientos') && (
+            <CajaHistoryList movementMode readClosedMovements={readClosedMovements}
+              key={JSON.stringify([currentCashPresentationContext.contextKey,
+                isCloudCashReadOnly, cashActor?.isStaff, aperturaPendiente?.cashStationId, aperturaPendiente?.localStationKey])}
+              isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory}
+              historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />
+          )}
+        </div>
+        <div
           id="caja-section-historial"
           role="tabpanel"
           aria-labelledby="caja-tab-historial"
@@ -2498,7 +2515,7 @@ export default function CajaPage() {
                       if (event.currentTarget.open) setHasOpenedStaffAudit(true);
                     }}
                   >
-                    <summary>Auditoría de cajas</summary>
+                    <summary>Cajas cerradas · <span>Auditoría de cajas</span></summary>
                     {hasOpenedStaffAudit && staffAuditPanel}
                   </details>
                 )}
@@ -2721,19 +2738,8 @@ export default function CajaPage() {
                       if (event.currentTarget.open) setHasOpenedStaffAudit(true);
                     }}
                   >
-                    <summary>Auditoría de cajas</summary>
-                    {hasOpenedStaffAudit && (
-                      <CajaStaffAuditPanel
-                        key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
-                        businessTimezone={businessTimezone}
-                        adminCashSessions={adminCashSessions}
-                        adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
-                        auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
-                        listCashSessionsForAudit={listCashSessionsForAudit}
-                        isReadOnly={isCloudCashReadOnly}
-                        onReviewSession={(session) => setReviewCashSessionId(session.id)}
-                      />
-                    )}
+                    <summary>Cajas cerradas · <span>Auditoría de cajas</span></summary>
+                    {hasOpenedStaffAudit && staffAuditPanel}
                   </details>
                 )}
 

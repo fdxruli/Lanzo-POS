@@ -16,6 +16,10 @@ export function adminStringPool() {
               (parent.type === 'Property' && parent.value === node)
               || (parent.type === 'CallExpression' && parent.callee !== node)
               || parent.type === 'ArrayExpression'
+              // Terser puts constants first. Require punctuation so return"x" cannot become return$0.
+              || (parent.type === 'BinaryExpression' && parent.left === node
+                && '(![,:;=?&|>'.includes(code[node.start - 1])
+                && (parent.operator === '===' || parent.operator === '!=='))
             )) {
             const literal = code.slice(node.start, node.end);
             if (!groups.has(literal)) groups.set(literal, []);

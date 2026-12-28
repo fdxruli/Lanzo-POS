@@ -110,4 +110,23 @@ describe('CajaMovementsList cash movement semantics', () => {
     expect(screen.getByText('+$5.00')).toBeVisible();
     expect(screen.getByText('-$3.00')).toBeVisible();
   });
+
+  it('does not invent zero amounts for unverifiable historical outflows', () => {
+    render(<CajaMovementsList historical movimientos={[
+      { id: 'real-zero', tipo: 'salida', monto: '0', amount: '0', concepto: 'Cero acreditado' },
+      { id: 'valid-alias', tipo: 'salida', amount: '2.50', concepto: 'Alias válido' },
+      { id: 'missing', tipo: 'salida', concepto: 'Sin importe' },
+      { id: 'null', tipo: 'salida', monto: null, concepto: 'Importe nulo' },
+      { id: 'empty', tipo: 'salida', amount: '', concepto: 'Importe vacío' },
+      { id: 'invalid', tipo: 'salida', amount: 'not-money', concepto: 'Importe inválido' },
+      { id: 'conflict', tipo: 'salida', monto: '10', amount: '11', concepto: 'Aliases distintos' },
+      { id: 'fund-adjustment', tipo: 'fondo_inicial_ajuste', metadata: { delta: '-3.25' }, concepto: 'Ajuste de fondo' }
+    ]} />);
+
+    expect(screen.getByText('-$0.00')).toBeVisible();
+    expect(screen.getByText('-$2.50')).toBeVisible();
+    expect(screen.getByText('-$3.25')).toBeVisible();
+    expect(screen.getAllByText('No disponible')).toHaveLength(5);
+    expect(screen.getByText('Aliases distintos').parentElement).not.toHaveTextContent('-$10.00');
+  });
 });
