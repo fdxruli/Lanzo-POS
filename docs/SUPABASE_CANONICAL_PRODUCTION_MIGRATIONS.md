@@ -223,3 +223,30 @@ The workflow removes this directory on exit.
    It checks the RPC and delegate signatures, source hashes, owner, ACL,
    security mode and search path. On any mismatch stop and inspect read-only.
    Never retry a write while its outcome is uncertain.
+
+## Loyalty exclusion catalog · PR #759
+
+The isolated package `loy_exclusions_catalog_01` admits only
+`20261230130000_loy_exclusions_catalog_01.sql` from main
+`3f242ad64444169a992f30813db5f5706210d053`. Raw SHA-256:
+`9fca901422d4f3d746affadf3adffd907b74732da20f512fd7ef915e700b5048`.
+The read-only production probe confirmed 414 historical versions (latest
+`20261230120000`), absent candidate, absent Preview version, expected RPCs,
+permissions and schema, and pg_trgm available but not installed. The ordered
+version/name/statement ledger SHA-256 is
+`31d29f62e5d8ab76fd852a831a732693ae8e9b3b5dc09486f3d00c82cbaa4e2d`.
+
+1. Review and merge the release package; wait for Vercel POS Production READY
+   at the current exact main SHA. Dispatch the canonical workflow on main
+   with `release_package=canonical`, `isolated_release=loy_exclusions_catalog_01`,
+   `expected_versions=20261230130000`, `expected_git_sha=<full main SHA>`,
+   and `mode=DRY_RUN`. Leave confirmation and prior run ID empty.
+2. The private overlay contains 414 aborting historical markers and the
+   single hash-pinned migration. A separate successful DRY_RUN proof for
+   the same SHA and ledger is required before any APPLY. With explicit
+   authorization use `APPLY 20261230130000` and its `dry_run_run_id`.
+3. Post-apply checks require the exact recorded SQL, unchanged historical
+   ledger, search and resolution RPCs, policy-save authority, pg_trgm in
+   extensions, eight valid indexes, function ACLs and no new catalog
+   table access. No commercial test writes, repair, include-all or
+   Preview migration. Stop on any uncertainty; reconcile read-only.
