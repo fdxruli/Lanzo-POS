@@ -36,6 +36,7 @@ on:
       - 'scripts/supabase/run-loy-foundation-01-postgres.mjs'
       - 'scripts/supabase/gen-batch-receipt-747-*'
       - 'scripts/supabase/sales-history-receipt-748-*'
+      - 'scripts/supabase/loy-exclusions-catalog-01-*'
       - 'scripts/supabase/loy-budget-timezone-pin-01-*'
       - 'supabase/migrations/20261230120000_loy_budget_timezone_pin_01.sql'
       - 'scripts/supabase/loy-monthly-budget-timezone-01-*'
@@ -136,6 +137,8 @@ jobs:
         run: node --test scripts/supabase/gen-batch-receipt-747-overlay.node-test.mjs
       - name: Verify isolated historical receipt release without database access
         run: node --test scripts/supabase/sales-history-receipt-748-overlay.node-test.mjs
+      - name: Check isolated loyalty exclusion release guards offline
+        run: node --test scripts/supabase/loy-exclusions-catalog-01-overlay.node-test.mjs
       - name: Check pinned wallet calendar release guards offline
         run: node --test scripts/supabase/loy-budget-timezone-pin-01-overlay.node-test.mjs
       - name: Check monthly wallet release guards offline
