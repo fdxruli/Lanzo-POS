@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  getPolicy: vi.fn(), getCompatibility: vi.fn(), savePolicy: vi.fn(), transitionProgram: vi.fn()
+  getPolicy: vi.fn(), getCompatibility: vi.fn(), savePolicy: vi.fn(), transitionProgram: vi.fn(), resolveExclusions: vi.fn()
 }));
 
 vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
@@ -15,7 +15,39 @@ vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
   transitionLoyaltyProgram: (...args) => mocks.transitionProgram(...args)
 }));
 
+vi.mock('../../../services/salesCloud/loyaltyWalletExclusionCatalog', () => ({
+  resolveLoyaltyExclusions: (...args) => mocks.resolveExclusions(...args),
+  searchLoyaltyExclusionCatalog: vi.fn()
+}));
+
 import PharmacyWalletSettings from '../PharmacyWalletSettings';
+
+const completePolicy = (overrides = {}) => ({
+  reference_reward_rate_percent: 2,
+  margin_tiers: [
+    { minimum_margin_percent: 15, reward_rate_percent: 1 },
+    { minimum_margin_percent: 25, reward_rate_percent: 2 },
+    { minimum_margin_percent: 40, reward_rate_percent: 3 }
+  ],
+  expiry_days: 180,
+  minimum_available_balance: 10,
+  maximum_redemption_percent: 20,
+  monthly_budget: 0,
+  maximum_reward_per_sale: 500,
+  issuance_enabled: false,
+  redemption_enabled: false,
+  excluded_product_ids: [],
+  excluded_category_ids: [],
+  excluded_laboratory_ids: [],
+  ...overrides
+});
+
+const confirmedSave = (overrides = {}, version = 3, status = 'draft') => ({
+  success: true,
+  program_status: status,
+  policy_version: version,
+  policy: completePolicy(overrides)
+});
 
 afterEach(() => {
   cleanup();
@@ -24,6 +56,12 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  mocks.resolveExclusions.mockImplementation(async ({ idsByType }) => ({
+    source: 'cloud', verified: true,
+    itemsByType: Object.fromEntries(Object.entries(idsByType).map(([type, ids]) => [type, ids.map((storedId) => ({
+      storedId, canonicalId: storedId, name: `Nombre ${storedId}`, status: 'active', identitySource: 'cloud'
+    }))]))
+  }));
   mocks.getCompatibility.mockResolvedValue({
     effective: true, activeProtocol: 2, serverStatus: 'SUPPORTED',
     capabilityAdvertised: true, endpointsAvailable: true
@@ -39,7 +77,7 @@ describe('PharmacyWalletSettings', () => {
     ['active', undefined, 'Asia/Tokyo', null, false]
   ])('shows server calendar evidence for %s (%s)', async (status, zone, business, label, warning) => {
     mocks.getPolicy.mockResolvedValue({ success: true, program_status: status, policy_version: 1,
-      budget_timezone: zone, business_timezone: business, policy: {} });
+      budget_timezone: zone, business_timezone: business, policy: completePolicy() });
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={() => ({ assertCurrent: vi.fn() })} />);
     await screen.findByLabelText('Resumen del programa');
     if (label) expect(screen.getByText(new RegExp(label))).toHaveTextContent(zone);
@@ -55,7 +93,7 @@ describe('PharmacyWalletSettings', () => {
       success: true, program_status: 'draft', policy_version: 2, program_id: null,
       account_count: 0, spendable_balance_total: 0, deficit_balance_total: 0,
       monthly_budget_used: 0, monthly_budget_limit: 0,
-      policy: {
+      policy: completePolicy({
         reference_reward_rate_percent: 2,
         margin_tiers: [
           { minimum_margin_percent: 15, reward_rate_percent: 1 },
@@ -65,9 +103,9 @@ describe('PharmacyWalletSettings', () => {
         expiry_days: 180, minimum_available_balance: 10, maximum_redemption_percent: 20,
         monthly_budget: 0, maximum_reward_per_sale: 500, issuance_enabled: true,
         redemption_enabled: true, excluded_product_ids: [], excluded_category_ids: [], excluded_laboratory_ids: []
-      }
+      })
     });
-    mocks.savePolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 3, policy: { monthly_budget: 250 } });
+    mocks.savePolicy.mockResolvedValue(confirmedSave({ ...completePolicy(), monthly_budget: 250 }));
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
     expect(await screen.findByText('Borrador')).toBeInTheDocument();
@@ -88,13 +126,39 @@ describe('PharmacyWalletSettings', () => {
     expect(await screen.findByText(/versión 3\. El estado del programa sigue siendo draft/)).toBeInTheDocument();
   });
 
+  it('keeps lifecycle actions separate from a dirty policy until the versioned save is confirmed', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'draft', policy_version: 4, monthly_budget_used: 0,
+      policy: completePolicy({ issuance_enabled: true, monthly_budget: 250 })
+    });
+    mocks.savePolicy.mockResolvedValue(confirmedSave({ issuance_enabled: true, monthly_budget: 300 }, 5));
+
+    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    const activate = await screen.findByRole('button', { name: 'Activar monedero' });
+    expect(activate).toBeEnabled();
+    const budget = screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '300');
+    expect(await screen.findByText(/todavía no están guardados en Cloud/)).toBeInTheDocument();
+    expect(activate).toBeDisabled();
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    expect(await screen.findByText(/Política guardada en la versión 5/)).toBeInTheDocument();
+    expect(screen.queryByText(/todavía no están guardados en Cloud/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Activar monedero' })).toBeEnabled();
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['150', 'rangeOverflow'],
     ['-1', 'rangeUnderflow']
   ])('shows accessible feedback and blocks saving a reference rate of %s', async (value, constraint) => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
@@ -125,7 +189,7 @@ describe('PharmacyWalletSettings', () => {
   ])('validates server limits for %s before save', async (label, value, expectedError) => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
@@ -142,7 +206,7 @@ describe('PharmacyWalletSettings', () => {
   it('accepts server-supported percentage precision and retains valid input beside another field error', async () => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
@@ -166,7 +230,7 @@ describe('PharmacyWalletSettings', () => {
     await user.type(budget, '0');
     const save = screen.getByRole('button', { name: 'Guardar política' });
     expect(save).toBeEnabled();
-    mocks.savePolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 3, policy: {} });
+    mocks.savePolicy.mockResolvedValue(confirmedSave());
     await user.click(save);
     await waitFor(() => expect(mocks.savePolicy).toHaveBeenCalledWith(expect.objectContaining({
       policy: expect.objectContaining({ reference_reward_rate_percent: 1.2345 })
@@ -179,7 +243,7 @@ describe('PharmacyWalletSettings', () => {
   ])('blocks saving duplicate or non-ascending margin thresholds in tier %s', async (tierIndex, value) => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
@@ -199,8 +263,8 @@ describe('PharmacyWalletSettings', () => {
   it('normalizes supported decimal text before serializing the policy payload', async () => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
-    mocks.savePolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 3, policy: {} });
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
+    mocks.savePolicy.mockResolvedValue(confirmedSave());
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
@@ -238,7 +302,7 @@ describe('PharmacyWalletSettings', () => {
   it.each(['', 'NaN', 'Infinity'])('rejects an empty or non-finite percentage value: %s', async (value) => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
@@ -254,7 +318,7 @@ describe('PharmacyWalletSettings', () => {
   it('rejects money values with more than two decimal places before they can be rounded', async () => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
@@ -275,87 +339,74 @@ describe('PharmacyWalletSettings', () => {
       success: true,
       program_status: 'draft',
       policy_version: 2,
-      policy: {
+      policy: completePolicy({
         excluded_product_ids: ['server-med'],
         excluded_category_ids: ['category-001'],
         excluded_laboratory_ids: ['laboratory-001']
-      }
+      })
     });
-    mocks.savePolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 3, policy: {} });
+    mocks.savePolicy.mockResolvedValue(confirmedSave({
+      excluded_product_ids: ['server-med'],
+      excluded_category_ids: ['category-001'],
+      excluded_laboratory_ids: ['laboratory-001']
+    }));
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
-    const products = await screen.findByRole('textbox', { name: 'Productos excluidos' });
-    const categories = screen.getByRole('textbox', { name: 'Categorías excluidas' });
-    const laboratories = screen.getByRole('textbox', { name: 'Laboratorios excluidos' });
-    expect(products).toHaveValue('server-med');
-    expect(categories).toHaveValue('category-001');
-    expect(laboratories).toHaveValue('laboratory-001');
-
-    await user.clear(products);
-    await user.type(products, 'med-001');
-    expect(products).toHaveValue('med-001');
+    expect(await screen.findByText('server-med')).toBeInTheDocument();
+    expect(screen.getByText('category-001')).toBeInTheDocument();
+    expect(screen.getByText('laboratory-001')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Productos excluidos' })).not.toBeInTheDocument();
+    const monthlyBudget = screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(monthlyBudget);
+    await user.type(monthlyBudget, '250');
     await user.click(screen.getByRole('button', { name: 'Guardar política' }));
 
     await waitFor(() => expect(mocks.savePolicy).toHaveBeenCalledWith(expect.objectContaining({
       policy: expect.objectContaining({
-        excluded_product_ids: ['med-001'],
+        excluded_product_ids: ['server-med'],
         excluded_category_ids: ['category-001'],
         excluded_laboratory_ids: ['laboratory-001']
       })
     })));
-    expect(await screen.findByRole('textbox', { name: 'Productos excluidos' })).toHaveValue('med-001');
   });
 
-  it('admits exactly 500 exclusions, rejects 501, and enables saving after correction', async () => {
+  it('preserves exactly 500 historical occurrences in the versioned payload', async () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
-    mocks.savePolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 3, policy: {} });
+    const productIds = Array.from({ length: 500 }, (_, index) => `med-${String(index + 1).padStart(3, '0')}`);
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2,
+      policy: completePolicy({ excluded_product_ids: productIds }) });
+    mocks.savePolicy.mockResolvedValue(confirmedSave({ excluded_product_ids: productIds }));
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
-    const products = await screen.findByRole('textbox', { name: 'Productos excluidos' });
-    const exclusionText = (count) => Array.from({ length: count }, (_, index) => `med-${String(index + 1).padStart(3, '0')}`).join('\n');
+    expect(await screen.findByLabelText('Conteo de exclusiones')).toHaveTextContent('Productos 500/500');
     const save = screen.getByRole('button', { name: 'Guardar política' });
-    fireEvent.change(products, { target: { value: exclusionText(501) } });
-
-    expect(products).toHaveAttribute('aria-invalid', 'true');
-    expect(products).toHaveAttribute('aria-describedby', 'pharmacy-wallet-excluded-product-ids-hint pharmacy-wallet-excluded-product-ids-error');
-    expect(screen.getByText('Las exclusiones de productos admiten un máximo de 500 elementos.')).toBeInTheDocument();
-    expect(save).toBeDisabled();
-    fireEvent.submit(save.closest('form'));
-    expect(mocks.savePolicy).not.toHaveBeenCalled();
-
-    fireEvent.change(products, { target: { value: exclusionText(500) } });
-    expect(products).not.toHaveAttribute('aria-invalid', 'true');
     expect(save).toBeEnabled();
     fireEvent.submit(save.closest('form'));
 
     await waitFor(() => expect(mocks.savePolicy).toHaveBeenCalledTimes(1));
-    expect(mocks.savePolicy.mock.calls[0][0].policy.excluded_product_ids).toHaveLength(500);
-    expect(mocks.savePolicy.mock.calls[0][0].policy.excluded_product_ids[0]).toBe('med-001');
-    expect(mocks.savePolicy.mock.calls[0][0].policy.excluded_product_ids[499]).toBe('med-500');
+    expect(mocks.savePolicy.mock.calls[0][0].policy.excluded_product_ids).toEqual(productIds);
   });
 
-  it('allows a user to clear an exclusion list and sends an empty array', async () => {
+  it('lets the operator remove one stored occurrence explicitly before save', async () => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({
       success: true, program_status: 'draft', policy_version: 2,
-      policy: { excluded_product_ids: ['med-001'] }
+      policy: completePolicy({ excluded_product_ids: ['med-001', 'med-001'] })
     });
-    mocks.savePolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 3, policy: {} });
+    mocks.savePolicy.mockResolvedValue(confirmedSave({ excluded_product_ids: ['med-001'] }));
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
 
-    const products = await screen.findByRole('textbox', { name: 'Productos excluidos' });
-    await user.clear(products);
-    expect(products).toHaveValue('');
-    expect(screen.getByRole('button', { name: 'Guardar política' })).toBeEnabled();
+    expect(await screen.findAllByRole('button', { name: /Retirar ocurrencia \d+ de producto/ })).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: /Retirar ocurrencia 1 de producto/ }));
+    expect(screen.getByLabelText('Conteo de exclusiones')).toHaveTextContent('Productos 1/500');
     await user.click(screen.getByRole('button', { name: 'Guardar política' }));
 
     await waitFor(() => expect(mocks.savePolicy).toHaveBeenCalledWith(expect.objectContaining({
-      policy: expect.objectContaining({ excluded_product_ids: [] })
+      policy: expect.objectContaining({ excluded_product_ids: ['med-001'] })
     })));
   });
 
@@ -363,7 +414,7 @@ describe('PharmacyWalletSettings', () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({
       success: true, program_status: 'draft', policy_version: 0,
-      policy: { issuance_enabled: false, redemption_enabled: false }
+      policy: completePolicy({ issuance_enabled: false, redemption_enabled: false })
     });
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
@@ -381,7 +432,7 @@ describe('PharmacyWalletSettings', () => {
       program_status: 'suspended',
       policy_version: 4,
       monthly_budget_used: 0,
-      policy: {
+      policy: completePolicy({
         issuance_enabled: true, redemption_enabled: true,
         monthly_budget: 250, maximum_reward_per_sale: 500, expiry_days: 180,
         margin_tiers: [
@@ -390,7 +441,7 @@ describe('PharmacyWalletSettings', () => {
           { minimum_margin_percent: 40, reward_rate_percent: 3 }
         ],
         maximum_redemption_percent: 20
-      }
+      })
     });
     mocks.getCompatibility.mockResolvedValue({
       effective: false, activeProtocol: 1, serverStatus: 'UPDATE_REQUIRED',
@@ -413,8 +464,8 @@ describe('PharmacyWalletSettings', () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({
       success: true, program_status: 'draft', policy_version: 1,
-      policy: { issuance_enabled: true, monthly_budget: 250, maximum_reward_per_sale: 250,
-        expiry_days: 180, margin_tiers: [{ reward_rate_percent: 1 }, { reward_rate_percent: 2 }, { reward_rate_percent: 3 }] }
+      policy: completePolicy({ issuance_enabled: true, monthly_budget: 250, maximum_reward_per_sale: 250,
+        expiry_days: 180, margin_tiers: [{ minimum_margin_percent: 15, reward_rate_percent: 1 }, { minimum_margin_percent: 25, reward_rate_percent: 2 }, { minimum_margin_percent: 40, reward_rate_percent: 3 }] })
     });
     mocks.getCompatibility.mockRejectedValue(new Error('FIN01 discovery unavailable'));
 
@@ -434,7 +485,7 @@ describe('PharmacyWalletSettings', () => {
       success: true,
       program_status: 'draft',
       policy_version: 4,
-      policy: {
+      policy: completePolicy({
         reference_reward_rate_percent: 2,
         margin_tiers: [
           { minimum_margin_percent: 15, reward_rate_percent: 1 },
@@ -451,7 +502,7 @@ describe('PharmacyWalletSettings', () => {
         excluded_product_ids: [],
         excluded_category_ids: [],
         excluded_laboratory_ids: []
-      }
+      })
     });
     mocks.transitionProgram.mockResolvedValue({
       success: true, transition: 'activate', program_status: 'active', policy_version: 4
@@ -511,7 +562,7 @@ describe('PharmacyWalletSettings', () => {
 
   it('treats a P0001 pharmacy eligibility loss as unavailable during compatibility discovery', async () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
     mocks.getCompatibility.mockRejectedValue({
       code: 'P0001',
       message: 'LOYALTY_PHARMACY_PRO_CLOUD_REQUIRED',
@@ -526,15 +577,21 @@ describe('PharmacyWalletSettings', () => {
     expect(screen.queryByRole('button', { name: 'Reintentar consulta' })).not.toBeInTheDocument();
   });
 
-  it('reads the specific P0001 message and preserves draft and persisted policy state after save rejection', async () => {
+  it('preserves a conflicted draft until the operator explicitly reloads the current policy', async () => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({
+    mocks.getPolicy.mockResolvedValueOnce({
       success: true,
       program_status: 'draft',
       policy_version: 7,
       monthly_budget_limit: 100,
-      policy: { monthly_budget: 100 }
+      policy: completePolicy({ monthly_budget: 100 })
+    }).mockResolvedValueOnce({
+      success: true,
+      program_status: 'draft',
+      policy_version: 8,
+      monthly_budget_limit: 400,
+      policy: completePolicy({ monthly_budget: 400 })
     });
     mocks.savePolicy.mockRejectedValue({
       code: 'P0001',
@@ -555,6 +612,15 @@ describe('PharmacyWalletSettings', () => {
     expect(monthlyBudget).toHaveValue(250);
     expect(screen.getByText(/Presupuesto del mes/)).toHaveTextContent('$0.00 / $100.00');
     expect(screen.queryByText(/Internal SQL statement|Refresh transaction snapshot/)).not.toBeInTheDocument();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Guardar política' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Recargar política actual y descartar este borrador' }));
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(400));
+    expect(screen.getByText('Versión 8')).toBeInTheDocument();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(2);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -565,7 +631,7 @@ describe('PharmacyWalletSettings', () => {
   ])('maps the P0001 domain cause %s to a safe explanation', async (domainMessage, expectedMessage) => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
-    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: {} });
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
     mocks.savePolicy.mockRejectedValue({
       code: 'P0001', message: domainMessage, details: 'database detail', hint: 'sql hint'
     });
@@ -586,7 +652,7 @@ describe('PharmacyWalletSettings', () => {
       program_status: 'draft',
       policy_version: 4,
       monthly_budget_used: 0,
-      policy: {
+      policy: completePolicy({
         issuance_enabled: true,
         redemption_enabled: false,
         monthly_budget: 250,
@@ -597,7 +663,7 @@ describe('PharmacyWalletSettings', () => {
           { minimum_margin_percent: 25, reward_rate_percent: 2 },
           { minimum_margin_percent: 40, reward_rate_percent: 3 }
         ]
-      }
+      })
     });
     mocks.transitionProgram.mockRejectedValue({
       code: 'P0001',
@@ -627,7 +693,7 @@ describe('PharmacyWalletSettings', () => {
         success: true,
         program_status: 'draft',
         policy_version: 0,
-        policy: {
+      policy: completePolicy({
           reference_reward_rate_percent: 4,
           margin_tiers: [],
           expiry_days: 90,
@@ -640,7 +706,7 @@ describe('PharmacyWalletSettings', () => {
           excluded_product_ids: [],
           excluded_category_ids: [],
           excluded_laboratory_ids: []
-        }
+      })
       });
 
     render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
@@ -664,7 +730,7 @@ describe('PharmacyWalletSettings', () => {
       deficit_balance_total: 0,
       monthly_budget_used: 10,
       monthly_budget_limit: 100,
-      policy: { minimum_available_balance: 10 }
+      policy: completePolicy({ minimum_available_balance: 10 })
     };
     mocks.getPolicy.mockResolvedValueOnce(firstPolicy).mockReturnValueOnce(new Promise(() => {}));
     const view = render(
@@ -687,5 +753,40 @@ describe('PharmacyWalletSettings', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/Verificando el contexto|Consultando configuración cloud/);
     expect(screen.queryByText('Versión 7')).not.toBeInTheDocument();
     expect(screen.queryByText(/3 cuentas/)).not.toBeInTheDocument();
+  });
+
+  it('does not let a late save confirmation from tenant A replace tenant B policy', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    let confirmOldSave;
+    mocks.getPolicy.mockResolvedValueOnce({
+      success: true, program_status: 'draft', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    }).mockResolvedValueOnce({
+      success: true, program_status: 'draft', policy_version: 9,
+      policy: completePolicy({ monthly_budget: 400 })
+    });
+    mocks.savePolicy.mockImplementation(() => new Promise((resolve) => { confirmOldSave = resolve; }));
+
+    const view = render(
+      <PharmacyWalletSettings licenseKey="license-a" contextKey="tenant-a:license-a" captureSettingsAction={captureSettingsAction} />
+    );
+    const oldBudget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(oldBudget);
+    await user.type(oldBudget, '250');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    await waitFor(() => expect(confirmOldSave).toBeTypeOf('function'));
+
+    view.rerender(
+      <PharmacyWalletSettings licenseKey="license-b" contextKey="tenant-b:license-b" captureSettingsAction={captureSettingsAction} />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/Verificando el contexto|Consultando configuración cloud/);
+    await screen.findByText('Versión 9');
+
+    confirmOldSave(confirmedSave({ monthly_budget: 250 }, 8));
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(400));
+    expect(screen.getByText('Versión 9')).toBeInTheDocument();
+    expect(screen.queryByText('Versión 8')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Política guardada en la versión 8/)).not.toBeInTheDocument();
   });
 });

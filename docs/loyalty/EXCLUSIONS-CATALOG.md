@@ -1,8 +1,8 @@
-# LOY-EXCLUSIONS-CATALOG-01
+# LOY-EXCLUSIONS-CATALOG-01 · Administrador visual (fase 2)
 
 ## Alcance
 
-Este contrato prepara consultas y validación para el administrador visual futuro. No cambia el formulario actual ni las reglas económicas del monedero. La política conserva `excluded_product_ids`, `excluded_category_ids` y `excluded_laboratory_ids` como arrays de texto; no se agregan campos obligatorios.
+Este documento cubre el contrato Cloud y la integración visual del administrador de exclusiones en Fidelización → Monedero de farmacia. La política conserva exactamente `excluded_product_ids`, `excluded_category_ids` y `excluded_laboratory_ids` como arrays de texto; no se agregan campos obligatorios ni se cambian reglas económicas.
 
 ## Fuentes de autoridad
 
@@ -158,14 +158,27 @@ No se limpian arrays históricos ni se convierten aliases durante lectura o guar
 
 Errores de consulta/resolución no implican escritura. La interfaz no debe guardar ni cambiar el estado del programa por completar una búsqueda.
 
-## Integración del PR 2
+## Integración visual y flujo
 
-1. Buscar por tipo y query; conservar `nextCursor` por conjunto de resultados.
-2. Mantener selección y borrador fuera de la página consultada, usando IDs canónicos de `searchLoyaltyExclusionCatalog`.
-3. Resolver arrays persistidos para nombres/estados sin sustituir `storedId` automáticamente.
-4. Tratar `selectable: false` y estados no Cloud-confirmados como no seleccionables.
-5. Enviar al guardado únicamente arrays `excluded_*_ids` ya editados con IDs canónicos Cloud. No implementar selección global ilimitada; selección por criterio requeriría un contrato separado, explícito y acotado.
-6. No recalcular la elegibilidad económica en React: checkout sigue usando su autoridad Cloud actual.
+`PharmacyLoyaltyPage` mantiene la carga diferida de `PharmacyWalletSettings`. El módulo `LoyaltyExclusionManager` y su hoja CSS se cargan dentro de esa superficie Cloud; no se importan en el cierre de arranque offline del POS ni cambian los límites PWA.
+
+- El formulario reemplaza los tres campos de texto por un resumen de productos, categorías y laboratorios con conteos `n/500`, referencias visibles y retiro individual. Para una lista histórica larga muestra 20 referencias por bloque y permite expandirla; el conteo, el resolver y el payload conservan todas las ocurrencias.
+- “Administrar exclusiones” abre un diálogo accesible con pestañas por entidad. La apertura autoriza una primera página alfabética limitada; el texto requiere tres caracteres, la consulta admite hasta 120, y Buscar permite repetirla. El estado de catálogo usa activo/inactivo/archivado. Las categorías y laboratorios Cloud se pueden agregar a la política o aplicar como filtros combinables de producto.
+- Cada página tiene 25 filas (máximo contractual 50) y continúa solo con `nextCursor`. No hay offsets, conteo de productos afectados ni selección global. La consulta, el cambio de filtros y la paginación no escriben.
+- Solo una fila devuelta y verificada por Cloud con ID canónico, `status: 'active'` y `selectable: true` puede añadirse. Alias Local, IDs manuales, registros desconocidos y archivados no se convierten en selección nueva. Las etiquetas de laboratorio por alias solo aparecen con la evidencia descrita arriba.
+- El borrador conserva los tres arrays de la política tal como se recibieron: orden, duplicados, espacios y longitud de cada string. No se parsean desde texto, normalizan, deduplican ni truncan al abrir o al editar campos económicos. Retirar usa el índice de una ocurrencia y un guardado de solo economía vuelve a enviar las referencias exactas.
+- Un nuevo ID duplicado se rechaza en cliente y el servidor sigue siendo autoritativo. Se admite la referencia 500; la 501 se rechaza. Un duplicado histórico no se elimina por agrupar visualmente.
+- “Cerrar” el diálogo conserva el borrador. El pie del diálogo y el estado “Hay cambios en el borrador que todavía no están guardados en Cloud” distinguen los cambios locales de la versión persistida. El guardado requiere `saveLoyaltyProgramPolicy`, `expectedVersion`, `settings_controls` y confirmación completa del servidor. Un éxito solo se presenta después de una respuesta confirmada con política y versión.
+- Una respuesta `LOYALTY_POLICY_VERSION_CONFLICT` conserva el borrador y desactiva Guardar. La persona puede revisar o pulsar “Recargar política actual y descartar este borrador”. No hay reintento automático ni cambio automático de `expectedVersion`.
+- Un programa cerrado queda de solo lectura. El formulario marca cambios pendientes y bloquea transiciones hasta guardar; Guardar política no llama a transiciones. Activación, suspensión, reanudación y cierre siguen sus acciones existentes. FIN01 y las reglas económicas de acumulación/canje no se editan desde el administrador de exclusiones.
+
+## Autoridad, contexto y errores
+
+La página solo monta la configuración cuando `evaluatePharmacyLoyaltyAccess` autoriza Farmacia Pro Cloud. Cada RPC y acción captura/revalida el handle `settings_controls`, actor, sesión, licencia y generación física del tenant. La clave de contexto incluye elegibilidad, actor y generación. Al cambiar de contexto, la UI oculta inmediatamente el estado anterior antes del efecto de recarga; el diálogo se desmonta y cancela consultas. Respuestas de búsqueda, resolución, guardado o transición obsoletas no pueden actualizar el tenant actual.
+
+Los errores de búsqueda se presentan como “no se pudo verificar”, no como lista vacía; “sin coincidencias” solo se muestra tras una página Cloud confirmada. Los errores de resolución mantienen los IDs históricos en el borrador con estado no verificado. Una pérdida de permiso o elegibilidad cierra la autoridad de edición. El límite y la validación vuelven a comprobarse antes de construir el payload, y el servidor conserva la validación de permisos, tenant y OCC.
+
+La UI no implementa ni sustituye `settings_controls`, validación de licencia, identidad de actor, runtime físico o permisos del servidor. No usa consultas directas a tablas Cloud ni almacena resultados del catálogo en estado global.
 
 ## Limitaciones
 
@@ -173,7 +186,8 @@ Errores de consulta/resolución no implican escritura. La interfaz no debe guard
 - Un hard delete o un ID ajeno se muestra como `unknown`; no se consulta otro tenant para diferenciarlos. Un ID Local pendiente/conflictivo solo se etiqueta si existe una fila Local de la licencia actual.
 - Alias de laboratorio sin FK canónica ni `clientIds` sincronizado no se infieren por similitud de nombre.
 - La migración requiere la extensión PostgreSQL `pg_trgm` en el esquema `extensions` para índices de búsqueda parcial. Está declarada en la migración y no se instaló en Supabase por este cambio.
+- La disponibilidad de una firma RPC en el catálogo del proyecto no demuestra acceso de un operador ni ejecución bajo un tenant Farmacia PRO específico. La aceptación integrada debe repetirse en un entorno autorizado después de desplegar/verificar las migraciones de #759.
 
-## Validación
+## Validación y evidencia
 
-El contrato de servicio tiene pruebas Vitest y el runner LOY-FOUNDATION de PostgreSQL puede aplicar esta migración más `supabase/tests/loy_exclusions_catalog_01_postgres.sql` dentro de su base loopback descartable. La verificación SQL real queda pendiente cuando dicho runner no esté disponible; los tests de contrato por texto no sustituyen aplicar la migración a PostgreSQL.
+Las pruebas permanentes de `LoyaltyExclusionManager`, `PharmacyWalletSettings`, el borrador y `loyaltyWalletExclusionCatalog` cubren búsqueda Cloud, cursor, cancelación, filtros, estado histórico, duplicados, límite 500, OCC y contexto. `scripts/qa/loy-exclusions-ui-02/browser.mjs` recorre Chromium con servicios sintéticos explícitos y conserva capturas en su directorio de salida; no representa acceso a Cloud. El runner LOY-FOUNDATION de PostgreSQL puede aplicar esta migración más `supabase/tests/loy_exclusions_catalog_01_postgres.sql` en una base loopback descartable. Las pruebas de contrato por texto, Vitest, QA con backend simulado o metadatos `pg_proc` no equivalen a esa ejecución SQL ni a una consulta autorizada real desde el navegador.

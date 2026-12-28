@@ -1,0 +1,68 @@
+{
+  "status": "PASS",
+  "browser": "Chromium 156.0.8078.79",
+  "simulatedBackend": true,
+  "liveCloudCalls": false,
+  "viewports": [
+    {
+      "width": 360,
+      "height": 640
+    },
+    {
+      "width": 390,
+      "height": 844
+    },
+    {
+      "width": 768,
+      "height": 1024
+    },
+    {
+      "width": 1280,
+      "height": 720
+    }
+  ],
+  "results": [
+    {
+      "viewport": "360x640",
+      "pageOverflow": false,
+      "dialogOverflow": false,
+      "focusRestored": true
+    },
+    {
+      "viewport": "390x844",
+      "pageOverflow": false,
+      "dialogOverflow": false,
+      "focusRestored": true
+    },
+    {
+      "viewport": "768x1024",
+      "pageOverflow": false,
+      "dialogOverflow": false,
+      "focusRestored": true
+    },
+    {
+      "viewport": "1280x720",
+      "pageOverflow": false,
+      "dialogOverflow": false,
+      "focusRestored": true
+    },
+    {
+      "flow": "search, filters, pagination, errors, draft, confirmed save",
+      "saveCount": 1,
+      "transitionCount": 0
+    }
+  ],
+  "pageErrors": [],
+  "screenshots": [
+    "form-360x640.png",
+    "dialog-360x640.png",
+    "form-390x844.png",
+    "dialog-390x844.png",
+    "form-768x1024.png",
+    "dialog-768x1024.png",
+    "form-1280x720.png",
+    "dialog-1280x720.png",
+    "dialog-scrolled-360x640.png",
+    "dialog-populated-1280x720.png"
+  ]
+}

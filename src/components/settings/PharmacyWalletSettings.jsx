@@ -1,11 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getLoyaltyProgramPolicy,
   getLoyaltyFin01Compatibility,
   saveLoyaltyProgramPolicy,
   transitionLoyaltyProgram
 } from '../../services/salesCloud/loyaltyWalletRepository';
+import {
+  copyStoredExclusionIds,
+  LOYALTY_EXCLUSION_POLICY_FIELDS,
+  validateStoredExclusionIds
+} from '../../services/salesCloud/loyaltyWalletExclusionDraft';
 import './PharmacyWalletSettings.css';
+
+const LoyaltyExclusionManager = lazy(() => import('./LoyaltyExclusionManager'));
 
 const DEFAULT_POLICY = {
   reference_reward_rate_percent: 2,
@@ -26,17 +33,11 @@ const DEFAULT_POLICY = {
   excluded_laboratory_ids: []
 };
 
-const displayList = (value) => (Array.isArray(value)
-  ? value.join('\n')
-  : typeof value === 'string' ? value : '');
-const parseList = (value) => displayList(value).split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
-const toForm = (policy = {}) => ({
+const toForm = (policy = {}, { strictExclusions = false } = {}) => ({
   ...DEFAULT_POLICY,
   ...policy,
   margin_tiers: Array.isArray(policy.margin_tiers) ? policy.margin_tiers : DEFAULT_POLICY.margin_tiers,
-  excluded_product_ids: displayList(policy.excluded_product_ids),
-  excluded_category_ids: displayList(policy.excluded_category_ids),
-  excluded_laboratory_ids: displayList(policy.excluded_laboratory_ids)
+  ...copyStoredExclusionIds(policy, { strict: strictExclusions })
 });
 
 const parseDecimal = (value, { maxDecimals, min = 0, max }) => {
@@ -68,12 +69,6 @@ const NUMBER_FIELD_RULES = Object.freeze({
   monthly_budget: { rule: 'money', message: 'Presupuesto mensual: usa un importe de 0 a 999,999,999,999 con hasta 2 decimales.' },
   maximum_reward_per_sale: { rule: 'money', message: 'Recompensa máxima por venta: usa un importe de 0 a 999,999,999,999 con hasta 2 decimales.' }
 });
-const EXCLUSION_FIELDS = Object.freeze([
-  ['excluded_product_ids', 'Productos excluidos', 'productos'],
-  ['excluded_category_ids', 'Categorías excluidas', 'categorías'],
-  ['excluded_laboratory_ids', 'Laboratorios excluidos', 'laboratorios']
-]);
-
 const normalizedNumber = (key, value) => parseDecimal(value, DECIMAL_RULES[NUMBER_FIELD_RULES[key].rule])?.number;
 const numberValue = (value) => Number(value);
 const validatePolicy = (policy = {}) => {
@@ -111,10 +106,11 @@ const validatePolicy = (policy = {}) => {
     });
   }
 
-  EXCLUSION_FIELDS.forEach(([key, , label]) => {
-    if (parseList(policy[key]).length > 500) {
-      errors[key] = `Las exclusiones de ${label} admiten un máximo de 500 elementos.`;
-    }
+  const exclusionValidation = validateStoredExclusionIds(Object.fromEntries(
+    Object.entries(LOYALTY_EXCLUSION_POLICY_FIELDS).map(([type, field]) => [type, policy[field]])
+  ));
+  Object.entries(LOYALTY_EXCLUSION_POLICY_FIELDS).forEach(([type, field]) => {
+    if (!exclusionValidation[type].valid) errors[field] = exclusionValidation[type].message;
   });
 
   return errors;
@@ -178,6 +174,9 @@ const friendlyError = (error, action = 'guardar') => {
   if (matches('LOYALTY_POLICY_VALUE_OUT_OF_RANGE')) return 'La política contiene un porcentaje, importe o vigencia fuera de los límites permitidos.';
   if (matches('LOYALTY_POLICY_TIER_INVALID')) return 'Los tres márgenes deben ser estrictamente ascendentes y las tasas deben estar dentro de sus límites.';
   if (matches('LOYALTY_POLICY_EXCLUSIONS_INVALID')) return 'Revisa las listas de exclusión: cada una admite hasta 500 elementos.';
+  if (matches('LOYALTY_POLICY_EXCLUSIONS_RESPONSE_INVALID')) return 'Cloud devolvió una política de exclusiones que no se pudo confirmar. Recarga la política antes de guardar.';
+  if (matches('LOYALTY_EXCLUSION_REFERENCE_INVALID')) return 'Cloud rechazó una referencia nueva. Revisa las selecciones y vuelve a consultar el catálogo.';
+  if (matches('LOYALTY_EXCLUSION_DUPLICATE')) return 'Cloud rechazó una referencia duplicada. El borrador se conserva para revisión.';
   if (matches('ACTIVATION_CONFIRMATION_REQUIRED')) return 'Confirma la activación con la frase solicitada.';
   if (matches('CLOSURE_CONFIRMATION_REQUIRED')) return 'Confirma el cierre con la frase solicitada.';
   if (matches('MONTHLY_BUDGET_BELOW_USAGE')) return 'El presupuesto mensual es menor que el monto ya utilizado.';
@@ -229,12 +228,20 @@ const createInitialState = (contextKey) => ({
   error: null,
   loadError: null,
   saved: false,
+  dirty: false,
+  versionConflict: false,
   contextKey
 });
 
 export default function PharmacyWalletSettings({ licenseKey, contextKey = licenseKey, captureSettingsAction }) {
   const requestContextKey = contextKey || licenseKey || 'unknown';
-  const [state, setState] = useState(() => createInitialState(requestContextKey));
+  const requestContextKeyRef = useRef(requestContextKey);
+  requestContextKeyRef.current = requestContextKey;
+  const isRequestContextCurrent = () => requestContextKeyRef.current === requestContextKey;
+  const [rawState, setState] = useState(() => createInitialState(requestContextKey));
+  // A context change is visible during render, before effects run. Hide the old
+  // tenant's data immediately instead of waiting for the load effect to clear it.
+  const state = rawState.contextKey === requestContextKey ? rawState : createInitialState(requestContextKey);
   const validationErrors = validatePolicy(state.policy);
   const hasValidationErrors = Object.keys(validationErrors).length > 0;
   const [retryCount, setRetryCount] = useState(0);
@@ -242,6 +249,57 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   const [confirmationText, setConfirmationText] = useState('');
   const transitionOperationRef = useRef(null);
   const confirmationInputRef = useRef(null);
+  const exclusionIdsByType = useMemo(() => ({
+    product: state.policy.excluded_product_ids,
+    category: state.policy.excluded_category_ids,
+    laboratory: state.policy.excluded_laboratory_ids
+  }), [state.policy.excluded_product_ids, state.policy.excluded_category_ids, state.policy.excluded_laboratory_ids]);
+
+  const handleAuthorityLost = useCallback((expectedContextKey, reason) => {
+    setState((current) => {
+      if (current.contextKey !== expectedContextKey || expectedContextKey !== requestContextKey) return current;
+      if (reason === 'license') {
+        return {
+          ...createInitialState(requestContextKey),
+          loading: false,
+          unavailable: true,
+          unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
+        };
+      }
+      return {
+        ...createInitialState(requestContextKey),
+        loading: false,
+        loadError: 'La sesión o el permiso de configuración cambió. Vuelve a verificar tu acceso.'
+      };
+    });
+  }, [requestContextKey]);
+
+  const updateExclusionIds = (type, nextIds, actorHandle) => {
+    const field = LOYALTY_EXCLUSION_POLICY_FIELDS[type];
+    if (!field) return;
+    try {
+      if (typeof actorHandle?.assertCurrent !== 'function') throw new Error('ACTOR_CONTEXT_STALE');
+      actorHandle.assertCurrent('settings_controls');
+    } catch {
+      handleAuthorityLost(requestContextKey, 'permission');
+      return;
+    }
+    setState((current) => {
+      if (current.contextKey !== requestContextKey) return current;
+      const previous = current.policy[field];
+      const next = typeof nextIds === 'function' ? nextIds(previous) : nextIds;
+      if (!Array.isArray(next) || next.length > 500 || next.some((id) => typeof id !== 'string' || !id.trim())) {
+        return { ...current, error: 'La lista de exclusiones no cumple el límite o el formato admitido.' };
+      }
+      return {
+        ...current,
+        saved: false,
+        dirty: true,
+        error: current.versionConflict ? current.error : null,
+        policy: { ...current.policy, [field]: next }
+      };
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -305,9 +363,9 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         loading: false, saving: false, unavailable: false,
         version: Number(result.policy_version || 0),
         status: result.program_status || 'draft',
-        metrics: result, policy: toForm(result.policy),
+        metrics: result, policy: toForm(result.policy, { strictExclusions: true }),
         fin01Compatibility: compatibilityRead.status === 'fulfilled' ? compatibilityRead.value : null,
-        error: null, loadError: null, saved: false,
+        error: null, loadError: null, saved: false, versionConflict: false,
         contextKey: requestContextKey
       });
     }).catch((error) => {
@@ -345,14 +403,16 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   const update = (key, value) => setState((current) => ({
     ...current,
     saved: false,
-    error: null,
+    dirty: true,
+    error: current.versionConflict ? current.error : null,
     policy: { ...current.policy, [key]: value }
   }));
 
   const updateTier = (index, key, value) => setState((current) => ({
     ...current,
     saved: false,
-    error: null,
+    dirty: true,
+    error: current.versionConflict ? current.error : null,
     policy: {
       ...current.policy,
       margin_tiers: current.policy.margin_tiers.map((tier, tierIndex) => (
@@ -363,14 +423,25 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
 
   const save = async (event) => {
     event.preventDefault();
-    if (state.saving || state.transitioning || state.loading || state.unavailable || state.loadError || state.status === 'closed') return;
+    if (state.saving || state.transitioning || state.loading || state.unavailable || state.loadError || state.status === 'closed' || state.versionConflict) return;
     if (Object.keys(validatePolicy(state.policy)).length > 0) return;
     let handle;
     try {
       handle = captureSettingsAction('settings_controls');
       handle.assertCurrent('settings_controls');
     } catch {
-      setState((current) => ({ ...current, error: 'La sesión o el permiso de configuración cambió. Vuelve a abrir esta sección.' }));
+      setState((current) => current.contextKey === requestContextKey
+        ? { ...current, error: 'La sesión o el permiso de configuración cambió. Vuelve a abrir esta sección.' }
+        : current);
+      return;
+    }
+    let exactExclusionArrays;
+    try {
+      exactExclusionArrays = copyStoredExclusionIds(state.policy, { strict: true });
+    } catch {
+      setState((current) => current.contextKey === requestContextKey
+        ? { ...current, error: 'No se pudieron validar las referencias históricas. Recarga la política antes de guardar.' }
+        : current);
       return;
     }
     const policy = {
@@ -385,22 +456,24 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       maximum_redemption_percent: normalizedNumber('maximum_redemption_percent', state.policy.maximum_redemption_percent),
       monthly_budget: normalizedNumber('monthly_budget', state.policy.monthly_budget),
       maximum_reward_per_sale: normalizedNumber('maximum_reward_per_sale', state.policy.maximum_reward_per_sale),
-      excluded_product_ids: parseList(state.policy.excluded_product_ids),
-      excluded_category_ids: parseList(state.policy.excluded_category_ids),
-      excluded_laboratory_ids: parseList(state.policy.excluded_laboratory_ids)
+      ...exactExclusionArrays
     };
-    setState((current) => ({ ...current, saving: true, error: null, saved: false }));
+    setState((current) => current.contextKey === requestContextKey
+      ? { ...current, saving: true, error: null, saved: false }
+      : current);
     try {
       const result = await saveLoyaltyProgramPolicy({
         licenseKey, expectedVersion: state.version, policy, actorHandle: handle
       });
+      if (!isRequestContextCurrent()) return;
       handle.assertCurrent('settings_controls');
       if (result?.success !== true) {
         throw result || new Error('LOYALTY_POLICY_SAVE_FAILED');
       }
-      const savedPolicy = toForm({ ...policy, ...(result.policy || {}) });
-      setState((current) => ({
-        ...current, saving: false, saved: true, version: Number(result.policy_version || current.version),
+      const confirmedExclusionArrays = copyStoredExclusionIds(result.policy, { strict: true });
+      const savedPolicy = toForm({ ...policy, ...(result.policy || {}), ...confirmedExclusionArrays }, { strictExclusions: true });
+      setState((current) => current.contextKey !== requestContextKey ? current : ({
+        ...current, saving: false, saved: true, dirty: false, versionConflict: false, version: Number(result.policy_version || current.version),
         status: result.program_status || current.status, policy: savedPolicy, error: null,
         metrics: {
           ...(current.metrics || {}),
@@ -412,35 +485,35 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         }
       }));
     } catch (error) {
+      if (!isRequestContextCurrent()) return;
       try { handle.assertCurrent('settings_controls'); } catch {
-        setState({
-          ...createInitialState(requestContextKey),
-          loading: false,
-          loadError: 'La sesión o el permiso de configuración cambió. Vuelve a verificar tu acceso.'
-        });
+        handleAuthorityLost(requestContextKey, 'permission');
         return;
       }
       if (isPharmacyLicenseRequired(error)) {
-        setState({
-          ...createInitialState(requestContextKey),
-          loading: false,
-          unavailable: true,
-          unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
-        });
+        handleAuthorityLost(requestContextKey, 'license');
         return;
       }
-      setState((current) => ({ ...current, saving: false, error: friendlyError(error, 'guardar') }));
+      setState((current) => current.contextKey !== requestContextKey ? current : ({
+        ...current,
+        saving: false,
+        saved: false,
+        versionConflict: errorSignals(error).some((signal) => signal.includes('LOYALTY_POLICY_VERSION_CONFLICT') || signal.includes('VERSION_CONFLICT')),
+        error: friendlyError(error, 'guardar')
+      }));
     }
   };
 
   const requestTransition = async (transition) => {
-    if (state.saving || state.transitioning || state.loading || state.unavailable || state.loadError) return;
+    if (state.saving || state.transitioning || state.loading || state.unavailable || state.loadError || state.dirty) return;
     let handle;
     try {
       handle = captureSettingsAction('settings_controls');
       handle.assertCurrent('settings_controls');
     } catch {
-      setState((current) => ({ ...current, error: 'La sesión o el permiso de configuración cambió. Vuelve a abrir esta sección.' }));
+      setState((current) => current.contextKey === requestContextKey
+        ? { ...current, error: 'La sesión o el permiso de configuración cambió. Vuelve a abrir esta sección.' }
+        : current);
       return;
     }
 
@@ -448,7 +521,9 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
     if (transitionOperationRef.current?.signature !== operationSignature) {
       const idempotencyKey = globalThis.crypto?.randomUUID?.();
       if (!idempotencyKey) {
-        setState((current) => ({ ...current, error: 'No se pudo crear una clave segura para esta operación. Recarga la página e inténtalo de nuevo.' }));
+        setState((current) => current.contextKey === requestContextKey
+          ? { ...current, error: 'No se pudo crear una clave segura para esta operación. Recarga la página e inténtalo de nuevo.' }
+          : current);
         return;
       }
       transitionOperationRef.current = { signature: operationSignature, idempotencyKey };
@@ -457,7 +532,9 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
     const confirmation = ['activate', 'resume'].includes(transition)
       ? 'ACTIVATE PHARMACY WALLET'
       : transition === 'close' ? 'CLOSE PHARMACY WALLET' : null;
-    setState((current) => ({ ...current, transitioning: true, error: null, saved: false }));
+    setState((current) => current.contextKey === requestContextKey
+      ? { ...current, transitioning: true, error: null, saved: false }
+      : current);
     try {
       const result = await transitionLoyaltyProgram({
         licenseKey,
@@ -468,6 +545,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         confirmation,
         actorHandle: handle
       });
+      if (!isRequestContextCurrent()) return;
       handle.assertCurrent('settings_controls');
       if (result?.success !== true) {
         // A returned rejection is definitive and audited; an explicit retry
@@ -476,12 +554,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         if (isPharmacyLicenseRequired(result)) {
           setPendingTransition(null);
           setConfirmationText('');
-          setState({
-            ...createInitialState(requestContextKey),
-            loading: false,
-            unavailable: true,
-            unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
-          });
+          handleAuthorityLost(requestContextKey, 'license');
           return;
         }
         if (['STATUS_CONFLICT', 'VERSION_CONFLICT', 'IDEMPOTENCY_CONFLICT'].some((token) => (
@@ -492,7 +565,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           setConfirmationText('');
           setRetryCount((current) => current + 1);
         }
-        setState((current) => ({ ...current, transitioning: false, error: friendlyError(result, 'cambiar estado') }));
+        setState((current) => current.contextKey !== requestContextKey ? current : ({ ...current, transitioning: false, error: friendlyError(result, 'cambiar estado') }));
         return;
       }
 
@@ -500,7 +573,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         transitionOperationRef.current = null;
         setPendingTransition(null);
         setConfirmationText('');
-        setState((current) => ({ ...current, transitioning: false }));
+        setState((current) => current.contextKey !== requestContextKey ? current : ({ ...current, transitioning: false }));
         setRetryCount((current) => current + 1);
         return;
       }
@@ -508,7 +581,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       transitionOperationRef.current = null;
       setPendingTransition(null);
       setConfirmationText('');
-      setState((current) => ({
+      setState((current) => current.contextKey !== requestContextKey ? current : ({
         ...current,
         transitioning: false,
         saved: false,
@@ -524,30 +597,22 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         }
       }));
     } catch (error) {
+      if (!isRequestContextCurrent()) return;
       try { handle.assertCurrent('settings_controls'); } catch {
         transitionOperationRef.current = null;
         setPendingTransition(null);
         setConfirmationText('');
-        setState({
-          ...createInitialState(requestContextKey),
-          loading: false,
-          loadError: 'La sesión o el permiso de configuración cambió. Vuelve a verificar tu acceso.'
-        });
+        handleAuthorityLost(requestContextKey, 'permission');
         return;
       }
       if (isPharmacyLicenseRequired(error)) {
         transitionOperationRef.current = null;
         setPendingTransition(null);
         setConfirmationText('');
-        setState({
-          ...createInitialState(requestContextKey),
-          loading: false,
-          unavailable: true,
-          unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
-        });
+        handleAuthorityLost(requestContextKey, 'license');
         return;
       }
-      setState((current) => ({ ...current, transitioning: false, error: friendlyError(error, 'cambiar estado') }));
+      setState((current) => current.contextKey !== requestContextKey ? current : ({ ...current, transitioning: false, error: friendlyError(error, 'cambiar estado') }));
     }
   };
 
@@ -590,6 +655,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           max={max}
           step={step}
           required
+          disabled={state.saving || state.status === 'closed'}
           aria-invalid={error ? 'true' : undefined}
           aria-describedby={describedBy}
           value={state.policy[key] ?? ''}
@@ -614,6 +680,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           max="100"
           step="0.0001"
           required
+          disabled={state.saving || state.status === 'closed'}
           aria-invalid={error ? 'true' : undefined}
           aria-describedby={error ? `${inputId}-error` : undefined}
           value={state.policy.margin_tiers[index]?.[key] ?? ''}
@@ -623,29 +690,6 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       </div>
     );
   };
-  const renderExclusionField = (key, label) => {
-    const inputId = `pharmacy-wallet-${key.replaceAll('_', '-')}`;
-    const hintId = `${inputId}-hint`;
-    const error = validationErrors[key];
-    const describedBy = [hintId, error ? `${inputId}-error` : null].filter(Boolean).join(' ');
-    return (
-      <div key={key} className="pharmacy-wallet-settings__field">
-        <label htmlFor={inputId}>{label}</label>
-        <textarea
-          id={inputId}
-          rows="3"
-          aria-invalid={error ? 'true' : undefined}
-          aria-describedby={describedBy}
-          value={state.policy[key]}
-          onChange={(event) => update(key, event.target.value)}
-          placeholder="Un ID por línea"
-        />
-        <small id={hintId}>Escribe un ID por línea o sepáralos con comas.</small>
-        {error && <span id={`${inputId}-error`} className="pharmacy-wallet-settings__field-error">{error}</span>}
-      </div>
-    );
-  };
-
   if (state.contextKey !== requestContextKey) {
     return <section className="ui-card pharmacy-wallet-settings" aria-busy="true"><h3>Monedero de farmacia</h3><p role="status">Verificando el contexto de la licencia…</p></section>;
   }
@@ -682,6 +726,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         <span className="pharmacy-wallet-settings__status">{state.status === 'draft' ? 'Borrador' : state.status === 'suspended' ? 'Suspendido' : state.status === 'active' ? 'Activo' : state.status === 'closed' ? 'Cerrado' : state.status}</span>
       </div>
       <p className="pharmacy-wallet-settings__notice" role="note">Guardar solo crea una versión de política; no cambia el estado del programa. La política inicial mantiene desactivadas la acumulación y el canje. La suspensión detiene nuevas emisiones, pero conserva los canjes que permita la política guardada.</p>
+      {state.dirty && <p className="pharmacy-wallet-settings__draft-status" role="status">Hay cambios en el borrador que todavía no están guardados en Cloud. Guarda la política antes de activar, suspender, reanudar o cerrar el programa.</p>}
       {state.metrics && <div className="pharmacy-wallet-settings__metrics" aria-label="Resumen del programa">
         <span>Versión {state.version}</span>
         <span>{Number(state.metrics.account_count || 0)} cuentas</span>
@@ -725,7 +770,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           {['draft', 'suspended'].includes(state.status) && <button
             className="ui-button ui-button--primary"
             type="button"
-            disabled={!canActivate || state.saving || state.transitioning}
+            disabled={!canActivate || state.saving || state.transitioning || state.dirty}
             aria-describedby={!canActivate ? 'pharmacy-wallet-activation-readiness' : undefined}
             onClick={() => startTransition(state.status === 'draft' ? 'activate' : 'resume')}
           >
@@ -734,13 +779,13 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           {state.status === 'active' && <button
             className="ui-button"
             type="button"
-            disabled={state.saving || state.transitioning}
+            disabled={state.saving || state.transitioning || state.dirty}
             onClick={() => startTransition('suspend')}
           >Suspender emisiones</button>}
           {['draft', 'suspended'].includes(state.status) && state.version > 0 && <button
             className="ui-button"
             type="button"
-            disabled={state.saving || state.transitioning}
+            disabled={state.saving || state.transitioning || state.dirty}
             onClick={() => startTransition('close')}
           >Cerrar programa</button>}
         </div>
@@ -792,7 +837,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           </div>
         </div>
       </div>}
-      <form onSubmit={save}>
+      <form onSubmit={save} aria-busy={state.saving}>
         <div className="pharmacy-wallet-settings__fields">
           {renderNumberField('reference_reward_rate_percent', 'Tasa de referencia (%)', { min: 0, max: 100, step: '0.0001' })}
           {renderNumberField('expiry_days', 'Vigencia de saldo (días)', { min: 1, max: 3650, step: 1 })}
@@ -812,17 +857,35 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         </fieldset>
 
         <div className="pharmacy-wallet-settings__toggles">
-          <label><input type="checkbox" checked={Boolean(state.policy.issuance_enabled)} onChange={(event) => update('issuance_enabled', event.target.checked)} /> Permitir acumulación cuando el programa esté activo</label>
-          <label><input type="checkbox" checked={Boolean(state.policy.redemption_enabled)} onChange={(event) => update('redemption_enabled', event.target.checked)} /> Permitir canje cuando el programa esté activo</label>
+          <label><input type="checkbox" disabled={state.saving || state.status === 'closed'} checked={Boolean(state.policy.issuance_enabled)} onChange={(event) => update('issuance_enabled', event.target.checked)} /> Permitir acumulación cuando el programa esté activo</label>
+          <label><input type="checkbox" disabled={state.saving || state.status === 'closed'} checked={Boolean(state.policy.redemption_enabled)} onChange={(event) => update('redemption_enabled', event.target.checked)} /> Permitir canje cuando el programa esté activo</label>
         </div>
 
-        <div className="pharmacy-wallet-settings__exclusions">
-          {EXCLUSION_FIELDS.map(([key, label]) => renderExclusionField(key, label))}
-        </div>
+        <Suspense fallback={<section className="loyalty-exclusion-manager" aria-busy="true"><p role="status">Cargando administrador Cloud de exclusiones…</p></section>}>
+          <LoyaltyExclusionManager
+            key={requestContextKey}
+            licenseKey={licenseKey}
+            contextKey={requestContextKey}
+            idsByType={exclusionIdsByType}
+            captureSettingsAction={captureSettingsAction}
+            onChange={updateExclusionIds}
+            onAuthorityLost={handleAuthorityLost}
+            readOnly={state.status === 'closed'}
+            saving={state.saving || state.transitioning}
+          />
+        </Suspense>
 
-        {state.error && <p className="ui-inline-error" role="alert">{state.error}</p>}
+        {state.error && <div className="ui-inline-error" role="alert">
+          <p>{state.error}</p>
+          {state.versionConflict && <>
+            <p>El borrador actual se conserva. Recargar lo reemplazará con la versión más reciente de Cloud.</p>
+            <button className="ui-button" type="button" onClick={() => setRetryCount((current) => current + 1)}>
+              Recargar política actual y descartar este borrador
+            </button>
+          </>}
+        </div>}
         {state.saved && <p className="pharmacy-wallet-settings__saved" role="status">Política guardada en la versión {state.version}. El estado del programa sigue siendo {state.status}.</p>}
-        <div className="pharmacy-wallet-settings__actions"><button className="ui-button ui-button--primary" type="submit" disabled={state.saving || state.transitioning || state.status === 'closed' || hasValidationErrors}>{state.saving ? 'Guardando…' : 'Guardar política'}</button></div>
+        <div className="pharmacy-wallet-settings__actions"><button className="ui-button ui-button--primary" type="submit" disabled={state.saving || state.transitioning || state.status === 'closed' || state.versionConflict || hasValidationErrors}>{state.saving ? 'Guardando…' : 'Guardar política'}</button></div>
       </form>
     </section>
   );
