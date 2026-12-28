@@ -44,13 +44,13 @@ function Harness({ initial = emptyIds(), onChangeSpy = vi.fn(), onAuthorityLost 
   />;
 }
 
-function ContextHarness({ contextKey }) {
+function ContextHarness({ contextKey, idsByType = emptyIds() }) {
   const tenant = contextKey.split(':')[0];
   return <LoyaltyExclusionManager
     key={contextKey}
     licenseKey={`license-${tenant}`}
     contextKey={contextKey}
-    idsByType={emptyIds()}
+    idsByType={idsByType}
     captureSettingsAction={captureSettingsAction}
     onChange={vi.fn()}
   />;
@@ -259,7 +259,138 @@ describe('LoyaltyExclusionManager', () => {
     mocks.search.mockResolvedValue(page('product', [cloudItem('p-1', 'Stale result')]));
     render(<Harness onAuthorityLost={onAuthorityLost} />);
     await user.click(screen.getByRole('button', { name: 'Administrar exclusiones' }));
-    await waitFor(() => expect(onAuthorityLost).toHaveBeenCalledWith('tenant-a:license-a:actor-a:g1', 'permission'));
+    await waitFor(() => expect(onAuthorityLost).toHaveBeenCalledWith('tenant-a:license-a:actor-a:g1', 'context'));
     expect(screen.queryByText('Stale result')).not.toBeInTheDocument();
   });
+
+  it('continues multiple Cloud pages in closed read-only mode and resets the cursor when a filter changes', async () => {
+    const user = userEvent.setup();
+    const onChangeSpy = vi.fn();
+    const cursor = (id) => ({ sortName: id, id, scope: { entityType: 'product', query: '', categoryId: null, laboratoryId: null, status: null } });
+    mocks.search.mockImplementation(async ({ cursor: requestCursor, status, entityType }) => {
+      if (status === 'active') return page(entityType, [cloudItem('filtered', 'Producto filtrado')]);
+      if (requestCursor?.id === 'p-1') return page(entityType, [cloudItem('p-2', 'Producto página dos')], { hasMore: true, nextCursor: cursor('p-2') });
+      if (requestCursor?.id === 'p-2') return page(entityType, [cloudItem('p-3', 'Producto página tres')]);
+      return page(entityType, [cloudItem('p-1', 'Producto página uno')], { hasMore: true, nextCursor: cursor('p-1') });
+    });
+    render(<Harness initial={{ product: ['historical'], category: [], laboratory: [] }} onChangeSpy={onChangeSpy} readOnly />);
+
+    await user.click(screen.getByRole('button', { name: 'Consultar catálogo' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Producto página uno')).toBeInTheDocument();
+    const more = within(dialog).getByRole('button', { name: 'Cargar más resultados' });
+    expect(more).toBeEnabled();
+    await user.click(more);
+    expect(await within(dialog).findByText('Producto página dos')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Cargar más resultados' }));
+    expect(await within(dialog).findByText('Producto página tres')).toBeInTheDocument();
+
+    await user.selectOptions(within(dialog).getByLabelText('Estado Cloud'), 'active');
+    expect(await within(dialog).findByText('Producto filtrado')).toBeInTheDocument();
+    expect(mocks.search).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: null, status: 'active' }));
+    expect(within(dialog).queryByRole('button', { name: 'Agregar al borrador' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Retirar ocurrencia/ })).not.toBeInTheDocument();
+    expect(onChangeSpy).not.toHaveBeenCalled();
+  });
+
+  it('treats ACTOR_PERMISSION_DENIED before an RPC as lost authority, not a retryable catalog error', async () => {
+    const user = userEvent.setup();
+    const onAuthorityLost = vi.fn();
+    captureSettingsAction.mockImplementationOnce(() => {
+      throw Object.assign(new Error('ACTOR_PERMISSION_DENIED'), { code: 'ACTOR_PERMISSION_DENIED' });
+    });
+    render(<Harness onAuthorityLost={onAuthorityLost} />);
+    await user.click(screen.getByRole('button', { name: 'Administrar exclusiones' }));
+    await waitFor(() => expect(onAuthorityLost).toHaveBeenCalledWith('tenant-a:license-a:actor-a:g1', 'permission'));
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Reintentar consulta' })).not.toBeInTheDocument();
+  });
+
+  it('discards a late resolution from tenant A after switching to tenant B', async () => {
+    let resolveTenantA;
+    mocks.resolve.mockImplementationOnce(() => new Promise((resolve) => { resolveTenantA = resolve; }))
+      .mockImplementationOnce(async ({ idsByType }) => ({
+        source: 'cloud', verified: true,
+        itemsByType: Object.fromEntries(Object.entries(idsByType).map(([type, ids]) => [type, ids.map((storedId) => ({
+          storedId, canonicalId: storedId, name: 'Nombre privado tenant B', status: 'active', identitySource: 'cloud'
+        }))]))
+      }));
+    const idsByType = { product: ['same-id'], category: [], laboratory: [] };
+    const view = render(<ContextHarness contextKey="tenant-a:license-a:actor-a:g1" idsByType={idsByType} />);
+    await waitFor(() => expect(resolveTenantA).toBeTypeOf('function'));
+    view.rerender(<ContextHarness contextKey="tenant-b:license-b:actor-b:g2" idsByType={idsByType} />);
+    expect(await screen.findByText('Nombre privado tenant B')).toBeInTheDocument();
+    resolveTenantA({ source: 'cloud', verified: true, itemsByType: {
+      product: [{ storedId: 'same-id', canonicalId: 'same-id', name: 'Nombre privado tenant A', status: 'active', identitySource: 'cloud' }],
+      category: [], laboratory: []
+    } });
+    await waitFor(() => expect(screen.queryByText('Nombre privado tenant A')).not.toBeInTheDocument());
+    expect(screen.getByText('Nombre privado tenant B')).toBeInTheDocument();
+  });
+
+  it('resolves only newly added references after the initial historical resolution', async () => {
+    const user = userEvent.setup();
+    const historical = { product: ['old-a', 'old-b'], category: [], laboratory: [] };
+    mocks.search.mockImplementation(async ({ query, entityType }) => query.includes('restaurar')
+      ? page(entityType, [cloudItem('old-a', 'Producto histórico restaurado')])
+      : query.includes('nuevo')
+        ? page(entityType, [cloudItem('new-b', 'Producto nuevo B')])
+        : page(entityType, [cloudItem('new-a', 'Producto nuevo A')]));
+    render(<Harness initial={historical} />);
+    await waitFor(() => expect(mocks.resolve).toHaveBeenCalledTimes(1));
+    const userInterface = screen.getByRole('button', { name: 'Administrar exclusiones' });
+    await user.click(userInterface);
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Producto nuevo A')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Agregar al borrador' }));
+    await waitFor(() => expect(mocks.resolve).toHaveBeenCalledTimes(2));
+    expect(mocks.resolve.mock.calls[1][0].idsByType).toEqual({ product: ['new-a'], category: [], laboratory: [] });
+
+    const search = within(dialog).getByRole('searchbox', { name: 'Buscar productos' });
+    await user.type(search, 'nuevo');
+    expect(await within(dialog).findByText('Producto nuevo B')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Agregar al borrador' }));
+    await waitFor(() => expect(mocks.resolve).toHaveBeenCalledTimes(3));
+    expect(mocks.resolve.mock.calls[2][0].idsByType).toEqual({ product: ['new-b'], category: [], laboratory: [] });
+    const referencesResolved = mocks.resolve.mock.calls.reduce((total, [input]) => total + Object.values(input.idsByType).flat().length, 0);
+    const previousFullResolutionPayload = 2 + 3 + 4;
+    expect({ previousFullResolutionPayload, incrementalPayload: referencesResolved }).toEqual({ previousFullResolutionPayload: 9, incrementalPayload: 4 });
+    expect(screen.getByLabelText('Conteo de exclusiones')).toHaveTextContent('Productos 4/500');
+
+    await user.click(within(dialog).getByRole('button', { name: 'Listo; conservar borrador' }));
+    await user.click(screen.getByRole('button', { name: 'Retirar ocurrencia 1 de producto Nombre old-a' }));
+    await user.click(screen.getByRole('button', { name: 'Administrar exclusiones' }));
+    const newDialog = await screen.findByRole('dialog');
+    await user.type(within(newDialog).getByRole('searchbox', { name: 'Buscar productos' }), 'restaurar');
+    expect(await within(newDialog).findByText('Producto histórico restaurado')).toBeInTheDocument();
+    await user.click(within(newDialog).getByRole('button', { name: 'Agregar al borrador' }));
+    await waitFor(() => expect(mocks.resolve).toHaveBeenCalledTimes(4));
+    expect(mocks.resolve.mock.calls[3][0].idsByType).toEqual({ product: ['old-a'], category: [], laboratory: [] });
+  });
+
+  it('rejects a tenant authority change before pagination can show the next page', async () => {
+    const user = userEvent.setup();
+    const onAuthorityLost = vi.fn();
+    let assertions = 0;
+    const switchedHandle = { assertCurrent: vi.fn(() => {
+      assertions += 1;
+      if (assertions === 4) throw Object.assign(new Error('ACTOR_CONTEXT_STALE'), { code: 'ACTOR_CONTEXT_STALE' });
+      return true;
+    }) };
+    captureSettingsAction.mockReturnValue(switchedHandle);
+    mocks.search.mockImplementation(async ({ cursor, entityType }) => cursor
+      ? page(entityType, [cloudItem('tenant-b-result', 'Resultado tenant B')])
+      : page(entityType, [cloudItem('tenant-a-result', 'Resultado tenant A')], {
+        hasMore: true,
+        nextCursor: { sortName: 'resultado', id: 'tenant-a-result', scope: { entityType, query: '', categoryId: null, laboratoryId: null, status: null } }
+      }));
+    render(<Harness onAuthorityLost={onAuthorityLost} />);
+    await user.click(screen.getByRole('button', { name: 'Administrar exclusiones' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Resultado tenant A')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Cargar más resultados' }));
+    await waitFor(() => expect(onAuthorityLost).toHaveBeenCalledWith('tenant-a:license-a:actor-a:g1', 'context'));
+    expect(within(dialog).queryByText('Resultado tenant B')).not.toBeInTheDocument();
+  });
+
 });

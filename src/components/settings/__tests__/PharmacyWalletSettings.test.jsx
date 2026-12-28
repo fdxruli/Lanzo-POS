@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createContext, useContext } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,6 +22,8 @@ vi.mock('../../../services/salesCloud/loyaltyWalletExclusionCatalog', () => ({
   searchLoyaltyExclusionCatalog: vi.fn()
 }));
 
+import MessageModal from '../../common/MessageModal';
+import { getAdminUpdateDraftBlockReason } from '../../../pwa/adminUpdateSafety';
 import PharmacyWalletSettings from '../PharmacyWalletSettings';
 
 const completePolicy = (overrides = {}) => ({
@@ -48,6 +52,21 @@ const confirmedSave = (overrides = {}, version = 3, status = 'draft') => ({
   policy_version: version,
   policy: completePolicy(overrides)
 });
+
+const WalletPropsContext = createContext({});
+const WalletRoute = () => {
+  const props = useContext(WalletPropsContext);
+  return <><PharmacyWalletSettings {...props} /><MessageModal /></>;
+};
+const renderWallet = (props = {}) => {
+  const router = createMemoryRouter([
+    { path: '/', element: <WalletRoute /> },
+    { path: '/next', element: <div>Otra sección</div> }
+  ]);
+  const withProps = (nextProps) => <WalletPropsContext.Provider value={nextProps}><RouterProvider router={router} /></WalletPropsContext.Provider>;
+  const view = render(withProps(props));
+  return { ...view, router, rerenderWallet: (nextProps) => view.rerender(withProps(nextProps)) };
+};
 
 afterEach(() => {
   cleanup();
@@ -78,7 +97,7 @@ describe('PharmacyWalletSettings', () => {
   ])('shows server calendar evidence for %s (%s)', async (status, zone, business, label, warning) => {
     mocks.getPolicy.mockResolvedValue({ success: true, program_status: status, policy_version: 1,
       budget_timezone: zone, business_timezone: business, policy: completePolicy() });
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={() => ({ assertCurrent: vi.fn() })} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: () => ({ assertCurrent: vi.fn() })  });
     await screen.findByLabelText('Resumen del programa');
     if (label) expect(screen.getByText(new RegExp(label))).toHaveTextContent(zone);
     else expect(screen.queryByText(/se renueva|Asia\/Tokyo/)).toBeNull();
@@ -107,12 +126,12 @@ describe('PharmacyWalletSettings', () => {
     });
     mocks.savePolicy.mockResolvedValue(confirmedSave({ ...completePolicy(), monthly_budget: 250 }));
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
     expect(await screen.findByText('Borrador')).toBeInTheDocument();
     const activate = screen.getByRole('button', { name: 'Activar monedero' });
     expect(activate).toBeDisabled();
     expect(activate).toHaveAttribute('aria-describedby', 'pharmacy-wallet-activation-readiness');
-    expect(screen.getByRole('status')).toHaveTextContent('La acumulación requiere un presupuesto mensual mayor que cero.');
+    expect(screen.getByText(/La acumulación requiere un presupuesto mensual mayor que cero/)).toBeInTheDocument();
     expect(screen.getByLabelText('Saldo mínimo disponible para usar ($)')).toHaveValue(10);
     const monthlyBudget = screen.getByRole('spinbutton', { name: /Presupuesto mensual/ });
     await user.clear(monthlyBudget);
@@ -135,7 +154,7 @@ describe('PharmacyWalletSettings', () => {
     });
     mocks.savePolicy.mockResolvedValue(confirmedSave({ issuance_enabled: true, monthly_budget: 300 }, 5));
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
     const activate = await screen.findByRole('button', { name: 'Activar monedero' });
     expect(activate).toBeEnabled();
     const budget = screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
@@ -160,7 +179,7 @@ describe('PharmacyWalletSettings', () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     const rate = await screen.findByRole('spinbutton', { name: 'Tasa de referencia (%)' });
     await user.clear(rate);
@@ -191,7 +210,7 @@ describe('PharmacyWalletSettings', () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     const field = await screen.findByRole('spinbutton', { name: new RegExp(label.replace(/[()$]/g, '\\$&')) });
     await user.clear(field);
@@ -208,7 +227,7 @@ describe('PharmacyWalletSettings', () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     const rate = await screen.findByRole('spinbutton', { name: 'Tasa de referencia (%)' });
     await user.clear(rate);
@@ -245,7 +264,7 @@ describe('PharmacyWalletSettings', () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     const thresholds = await screen.findAllByRole('spinbutton', { name: /Margen mínimo del tramo/ });
     expect(screen.getByRole('spinbutton', { name: 'Margen mínimo del tramo 1 (%)' })).toBe(thresholds[0]);
@@ -266,7 +285,7 @@ describe('PharmacyWalletSettings', () => {
     mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
     mocks.savePolicy.mockResolvedValue(confirmedSave());
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     const referenceRate = await screen.findByRole('spinbutton', { name: 'Tasa de referencia (%)' });
     const expiryDays = screen.getByRole('spinbutton', { name: 'Vigencia de saldo (días)' });
@@ -304,7 +323,7 @@ describe('PharmacyWalletSettings', () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     const referenceRate = await screen.findByRole('spinbutton', { name: 'Tasa de referencia (%)' });
     await user.clear(referenceRate);
@@ -320,7 +339,7 @@ describe('PharmacyWalletSettings', () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
     await user.clear(budget);
@@ -351,7 +370,7 @@ describe('PharmacyWalletSettings', () => {
       excluded_laboratory_ids: ['laboratory-001']
     }));
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     expect(await screen.findByText('server-med')).toBeInTheDocument();
     expect(screen.getByText('category-001')).toBeInTheDocument();
@@ -378,7 +397,7 @@ describe('PharmacyWalletSettings', () => {
       policy: completePolicy({ excluded_product_ids: productIds }) });
     mocks.savePolicy.mockResolvedValue(confirmedSave({ excluded_product_ids: productIds }));
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     expect(await screen.findByLabelText('Conteo de exclusiones')).toHaveTextContent('Productos 500/500');
     const save = screen.getByRole('button', { name: 'Guardar política' });
@@ -398,7 +417,7 @@ describe('PharmacyWalletSettings', () => {
     });
     mocks.savePolicy.mockResolvedValue(confirmedSave({ excluded_product_ids: ['med-001'] }));
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     expect(await screen.findAllByRole('button', { name: /Retirar ocurrencia \d+ de producto/ })).toHaveLength(2);
     await user.click(screen.getByRole('button', { name: /Retirar ocurrencia 1 de producto/ }));
@@ -417,7 +436,7 @@ describe('PharmacyWalletSettings', () => {
       policy: completePolicy({ issuance_enabled: false, redemption_enabled: false })
     });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     const activate = await screen.findByRole('button', { name: 'Activar monedero' });
     expect(activate).toBeDisabled();
@@ -448,7 +467,7 @@ describe('PharmacyWalletSettings', () => {
       reason: 'QA_PILOT_NOT_ENABLED', capabilityAdvertised: false, endpointsAvailable: false
     });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     expect(await screen.findByText('Suspendido')).toBeInTheDocument();
     expect(screen.getByText('Disponible')).toBeInTheDocument();
@@ -469,7 +488,7 @@ describe('PharmacyWalletSettings', () => {
     });
     mocks.getCompatibility.mockRejectedValue(new Error('FIN01 discovery unavailable'));
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     expect(await screen.findByRole('button', { name: 'Activar monedero' })).toBeDisabled();
     expect(screen.getByText('No verificada')).toBeInTheDocument();
@@ -508,7 +527,7 @@ describe('PharmacyWalletSettings', () => {
       success: true, transition: 'activate', program_status: 'active', policy_version: 4
     });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
     const activate = await screen.findByRole('button', { name: 'Activar monedero' });
     expect(activate).toBeEnabled();
     await user.click(activate);
@@ -535,7 +554,7 @@ describe('PharmacyWalletSettings', () => {
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     mocks.getPolicy.mockResolvedValue({ success: false, code: 'LOYALTY_PROGRAM_UNAVAILABLE' });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     expect(await screen.findByRole('status')).toHaveTextContent('no está disponible para esta licencia');
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
@@ -552,7 +571,7 @@ describe('PharmacyWalletSettings', () => {
       hint: 'Internal server hint must not be displayed'
     });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     expect(await screen.findByRole('status')).toHaveTextContent('ya no cumple los requisitos de Farmacia Pro Cloud');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -570,7 +589,7 @@ describe('PharmacyWalletSettings', () => {
       hint: 'Internal compatibility hint'
     });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     expect(await screen.findByRole('status')).toHaveTextContent('ya no cumple los requisitos de Farmacia Pro Cloud');
     expect(screen.queryByText(/Restricted entitlement|Internal compatibility hint/)).not.toBeInTheDocument();
@@ -600,7 +619,7 @@ describe('PharmacyWalletSettings', () => {
       hint: 'Refresh transaction snapshot'
     });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     const monthlyBudget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
     await user.clear(monthlyBudget);
@@ -636,7 +655,7 @@ describe('PharmacyWalletSettings', () => {
       code: 'P0001', message: domainMessage, details: 'database detail', hint: 'sql hint'
     });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
     await user.click(await screen.findByRole('button', { name: 'Guardar política' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(expectedMessage);
@@ -672,7 +691,7 @@ describe('PharmacyWalletSettings', () => {
       hint: 'SQL-specific hint'
     });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
     await user.click(await screen.findByRole('button', { name: 'Activar monedero' }));
     const dialog = await screen.findByRole('dialog', { name: 'Activar monedero' });
     await user.type(within(dialog).getByLabelText(/Escribe ACTIVAR MONEDERO/), 'ACTIVAR MONEDERO');
@@ -709,7 +728,7 @@ describe('PharmacyWalletSettings', () => {
       })
       });
 
-    render(<PharmacyWalletSettings licenseKey="license-1" captureSettingsAction={captureSettingsAction} />);
+    renderWallet({ licenseKey: "license-1", captureSettingsAction: captureSettingsAction  });
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Verifica tu conexión');
     expect(screen.queryByRole('button', { name: 'Guardar política' })).not.toBeInTheDocument();
@@ -719,7 +738,8 @@ describe('PharmacyWalletSettings', () => {
     expect(screen.getByLabelText('Saldo mínimo disponible para usar ($)')).toHaveValue(5);
   });
 
-  it('clears the previous license data while a new license context loads', async () => {
+  it('clears previous license data and releases its PWA guard when a new context loads', async () => {
+    const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
     const firstPolicy = {
       success: true,
@@ -733,23 +753,16 @@ describe('PharmacyWalletSettings', () => {
       policy: completePolicy({ minimum_available_balance: 10 })
     };
     mocks.getPolicy.mockResolvedValueOnce(firstPolicy).mockReturnValueOnce(new Promise(() => {}));
-    const view = render(
-      <PharmacyWalletSettings
-        licenseKey="license-1"
-        contextKey="tenant-a:license-1"
-        captureSettingsAction={captureSettingsAction}
-      />
-    );
+    const view = renderWallet({ licenseKey: 'license-1', contextKey: 'tenant-a:license-1', captureSettingsAction });
     expect(await screen.findByText('Versión 7')).toBeInTheDocument();
+    const previousBudget = screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(previousBudget);
+    await user.type(previousBudget, '250');
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
 
-    view.rerender(
-      <PharmacyWalletSettings
-        licenseKey="license-2"
-        contextKey="tenant-b:license-2"
-        captureSettingsAction={captureSettingsAction}
-      />
-    );
+    view.rerenderWallet({ licenseKey: 'license-2', contextKey: 'tenant-b:license-2', captureSettingsAction });
 
+    await waitFor(() => expect(getAdminUpdateDraftBlockReason()).toBeNull());
     expect(screen.getByRole('status')).toHaveTextContent(/Verificando el contexto|Consultando configuración cloud/);
     expect(screen.queryByText('Versión 7')).not.toBeInTheDocument();
     expect(screen.queryByText(/3 cuentas/)).not.toBeInTheDocument();
@@ -768,18 +781,14 @@ describe('PharmacyWalletSettings', () => {
     });
     mocks.savePolicy.mockImplementation(() => new Promise((resolve) => { confirmOldSave = resolve; }));
 
-    const view = render(
-      <PharmacyWalletSettings licenseKey="license-a" contextKey="tenant-a:license-a" captureSettingsAction={captureSettingsAction} />
-    );
+    const view = renderWallet({ licenseKey: 'license-a', contextKey: 'tenant-a:license-a', captureSettingsAction });
     const oldBudget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
     await user.clear(oldBudget);
     await user.type(oldBudget, '250');
     await user.click(screen.getByRole('button', { name: 'Guardar política' }));
     await waitFor(() => expect(confirmOldSave).toBeTypeOf('function'));
 
-    view.rerender(
-      <PharmacyWalletSettings licenseKey="license-b" contextKey="tenant-b:license-b" captureSettingsAction={captureSettingsAction} />
-    );
+    view.rerenderWallet({ licenseKey: 'license-b', contextKey: 'tenant-b:license-b', captureSettingsAction });
     expect(screen.getByRole('status')).toHaveTextContent(/Verificando el contexto|Consultando configuración cloud/);
     await screen.findByText('Versión 9');
 
@@ -789,4 +798,85 @@ describe('PharmacyWalletSettings', () => {
     expect(screen.queryByText('Versión 8')).not.toBeInTheDocument();
     expect(screen.queryByText(/Política guardada en la versión 8/)).not.toBeInTheDocument();
   });
+
+  it('guards dirty navigation and PWA updates, keeps cancelled edits, and releases after confirmed save', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
+    mocks.savePolicy.mockResolvedValue(confirmedSave({ monthly_budget: 300 }, 3));
+    const { router } = renderWallet({ licenseKey: 'license-1', captureSettingsAction });
+
+    const monthlyBudget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    expect(getAdminUpdateDraftBlockReason()).toBeNull();
+    await user.clear(monthlyBudget);
+    await user.type(monthlyBudget, '300');
+    await waitFor(() => expect(getAdminUpdateDraftBlockReason()).toContain('Guarda o descarta'));
+    const unload = new Event('beforeunload', { cancelable: true });
+    fireEvent(window, unload);
+    expect(unload.defaultPrevented).toBe(true);
+
+    await act(async () => { await router.navigate('/next'); });
+    expect(router.state.location.pathname).toBe('/');
+    expect(await screen.findByText('¿Salir de la configuración del monedero?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Continuar editando' }));
+    expect(router.state.location.pathname).toBe('/');
+    expect(monthlyBudget).toHaveValue(300);
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    expect(await screen.findByText(/Política guardada en la versión 3/)).toBeInTheDocument();
+    await waitFor(() => expect(getAdminUpdateDraftBlockReason()).toBeNull());
+  });
+
+  it('keeps the navigation and PWA guard after network failure and OCC conflict', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
+    mocks.savePolicy.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce({ code: 'P0001', message: 'LOYALTY_POLICY_VERSION_CONFLICT' });
+    renderWallet({ licenseKey: 'license-1', captureSettingsAction });
+
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '300');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Verifica tu conexión/);
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/cambió en otra sesión/);
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    expect(budget).toHaveValue(300);
+  });
+
+
+  it('keeps navigation and PWA updates blocked while the Cloud save is pending', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
+    mocks.savePolicy.mockReturnValue(new Promise(() => {}));
+    renderWallet({ licenseKey: 'license-1', captureSettingsAction });
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '300');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    const saveForm = screen.getByRole('button', { name: 'Guardando…' }).closest('form');
+    await waitFor(() => expect(saveForm).toHaveAttribute('aria-busy', 'true'));
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+  });
+
+  it('allows an explicit discard to leave without persisting the wallet draft', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({ success: true, program_status: 'draft', policy_version: 2, policy: completePolicy() });
+    const { router } = renderWallet({ licenseKey: 'license-1', captureSettingsAction });
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '300');
+    await act(async () => { await router.navigate('/next'); });
+    await user.click(await screen.findByRole('button', { name: 'Descartar y salir' }));
+    expect(await screen.findByText('Otra sección')).toBeInTheDocument();
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+    await waitFor(() => expect(getAdminUpdateDraftBlockReason()).toBeNull());
+  });
+
 });

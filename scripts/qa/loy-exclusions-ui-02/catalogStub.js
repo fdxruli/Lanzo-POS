@@ -8,7 +8,7 @@ const laboratories = [
   { id: 'laboratory-north', name: 'Laboratorio Norte', status: 'active', selectable: true, matchedAlias: 'Norte Labs' },
   { id: 'laboratory-archived', name: 'Laboratorio Histórico', status: 'archived', selectable: false, matchedAlias: null }
 ];
-const products = Array.from({ length: 32 }, (_, index) => ({
+const products = Array.from({ length: 62 }, (_, index) => ({
   id: `product-fixture-${String(index).padStart(2, '0')}`,
   name: index === 0 ? 'Paracetamol 500 mg' : `Producto Paracetamol ${String(index).padStart(2, '0')}`,
   status: index === 31 ? 'archived' : 'active',

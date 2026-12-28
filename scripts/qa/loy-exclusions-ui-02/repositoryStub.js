@@ -18,13 +18,14 @@ const policy = {
 };
 let currentPolicy = structuredClone(policy);
 let currentVersion = 1;
+const programStatus = () => new URLSearchParams(globalThis.location.search).get('closed') === '1' ? 'closed' : 'draft';
 const qaState = { saves: [], transitions: [] };
 globalThis.__loyExclusionsQa = qaState;
 
 export async function getLoyaltyProgramPolicy() {
   return {
     success: true,
-    program_status: 'draft',
+    program_status: programStatus(),
     policy_version: currentVersion,
     account_count: 0,
     spendable_balance_total: 0,

@@ -50,6 +50,13 @@
       "flow": "search, filters, pagination, errors, draft, confirmed save",
       "saveCount": 1,
       "transitionCount": 0
+    },
+    {
+      "flow": "closed read-only pages 1→2→3",
+      "additions": false,
+      "removals": false,
+      "saves": 0,
+      "transitions": 0
     }
   ],
   "pageErrors": [],
@@ -63,6 +70,7 @@
     "form-1280x720.png",
     "dialog-1280x720.png",
     "dialog-scrolled-360x640.png",
-    "dialog-populated-1280x720.png"
+    "dialog-populated-1280x720.png",
+    "closed-readonly-page-three-390x844.png"
   ]
 }

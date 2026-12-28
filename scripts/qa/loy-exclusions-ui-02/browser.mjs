@@ -133,6 +133,27 @@ try {
   assert.deepEqual(saved.saves[0].policy.excluded_product_ids, ['legacy-archived-id', 'legacy-pending-local', 'product-fixture-00']);
   results.push({ flow: 'search, filters, pagination, errors, draft, confirmed save', saveCount: saved.saves.length, transitionCount: saved.transitions.length });
 
+  const closedPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  closedPage.on('pageerror', (error) => pageErrors.push(String(error)));
+  await closedPage.goto(`${origin}/?closed=1`, { waitUntil: 'networkidle' });
+  await closedPage.getByText('Cerrado', { exact: true }).waitFor();
+  await closedPage.getByRole('button', { name: 'Consultar catálogo' }).click();
+  const closedDialog = closedPage.getByRole('dialog', { name: 'Administrar exclusiones' });
+  await closedPage.getByText('Producto Paracetamol 24').waitFor();
+  await closedPage.getByRole('button', { name: 'Cargar más resultados' }).click();
+  await closedPage.getByText('Producto Paracetamol 31').waitFor();
+  await closedPage.getByRole('button', { name: 'Cargar más resultados' }).click();
+  await closedPage.getByText('Producto Paracetamol 56').waitFor();
+  assert.equal(await closedDialog.getByRole('button', { name: /Agregar al borrador/ }).count(), 0);
+  assert.equal(await closedDialog.getByRole('button', { name: /Retirar ocurrencia/ }).count(), 0);
+  assert.equal(await closedPage.getByRole('button', { name: 'Guardar política' }).isDisabled(), true);
+  const closedState = await closedPage.evaluate(() => globalThis.__loyExclusionsQa);
+  assert.equal(closedState.saves.length, 0);
+  assert.equal(closedState.transitions.length, 0);
+  await closedPage.screenshot({ path: resolve(output, 'closed-readonly-page-three-390x844.png') });
+  results.push({ flow: 'closed read-only pages 1→2→3', additions: false, removals: false, saves: closedState.saves.length, transitions: closedState.transitions.length });
+  await closedPage.close();
+
   assert.deepEqual(pageErrors, []);
   const evidence = {
     status: 'PASS',
@@ -143,7 +164,7 @@ try {
     results,
     pageErrors,
     screenshots: viewports.flatMap(({ width, height }) => [`form-${width}x${height}.png`, `dialog-${width}x${height}.png`])
-      .concat(['dialog-scrolled-360x640.png', 'dialog-populated-1280x720.png'])
+      .concat(['dialog-scrolled-360x640.png', 'dialog-populated-1280x720.png', 'closed-readonly-page-three-390x844.png'])
   };
   await writeFile(resolve(output, 'evidence.json'), JSON.stringify(evidence, null, 2));
   console.log(JSON.stringify({ output, evidence }, null, 2));

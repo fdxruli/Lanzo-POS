@@ -10,6 +10,7 @@ import {
   LOYALTY_EXCLUSION_POLICY_FIELDS,
   validateStoredExclusionIds
 } from '../../services/salesCloud/loyaltyWalletExclusionDraft';
+import { useNavigationGuard } from '../../hooks/useNavigationGuard';
 import './PharmacyWalletSettings.css';
 
 const LoyaltyExclusionManager = lazy(() => import('./LoyaltyExclusionManager'));
@@ -256,8 +257,12 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   }), [state.policy.excluded_product_ids, state.policy.excluded_category_ids, state.policy.excluded_laboratory_ids]);
 
   const handleAuthorityLost = useCallback((expectedContextKey, reason) => {
+    if (expectedContextKey !== requestContextKey) return;
+    transitionOperationRef.current = null;
+    setPendingTransition(null);
+    setConfirmationText('');
     setState((current) => {
-      if (current.contextKey !== expectedContextKey || expectedContextKey !== requestContextKey) return current;
+      if (current.contextKey !== expectedContextKey) return current;
       if (reason === 'license') {
         return {
           ...createInitialState(requestContextKey),
@@ -266,13 +271,26 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
           unavailableMessage: 'La licencia actual ya no cumple los requisitos de Farmacia Pro Cloud.'
         };
       }
-      return {
-        ...createInitialState(requestContextKey),
-        loading: false,
-        loadError: 'La sesión o el permiso de configuración cambió. Vuelve a verificar tu acceso.'
-      };
+      const message = reason === 'permission'
+        ? 'El actor ya no tiene permiso para controlar esta configuración. Vuelve a verificar tu acceso.'
+        : reason === 'session'
+          ? 'La sesión cambió o venció. Vuelve a validar tu acceso antes de editar el monedero.'
+          : 'El contexto del negocio cambió. Vuelve a verificar la autoridad y la generación del tenant.';
+      return { ...createInitialState(requestContextKey), loading: false, loadError: message };
     });
   }, [requestContextKey]);
+
+  useNavigationGuard({
+    enabled: state.contextKey === requestContextKey && (state.dirty || state.saving || state.versionConflict),
+    title: '¿Salir de la configuración del monedero?',
+    message: state.saving
+      ? 'Hay un guardado del monedero en curso. Salir ahora cerrará este borrador; espera la confirmación de Cloud si necesitas verificar el resultado.'
+      : state.versionConflict
+        ? 'Hay un conflicto de versión pendiente de revisión. Salir cerrará el borrador sin sobrescribir la política más reciente.'
+        : 'Hay cambios del monedero que todavía no están guardados en Cloud. Puedes seguir editando, guardar la política o confirmar que quieres descartar este borrador.',
+    confirmButtonText: 'Descartar y salir',
+    cancelButtonText: 'Continuar editando'
+  });
 
   const updateExclusionIds = (type, nextIds, actorHandle) => {
     const field = LOYALTY_EXCLUSION_POLICY_FIELDS[type];
