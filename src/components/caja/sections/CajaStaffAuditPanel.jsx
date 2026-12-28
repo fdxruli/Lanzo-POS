@@ -143,6 +143,7 @@ const matchesStaffFilter = (session, staffFilter) => {
 const CajaStaffAuditPanel = ({
   businessName = null,
   businessTimezone = null,
+  isCloudCash = false,
   adminCashSessions = [],
   adminCashSessionsSource = 'cached',
   initialStatus = 'open',
@@ -151,6 +152,7 @@ const CajaStaffAuditPanel = ({
   isReadOnly = false,
   onReviewSession = null
 }) => {
+  const cashAuthority = isCloudCash ? 'cloud' : 'local';
   const [receipt, setReceipt] = useState(null);
   const [status, setStatus] = useState(initialStatus);
   const [staffFilter, setStaffFilter] = useState('all');
@@ -398,7 +400,7 @@ const CajaStaffAuditPanel = ({
             const closeReceipt = isClosedSession ? buildCashCloseReceipt({
               session,
               source: displayedSource === 'cloud' ? 'history_cloud' : 'history_local',
-              cashAuthority: displayedSource === 'cloud' ? 'cloud' : 'local',
+              cashAuthority,
               businessName,
               businessTimezone,
               verificationStatus
@@ -472,7 +474,7 @@ const CajaStaffAuditPanel = ({
                       onClick={event => setReceipt({
                         queryKey, trigger: event.currentTarget,
                         input: { session, businessName, businessTimezone,
-                          cashAuthority: displayedSource === 'cloud' ? 'cloud' : 'local',
+                          cashAuthority,
                           source: displayedSource === 'cloud' ? 'history_cloud' : 'history_local',
                           verificationStatus: auditStatus === 'failed' ? 'failed'
                             : auditStatus === 'cloud' ? 'verified'

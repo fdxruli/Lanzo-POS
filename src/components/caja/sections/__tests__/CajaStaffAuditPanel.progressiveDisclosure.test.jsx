@@ -376,7 +376,7 @@ it('requests a bounded closed page and discards the previous tenant response', a
     cashSessions: [{ ...staffSession, status: 'closed', responsible_name: 'Actual', fecha_cierre: '2026-08-27T08:00:00Z' }]
   });
   const panel = key => <CajaStaffAuditPanel initialStatus="closed" auditContextKey={key}
-    businessTimezone="America/Mexico_City" listCashSessionsForAudit={read} />;
+    businessTimezone="America/Mexico_City" isCloudCash listCashSessionsForAudit={read} />;
   const { rerender } = render(panel('tenant-a'));
   expect(read).toHaveBeenCalledWith(expect.objectContaining({ status: 'closed', limit: 20 }));
   rerender(panel('tenant-b'));
@@ -405,7 +405,7 @@ it('reconciles every closed session from expected and counted amounts, regardles
     { ...staffSession, id: 'admin-unverified', status: 'closed', closing_mode: 'admin_unverified', responsible_name: 'No count close',
       expected_cash_total: '100', closing_counted_amount: null, cash_difference: null }
   ];
-  render(<CajaStaffAuditPanel initialStatus="all" adminCashSessions={sessions} adminCashSessionsSource="cloud" />);
+  render(<CajaStaffAuditPanel initialStatus="all" isCloudCash adminCashSessions={sessions} adminCashSessionsSource="cloud" />);
 
   const articles = screen.getAllByRole('article');
   expect(articles[0].querySelector('.staff-audit-primary-field--difference')).toHaveTextContent('Faltante · $10.00');
@@ -455,12 +455,18 @@ it('keeps historical Cloud provenance but marks the receipt unverified after ref
     .mockRejectedValueOnce(new Error('Cloud no disponible'))
     .mockResolvedValueOnce({ success: true, source: 'cloud', cashSessions: [closed] });
   render(<CajaStaffAuditPanel initialStatus="closed" auditContextKey="actor-a" businessName="Negocio"
-    listCashSessionsForAudit={listCashSessionsForAudit} />);
+    isCloudCash listCashSessionsForAudit={listCashSessionsForAudit} />);
   await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const confirmedDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(confirmedDialog).toHaveTextContent('Caja Cloud');
+  expect(confirmedDialog).toHaveTextContent('Historial Cloud confirmado');
+  fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
   fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
   await screen.findByText(/No se pudo verificar/);
   fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
   const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(dialog).toHaveTextContent('Caja Cloud');
   expect(dialog).toHaveTextContent('Verificación más reciente');
   expect(dialog).toHaveTextContent('Consulta más reciente fallida; última copia disponible');
   expect(dialog).toHaveTextContent('Historial Cloud');
@@ -470,6 +476,49 @@ it('keeps historical Cloud provenance but marks the receipt unverified after ref
   await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(3));
   fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
   const recoveredDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(recoveredDialog).toHaveTextContent('Caja Cloud');
   expect(recoveredDialog).toHaveTextContent('Consulta Cloud actual verificada');
   expect(recoveredDialog).toHaveTextContent('Corte confirmado en Cloud');
+});
+
+it('keeps Cloud financial authority when the selected close is only a local cached copy', async () => {
+  const closed = { ...staffSession, id: 'cached-cloud-close', status: 'closed', closing_mode: 'admin_audited',
+    expected_cash_total: '100', closing_counted_amount: '90', diferencia: '-10', cash_difference: '-10' };
+  const listCashSessionsForAudit = vi.fn().mockResolvedValue({
+    success: true,
+    source: 'cloud',
+    cashSessions: [closed]
+  });
+
+  render(<CajaStaffAuditPanel initialStatus="closed" isCloudCash isReadOnly
+    adminCashSessions={[closed]} adminCashSessionsSource="cached"
+    listCashSessionsForAudit={listCashSessionsForAudit} />);
+
+  await screen.findByRole('button', { name: 'Ver comprobante' });
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(dialog).toHaveTextContent('Caja Cloud');
+  expect(dialog).toHaveTextContent('Copia local histórica; puede estar incompleta');
+  expect(dialog).toHaveTextContent('Esta copia local puede estar incompleta y no confirma una sincronización reciente.');
+  expect(dialog).not.toHaveTextContent('Historial Cloud confirmado');
+});
+
+it('uses Local financial authority when the panel is provided Local mode', async () => {
+  const closed = { ...staffSession, id: 'local-close', status: 'closed', closing_mode: 'admin_audited',
+    expected_cash_total: '100', closing_counted_amount: '90', diferencia: '-10', cash_difference: '-10' };
+  const listCashSessionsForAudit = vi.fn().mockResolvedValue({
+    success: true,
+    source: 'cached',
+    cashSessions: [closed]
+  });
+
+  render(<CajaStaffAuditPanel initialStatus="closed" isCloudCash={false}
+    adminCashSessions={[closed]} adminCashSessionsSource="cached"
+    listCashSessionsForAudit={listCashSessionsForAudit} />);
+
+  await screen.findByRole('button', { name: 'Ver comprobante' });
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(dialog).toHaveTextContent('Caja Local');
+  expect(dialog).toHaveTextContent('Copia local histórica; puede estar incompleta');
 });

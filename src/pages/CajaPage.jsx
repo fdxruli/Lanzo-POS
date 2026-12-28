@@ -1284,6 +1284,7 @@ export default function CajaPage() {
     <CajaStaffAuditPanel
       key={JSON.stringify([currentCashPresentationContext.contextKey, isCloudCashReadOnly])}
       businessName={businessName}
+      isCloudCash={isCloudCash}
       initialStatus={showBusinessCashSummary ? 'closed' : 'open'}
       businessTimezone={businessTimezone}
       adminCashSessions={adminCashSessions}
@@ -2376,6 +2377,7 @@ export default function CajaPage() {
             <CajaStaffAuditPanel
               key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
               businessTimezone={businessTimezone}
+              isCloudCash={isCloudCash}
               adminCashSessions={adminCashSessions}
               adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
               auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
