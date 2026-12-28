@@ -269,7 +269,8 @@ export const buildCashCloseReceipt = ({
     latestVerificationLabel: verificationStatus === 'failed' ? 'Consulta más reciente fallida; última copia disponible'
       : verificationStatus === 'verified' ? 'Consulta Cloud actual verificada'
         : verificationStatus === 'pending' ? 'Consulta actual en curso'
-          : 'No confirmada en esta sesión',
+          : verificationStatus === 'unverified' ? 'No confirmada en esta sesión'
+            : null,
     openingFundLabel: formatAmount(openingFund),
     amounts: Object.freeze({
       expected: Object.freeze({ ...expected, label: isAdminUnverified && expected.status !== 'available'

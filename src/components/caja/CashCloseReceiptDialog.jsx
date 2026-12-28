@@ -49,7 +49,9 @@ const ReceiptDocument = ({ receipt }) => (
         <div><dt>Fecha y hora de cierre</dt><dd>{receipt.closedAtLabel}</dd></div>
         <div><dt>Modalidad</dt><dd>{receipt.closingModeLabel}</dd></div>
         <div><dt>Procedencia del importe</dt><dd>{receipt.sourceLabel}</dd></div>
-        <div><dt>Verificación más reciente</dt><dd>{receipt.latestVerificationLabel}</dd></div>
+        {receipt.latestVerificationLabel && (
+          <div><dt>Verificación más reciente</dt><dd>{receipt.latestVerificationLabel}</dd></div>
+        )}
       </dl>
     </section>
 

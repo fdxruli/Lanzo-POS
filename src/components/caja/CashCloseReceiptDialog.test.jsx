@@ -157,6 +157,65 @@ describe('CashCloseReceiptDialog', () => {
     }
   });
 
+  it.each([
+    ['normal', 'close_local', 'local'],
+    ['admin_audited', 'close_cloud', 'cloud']
+  ])('omits an invented verification row for a confirmed %s close in dialog and print', (closingMode, source, cashAuthority) => {
+    const confirmedReceipt = buildCashCloseReceipt({
+      session: { ...session, closing_mode: closingMode },
+      confirmedSessionId: session.id,
+      operationConfirmed: true,
+      operationClosingMode: closingMode,
+      source,
+      cashAuthority
+    });
+    const restorePrint = preservePrint();
+
+    try {
+      render(<CashCloseReceiptDialog receipt={confirmedReceipt} onClose={vi.fn()} />);
+
+      expect(screen.queryByText('Verificación más reciente')).not.toBeInTheDocument();
+      const printRoot = document.querySelector('#cash-close-receipt-print-root');
+      expect(printRoot).not.toHaveTextContent('Verificación más reciente');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Imprimir / guardar PDF' }));
+      expect(window.print).toHaveBeenCalledTimes(1);
+      expect(printRoot).not.toHaveTextContent('Verificación más reciente');
+    } finally {
+      restorePrint();
+    }
+  });
+
+  it.each([
+    ['verified', 'Consulta Cloud actual verificada'],
+    ['failed', 'Consulta más reciente fallida; última copia disponible'],
+    ['pending', 'Consulta actual en curso'],
+    ['unverified', 'No confirmada en esta sesión']
+  ])('renders the explicit %s verification indicator in the dialog and print document', (verificationStatus, label) => {
+    const auditedReceipt = buildCashCloseReceipt({
+      session,
+      source: 'history_cloud',
+      verificationStatus
+    });
+    const restorePrint = preservePrint();
+
+    try {
+      render(<CashCloseReceiptDialog receipt={auditedReceipt} onClose={vi.fn()} />);
+
+      expect(screen.getByText('Verificación más reciente').parentElement).toHaveTextContent(label);
+      const printRoot = document.querySelector('#cash-close-receipt-print-root');
+      expect(printRoot).toHaveTextContent('Verificación más reciente');
+      expect(printRoot).toHaveTextContent(label);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Imprimir / guardar PDF' }));
+      expect(window.print).toHaveBeenCalledTimes(1);
+      expect(printRoot).toHaveTextContent('Verificación más reciente');
+      expect(printRoot).toHaveTextContent(label);
+    } finally {
+      restorePrint();
+    }
+  });
+
   it('keeps the print mode recoverable when the browser does not emit afterprint', () => {
     const restorePrint = preservePrint();
     try {

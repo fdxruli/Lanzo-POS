@@ -169,6 +169,49 @@ describe('buildCashCloseReceipt', () => {
     expect(receipt.closingModeLabel).toBe('Cierre ordinario');
   });
 
+  it.each([
+    ['normal Local', {
+      session: localSession(),
+      confirmedSessionId: 'session-a',
+      operationClosingMode: 'normal',
+      source: 'close_local',
+      cashAuthority: 'local'
+    }],
+    ['administrative Cloud', {
+      session: cloudSession({ closing_mode: 'admin_audited' }),
+      confirmedSessionId: 'cloud-session-a',
+      operationClosingMode: 'admin_audited',
+      source: 'close_cloud',
+      cashAuthority: 'cloud'
+    }]
+  ])('does not invent a latest verification for a %s close confirmation', (_, input) => {
+    const receipt = buildCashCloseReceipt({ ...input, operationConfirmed: true });
+
+    expect(receipt.operationStatus).toBe('confirmed');
+    expect(receipt.latestVerificationLabel).toBeNull();
+  });
+
+  it('does not infer a verification result for history without an explicit verification state', () => {
+    const receipt = buildCashCloseReceipt({ session: cloudSession(), source: 'history_cloud' });
+
+    expect(receipt.latestVerificationLabel).toBeNull();
+  });
+
+  it.each([
+    ['verified', 'Consulta Cloud actual verificada'],
+    ['failed', 'Consulta más reciente fallida; última copia disponible'],
+    ['pending', 'Consulta actual en curso'],
+    ['unverified', 'No confirmada en esta sesión']
+  ])('retains the explicit %s verification indicator', (verificationStatus, label) => {
+    const receipt = buildCashCloseReceipt({
+      session: cloudSession(),
+      source: 'history_cloud',
+      verificationStatus
+    });
+
+    expect(receipt.latestVerificationLabel).toBe(label);
+  });
+
   it('does not mix summary values from a different session', () => {
     const receipt = buildCashCloseReceipt({
       session: null,
