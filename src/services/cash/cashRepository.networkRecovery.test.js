@@ -657,3 +657,31 @@ it('reads Staff movement references only for mine without writing projections', 
   expect(cashLocalRepository.applyCloudCashMovements).not.toHaveBeenCalled();
   expect(cashLocalRepository.applyCloudCashSessions).not.toHaveBeenCalled();
 });
+
+it('orders Cloud history movements by verified timestamp and stable identifier without inventing dates', async () => {
+  const actorHandle = { actorType: 'admin', actorKey: 'admin:one', assertCurrent: vi.fn() };
+  const capture = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(actorHandle);
+  const session = { id: 'ordered', status: 'closed', actor_key: 'admin:one', cash_station_id: STATION_A,
+    opened_at: '2026-09-06T09:00:00Z', closed_at: '2026-09-06T13:00:00Z', opening_amount: '100' };
+  const movement = (id, created_at) => ({ id, actor_key: 'admin:one', cash_station_id: STATION_A,
+    cash_session_id: 'ordered', type: 'salida', amount: '1', ...(created_at === undefined ? {} : { created_at }) });
+  const page = {
+    success: true, scope: 'all', snapshot_contract: 'keyset_reference_v1', snapshot_contract_version: 1,
+    snapshot_reference_change_seq: 21, safe_change_seq: 21, sync_deferred: false, limit: 500,
+    cash_sessions: [session], movements: [movement('z-12', '2026-09-06T12:00:00Z'),
+      movement('hour-11', '2026-09-06T11:00:00Z'), movement('same-z', '2026-09-06T10:00:00Z'),
+      movement('same-a', '2026-09-06T10:00:00Z'), movement('invalid', 'not-a-date'), movement('missing')],
+    has_more: false, snapshot_complete: true, next_page_cursor: null
+  };
+  runtime.snapshot.mockResolvedValueOnce(page).mockResolvedValueOnce(page);
+  try {
+    const first = await cashRepository.readCashHistory({ includeMovements: true });
+    const second = await cashRepository.readCashHistory({ includeMovements: true });
+    const rows = first.cashSessions[0].historyMovements;
+    expect(rows.map(row => row.id)).toEqual(['z-12', 'hour-11', 'same-a', 'same-z', 'invalid']);
+    expect(rows.at(-1).fecha).toBe('not-a-date');
+    expect(rows.some(row => row.id === 'missing')).toBe(false);
+    expect(first.omittedCount).toBe(1);
+    expect(second.cashSessions[0].historyMovements.map(row => row.id)).toEqual(rows.map(row => row.id));
+  } finally { capture.mockRestore(); }
+});

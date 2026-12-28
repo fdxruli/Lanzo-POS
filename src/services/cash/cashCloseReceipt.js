@@ -104,6 +104,7 @@ export const buildCashCloseReceipt = ({
   operationConfirmed = false,
   operationClosingMode = null,
   source = 'history_local',
+  verificationStatus = null,
   cashAuthority = null,
   businessName = null,
   businessTimezone = null
@@ -224,6 +225,13 @@ export const buildCashCloseReceipt = ({
   if (source === 'history_local') {
     warnings.push('Esta copia local puede estar incompleta y no confirma una sincronización reciente.');
   }
+  if (source === 'history_cloud' && verificationStatus === 'failed') {
+    warnings.push('La consulta Cloud más reciente falló. Se conserva la última copia histórica autorizada; no tiene verificación actual.');
+  } else if (source === 'history_cloud' && verificationStatus === 'pending') {
+    warnings.push('La consulta Cloud actual está en curso; esta copia todavía no tiene verificación actual.');
+  } else if (source === 'history_cloud' && verificationStatus === 'unverified') {
+    warnings.push('Esta copia histórica Cloud todavía no tiene una verificación actual.');
+  }
   if (!openedAt.present) warnings.push('Fecha de apertura no disponible.');
   if (!closedAt.present && !operationConfirmed) warnings.push('Fecha de cierre no disponible.');
   if (isAdminUnverified) warnings.push('Cierre sin conteo. Diferencia no determinada.');
@@ -245,12 +253,23 @@ export const buildCashCloseReceipt = ({
     cashType: isCloud ? 'Caja Cloud' : 'Caja Local',
     closingMode: normalizedMode || null,
     closingModeLabel: getCashClosingModeLabel(normalizedMode),
-    operationStatus: operationConfirmed || source === 'history_cloud' ? 'confirmed' : 'local_history_copy',
+    operationStatus: operationConfirmed ? 'confirmed'
+      : source === 'history_cloud' && ['failed', 'pending', 'unverified'].includes(verificationStatus) ? 'unverified'
+        : source === 'history_cloud' ? 'confirmed' : 'local_history_copy',
     operationStatusLabel: operationConfirmed
       ? 'Corte confirmado'
-      : source === 'history_cloud' ? 'Corte confirmado en Cloud' : 'Cierre registrado localmente',
+      : source === 'history_cloud' && verificationStatus === 'failed' ? 'Última copia histórica Cloud; consulta actual fallida'
+        : source === 'history_cloud' && verificationStatus === 'pending' ? 'Copia histórica Cloud; verificación actual en curso'
+          : source === 'history_cloud' && verificationStatus === 'unverified' ? 'Copia histórica Cloud; verificación actual no confirmada'
+        : source === 'history_cloud' ? 'Corte confirmado en Cloud' : 'Cierre registrado localmente',
     source,
-    sourceLabel: getReceiptSourceLabel(source),
+    sourceLabel: source === 'history_cloud' && ['failed', 'pending', 'unverified'].includes(verificationStatus)
+      ? 'Fuente original: Historial Cloud'
+      : getReceiptSourceLabel(source),
+    latestVerificationLabel: verificationStatus === 'failed' ? 'Consulta más reciente fallida; última copia disponible'
+      : verificationStatus === 'verified' ? 'Consulta Cloud actual verificada'
+        : verificationStatus === 'pending' ? 'Consulta actual en curso'
+          : 'No confirmada en esta sesión',
     openingFundLabel: formatAmount(openingFund),
     amounts: Object.freeze({
       expected: Object.freeze({ ...expected, label: isAdminUnverified && expected.status !== 'available'

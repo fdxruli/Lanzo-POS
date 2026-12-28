@@ -578,10 +578,53 @@ describe('closed movement selection', () => {
     const cloud = vi.fn(async () => ({ success: true, truncated: true,
       cashSessions: [{ ...baseSession, historyMovements: [movement('Nube')] }] }));
     render(<CajaHistoryList movementMode isCloudCash readClosedMovements={read} readCashHistory={cloud} />);
-    expect(await screen.findByText('No hay movimientos registrados.')).toBeVisible();
+    expect(await screen.findByText('No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.')).toBeVisible();
     fireEvent.click(screen.getByText('Consultar historial Cloud'));
     expect(await screen.findByText(/Consulta Cloud parcial/)).toBeVisible();
     expect(screen.getByText(/Nube/)).toBeVisible();
     expect(cloud).toHaveBeenCalledWith({ includeMovements: true });
+  });
+
+  it('shows local station omissions beside the authorized movement detail', async () => {
+    const sessions = [baseSession];
+    const read = vi.fn(id => id
+      ? { movements: [movement('Local autorizado')], historyCoverage: {
+        complete: false, source: 'local_projection', omittedCount: 2,
+        message: '2 registros no se muestran porque falta identidad de estación verificable.'
+      } }
+      : sessions);
+    render(<CajaHistoryList movementMode readClosedMovements={read} />);
+    expect(await screen.findByText('Local autorizado')).toBeVisible();
+    expect(screen.getByText('2 registros no se muestran porque falta identidad de estación verificable.')).toBeVisible();
+  });
+
+  it('does not claim a partial empty movement snapshot proves an empty turn', async () => {
+    const cloud = vi.fn(async () => ({ success: true, truncated: true,
+      cashSessions: [{ ...baseSession, historyMovements: [] }] }));
+    render(<CajaHistoryList movementMode isCloudCash readCashHistory={cloud} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(cloud).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.')).toBeVisible();
+    expect(screen.queryByText('No hay movimientos registrados.')).not.toBeInTheDocument();
+  });
+
+  it('only calls a Cloud turn empty when the movement snapshot is complete', async () => {
+    const cloud = vi.fn(async () => ({ success: true,
+      cashSessions: [{ ...baseSession, historyMovements: [] }],
+      historyCoverage: { complete: true, truncated: false, syncDeferred: false, omittedCount: 0 } }));
+    render(<CajaHistoryList movementMode isCloudCash readCashHistory={cloud} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByText('No hay movimientos registrados.')).toBeVisible();
+    expect(screen.queryByText('No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.')).not.toBeInTheDocument();
+  });
+
+  it('shows returned Cloud movements with an explicit partial coverage notice', async () => {
+    const cloud = vi.fn(async () => ({ success: true, syncDeferred: true,
+      cashSessions: [{ ...baseSession, historyMovements: [{ id: 'one', tipo: 'salida', monto: '25', concepto: 'Retiro parcial' }] }] }));
+    render(<CajaHistoryList movementMode isCloudCash readCashHistory={cloud} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByText(/Consulta parcial/)).toBeVisible();
+    expect(screen.getByText('Retiro parcial')).toBeVisible();
+    expect(screen.queryByText('No hay movimientos registrados.')).not.toBeInTheDocument();
   });
 });

@@ -19,7 +19,7 @@ import {
   isCashMovementOutflow
 } from './cashMovementPresentation';
 
-const CajaMovementsList = ({ movimientos, historical = false, initialFilterType = 'todos', isCloudCash = false, businessTimezone = null }) => {
+const CajaMovementsList = ({ movimientos, historical = false, initialFilterType = 'todos', isCloudCash = false, businessTimezone = null, historyCoverage = null }) => {
   const [filtroTipo, setFiltroTipo] = useState(initialFilterType);
   const [busqueda, setBusqueda] = useState('');
 
@@ -122,10 +122,19 @@ const CajaMovementsList = ({ movimientos, historical = false, initialFilterType 
       </div>
 
       <div id="caja-movements-list" className="movements-list">
+        {historical && historyCoverage?.complete === false && (
+          <p className="cash-history-status__detail" role="status">
+            {historyCoverage.message || 'Consulta parcial. Se muestran los movimientos disponibles; pueden faltar registros.'}
+          </p>
+        )}
         {movimientosRender.length === 0 ? (
           <div className="ui-empty-state empty-state">
             <ReceiptText className="empty-state-icon" size={30} aria-hidden="true" />
-            <p>{movimientos.length === 0 ? 'No hay movimientos registrados.' : 'No se encontraron movimientos con los filtros actuales.'}</p>
+            <p>{movimientos.length === 0
+              ? historical && historyCoverage?.complete === false
+                ? 'No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.'
+                : 'No hay movimientos registrados.'
+              : 'No se encontraron movimientos con los filtros actuales.'}</p>
           </div>
         ) : (
           movimientosRender.map(mov => (

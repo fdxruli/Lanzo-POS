@@ -95,15 +95,31 @@ function LocalRead({ read, id, children }) {
     setValue(null);
     retry(n => n + 1);
   }}>Reintentar</button></p>;
-  return value ? children(value) : <p role="status">Consultando historial…</p>;
+  if (!value) return <p role="status">Consultando historial…</p>;
+  const hasMovementWrapper = !Array.isArray(value) && Array.isArray(value?.movements);
+  const historyCoverage = hasMovementWrapper ? value.historyCoverage || { complete: false } : null;
+  const rows = hasMovementWrapper ? value.movements : value;
+  return children(rows, historyCoverage);
 }
 
-function ClosedTurns({ sessions, read, cloud, ...props }) {
+function ClosedTurns({ sessions, read, cloud, historyCoverage = null, ...props }) {
   const [selected, select] = useState('');
   const turns = [...sessions].sort((a, b) => Date.parse(b.fecha_cierre || b.closed_at) - Date.parse(a.fecha_cierre || a.closed_at));
   const turn = turns.find(s => s.id === selected) || turns[0];
   if (!turn) return <p role="status">Historial no disponible. No hay turnos cerrados en esta vista.</p>;
-  const list = rows => <CajaMovementsList key={turn.id} historical movimientos={rows} {...props} />;
+  const list = (rows, localCoverage = null) => {
+    const sources = [historyCoverage, localCoverage, turn.historyCoverage].filter(Boolean);
+    const coverage = sources.length === 0 ? { complete: false } : {
+      ...Object.assign({}, ...sources),
+      complete: sources.some(source => source.complete === true)
+        && sources.every(source => source.complete !== false),
+      truncated: sources.some(source => source.truncated),
+      syncDeferred: sources.some(source => source.syncDeferred),
+      omittedCount: Math.max(...sources.map(source => Number(source.omittedCount) || 0)),
+      message: [...sources].reverse().find(source => source.message)?.message
+    };
+    return <CajaMovementsList key={turn.id} historical movimientos={rows || []} historyCoverage={coverage} {...props} />;
+  };
   return <>
     <label style={{ display: 'grid', gap: 4, marginBlock: 12 }}>Turno cerrado
       <select className="filter-select" style={{ minWidth: 0, width: '100%', minHeight: 44 }} value={turn.id} onChange={e => select(e.target.value)}>
@@ -138,6 +154,7 @@ const CajaHistoryList = ({
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [preferCloud, setPreferCloud] = useState(false);
   const [cloudIncomplete, setCloudIncomplete] = useState(false);
+  const [cloudCoverage, setCloudCoverage] = useState(null);
   const [cloudUnavailable, setCloudUnavailable] = useState(false);
   const [historyMessage, setHistoryMessage] = useState('');
   const [selectedReceipt, setSelectedReceipt] = useState(null);
@@ -195,6 +212,7 @@ const CajaHistoryList = ({
     setLoadingCloud(true);
     setCloudHistory(null);
     setCloudHistoryScopeHash(null);
+    setCloudCoverage(null);
     setCloudIncomplete(false);
     setCloudUnavailable(false);
     setPaginaActual(1);
@@ -211,17 +229,30 @@ const CajaHistoryList = ({
       }
       setCloudHistory(response.cashSessions);
       setCloudHistoryScopeHash(requestScopeHash);
-      const incomplete = Boolean(response.truncated || response.syncDeferred || response.omittedCount);
+      const previousCoverage = response.historyCoverage || {};
+      const truncated = Boolean(response.truncated || previousCoverage.truncated);
+      const syncDeferred = Boolean(response.syncDeferred || response.response?.sync_deferred || previousCoverage.syncDeferred);
+      const omittedCount = Number(response.omittedCount ?? previousCoverage.omittedCount) || 0;
+      const coverage = {
+        ...previousCoverage,
+        truncated,
+        syncDeferred,
+        omittedCount,
+        complete: previousCoverage.complete !== false && !truncated && !syncDeferred && omittedCount === 0
+      };
+      setCloudCoverage(coverage);
+      const incomplete = coverage.complete === false;
       setCloudIncomplete(incomplete);
       setHistoryMessage([
-        response.truncated ? 'Se alcanzó el límite de la consulta. Pueden faltar turnos o movimientos.' : '',
-        response.syncDeferred ? 'Existen cambios todavía pendientes de sincronización.' : '',
-        response.omittedCount ? `${response.omittedCount} ${movementMode ? 'registros' : 'sesiones'} sin identidad financiera verificable no se muestran.` : ''
+        truncated ? 'Se alcanzó el límite de la consulta. Pueden faltar turnos o movimientos.' : '',
+        syncDeferred ? 'Existen cambios todavía pendientes de sincronización.' : '',
+        omittedCount ? `${omittedCount} ${movementMode ? 'registros' : 'sesiones'} sin identidad financiera verificable no se muestran.` : ''
       ].filter(Boolean).join(' '));
     } catch (error) {
       if (requestSequence !== requestSequenceRef.current || requestScopeHash !== currentScopeHashRef.current) return;
       setCloudHistory(null);
       setCloudHistoryScopeHash(null);
+      setCloudCoverage(null);
       setCloudIncomplete(false);
       setCloudUnavailable(true);
       const detail = String(error?.message || '').trim();
@@ -244,6 +275,7 @@ const CajaHistoryList = ({
     setLoadingCloud(false);
     setCloudHistory(null);
     setCloudHistoryScopeHash(null);
+    setCloudCoverage(null);
     setCloudIncomplete(false);
     setCloudUnavailable(false);
     setPaginaActual(1);
@@ -262,6 +294,7 @@ const CajaHistoryList = ({
     setLoadingCloud(false);
     setCloudHistory(null);
     setCloudHistoryScopeHash(null);
+    setCloudCoverage(null);
     setCloudIncomplete(false);
     setCloudUnavailable(false);
     setPreferCloud(false);
@@ -441,7 +474,8 @@ const CajaHistoryList = ({
 
   if (movementMode) {
     const turns = sessions => <ClosedTurns sessions={sessions} cloud={scopedCloudHistory !== null}
-      read={readClosedMovements} businessTimezone={businessTimezone} isCloudCash={isCloudCash} />;
+      read={readClosedMovements} historyCoverage={cloudCoverage}
+      businessTimezone={businessTimezone} isCloudCash={isCloudCash} />;
     return <>
       {historyControls}
       {!isLoadingCurrentCloudHistory && (scopedCloudHistory !== null ? turns(scopedCloudHistory) : <>

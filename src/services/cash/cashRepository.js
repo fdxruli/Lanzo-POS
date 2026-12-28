@@ -116,6 +116,48 @@ const getCloudRecordStationId = (value) => [
   value?.cashStation?.id
 ].find((candidate) => isCanonicalCashStation(candidate)) || null;
 
+const getStationIdentityEvidence = (record = {}) => [
+  record?.cash_station_id,
+  record?.cashStationId,
+  record?.resolved_cash_station_id,
+  record?.resolvedCashStationId,
+  record?.local_station_key,
+  record?.localStationKey,
+  record?.cash_station?.id,
+  record?.cashStation?.id,
+  record?.metadata?.cash_station_id,
+  record?.metadata?.cashStationId,
+  record?.metadata?.resolved_cash_station_id,
+  record?.metadata?.resolvedCashStationId,
+  record?.metadata?.local_station_key,
+  record?.metadata?.localStationKey
+].filter((candidate) => candidate !== null && candidate !== undefined && String(candidate).trim() !== '')
+  .map((candidate) => String(candidate).trim());
+
+const getUnambiguousStationIdentity = (record) => {
+  const evidence = getStationIdentityEvidence(record);
+  if (evidence.length === 0 || !evidence.every((candidate) => areCashStationsEquivalent(candidate, candidate))) return null;
+  return evidence.every((candidate) => areCashStationsEquivalent(candidate, evidence[0])) ? evidence[0] : null;
+};
+
+const getMovementSessionId = (movement) => {
+  const ids = [movement?.cash_session_id, movement?.cashSessionId, movement?.caja_id, movement?.sessionId]
+    .filter((candidate) => candidate !== null && candidate !== undefined && String(candidate).trim() !== '')
+    .map((candidate) => String(candidate).trim());
+  if (ids.length === 0 || ids.some((candidate) => candidate !== ids[0])) return null;
+  return ids[0];
+};
+
+const sortCashMovementsByCreditedTime = (movements = []) => [...movements].sort((left, right) => {
+  const leftDate = Date.parse(left?.created_at ?? left?.createdAt ?? left?.fecha ?? '');
+  const rightDate = Date.parse(right?.created_at ?? right?.createdAt ?? right?.fecha ?? '');
+  const leftValid = Number.isFinite(leftDate);
+  const rightValid = Number.isFinite(rightDate);
+  if (leftValid !== rightValid) return leftValid ? -1 : 1;
+  if (leftValid && leftDate !== rightDate) return rightDate - leftDate;
+  return String(left?.id ?? '').localeCompare(String(right?.id ?? ''));
+});
+
 const isCompleteCloudCashSession = (value) => Boolean(
   isRecord(value)
   && hasCloudValue(value.id)
@@ -2608,11 +2650,40 @@ export const cashRepository = {
     if (!id || !closed.some(s => s.id === id)) {
       throw new Error('CASH_HISTORY_UNAVAILABLE');
     }
+    const authorizedSession = closed.find(s => s.id === id);
     const rows = await cashLocalRepository.getMovementsForSession(id);
     await check();
-    return rows.filter(row => !row.deletedAt && !row.deleted_at
-      && [row.cash_session_id, row.caja_id, row.cashSessionId].every(key => key === null || key === undefined || key === id)
-      && (!mode.actor.isStaff || (row.actorKey || row.actor_key) === mode.actor.actorKey));
+    const currentStationId = isCloudMode(mode) ? station.cashStationId : station.localStationKey;
+    const sessionStationId = getUnambiguousStationIdentity(authorizedSession);
+    let omittedCount = 0;
+    const movements = [];
+    for (const row of rows) {
+      if (row.deletedAt || row.deleted_at) continue;
+      const movementSessionId = getMovementSessionId(row);
+      const movementStationId = getUnambiguousStationIdentity(row);
+      const matchesStation = Boolean(currentStationId && sessionStationId && movementStationId
+        && areCashStationsEquivalent(currentStationId, sessionStationId)
+        && areCashStationsEquivalent(currentStationId, movementStationId)
+        && areCashStationsEquivalent(sessionStationId, movementStationId));
+      const matchesActor = !mode.actor.isStaff
+        || (row.actorKey || row.actor_key) === mode.actor.actorKey;
+      if (movementSessionId !== String(id) || !matchesStation || !matchesActor) {
+        omittedCount += 1;
+        continue;
+      }
+      movements.push(row);
+    }
+    return {
+      movements,
+      historyCoverage: {
+        complete: false,
+        source: 'local_projection',
+        omittedCount,
+        message: omittedCount
+          ? `${omittedCount} registro${omittedCount === 1 ? '' : 's'} no se muestran porque falta identidad de sesión, estación o actor verificable.`
+          : 'La proyección local puede estar incompleta.'
+      }
+    };
   },
 
   async readCashHistory({ includeMovements = false } = {}) {
@@ -2666,21 +2737,39 @@ export const cashRepository = {
       .sort((a, b) => String(b.fecha_apertura).localeCompare(String(a.fecha_apertura)) || String(a.id).localeCompare(String(b.id)));
     const byId = new Map(cashSessions.map(session => [session.id, session]));
     let omitted = result.sessions.length - valid.length;
+    const movementOmissionsBySession = new Map();
     for (const row of result.movements || []) {
       const session = byId.get(row.cash_session_id);
       if (!session || row.deleted_at) continue;
       if (!isCompleteCloudCashMovement(row) || !row.type || !hasCloudValue(row.amount)
-        || !Number.isFinite(Number(row.amount)) || !row.created_at
+        || !Number.isFinite(Number(row.amount)) || !(row.created_at || row.createdAt || row.fecha)
         || !areCashStationsEquivalent(getCloudRecordStationId(row), getCloudRecordStationId(session))) {
         omitted++;
+        movementOmissionsBySession.set(session.id, (movementOmissionsBySession.get(session.id) || 0) + 1);
         continue;
       }
       (session.historyMovements ??= []).push(cloudCashMovementToLocal(row));
+    }
+    const historyCoverageComplete = !result.truncated && !result.syncDeferred && omitted === 0;
+    for (const session of cashSessions) {
+      session.historyMovements = sortCashMovementsByCreditedTime(session.historyMovements || []);
+      session.historyCoverage = {
+        complete: historyCoverageComplete,
+        truncated: Boolean(result.truncated),
+        syncDeferred: Boolean(result.syncDeferred),
+        omittedCount: movementOmissionsBySession.get(session.id) || 0
+      };
     }
     assertCurrent();
     return {
       success: true,
       cashSessions,
+      historyCoverage: {
+        complete: historyCoverageComplete,
+        truncated: Boolean(result.truncated),
+        syncDeferred: Boolean(result.syncDeferred),
+        omittedCount: omitted
+      },
       source: 'cloud',
       referenceChangeSeq: result.referenceChangeSeq,
       syncDeferred: result.syncDeferred,

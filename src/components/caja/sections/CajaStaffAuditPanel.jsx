@@ -12,11 +12,10 @@ import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { addBusinessCalendarDays, businessDateKeyToStart, getBusinessDateKey } from '../../../utils/businessTime';
 import { chooseCashSessionSnapshot, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { resolveExpectedCashAmount } from '../../../services/cajaProjection';
+import { buildCashCloseReceipt } from '../../../services/cash/cashCloseReceipt';
 import LazyCashCloseReceiptDialog from '../LazyCashCloseReceiptDialog';
 import BusinessInstantValue from '../BusinessInstantValue';
 import { getCashClosingModeLabel } from './cashClosingPresentation';
-
-const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value ?? 0), 'Dato no disponible');
 
 const amountOrNull = (value) => {
   if (value === null || value === undefined || value === '') return null;
@@ -25,6 +24,11 @@ const amountOrNull = (value) => {
   } catch {
     return null;
   }
+};
+
+const formatMoney = (value) => {
+  const amount = amountOrNull(value);
+  return amount ? formatCurrencyMXN(Money.toNumber(amount), 'No disponible') : 'No disponible';
 };
 
 const formatDate = (value, timeZone) => {
@@ -375,7 +379,6 @@ const CajaStaffAuditPanel = ({
             const deviceLabel = getDeviceLabel(session);
             const statusLabel = getStatusLabel(session);
             const statusTone = statusLabel === 'abierta' ? 'success' : 'neutral';
-            const rawDifference = session.diferencia ?? session.cash_difference;
             const countedAmount = session.monto_cierre ?? session.closing_counted_amount;
             const hasCountValue = countedAmount !== null && countedAmount !== undefined && countedAmount !== '';
             const countedSafe = amountOrNull(countedAmount);
@@ -389,20 +392,32 @@ const CajaStaffAuditPanel = ({
               : 'Cierre no registrado';
             const isExplicitUnverifiedClose = isClosedSession && closingMode === 'admin_unverified' && !hasCountValue;
             const awaitingCount = isOpenSession && !hasCountValue;
-            const conflicting = initialStatus === 'closed' && isClosedSession && (
-              resolveExpectedCashAmount(session).status === 'conflicting'
-              || (amountOrNull(session.diferencia) && amountOrNull(session.cash_difference)
-                && !amountOrNull(session.diferencia).eq(session.cash_difference))
-            );
-            const differenceSafe = hasSessionCount && !conflicting ? amountOrNull(rawDifference) : null;
-            const difference = differenceSafe;
-            const differenceLabel = conflicting ? 'Datos contradictorios' : difference
-              ? `${difference.eq(0) ? 'Caja cuadrada' : difference.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatMoney(difference.abs())}`
-              : awaitingCount
-                ? 'Pendiente de conteo'
-                : isExplicitUnverifiedClose
-                  ? 'Cierre sin conteo · Diferencia no determinada'
-                  : 'Dato no disponible';
+            const verificationStatus = auditStatus === 'failed' ? 'failed'
+              : auditStatus === 'cloud' ? 'verified'
+                : auditStatus === 'loading' ? 'pending' : 'unverified';
+            const closeReceipt = isClosedSession ? buildCashCloseReceipt({
+              session,
+              source: displayedSource === 'cloud' ? 'history_cloud' : 'history_local',
+              cashAuthority: displayedSource === 'cloud' ? 'cloud' : 'local',
+              businessName,
+              businessTimezone,
+              verificationStatus
+            }) : null;
+            const closeDifference = closeReceipt?.amounts?.difference;
+            const conflicting = closeDifference?.status === 'conflicting';
+            const difference = isClosedSession
+              ? closeDifference?.status === 'available' ? closeDifference.amount : null
+              : hasSessionCount ? amountOrNull(session.diferencia ?? session.cash_difference) : null;
+            const differenceLabel = isClosedSession
+              ? isExplicitUnverifiedClose ? 'Cierre sin conteo · Diferencia no determinada'
+                : conflicting ? 'Datos contradictorios' : closeDifference?.label || 'Dato no disponible'
+              : difference
+                ? `${difference.eq(0) ? 'Caja cuadrada' : difference.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatMoney(difference.abs())}`
+                : awaitingCount
+                  ? 'Pendiente de conteo'
+                  : isExplicitUnverifiedClose
+                    ? 'Cierre sin conteo · Diferencia no determinada'
+                    : 'Dato no disponible';
             const countDisplay = hasSessionCount
               ? formatMoney(countedSafe)
               : !hasCountValue && isOpenSession
@@ -456,8 +471,12 @@ const CajaStaffAuditPanel = ({
                     <button type="button" className="business-cash-review" disabled={Boolean(conflicting)}
                       onClick={event => setReceipt({
                         queryKey, trigger: event.currentTarget,
-                        input: { session, businessName, businessTimezone, cashAuthority: 'cloud',
-                          source: displayedSource === 'cloud' ? 'history_cloud' : 'history_local' }
+                        input: { session, businessName, businessTimezone,
+                          cashAuthority: displayedSource === 'cloud' ? 'cloud' : 'local',
+                          source: displayedSource === 'cloud' ? 'history_cloud' : 'history_local',
+                          verificationStatus: auditStatus === 'failed' ? 'failed'
+                            : auditStatus === 'cloud' ? 'verified'
+                              : auditStatus === 'loading' ? 'pending' : 'unverified' }
                       })}>Ver comprobante</button>
                   ) : onReviewSession && (
                     <button type="button" className="business-cash-review" onClick={() => onReviewSession(session)} disabled={isReadOnly}>
@@ -470,11 +489,11 @@ const CajaStaffAuditPanel = ({
                       <span><small>Modalidad del cierre</small><strong>{closingModeLabel}</strong></span>
                       <span><small>Cierre</small><strong>{formatDate(session.fecha_cierre || session.closed_at, businessTimezone)}</strong></span>
                       <span><small>Conteo físico</small><strong>{countDisplay}</strong></span>
-                      <span><small>Monto inicial</small><strong>{formatCurrencyMXN(Money.toNumber(session.monto_inicial))}</strong></span>
-                      <span><small>Ventas en efectivo netas</small><strong>{formatCurrencyMXN(cashSales, 'No disponible')}</strong></span>
+                      <span><small>Monto inicial</small><strong>{formatMoney(session.monto_inicial ?? session.opening_amount)}</strong></span>
+                      <span><small>Ventas en efectivo netas</small><strong>{formatMoney(cashSales)}</strong></span>
                       <span><small>Entradas</small><strong>{formatMoney(session.entradas_efectivo)}</strong></span>
                       <span><small>Salidas</small><strong>{formatMoney(session.salidas_efectivo)}</strong></span>
-                      <span><small>Abonos/clientes</small><strong>{formatMoney(session.abonos_fiado || session.customer_payments_total)}</strong></span>
+                      <span><small>Abonos/clientes</small><strong>{formatMoney(session.abonos_fiado ?? session.customer_payments_total)}</strong></span>
                       {staffLabel && <span><small>Staff</small><strong>{staffLabel}</strong></span>}
                       {deviceLabel && <span><small>Dispositivo</small><strong>{deviceLabel}</strong></span>}
                     </div>
