@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { useActorRuntimeSnapshot } from '../../../services/auth/useActorRuntimeSnapshot';
 import {
@@ -152,6 +152,7 @@ const FinancialDiagnosticsPanel = ({
   const queryContextKey = `${actionContextKey}:${filter}:${enabled ? 'enabled' : 'disabled'}:${cashMode.cloudEnabled ? 'cloud' : 'local'}`;
   const [diagnostics, setDiagnostics] = useState([]);
   const [summary, setSummary] = useState(null);
+  const [publishedContextKey, setPublishedContextKey] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [busyIntentId, setBusyIntentId] = useState(null);
@@ -163,8 +164,17 @@ const FinancialDiagnosticsPanel = ({
   const onDiagnosticsRefreshedRef = useRef(onDiagnosticsRefreshed);
   const queryGenerationRef = useRef(0);
   const queryContextKeyRef = useRef(queryContextKey);
+  const queryContextEpochRef = useRef(0);
+  const actionContextKeyRef = useRef(actionContextKey);
+  const diagnosticsContextRef = useRef(null);
+  const diagnosticsRef = useRef([]);
   const mountedRef = useRef(false);
-  queryContextKeyRef.current = queryContextKey;
+  if (queryContextKeyRef.current !== queryContextKey) {
+    queryContextKeyRef.current = queryContextKey;
+    queryContextEpochRef.current += 1;
+  }
+  actionContextKeyRef.current = actionContextKey;
+  const queryContextEpoch = queryContextEpochRef.current;
 
   useEffect(() => { onDiagnosticsRefreshedRef.current = onDiagnosticsRefreshed; }, [onDiagnosticsRefreshed]);
 
@@ -177,14 +187,20 @@ const FinancialDiagnosticsPanel = ({
   }, []);
 
   const reload = useCallback(async ({ notifyParent = true } = {}) => {
-    const requestGeneration = ++queryGenerationRef.current;
     const requestContextKey = queryContextKey;
+    const requestContextEpoch = queryContextEpoch;
+    if (
+      !mountedRef.current
+      || queryContextKeyRef.current !== requestContextKey
+      || queryContextEpochRef.current !== requestContextEpoch
+    ) return [];
+    const requestGeneration = ++queryGenerationRef.current;
     const isCurrent = () => (
       mountedRef.current
       && queryGenerationRef.current === requestGeneration
       && queryContextKeyRef.current === requestContextKey
+      && queryContextEpochRef.current === requestContextEpoch
     );
-    if (!isCurrent()) return [];
     if (!enabled || !getCashMode().cloudEnabled) {
       setLoading(false);
       return [];
@@ -200,6 +216,9 @@ const FinancialDiagnosticsPanel = ({
       actorHandle.assertCurrent();
       if (!isCurrent()) return [];
       const visible = snapshot.diagnostics;
+      diagnosticsRef.current = visible;
+      diagnosticsContextRef.current = actionContextKey;
+      setPublishedContextKey(actionContextKey);
       setDiagnostics(visible);
       setSummary(snapshot.summary);
       if (notifyParent) onDiagnosticsRefreshedRef.current?.();
@@ -211,6 +230,9 @@ const FinancialDiagnosticsPanel = ({
         return [];
       }
       if (!isCurrent()) return [];
+      diagnosticsRef.current = [];
+      diagnosticsContextRef.current = actionContextKey;
+      setPublishedContextKey(actionContextKey);
       setDiagnostics([]);
       setSummary(null);
       setMessage(error?.code || 'No se pudo leer el diagnóstico financiero.');
@@ -218,7 +240,7 @@ const FinancialDiagnosticsPanel = ({
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [enabled, filter, queryContextKey]);
+  }, [actionContextKey, enabled, filter, queryContextEpoch, queryContextKey]);
 
   useEffect(() => { reload(); }, [reload]);
 
@@ -231,11 +253,29 @@ const FinancialDiagnosticsPanel = ({
     activeActionRef.current = null;
     actionLockRef.current = false;
     setBusyIntentId(null);
+    setSelectedId(null);
     setActionFeedback({});
     setMessage('');
   }, [actionContextKey]);
 
-  const selected = useMemo(() => diagnostics.find((diagnostic) => diagnostic.intentId === selectedId) || null, [diagnostics, selectedId]);
+  const diagnosticsForContext = publishedContextKey === actionContextKey ? diagnostics : [];
+  const summaryForContext = publishedContextKey === actionContextKey ? summary : null;
+  const messageForContext = publishedContextKey === actionContextKey ? message : '';
+  const actionFeedbackForContext = publishedContextKey === actionContextKey ? actionFeedback : {};
+  const busyIntentIdForContext = publishedContextKey === actionContextKey ? busyIntentId : null;
+  const currentContextLoading = loading || publishedContextKey !== actionContextKey;
+  const isDiagnosticCurrent = (diagnostic, expectedContextKey = actionContextKey) => (
+    mountedRef.current
+    && actionContextKeyRef.current === expectedContextKey
+    && diagnosticsContextRef.current === expectedContextKey
+    && diagnosticsRef.current.includes(diagnostic)
+  );
+  const isQueryContextCurrent = (expectedContextKey = queryContextKey, expectedEpoch = queryContextEpoch) => (
+    mountedRef.current
+    && queryContextKeyRef.current === expectedContextKey
+    && queryContextEpochRef.current === expectedEpoch
+  );
+  const selected = diagnosticsForContext.find((diagnostic) => diagnostic.intentId === selectedId) || null;
 
   const beginAction = (diagnostic) => {
     if (!diagnostic || actionLockRef.current) return null;
@@ -267,6 +307,10 @@ const FinancialDiagnosticsPanel = ({
   };
 
   const withFinancialAction = async (diagnostic, action, kind) => {
+    const actionQueryContextKey = queryContextKey;
+    const actionQueryContextEpoch = queryContextEpoch;
+    const actionIdentityContextKey = actionContextKey;
+    if (!isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch) || !isDiagnosticCurrent(diagnostic, actionIdentityContextKey)) return;
     const token = beginAction(diagnostic);
     if (!token) return;
     const actorHandle = captureActionHandle();
@@ -280,8 +324,10 @@ const FinancialDiagnosticsPanel = ({
     try {
       const result = await action();
       actorHandle.assertCurrent();
+      if (!isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch) || !isDiagnosticCurrent(diagnostic, actionIdentityContextKey)) return;
       const nextDiagnostics = await reload({ notifyParent: false });
       actorHandle.assertCurrent();
+      if (!isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch)) return;
       if (activeActionRef.current !== token) return;
       let updated = nextDiagnostics.find((item) => item.intentId === diagnostic.intentId) || null;
       try {
@@ -292,7 +338,7 @@ const FinancialDiagnosticsPanel = ({
         updated = null;
       }
       actorHandle.assertCurrent();
-      if (activeActionRef.current !== token) return;
+      if (activeActionRef.current !== token || !isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch)) return;
       if (updated && onFinancialIntentUpdated) {
         onFinancialIntentUpdated({
           intentId: updated.intentId,
@@ -311,7 +357,7 @@ const FinancialDiagnosticsPanel = ({
       } catch {
         return;
       }
-      if (activeActionRef.current === token) {
+      if (activeActionRef.current === token && isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch)) {
         const text = kind === 'receipt'
           ? 'No se pudo confirmar la consulta del recibo. No reenvíes la operación; vuelve a consultar de forma segura.'
           : 'No se confirmó la actualización local. No se ejecutó otra operación financiera.';
@@ -338,16 +384,29 @@ const FinancialDiagnosticsPanel = ({
   );
 
   const handleCopy = async (diagnostic) => {
+    const contextKey = actionContextKey;
+    if (!isDiagnosticCurrent(diagnostic, contextKey)) return;
+    const actorHandle = captureActionHandle();
+    if (!actorHandle) return;
     const mode = getCashMode();
     try {
+      actorHandle.assertCurrent();
+      if (!isDiagnosticCurrent(diagnostic, contextKey)) return;
       const copied = await writeClipboard(buildFinancialDiagnosticText(diagnostic, {
         tenantOpaqueId: mode.licenseDetails?.tenant_opaque_id || null,
         appVersion: globalThis.__APP_VERSION__ || null
       }));
+      actorHandle.assertCurrent();
+      if (!isDiagnosticCurrent(diagnostic, contextKey)) return;
       if (!copied) throw new Error('CLIPBOARD_UNAVAILABLE');
       setMessage('Diagnóstico sanitizado copiado.');
     } catch {
-      setMessage('No se pudo copiar el diagnóstico.');
+      try {
+        actorHandle.assertCurrent();
+      } catch {
+        return;
+      }
+      if (isDiagnosticCurrent(diagnostic, contextKey)) setMessage('No se pudo copiar el diagnóstico.');
     }
   };
 
@@ -356,11 +415,11 @@ const FinancialDiagnosticsPanel = ({
     return <section className="financial-diagnostics" aria-label="Diagnóstico financiero"><p>Diagnóstico financiero no disponible para este modo.</p></section>;
   }
 
-  const attentionCount = Number(summary?.requiringAttention || 0);
-  const coverageIncomplete = summary?.coverage?.complete === false;
-  const statusUnavailable = !loading && (!summary || coverageIncomplete);
+  const attentionCount = Number(summaryForContext?.requiringAttention || 0);
+  const coverageIncomplete = summaryForContext?.coverage?.complete === false;
+  const statusUnavailable = !currentContextLoading && (!summaryForContext || coverageIncomplete);
   const coverageNotice = coverageIncomplete
-    ? `Cobertura parcial: se revisaron ${Number(summary.coverage.scannedRows || 0)} registros. Los conteos son mínimos y no acreditan ausencia de operaciones.`
+    ? `Cobertura parcial: se revisaron ${Number(summaryForContext.coverage.scannedRows || 0)} registros. Los conteos son mínimos y no acreditan ausencia de operaciones.`
     : null;
   const countText = (value) => coverageIncomplete
     ? Number(value || 0) > 0 ? `≥${Number(value)}` : '—'
@@ -372,7 +431,7 @@ const FinancialDiagnosticsPanel = ({
           <span className={`financial-diagnostics__compact-indicator${attentionCount > 0 || statusUnavailable ? ' is-attention' : ''}`} aria-hidden="true" />
           <div>
             <strong>
-              {loading
+              {currentContextLoading
                 ? 'Verificando operaciones financieras…'
                 : statusUnavailable
                   ? 'No se pudo completar la verificación financiera'
@@ -403,40 +462,40 @@ const FinancialDiagnosticsPanel = ({
       <header className="financial-diagnostics__header">
         <div><p>Control local de reconciliación</p><h2 id="financial-diagnostics-title">Diagnóstico financiero</h2></div>
         <div className="financial-diagnostics__header-actions">
-          <button type="button" onClick={reload} disabled={loading || Boolean(busyIntentId)}>Actualizar vista</button>
+          <button type="button" onClick={reload} disabled={currentContextLoading || Boolean(busyIntentIdForContext)}>Actualizar vista</button>
           <button type="button" aria-expanded="true" onClick={() => setExpanded(false)}>Ocultar detalles</button>
         </div>
       </header>
-      {summary && (
+      {summaryForContext && (
         <div className="financial-diagnostics__summary" aria-label="Resumen de salud financiera">
-          <span><small>Requieren revisión</small><strong>{countText(summary.requiringAttention)}</strong></span>
-          <span><small>Recibos pendientes</small><strong>{countText(summary.pendingReceipt + summary.pendingProlonged)}</strong></span>
-          <span><small>Conflictos / bloqueadas</small><strong>{countText(summary.conflict + summary.blocked)}</strong></span>
-          <span><small>Actualización local fallida</small><strong>{countText(summary.projectionFailed)}</strong></span>
-          <span><small>Discrepancias posteriores</small><strong>{countText(summary.receiptDiscrepancy)}</strong></span>
+          <span><small>Requieren revisión</small><strong>{countText(summaryForContext.requiringAttention)}</strong></span>
+          <span><small>Recibos pendientes</small><strong>{countText(summaryForContext.pendingReceipt + summaryForContext.pendingProlonged)}</strong></span>
+          <span><small>Conflictos / bloqueadas</small><strong>{countText(summaryForContext.conflict + summaryForContext.blocked)}</strong></span>
+          <span><small>Actualización local fallida</small><strong>{countText(summaryForContext.projectionFailed)}</strong></span>
+          <span><small>Discrepancias posteriores</small><strong>{countText(summaryForContext.receiptDiscrepancy)}</strong></span>
         </div>
       )}
       <div className="financial-diagnostics__filters" aria-label="Filtros de diagnóstico">
         {FILTERS.map(([value, label]) => <button key={value} type="button" className={filter === value ? 'is-selected' : ''} onClick={() => setFilter(value)}>{label}</button>)}
       </div>
       {coverageNotice && <p className="financial-diagnostics__message" role="status">{coverageNotice}</p>}
-      {message && <p className="financial-diagnostics__message" role="status">{message}</p>}
-      {loading && <p>Cargando diagnóstico financiero…</p>}
-      {!loading && diagnostics.length === 0 && <p>{coverageIncomplete
+      {messageForContext && <p className="financial-diagnostics__message" role="status">{messageForContext}</p>}
+      {currentContextLoading && <p>Cargando diagnóstico financiero…</p>}
+      {!currentContextLoading && diagnosticsForContext.length === 0 && <p>{coverageIncomplete
         ? 'No se encontraron coincidencias en los registros consultados; la cobertura es parcial.'
         : 'No hay intents financieros relevantes en esta vista.'}</p>}
       <div className="financial-diagnostics__list">
-        {diagnostics.map((diagnostic) => {
-          const feedback = actionFeedback[diagnostic.intentId];
+        {diagnosticsForContext.map((diagnostic) => {
+          const feedback = actionFeedbackForContext[diagnostic.intentId];
           const needsSupport = isSupportUncertain(diagnostic, feedback);
           const operationalGuidance = getFinancialIntentOperationalGuidance(diagnostic);
-          const receiptDisabled = !diagnostic.allowedActions.refreshReceipt || Boolean(busyIntentId);
-          const projectionDisabled = !diagnostic.allowedActions.retryProjection || Boolean(busyIntentId);
+          const receiptDisabled = !diagnostic.allowedActions.refreshReceipt || Boolean(busyIntentIdForContext);
+          const projectionDisabled = !diagnostic.allowedActions.retryProjection || Boolean(busyIntentIdForContext);
           const receiptHelp = receiptDisabled
-            ? getFinancialDiagnosticActionGuidance(diagnostic, 'receipt', { busy: Boolean(busyIntentId) })
+            ? getFinancialDiagnosticActionGuidance(diagnostic, 'receipt', { busy: Boolean(busyIntentIdForContext) })
             : null;
           const projectionHelp = projectionDisabled
-            ? getFinancialDiagnosticActionGuidance(diagnostic, 'projection', { busy: Boolean(busyIntentId) })
+            ? getFinancialDiagnosticActionGuidance(diagnostic, 'projection', { busy: Boolean(busyIntentIdForContext) })
             : null;
           const actionHelpPrefix = `financial-action-${String(diagnostic.intentId).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
           return (
@@ -447,13 +506,13 @@ const FinancialDiagnosticsPanel = ({
                   ? discrepancyLabel(diagnostic)
                   : HEALTH_LABELS[diagnostic.healthStatus] || diagnostic.healthStatus}</p>
                 {operationalGuidance && <p className="financial-diagnostics__item-feedback" role="status">{operationalGuidance}</p>}
-                {feedback?.text && feedback.text !== message && <p className="financial-diagnostics__item-feedback" role="status">{feedback.text}</p>}
+                {feedback?.text && feedback.text !== messageForContext && <p className="financial-diagnostics__item-feedback" role="status">{feedback.text}</p>}
                 {needsSupport && (
                   <Suspense fallback={<p className="financial-diagnostics__message" role="status">Preparando opciones de soporte…</p>}>
                     <FinancialSupportEscalation
                       diagnostic={diagnostic}
                       contextKey={actionContextKey}
-                      busy={Boolean(busyIntentId)}
+                      busy={Boolean(busyIntentIdForContext)}
                       beginAction={beginAction}
                       finishAction={finishAction}
                       isActionCurrent={isActionCurrent}

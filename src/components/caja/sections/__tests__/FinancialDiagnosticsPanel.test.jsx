@@ -181,6 +181,31 @@ describe('FinancialDiagnosticsPanel', () => {
     expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1);
   });
 
+  it('does not let an action from filter A invalidate the pending filter B query', async () => {
+    const receipt = deferred();
+    const second = deferred();
+    fixtures.snapshot
+      .mockResolvedValueOnce({ diagnostics: [pendingDiagnostic({ intentId: 'action-from-a' })], summary: attentionSummary() })
+      .mockReturnValueOnce(second.promise);
+    fixtures.receipt.mockReturnValueOnce(receipt.promise);
+    render(<FinancialDiagnosticsPanel enabled initiallyExpanded />);
+
+    await screen.findByText('Venta de cajero');
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar recibo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discrepancias' }));
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('Cargando diagnóstico financiero…')).toBeVisible();
+
+    receipt.resolve({ outcome: 'receipt_completed' });
+    await waitFor(() => expect(fixtures.receipt).toHaveBeenCalledTimes(1));
+    expect(fixtures.getDiagnostic).not.toHaveBeenCalled();
+    expect(screen.getByText('Cargando diagnóstico financiero…')).toBeVisible();
+
+    second.resolve({ diagnostics: [diagnostic({ intentId: 'filter-b-result', operationLabel: 'Resultado B después de acción A' })], summary: { visible: 1 } });
+    expect(await screen.findByText('Resultado B después de acción A')).toBeVisible();
+    await waitFor(() => expect(screen.queryByText('Cargando diagnóstico financiero…')).not.toBeInTheDocument());
+  });
+
   it.each(['actor', 'tenant'])('discards a pending read after a %s context change', async changedContext => {
     const first = deferred();
     const second = deferred();
@@ -207,6 +232,41 @@ describe('FinancialDiagnosticsPanel', () => {
     await waitFor(() => expect(screen.queryByText('Contexto anterior')).not.toBeInTheDocument());
     expect(screen.getByText('Contexto vigente')).toBeVisible();
     expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['actor', 'tenant'])('hides loaded diagnostics and actions immediately after a %s context change', async changedContext => {
+    const nextContext = deferred();
+    fixtures.snapshot.mockResolvedValueOnce({
+      diagnostics: [pendingDiagnostic({ intentId: 'old-context-row', operationLabel: 'Diagnóstico del contexto anterior' })],
+      summary: { ...attentionSummary(), requiringAttention: 7 }
+    }).mockReturnValueOnce(nextContext.promise);
+    const view = render(<FinancialDiagnosticsPanel enabled initiallyExpanded />);
+
+    await screen.findByText('Diagnóstico del contexto anterior');
+    fireEvent.click(screen.getByRole('button', { name: 'Ver detalle' }));
+    expect(screen.getByRole('region', { name: 'Detalle de intent financiero' })).toBeVisible();
+    expect(screen.getByText('7')).toBeVisible();
+
+    if (changedContext === 'actor') {
+      fixtures.mode = { ...fixtures.mode, actor: { actorKey: 'admin:b', isStaff: false } };
+      fixtures.actorAccess = { ...fixtures.actorAccess, actorId: 'admin-b', runtimeSnapshot: { ...fixtures.actorAccess.runtimeSnapshot, actorId: 'admin-b', sessionId: 'admin-session-b', generation: 2 } };
+      fixtures.contextIdentity = 'admin:b:tenant-a:session-b';
+    } else {
+      fixtures.actorAccess = { ...fixtures.actorAccess, runtimeSnapshot: { ...fixtures.actorAccess.runtimeSnapshot, sessionId: 'admin-session-a', tenant: { opaqueId: 'tenant-b', databaseName: 'LanzoDB_t_tenant-b', generation: 2 } } };
+      fixtures.contextIdentity = 'admin:a:tenant-b:session-a';
+    }
+    view.rerender(<FinancialDiagnosticsPanel enabled initiallyExpanded />);
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(2));
+
+    expect(screen.queryByText('Diagnóstico del contexto anterior')).not.toBeInTheDocument();
+    expect(screen.queryByText('7')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Detalle de intent financiero' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copiar diagnóstico' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Consultar recibo' })).not.toBeInTheDocument();
+
+    nextContext.resolve({ diagnostics: [diagnostic({ intentId: `${changedContext}-new`, operationLabel: 'Diagnóstico del contexto vigente' })], summary: { visible: 1 } });
+    expect(await screen.findByText('Diagnóstico del contexto vigente')).toBeVisible();
+    expect(screen.queryByText('Diagnóstico del contexto anterior')).not.toBeInTheDocument();
   });
 
   it('does not publish or notify after the panel unmounts with a read pending', async () => {
