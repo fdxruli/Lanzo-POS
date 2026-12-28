@@ -368,3 +368,22 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
     expect(onReviewSession).not.toHaveBeenCalled();
   });
 });
+
+it('requests a bounded closed page and discards the previous tenant response', async () => {
+  const previous = Promise.withResolvers();
+  const read = vi.fn().mockReturnValueOnce(previous.promise).mockResolvedValue({
+    success: true, source: 'cloud', syncDeferred: true,
+    cashSessions: [{ ...staffSession, status: 'closed', responsible_name: 'Actual', fecha_cierre: '2026-08-27T08:00:00Z' }]
+  });
+  const panel = key => <CajaStaffAuditPanel initialStatus="closed" auditContextKey={key}
+    businessTimezone="America/Mexico_City" listCashSessionsForAudit={read} />;
+  const { rerender } = render(panel('tenant-a'));
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ status: 'closed', limit: 20 }));
+  rerender(panel('tenant-b'));
+  expect(await screen.findByText('Responsable: Actual')).toBeVisible();
+  await act(async () => previous.resolve({ success: true, source: 'cloud',
+    cashSessions: [{ ...staffSession, status: 'closed' }] }));
+  expect(screen.queryByText('Responsable: Ana García')).toBeNull();
+  expect(screen.getByText(/Consulta parcial/)).toBeVisible();
+  expect(screen.getByText('Esperado al cierre')).toBeVisible();
+});

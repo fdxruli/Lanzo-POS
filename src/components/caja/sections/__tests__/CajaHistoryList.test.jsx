@@ -547,3 +547,41 @@ describe('CajaHistoryList', () => {
     expect(screen.queryByText('staff:traceable')).not.toBeInTheDocument();
   });
 });
+
+describe('closed movement selection', () => {
+  const sessions = [baseSession, { ...baseSession, id: 'older', fecha_cierre: '2025-01-01T12:00:00Z' }];
+  const movement = concepto => ({ id: concepto, concepto, tipo: 'salida', monto: '25' });
+
+  it('isolates late A → B → A reads and replaces failed requests on retry', async () => {
+    const pending = [];
+    const read = vi.fn(id => id ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : sessions);
+    render(<CajaHistoryList movementMode isCloudCash isReadOnly readClosedMovements={read} />);
+    expect(screen.getByText(/Consulta parcial/)).toBeVisible();
+    const selector = await screen.findByRole('combobox', { name: /Turno cerrado/ });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    fireEvent.change(selector, { target: { value: 'older' } });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    fireEvent.change(selector, { target: { value: baseSession.id } });
+    await waitFor(() => expect(pending).toHaveLength(3));
+    pending[2].reject(new Error());
+    fireEvent.click(await screen.findByText('Reintentar'));
+    await waitFor(() => expect(pending).toHaveLength(4));
+    pending[3].resolve([movement('vigente')]);
+    pending[0].resolve([movement('obsoleto')]);
+    pending[1].resolve([movement('ajeno')]);
+    expect(await screen.findByText(/vigente/)).toBeVisible();
+    expect(screen.queryByText(/obsoleto|ajeno/)).toBeNull();
+  });
+
+  it('clears local detail on Cloud selection and reports truncated results', async () => {
+    const read = vi.fn(id => id ? [] : sessions);
+    const cloud = vi.fn(async () => ({ success: true, truncated: true,
+      cashSessions: [{ ...baseSession, historyMovements: [movement('Nube')] }] }));
+    render(<CajaHistoryList movementMode isCloudCash readClosedMovements={read} readCashHistory={cloud} />);
+    expect(await screen.findByText('No hay movimientos registrados.')).toBeVisible();
+    fireEvent.click(screen.getByText('Consultar historial Cloud'));
+    expect(await screen.findByText(/Consulta Cloud parcial/)).toBeVisible();
+    expect(screen.getByText(/Nube/)).toBeVisible();
+    expect(cloud).toHaveBeenCalledWith({ includeMovements: true });
+  });
+});

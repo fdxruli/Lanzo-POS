@@ -139,12 +139,13 @@ const CajaStaffAuditPanel = ({
   businessTimezone = null,
   adminCashSessions = [],
   adminCashSessionsSource = 'cached',
+  initialStatus = 'open',
   auditContextKey = 'default',
   listCashSessionsForAudit,
   isReadOnly = false,
   onReviewSession = null
 }) => {
-  const [status, setStatus] = useState('open');
+  const [status, setStatus] = useState(initialStatus);
   const [staffFilter, setStaffFilter] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -220,7 +221,8 @@ const CajaStaffAuditPanel = ({
         staffUserId: selectedStaff?.staffUserId || null,
         dateFrom: startDateFrom?.toISOString() || null,
         dateTo: upperBound,
-        limit: 100,
+        limit: initialStatus === 'closed' ? 20 : 100,
+        ...(initialStatus === 'closed' ? { summaryOnly: true } : {}),
         offset: append ? auditPage.nextOffset : 0,
         force: true,
         allowCache: false
@@ -262,7 +264,7 @@ const CajaStaffAuditPanel = ({
       setAuditStatus(localOnly ? 'cached' : 'cloud');
       setMessage(localOnly
         ? 'Mostrando el ultimo estado disponible; Cloud no confirmo su frescura.'
-        : '');
+        : response.syncDeferred || response.response?.sync_deferred || response.omittedCount ? 'Consulta parcial. Pendiente de verificación.' : '');
     } catch (error) {
       if (isCurrentRequest()) {
         setAuditStatus('failed');
@@ -383,9 +385,14 @@ const CajaStaffAuditPanel = ({
               : 'Cierre no registrado';
             const isExplicitUnverifiedClose = isClosedSession && closingMode === 'admin_unverified' && !hasCountValue;
             const awaitingCount = isOpenSession && !hasCountValue;
-            const differenceSafe = hasSessionCount ? amountOrNull(rawDifference) : null;
+            const conflicting = initialStatus === 'closed' && isClosedSession && (
+              resolveExpectedCashAmount(session).status === 'conflicting'
+              || (amountOrNull(session.diferencia) && amountOrNull(session.cash_difference)
+                && !amountOrNull(session.diferencia).eq(session.cash_difference))
+            );
+            const differenceSafe = hasSessionCount && !conflicting ? amountOrNull(rawDifference) : null;
             const difference = differenceSafe;
-            const differenceLabel = difference
+            const differenceLabel = conflicting ? 'Datos contradictorios' : difference
               ? `${difference.eq(0) ? 'Caja cuadrada' : difference.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatMoney(difference.abs())}`
               : awaitingCount
                 ? 'Pendiente de conteo'
@@ -417,10 +424,14 @@ const CajaStaffAuditPanel = ({
                 <div className="staff-audit-primary">
                   <span className="staff-audit-primary-field">
                     <small>Apertura</small>
-                    <strong>{formatDate(session.fecha_apertura, businessTimezone)}</strong>
+                    <strong>{formatDate(session.fecha_apertura || session.opened_at, businessTimezone)}</strong>
                   </span>
+                  {isClosedSession && <span className="staff-audit-primary-field">
+                    <small>Cierre del turno</small>
+                    <strong>{formatDate(session.fecha_cierre || session.closed_at, businessTimezone)}</strong>
+                  </span>}
                   <span className="staff-audit-primary-field staff-audit-primary-field--expected">
-                    <small>Efectivo esperado</small>
+                    <small>{isClosedSession ? 'Esperado al cierre' : 'Efectivo esperado'}</small>
                     <strong>{formatExpectedCash(session)}</strong>
                   </span>
                   <span className="staff-audit-primary-field staff-audit-primary-field--difference">
@@ -446,7 +457,7 @@ const CajaStaffAuditPanel = ({
                     <summary>Detalles</summary>
                     <div className="staff-audit-secondary">
                       <span><small>Modalidad del cierre</small><strong>{closingModeLabel}</strong></span>
-                      <span><small>Cierre</small><strong>{formatDate(session.fecha_cierre, businessTimezone)}</strong></span>
+                      <span><small>Cierre</small><strong>{formatDate(session.fecha_cierre || session.closed_at, businessTimezone)}</strong></span>
                       <span><small>Conteo físico</small><strong>{countDisplay}</strong></span>
                       <span><small>Monto inicial</small><strong>{formatCurrencyMXN(Money.toNumber(session.monto_inicial))}</strong></span>
                       <span><small>Ventas en efectivo netas</small><strong>{formatCurrencyMXN(cashSales, 'No disponible')}</strong></span>

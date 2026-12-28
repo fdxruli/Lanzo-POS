@@ -19,7 +19,7 @@ import {
   isCashMovementOutflow
 } from './cashMovementPresentation';
 
-const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCash = false, businessTimezone = null }) => {
+const CajaMovementsList = ({ movimientos, historical = false, initialFilterType = 'todos', isCloudCash = false, businessTimezone = null }) => {
   const [filtroTipo, setFiltroTipo] = useState(initialFilterType);
   const [busqueda, setBusqueda] = useState('');
 
@@ -82,8 +82,8 @@ const CajaMovementsList = ({ movimientos, initialFilterType = 'todos', isCloudCa
             <ReceiptText size={19} />
           </span>
           <div>
-            <p className="section-eyebrow">Actividad reciente</p>
-            <h3 id="movements-title" className="section-title">Movimientos del turno</h3>
+            <p className="section-eyebrow">{historical ? 'Solo lectura' : 'Actividad reciente'}</p>
+            <h3 id="movements-title" className="section-title">{historical ? 'Movimientos del turno cerrado' : 'Movimientos del turno'}</h3>
           </div>
         </div>
         <span className="ui-badge ui-badge--neutral items-count">{movimientosRender.length} de {movimientos.length}</span>

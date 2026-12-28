@@ -7,7 +7,7 @@ export function adminStringPool() {
     renderChunk: {
       order: 'post',
       handler(code, chunk, options) {
-        if (chunk.name !== 'App' || options.sourcemap || code.includes('$$Q')) return null;
+        if (!['App', 'CajaPage', 'PosPage', 'SettingsPage'].includes(chunk.name) || options.sourcemap || code.includes('$$Q')) return null;
         const groups = new Map();
         function visit(node, parent) {
           if (!node?.type) return;

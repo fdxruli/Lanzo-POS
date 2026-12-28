@@ -61,7 +61,8 @@ vi.mock('./cashLocalRepository', () => ({
   cashLocalRepository: {
     applyCloudCashSession: (...args) => runtime.applyCloudCashSession(...args),
     loadProjection: vi.fn(async () => ({ movements: [], totals: { ventasContado: '0', abonosFiado: '0' } })),
-    getHistory: vi.fn(async () => [])
+    getHistory: vi.fn(async () => []),
+    getMovementsForSession: vi.fn()
   }
 }));
 vi.mock('./cashStation', () => ({
@@ -142,6 +143,7 @@ vi.mock('./cashSyncHandler', () => ({}));
 
 import { cashRepository, cashRepositoryInternals } from './cashRepository';
 import { canAuditCashSessions } from './cashPermissions';
+import { cashLocalRepository } from "./cashLocalRepository";
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -443,4 +445,23 @@ describe('cashRepository cloud station alignment', () => {
     await expect(cashRepository.openCashSession({ montoInicial: '100' }))
       .rejects.toMatchObject({ code: 'CASH_SESSION_STATION_MISMATCH' });
   });
+});
+
+it('only reads a closed session in current station history and rejects late generations', async () => {
+  runtime.station.cashStationId = STATION_A;
+  const closed = { id: 'mine', estado: 'cerrada', actorKey: runtime.mode.actor.actorKey };
+  cashLocalRepository.getHistory.mockResolvedValue([closed, { ...closed, id: 'active', estado: 'abierta' }]);
+  await expect(cashRepository.readClosedMovements('active')).rejects.toThrow('CASH_HISTORY_UNAVAILABLE');
+  await expect(cashRepository.readClosedMovements('other')).rejects.toThrow('CASH_HISTORY_UNAVAILABLE');
+  expect(cashLocalRepository.getMovementsForSession).not.toHaveBeenCalled();
+  expect(cashLocalRepository.getHistory).toHaveBeenCalledWith(expect.objectContaining({
+    actorKey: 'admin:shared', cashStationId: STATION_A
+  }));
+  const pending = Promise.withResolvers();
+  cashLocalRepository.getMovementsForSession.mockReturnValueOnce(pending.promise);
+  const result = cashRepository.readClosedMovements('mine');
+  await vi.waitFor(() => expect(cashLocalRepository.getMovementsForSession).toHaveBeenCalledWith('mine'));
+  runtime.actorContext.generation++;
+  pending.resolve([{ id: 'old', caja_id: 'mine' }]);
+  await expect(result).rejects.toThrow('CASH_CONTEXT_STALE');
 });

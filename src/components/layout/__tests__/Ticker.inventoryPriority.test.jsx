@@ -227,6 +227,17 @@ describe('Ticker Pro cloud inventory summary', () => {
     });
   });
 
+  it('retains the notification center and loads only once across Caja transitions', () => {
+    mocks.app.notifications[0] = { id: 'security', type: 'security', severity: 'critical' };
+    const view = flag => <MemoryRouter><Ticker criticalOnly={flag} /></MemoryRouter>;
+    const { rerender } = render(view(true));
+    fireEvent.click(screen.getByRole('button', { name: /Centro de Notificaciones/ }));
+    rerender(view(false));
+    rerender(view(true));
+    expect(mocks.app.loadNotifications).toHaveBeenCalledTimes(1);
+    expect(mocks.app.openNotificationCenter).toHaveBeenCalledTimes(1);
+  });
+
   it('uses an inventory-specific cloud summary instead of the device/staff fallback', () => {
     renderTicker();
 
@@ -447,4 +458,18 @@ describe('Ticker license lifecycle copy', () => {
     expect(screen.queryByText(/Tu plan Lanzo Nube terminó/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Tu período de gracia continúa/i)).not.toBeInTheDocument();
   });
+});
+
+it('keeps Caja static through repeated route changes and exposes critical license status', () => {
+  mocks.app = createAppState();
+  mocks.actorRuntime = adminRuntime;
+  const view = criticalOnly => <MemoryRouter><Ticker criticalOnly={criticalOnly} licenseCritical={criticalOnly} /></MemoryRouter>;
+  const { container, rerender } = render(view(false));
+  for (let i = 0; i < 2; i++) {
+    expect(container.querySelector('.notification-ticker-container')).toBeTruthy();
+    rerender(view(true));
+    expect(container.querySelector('.notification-ticker-container')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Licencia');
+    rerender(view(false));
+  }
 });

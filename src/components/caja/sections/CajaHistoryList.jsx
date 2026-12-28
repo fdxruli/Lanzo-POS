@@ -9,6 +9,8 @@ import {
   FileText,
   UserRound
 } from 'lucide-react';
+import CajaMovementsList from './CajaMovementsList';
+import { getBusinessInstantPresentation } from '../../../utils/businessTime';
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
@@ -76,7 +78,49 @@ const amountOrNull = (value) => {
   }
 };
 
+// A keyed instance owns each read, including retries and A → B → A.
+function LocalRead({ read, id, children }) {
+  const [value, setValue] = useState(null);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => read(id)).then(rows => {
+      if (active) setValue(rows);
+    }).catch(() => {
+      if (active) setValue(false);
+    });
+    return () => { active = false; };
+  }, [read, id, attempt]);
+  if (value === false) return <p role="alert">Historial no disponible. <button type="button" onClick={() => {
+    setValue(null);
+    retry(n => n + 1);
+  }}>Reintentar</button></p>;
+  return value ? children(value) : <p role="status">Consultando historial…</p>;
+}
+
+function ClosedTurns({ sessions, read, cloud, ...props }) {
+  const [selected, select] = useState('');
+  const turns = [...sessions].sort((a, b) => Date.parse(b.fecha_cierre || b.closed_at) - Date.parse(a.fecha_cierre || a.closed_at));
+  const turn = turns.find(s => s.id === selected) || turns[0];
+  if (!turn) return <p role="status">Historial no disponible. No hay turnos cerrados en esta vista.</p>;
+  const list = rows => <CajaMovementsList key={turn.id} historical movimientos={rows} {...props} />;
+  return <>
+    <label style={{ display: 'grid', gap: 4, marginBlock: 12 }}>Turno cerrado
+      <select className="filter-select" style={{ minWidth: 0, width: '100%', minHeight: 44 }} value={turn.id} onChange={e => select(e.target.value)}>
+        {turns.map(s => <option key={s.id} value={s.id}>
+          {[getBusinessInstantPresentation(s.fecha_cierre || s.closed_at, props.businessTimezone).formatted,
+            s.responsable_apertura || s.responsibleName || s.responsible_name || s.staff_display_name,
+            getCashSessionStationLabel(s)].filter(Boolean).join(' · ')}
+        </option>)}
+      </select>
+    </label>
+    {cloud ? list(turn.historyMovements || []) : <LocalRead key={turn.id} read={read} id={turn.id}>{list}</LocalRead>}
+  </>;
+}
+
 const CajaHistoryList = ({
+  movementMode = false,
+  readClosedMovements,
   historial: localHistory,
   itemsPerPage = 10,
   title = 'Historial de cortes',
@@ -160,16 +204,17 @@ const CajaHistoryList = ({
       writeCloudPreference(requestScopeHash);
     }
     try {
-      const response = await readCashHistory();
+      const response = movementMode ? await readCashHistory({ includeMovements: true }) : await readCashHistory();
       if (requestSequence !== requestSequenceRef.current || requestScopeHash !== currentScopeHashRef.current) return;
       if (response?.success !== true || !Array.isArray(response.cashSessions)) {
         throw new Error(response?.message || 'No se pudo consultar el historial Cloud.');
       }
       setCloudHistory(response.cashSessions);
       setCloudHistoryScopeHash(requestScopeHash);
-      const incomplete = Boolean(response.syncDeferred || response.omittedCount);
+      const incomplete = Boolean(response.truncated || response.syncDeferred || response.omittedCount);
       setCloudIncomplete(incomplete);
       setHistoryMessage([
+        response.truncated ? 'Se alcanzó el límite de la consulta. Pueden faltar turnos o movimientos.' : '',
         response.syncDeferred ? 'Existen cambios todavía pendientes de sincronización.' : '',
         response.omittedCount ? `${response.omittedCount} sesiones sin identidad financiera verificable no se muestran.` : ''
       ].filter(Boolean).join(' '));
@@ -190,7 +235,7 @@ const CajaHistoryList = ({
         setLoadingCloud(false);
       }
     }
-  }, [isCloudCash, isReadOnly, preferenceScopeHash, readCashHistory]);
+  }, [isCloudCash, isReadOnly, movementMode, preferenceScopeHash, readCashHistory]);
 
   useEffect(() => {
     requestSequenceRef.current += 1;
@@ -246,7 +291,10 @@ const CajaHistoryList = ({
     <div className={historyNoticeClass}>
       <div>
         <div className="cash-history-status" role="status" aria-live="polite" aria-atomic="true">
-          <p>{historyStatusLabel}</p>
+          <p>{movementMode && !scopedCloudHistory
+            ? isLoadingCurrentCloudHistory ? 'Consultando movimientos Cloud…'
+              : (cloudUnavailable || isReadOnly ? 'Cloud no disponible. ' : '') + 'Consulta parcial · Vista local de esta estación. Puede estar incompleta.'
+            : historyStatusLabel}</p>
           {historyMessage && <p className="cash-history-status__detail">{historyMessage}</p>}
         </div>
         <div className="cash-history-controls">
@@ -389,6 +437,18 @@ const CajaHistoryList = ({
       {historial.length > 0 && <span className="ui-badge ui-badge--neutral items-count">{historial.length}</span>}
     </div>
   );
+
+  if (movementMode) {
+    const turns = sessions => <ClosedTurns sessions={sessions} cloud={scopedCloudHistory !== null}
+      read={readClosedMovements} businessTimezone={businessTimezone} isCloudCash={isCloudCash} />;
+    return <>
+      {historyControls}
+      {!isLoadingCurrentCloudHistory && (scopedCloudHistory !== null ? turns(scopedCloudHistory) : <>
+        {!isCloudCash && <p role="status">Consulta parcial · Vista local de esta estación. Puede estar incompleta.</p>}
+        <LocalRead read={readClosedMovements}>{turns}</LocalRead>
+      </>)}
+    </>;
+  }
 
   if (historial.length === 0) {
     return (

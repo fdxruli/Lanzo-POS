@@ -45,6 +45,7 @@ import {
 } from './cashNetwork';
 import { assertCanUseCashRegister, canAuditCashSessions } from './cashPermissions';
 import {
+  cloudCashMovementToLocal,
   cloudCashSessionToLocal,
   localClosingToCloudPayload,
   localOpeningToCloudPayload
@@ -2584,7 +2585,37 @@ export const cashRepository = {
     }
   },
 
-  async readCashHistory() {
+  async readClosedMovements(id) {
+    const mode = getCashMode();
+    assertCanUseCashRegister();
+    if (!mode.actor?.actorKey || isAuthorityUnavailable(mode)) throw new Error('CASH_HISTORY_UNAVAILABLE');
+    const generation = actorRuntimeController.getState().generation;
+    const station = await getStationForMode(mode);
+    const check = async () => {
+      await assertCashStationCurrent({ mode, station });
+      assertCanUseCashRegister();
+      if (generation !== actorRuntimeController.getState().generation) throw new Error('CASH_CONTEXT_STALE');
+    };
+    await check();
+    const sessions = await cashLocalRepository.getHistory({
+      actorKey: mode.actor.actorKey,
+      cashStationId: isCloudMode(mode) ? station.cashStationId : null,
+      localStationKey: isLocalMode(mode) ? station.localStationKey : null
+    });
+    await check();
+    const closed = sessions.filter(s => isClosedCashSession(s) && !s.deletedAt && !s.deleted_at);
+    if (id === undefined) return closed;
+    if (!id || !closed.some(s => s.id === id)) {
+      throw new Error('CASH_HISTORY_UNAVAILABLE');
+    }
+    const rows = await cashLocalRepository.getMovementsForSession(id);
+    await check();
+    return rows.filter(row => !row.deletedAt && !row.deleted_at
+      && [row.cash_session_id, row.caja_id, row.cashSessionId].every(key => key === null || key === undefined || key === id)
+      && (!mode.actor.isStaff || (row.actorKey || row.actor_key) === mode.actor.actorKey));
+  },
+
+  async readCashHistory({ includeMovements = false } = {}) {
     const mode = getCashMode();
     assertCanUseCashRegister();
     if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
@@ -2602,6 +2633,7 @@ export const cashRepository = {
     });
     assertCurrent();
     const result = await readCashSessionHistory({
+      includeMovements,
       scope,
       actorHandle,
       fetchPage: async ({ referenceChangeSeq, pageCursor }) => {
@@ -2630,6 +2662,17 @@ export const cashRepository = {
         diferencia_apertura: session.opening_difference ?? null
       }))
       .sort((a, b) => String(b.fecha_apertura).localeCompare(String(a.fecha_apertura)) || String(a.id).localeCompare(String(b.id)));
+    const byId = new Map(cashSessions.map(session => [session.id, session]));
+    let omitted = result.sessions.length - valid.length;
+    for (const row of result.movements || []) {
+      const session = byId.get(row.cash_session_id);
+      if (!session || row.deleted_at) continue;
+      if (!isCompleteCloudCashMovement(row) || getCloudRecordStationId(row) !== getCloudRecordStationId(session)) {
+        omitted++;
+        continue;
+      }
+      (session.historyMovements ??= []).push(cloudCashMovementToLocal(row));
+    }
     assertCurrent();
     return {
       success: true,
@@ -2637,7 +2680,8 @@ export const cashRepository = {
       source: 'cloud',
       referenceChangeSeq: result.referenceChangeSeq,
       syncDeferred: result.syncDeferred,
-      omittedCount: result.sessions.length - valid.length
+      truncated: result.truncated,
+      omittedCount: omitted
     };
   },
 
@@ -2691,13 +2735,20 @@ export const cashRepository = {
 
     if (station) await assertCashStationCurrent({ mode, station, actorHandle });
     else assertCurrent();
-    const applied = await applyCloudResponse(response, actorHandle);
     const rawRows = response.cash_sessions ?? response.cashSessions;
+    if (filters.summaryOnly && !Array.isArray(rawRows)) throw new Error('CASH_AUDIT_INVALID');
+    const applied = filters.summaryOnly
+      ? { cashSessions: rawRows.filter(isCompleteCloudCashSession).map(row => ({
+        ...row, ...cloudCashSessionToLocal(row), fecha_apertura: row.opened_at || null
+      })) }
+      : await applyCloudResponse(response, actorHandle);
+    assertCurrent();
     const limit = Math.min(Math.max(Number(filters.limit) || 100, 1), 500);
     const offset = Math.max(Number(filters.offset) || 0, 0);
     return {
       success: true,
       cashSessions: applied.cashSessions,
+      ...(filters.summaryOnly ? { omittedCount: rawRows.length - applied.cashSessions.length } : {}),
       source: 'cloud',
       nextOffset: Array.isArray(rawRows) && rawRows.length === limit ? offset + rawRows.length : null,
       response

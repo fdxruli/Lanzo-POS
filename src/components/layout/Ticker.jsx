@@ -373,7 +373,7 @@ function buildSummaryMessages({
   return messages.slice(0, 3);
 }
 
-export default function Ticker({ isSuppressed = false } = {}) {
+export default function Ticker({ isSuppressed = false, criticalOnly = false, licenseCritical = false } = {}) {
   const navigate = useNavigate();
   const licenseStatus = useAppStore(state => state.licenseStatus);
   const gracePeriodEnds = useAppStore(state => state.gracePeriodEnds);
@@ -396,7 +396,7 @@ export default function Ticker({ isSuppressed = false } = {}) {
     && (canAccess('products') || canAccess('inventory'))
   );
   const tickerMode = getTickerMode(licenseDetails);
-  const useLocalTicker = shouldUseLocalTicker(licenseDetails);
+  const useLocalTicker = !criticalOnly && shouldUseLocalTicker(licenseDetails);
   const useSummaryTicker = (
     shouldUseSummaryTicker(licenseDetails) &&
     isNotificationCenterEnabled(licenseDetails) &&
@@ -536,6 +536,16 @@ export default function Ticker({ isSuppressed = false } = {}) {
   ].filter(Boolean).join(' ');
 
   if (isSuppressed) return null;
+  if (criticalOnly) {
+    const alert = useSummaryTicker && messages.find(item => item.urgency === URGENCY.CRITICAL);
+    if (!licenseCritical && !alert && !isPriority) return null;
+    return (
+      <div role="status" className="cash-opening-notice cash-opening-notice--warning">
+        {(licenseCritical || isPriority) && <span>Licencia requiere atención. Revisa Configuración.</span>}
+        {alert && <button type="button" onClick={() => handleAlertClick(alert)}>{alert.text}</button>}
+      </div>
+    );
+  }
 
   return (
     <div
