@@ -271,6 +271,9 @@ begin
     if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID' then raise; end if;
   end;
 
+  -- The filtered cursor above belongs to a different query and must not leak
+  -- into the independent unfiltered large-catalog pagination check.
+  v_cursor := null;
   while true loop
     v_turn := v_turn + 1;
     if v_turn > 20 then raise exception 'LOY_EXCLUSION_CURSOR_DID_NOT_TERMINATE'; end if;
