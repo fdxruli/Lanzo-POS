@@ -1301,6 +1301,38 @@ describe('CajaPage cash close routing', () => {
     expect(dispatchSpy.mock.calls.some(([event]) => event.type === 'lanzo:cash-sync-updated')).toBe(true);
   });
 
+  it('keeps confirmed close A available when its reactive sync changes Caja to needs_opening and null', async () => {
+    const closeResponse = deferred();
+    fixtures.hookState = makeHookState({
+      isCloudCash: false,
+      cajaActual: { id: 'cash-session-a', actor_key: 'admin:stable-admin', estado: 'abierta', monto_inicial: '100' }
+    });
+    fixtures.ownerClose.mockReturnValue(closeResponse.promise);
+    const view = renderCajaPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Corte de caja' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre local' }));
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+
+    // This is the reactive state published by the post-close sync before the close promise resolves.
+    fixtures.hookState = makeHookState({ isCloudCash: false, cajaActual: null, estadoCaja: 'needs_opening' });
+    view.rerender(cajaPageTree());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Corte de caja del propietario' })).not.toBeInTheDocument());
+
+    await act(async () => closeResponse.resolve({
+      success: true,
+      cashSessionId: 'cash-session-a',
+      cashSession: { id: 'cash-session-a', status: 'closed' },
+      summary: { cashSessionId: 'cash-session-a', contado: '100', teorico: '100', diferencia: '0' }
+    }));
+
+    expect(await screen.findByRole('dialog', { name: 'Corte confirmado' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Comprobante' })).toBeVisible();
+    expect(await screen.findByRole('region', { name: 'Respaldo' })).toHaveTextContent('Confirmado');
+    expect(backupManager.backup).toHaveBeenCalledTimes(1);
+    expect(backupManager.backup).toHaveBeenCalledWith({ reason: 'cash_close', manual: true, includeBlob: false });
+    expect(fixtures.ownerClose).toHaveBeenCalledTimes(1);
+  });
+
   it('does not publish a confirmed owner close over a different active cash session', async () => {
     const closeResponse = deferred();
     fixtures.hookState = makeHookState({
