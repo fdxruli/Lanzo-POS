@@ -79,6 +79,16 @@ const CASH_MOVEMENT_SYNC_PENDING_MESSAGE = 'El movimiento se confirmó, pero la 
 const CASH_MOVEMENT_REFRESH_PENDING_MESSAGE = 'El movimiento fue confirmado, pero Caja no pudo verificar el saldo actualizado. Mantén esta pantalla abierta y vuelve a verificar antes de otro movimiento.';
 const CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE = 'Caja conserva el bloqueo porque todavía no pudo vincular esta operación con un intent verificable. Revisa Diagnóstico financiero; no repitas el movimiento.';
 const CASH_MOVEMENT_RECOVERY_COMPLETE_MESSAGE = 'La recuperación financiera quedó confirmada y Caja verificó el saldo actualizado.';
+const getCashPresentationRuntimeKey = (runtime) => JSON.stringify([
+  runtime.generation,
+  runtime.sessionId || null,
+  runtime.actorType || null,
+  runtime.actorId || null,
+  runtime.actorKey || null,
+  runtime.tenant?.opaqueId || null,
+  runtime.tenant?.databaseName || null,
+  runtime.tenant?.generation ?? null
+]);
 
 const CajaPageShell = ({ status, statusTone = 'info', sectionLabel = 'Contenido de Caja', cashClosePresentation = null, children }) => (
   <main className="ui-page caja-page" aria-label="Caja">
@@ -441,12 +451,15 @@ export default function CajaPage() {
   const cashMovementFormRef = useRef(null);
   const cashMovementModalCloseRef = useRef(null);
   const currentCashMovementScopeKeyRef = useRef(null);
+  const currentCashMovementPresentationGenerationRef = useRef(null);
+  const currentCashPresentationContextRef = useRef(null);
+  const previousCashPresentationContextRef = useRef(null);
+  const adminCashCloseContextsRef = useRef(new Map());
   const cashMovementPageMountedRef = useRef(false);
   const [cashMovementState, setCashMovementState] = useState(() => (
     isCloudCash ? 'checking_financial_intents' : 'idle'
   ));
-  const [cashMovementMessage, setCashMovementMessage] = useState('');
-  const [cashMovementMessageType, setCashMovementMessageType] = useState('error');
+  const [cashMovementPresentation, setCashMovementPresentation] = useState(null);
   const [resumenData, setResumenData] = useState(null);
   const [lastSyncTime, setLastSyncTime] = useState(null);
   const [reviewCashSessionId, setReviewCashSessionId] = useState(null);
@@ -459,40 +472,93 @@ export default function CajaPage() {
   const [cashAttentionFocusToken, setCashAttentionFocusToken] = useState(0);
   const handledCashAttentionLocationKeyRef = useRef(null);
   const focusedCashAttentionRef = useRef(null);
+  const runtimeCashContext = actorRuntimeController.getState();
   const cashClosePresentationScope = JSON.stringify([
     cashHistoryGeneration,
     isCloudCash ? 'cloud' : 'local',
     cashHistoryPreferenceScope || null,
     cashActor?.actorKey || null
   ]);
-  const cashClosePresentation = cashClosePresentationState?.scopeKey === cashClosePresentationScope
+  const cashClosePresentationContextMatches = cashClosePresentationState?.scopeKey === cashClosePresentationScope
+    && (!cajaActual?.id || cashClosePresentationState.sessionContextId === cajaActual.id)
+    && (!cashClosePresentationState.context
+      || cashClosePresentationState.context.runtimeKey === getCashPresentationRuntimeKey(runtimeCashContext));
+  const cashClosePresentation = cashClosePresentationContextMatches
     ? (
       <LazyCashCloseReceiptDialog
         receiptInput={cashClosePresentationState.receiptInput}
         backup={cashClosePresentationState.backup}
         sync={cashClosePresentationState.sync}
-        initiallyOpen={cashClosePresentationState.initiallyOpen}
+        presentationMode={cashClosePresentationState.presentationMode}
         onRecoverBackup={cashClosePresentationState.backup?.canRecover
           ? () => {
-            if (actorRuntimeController.getState().generation === cashHistoryGeneration) navigate(LOCAL_BACKUP_ROUTE);
+            if (isCurrentConfirmedCashCloseContext(
+              cashClosePresentationState.context,
+              cashClosePresentationState.receiptInput?.confirmedSessionId
+            )) navigate(LOCAL_BACKUP_ROUTE);
           }
           : null}
-        onSync={() => handleRetryPostCloseSync(cashClosePresentationState?.receiptInput)}
-        onClose={({ keepVisible } = {}) => {
-          if (!keepVisible) setCashClosePresentationState(null);
-          else setCashClosePresentationState((current) => current
-            ? { ...current, initiallyOpen: false }
-            : current);
+        onSync={() => handleRetryPostCloseSync(
+          cashClosePresentationState?.receiptInput,
+          cashClosePresentationState?.context
+        )}
+        onPresentationChange={(presentationMode) => {
+          setCashClosePresentationState((current) => (
+            current?.receiptInput === cashClosePresentationState.receiptInput
+            && current.scopeKey === cashClosePresentationState.scopeKey
+            && current.context === cashClosePresentationState.context
+            && isCurrentConfirmedCashCloseContext(
+              cashClosePresentationState.context,
+              cashClosePresentationState.receiptInput?.confirmedSessionId
+            )
+              ? { ...current, presentationMode }
+              : current
+          ));
+        }}
+        onClose={() => {
+          setCashClosePresentationState((current) => {
+            if (current?.receiptInput !== cashClosePresentationState.receiptInput
+              || current.scopeKey !== cashClosePresentationState.scopeKey
+              || current.context !== cashClosePresentationState.context
+              || !isCurrentConfirmedCashCloseContext(
+                cashClosePresentationState.context,
+                cashClosePresentationState.receiptInput?.confirmedSessionId
+              )) return current;
+            return { ...current, presentationMode: 'minimized' };
+          });
         }}
       />
     )
     : null;
 
   useEffect(() => {
+    const activeSessionId = cajaActual?.id || null;
+    const currentContext = currentCashPresentationContextRef.current;
+    const previousContext = previousCashPresentationContextRef.current;
+    if (previousContext && !areCashPresentationContextsEqual(previousContext, currentContext)) {
+      setIsAuditOpen(false);
+      setReviewCashSessionId(null);
+      adminCashCloseContextsRef.current.clear();
+    }
+    previousCashPresentationContextRef.current = currentContext;
     setCashClosePresentationState((current) => (
-      current && current.scopeKey !== cashClosePresentationScope ? null : current
+      current && (
+        current.scopeKey !== cashClosePresentationScope
+        || (activeSessionId && activeSessionId !== current.sessionContextId)
+      ) ? null : current
     ));
-  }, [cashClosePresentationScope]);
+  }, [
+    cashClosePresentationScope,
+    cajaActual?.id,
+    isCloudCash,
+    cashActor?.actorKey,
+    cashHistoryPreferenceScope,
+    runtimeCashContext.sessionId,
+    runtimeCashContext.actorKey,
+    runtimeCashContext.tenant?.opaqueId,
+    runtimeCashContext.tenant?.databaseName,
+    runtimeCashContext.tenant?.generation
+  ]);
 
   // Hooks de modales para cada modal
   const editInitialModal = useModal();
@@ -565,22 +631,100 @@ export default function CajaPage() {
     }
   }, [cashActor?.actorKey, cashHistoryGeneration, cajaActual?.id, isCloudCash]);
 
+  const currentCashPresentationContext = {
+    generation: cashHistoryGeneration,
+    runtimeKey: getCashPresentationRuntimeKey(runtimeCashContext),
+    actorKey: cashActor?.actorKey || runtimeCashContext.actorKey || null,
+    authority: isCloudCash ? 'cloud' : 'local',
+    businessScope: cashHistoryPreferenceScope || null,
+    cashSessionId: cajaActual?.id || null,
+    movementScopeKey: cashMovementScope?.key || null
+  };
+  currentCashPresentationContext.contextKey = JSON.stringify([
+    cashHistoryGeneration,
+    currentCashPresentationContext.runtimeKey,
+    currentCashPresentationContext.actorKey,
+    currentCashPresentationContext.authority,
+    currentCashPresentationContext.businessScope,
+    currentCashPresentationContext.cashSessionId,
+    currentCashPresentationContext.movementScopeKey
+  ]);
+  currentCashPresentationContextRef.current = currentCashPresentationContext;
+
+  const captureCashPresentationContext = () => ({
+    ...currentCashPresentationContextRef.current
+  });
+  const areCashPresentationContextsEqual = (left, right) => Boolean(left && right)
+    && left.contextKey === right.contextKey;
+  const isCurrentCashPresentationContext = (context) => {
+    const runtime = actorRuntimeController.getState();
+    const current = currentCashPresentationContextRef.current;
+    return areCashPresentationContextsEqual(context, current)
+      && context?.runtimeKey === getCashPresentationRuntimeKey(runtime);
+  };
+  const isCurrentConfirmedCashCloseContext = (context, confirmedSessionId) => {
+    const runtime = actorRuntimeController.getState();
+    const current = currentCashPresentationContextRef.current;
+    if (!context
+      || context.generation !== current?.generation
+      || context.runtimeKey !== current?.runtimeKey
+      || context.runtimeKey !== getCashPresentationRuntimeKey(runtime)
+      || context.actorKey !== current?.actorKey
+      || context.authority !== current?.authority
+      || context.businessScope !== current?.businessScope) return false;
+
+    const sourceSessionId = context.cashSessionId ? String(context.cashSessionId) : null;
+    const resultSessionId = confirmedSessionId ? String(confirmedSessionId) : null;
+    const activeSessionId = current.cashSessionId ? String(current.cashSessionId) : null;
+    if (sourceSessionId && resultSessionId && sourceSessionId !== resultSessionId) return false;
+    if (activeSessionId === sourceSessionId) return true;
+    return Boolean(sourceSessionId && activeSessionId === null && resultSessionId === sourceSessionId);
+  };
+
   const isCashMovementScopePending = Boolean(
     isCloudCash
     && cajaActual?.id
     && (!cashMovementScope?.key || currentCashMovementScopeKeyRef.current !== cashMovementScope.key)
   );
+  const currentCashMovementLock = cashMovementScope?.key
+    ? activeCashMovementLocks.get(cashMovementScope.key) || null
+    : null;
+  const cashMovementPageMessage = currentCashMovementLock?.message
+    || (cashMovementPresentation?.scopeKey === (cashMovementScope?.key || null)
+      && !cashMovementPresentation.operation
+      ? cashMovementPresentation.message
+      : '');
+  const getCashMovementFormPresentation = (operation, formAttemptId) => {
+    const current = cashMovementPresentation;
+    if (!current
+      || current.scopeKey !== (cashMovementScope?.key || null)
+      || current.operation !== operation
+      || current.formAttemptId !== formAttemptId
+      || (current.presentationContext && !isCurrentCashPresentationContext(current.presentationContext))) return null;
+    return current;
+  };
   const isCashMovementLocked = CASH_MOVEMENT_LOCKING_STATES.has(cashMovementState) || isCashMovementScopePending;
 
   useEffect(() => {
     cashMovementPageMountedRef.current = true;
-    const syncCashMovementLock = ({ scopeKey, lock, message, messageType }) => {
-      if (!cashMovementPageMountedRef.current || currentCashMovementScopeKeyRef.current !== scopeKey) return;
+    const syncCashMovementLock = ({ scopeKey, lock, message, messageType, presentationOrigin = null }) => {
+      const currentContext = currentCashPresentationContextRef.current;
+      if (!cashMovementPageMountedRef.current
+        || currentContext?.movementScopeKey !== scopeKey) return;
       cashMovementLockRef.current = lock || null;
       cashMovementInFlightRef.current = lock?.state === 'submitting';
       setCashMovementState(lock?.state || 'idle');
-      setCashMovementMessage(message ?? lock?.message ?? '');
-      setCashMovementMessageType(messageType ?? lock?.messageType ?? 'error');
+      const contextIsCurrent = currentContext.runtimeKey === getCashPresentationRuntimeKey(actorRuntimeController.getState());
+      const text = !contextIsCurrent && !lock ? '' : message ?? lock?.message ?? '';
+      const origin = presentationOrigin || lock || cashMovementFormRef.current;
+      setCashMovementPresentation(text ? {
+        scopeKey,
+        operation: origin?.operation || null,
+        formAttemptId: origin?.formAttemptId || null,
+        presentationContext: origin?.presentationContext || currentContext,
+        message: text,
+        messageType: messageType ?? lock?.messageType ?? 'error'
+      } : null);
     };
     cashMovementLockSubscribers.add(syncCashMovementLock);
     return () => {
@@ -589,12 +733,12 @@ export default function CajaPage() {
     };
   }, []);
 
-  const updateCashMovementLock = useCallback((scopeKey, lock, message = undefined, messageType = undefined, expectedAttemptId = undefined) => {
+  const updateCashMovementLock = useCallback((scopeKey, lock, message = undefined, messageType = undefined, expectedAttemptId = undefined, presentationOrigin = null) => {
     const nextLock = lock
       ? { ...lock, attemptId: lock.attemptId || createCashMovementLockAttemptId() }
       : null;
     if (!updateCashMovementLockForAttempt(activeCashMovementLocks, scopeKey, nextLock, expectedAttemptId)) return false;
-    const update = { scopeKey, lock: nextLock, message, messageType };
+    const update = { scopeKey, lock: nextLock, message, messageType, presentationOrigin };
     cashMovementLockSubscribers.forEach((subscriber) => {
       try {
         subscriber(update);
@@ -605,20 +749,16 @@ export default function CajaPage() {
     return true;
   }, []);
 
-  const beginCashMovementForm = (operation, modal) => {
-    cashMovementFormRef.current = {
-      operation,
-      formAttemptId: createCashMovementLockAttemptId(),
-      scopeKey: cashMovementScope?.key || null
-    };
-    modal.open();
-  };
-
   const closeCashMovementForm = (operation, modal, expectedFormAttemptId = undefined) => {
     const form = cashMovementFormRef.current;
     if (form?.operation !== operation
       || (expectedFormAttemptId !== undefined && form.formAttemptId !== expectedFormAttemptId)) return false;
     cashMovementFormRef.current = null;
+    setCashMovementPresentation((current) => (
+      current?.operation === operation && current.formAttemptId === form?.formAttemptId
+        ? null
+        : current
+    ));
     modal.close();
     return true;
   };
@@ -641,12 +781,24 @@ export default function CajaPage() {
   }, []);
 
   useEffect(() => {
+    const nextScopeKey = cashMovementScope?.key || null;
+    const actorGenerationChanged = currentCashMovementPresentationGenerationRef.current !== cashHistoryGeneration;
+    if (currentCashMovementScopeKeyRef.current !== nextScopeKey || actorGenerationChanged) {
+      const previousForm = cashMovementFormRef.current;
+      cashMovementFormRef.current = null;
+      if (previousForm?.operation) {
+        cashMovementModalCloseRef.current?.[previousForm.operation]?.();
+      }
+      setCashMovementPresentation(null);
+    }
+    currentCashMovementPresentationGenerationRef.current = cashHistoryGeneration;
+
     if (!cashMovementScope) {
       currentCashMovementScopeKeyRef.current = null;
       cashMovementLockRef.current = null;
       cashMovementInFlightRef.current = false;
       setCashMovementState('idle');
-      setCashMovementMessage('');
+      setCashMovementPresentation(null);
       return undefined;
     }
 
@@ -657,12 +809,17 @@ export default function CajaPage() {
       cashMovementInFlightRef.current = false;
       if (isCloudCashReadOnly || networkUnavailable || stateKnown === false) {
         setCashMovementState('idle');
-        setCashMovementMessage('');
+        setCashMovementPresentation(null);
         return undefined;
       }
       setCashMovementState('diagnostic_unavailable');
-      setCashMovementMessage(CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE);
-      setCashMovementMessageType('pending');
+      setCashMovementPresentation({
+        scopeKey: null,
+        operation: null,
+        formAttemptId: null,
+        message: CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE,
+        messageType: 'pending'
+      });
       return undefined;
     }
 
@@ -682,8 +839,7 @@ export default function CajaPage() {
       cashMovementLockRef.current = null;
       cashMovementInFlightRef.current = false;
       setCashMovementState('checking_financial_intents');
-      setCashMovementMessage('Verificando las operaciones financieras pendientes de esta sesión…');
-      setCashMovementMessageType('pending');
+      setCashMovementPresentation(null);
     }
 
     let current = true;
@@ -925,7 +1081,8 @@ export default function CajaPage() {
         null,
         releasedMessage,
         releasedState === 'recovery_completed' ? 'success' : 'error',
-        attemptId
+        attemptId,
+        latestLock
       )) return false;
       if (releasedState === 'recovery_completed') consumeCashMovementFormForLock(latestLock);
       if (cashMovementPageMountedRef.current && currentCashMovementScopeKeyRef.current === scope.key) {
@@ -1096,6 +1253,21 @@ export default function CajaPage() {
   );
   const operationDisabled = isBackupLoading || isCloudCashReadOnly || networkUnavailable || stateKnown === false;
   const cashMovementDisabled = operationDisabled || isCashMovementLocked;
+  const beginCashMovementForm = useCallback((operation, modal) => {
+    if (cashMovementDisabled || cashMovementInFlightRef.current || financialFormOpen) return false;
+    if (cashMovementFormRef.current) return false;
+    const presentationContext = { ...currentCashPresentationContextRef.current };
+    if (!presentationContext.cashSessionId || !presentationContext.movementScopeKey) return false;
+    setCashMovementPresentation(null);
+    cashMovementFormRef.current = {
+      operation,
+      formAttemptId: createCashMovementLockAttemptId(),
+      scopeKey: presentationContext.movementScopeKey,
+      presentationContext
+    };
+    modal.open();
+    return true;
+  }, [cashMovementDisabled, financialFormOpen]);
   const showAdminAuditPanel = Boolean(isCloudCash && !cashActor?.isStaff && listCashSessionsForAudit);
   const canUseOwnerClose = !isCloudCash || isCashSessionOwnedByActor(cajaActual, cashActor);
   const showBusinessCashSummary = canShowBusinessCashSummary({
@@ -1311,9 +1483,38 @@ export default function CajaPage() {
     );
   };
 
+  const closeAdminCashSessionForPresentation = async (request) => {
+    const closeContext = captureCashPresentationContext();
+    const targetSessionId = request?.cashSessionId ? String(request.cashSessionId) : null;
+    if (!targetSessionId || !isCurrentCashPresentationContext(closeContext)) return { success: false };
+    adminCashCloseContextsRef.current.set(targetSessionId, closeContext);
+    try {
+      const result = await cerrarCajaAdministrativamente(request);
+      if (!result?.success && adminCashCloseContextsRef.current.get(targetSessionId) === closeContext) {
+        adminCashCloseContextsRef.current.delete(targetSessionId);
+      }
+      return result;
+    } catch (error) {
+      if (adminCashCloseContextsRef.current.get(targetSessionId) === closeContext) {
+        adminCashCloseContextsRef.current.delete(targetSessionId);
+      }
+      throw error;
+    }
+  };
+
   const handleAdminCashAuditClose = (result = null) => {
-    setReviewCashSessionId(null);
-    if (result?.closed) {
+    if (!result?.closed) {
+      setReviewCashSessionId(null);
+      return;
+    }
+    const targetSessionId = result.cashSessionId ? String(result.cashSessionId) : null;
+    const closeContext = targetSessionId
+      ? adminCashCloseContextsRef.current.get(targetSessionId)
+      : null;
+    if (targetSessionId) adminCashCloseContextsRef.current.delete(targetSessionId);
+    if (closeContext && isCurrentCashPresentationContext(closeContext)) {
+      setReviewCashSessionId(null);
+      setCashMovementPresentation(null);
       notifyCashSessionAttentionRefresh();
       const receiptInput = {
         session: result.cashSession || null,
@@ -1327,8 +1528,10 @@ export default function CajaPage() {
       };
       setCashClosePresentationState({
         scopeKey: cashClosePresentationScope,
+        sessionContextId: closeContext.cashSessionId,
+        context: closeContext,
         receiptInput,
-        initiallyOpen: true,
+        presentationMode: 'result',
         sync: result.syncPending
           ? { status: 'pending', label: 'Pendiente de actualización', message: 'El cierre administrativo está confirmado; la actualización local todavía no se verificó.' }
           : { status: 'confirmed', label: 'Actualización confirmada', message: 'Caja verificó el cierre administrativo.' },
@@ -1343,20 +1546,27 @@ export default function CajaPage() {
     }
   };
 
-  async function handleRetryPostCloseSync(receipt) {
-    if (!receipt) return;
+  async function handleRetryPostCloseSync(receipt, closeContext) {
+    const confirmedSessionId = receipt?.confirmedSessionId;
+    const isCurrentCloseContext = () => isCurrentConfirmedCashCloseContext(closeContext, confirmedSessionId);
+    if (!receipt || !isCurrentCloseContext()) return;
     const presentationScope = cashClosePresentationScope;
     setCashClosePresentationState((current) => current?.receiptInput === receipt
+      && current.context === closeContext
+      && isCurrentCloseContext()
       ? { ...current, sync: { status: 'pending', label: 'Actualizando', message: 'Se está verificando el estado de Caja.' } }
       : current);
     try {
       const syncResult = await sincronizarEstadoCaja();
-      if (actorRuntimeController.getState().generation !== cashHistoryGeneration) return;
+      if (!isCurrentCloseContext()) return;
       const isPending = !syncResult
         || syncResult.success === false
         || syncResult.networkUnavailable === true
         || syncResult.stateKnown === false;
-      setCashClosePresentationState((current) => current?.receiptInput === receipt && current.scopeKey === presentationScope
+      setCashClosePresentationState((current) => current?.receiptInput === receipt
+        && current.scopeKey === presentationScope
+        && current.context === closeContext
+        && isCurrentCloseContext()
         ? {
           ...current,
           sync: isPending
@@ -1365,8 +1575,11 @@ export default function CajaPage() {
         }
         : current);
     } catch {
-      if (actorRuntimeController.getState().generation !== cashHistoryGeneration) return;
-      setCashClosePresentationState((current) => current?.receiptInput === receipt && current.scopeKey === presentationScope
+      if (!isCurrentCloseContext()) return;
+      setCashClosePresentationState((current) => current?.receiptInput === receipt
+        && current.scopeKey === presentationScope
+        && current.context === closeContext
+        && isCurrentCloseContext()
         ? { ...current, sync: { status: 'pending', label: 'Pendiente de actualización', message: 'No se pudo verificar el estado de Caja. El corte sigue confirmado.' } }
         : current);
     }
@@ -1396,13 +1609,13 @@ export default function CajaPage() {
       // Ctrl+Shift+E: Nueva entrada
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'E') {
         e.preventDefault();
-        if (!cashMovementDisabled) cashEntryModal.open();
+        beginCashMovementForm('manual_entry', cashEntryModal);
       }
 
       // Ctrl+Shift+S: Nueva salida
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'S') {
         e.preventDefault();
-        if (!cashMovementDisabled) cashExitModal.open();
+        beginCashMovementForm('manual_exit', cashExitModal);
       }
 
       // Escape: Cerrar modales
@@ -1429,7 +1642,8 @@ export default function CajaPage() {
     cashEntryModal,
     cashExitModal,
     cashAdjustmentModal,
-    isAuditOpen
+    isAuditOpen,
+    beginCashMovementForm
   ]);
 
   // ============================================================
@@ -1478,12 +1692,20 @@ export default function CajaPage() {
     const scope = cashMovementScope;
     if (!scope?.key || !cajaActual?.id) {
       setCashMovementState('diagnostic_unavailable');
-      setCashMovementMessage(CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE);
-      setCashMovementMessageType('pending');
+      setCashMovementPresentation({
+        scopeKey: scope?.key || null,
+        operation: null,
+        formAttemptId: null,
+        message: CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE,
+        messageType: 'pending'
+      });
       return;
     }
     const form = cashMovementFormRef.current;
-    if (!form || form.operation !== operation || form.scopeKey !== scope.key) return;
+    const presentationContext = captureCashPresentationContext();
+    if (!form || form.operation !== operation || form.scopeKey !== scope.key
+      || !areCashPresentationContextsEqual(form.presentationContext, presentationContext)
+      || !isCurrentCashPresentationContext(form.presentationContext)) return;
     if (activeCashMovementLocks.has(scope.key)) return;
     currentCashMovementScopeKeyRef.current = scope.key;
     cashMovementInFlightRef.current = true;
@@ -1562,7 +1784,6 @@ export default function CajaPage() {
         return;
       }
       const result = await submit(idempotencyKey);
-      scope.actorHandle?.assertCurrent();
       if (!isCurrentAttempt()) return;
       if (isAmbiguousCashMovementResult(result)) {
         keepLocked = true;
@@ -1610,14 +1831,18 @@ export default function CajaPage() {
         return;
       }
 
-      await onSuccess(result === true ? { success: true } : result);
-      scope.actorHandle?.assertCurrent();
+      if (isCurrentCashPresentationContext(presentationContext)
+        && cashMovementFormRef.current?.formAttemptId === form.formAttemptId) {
+        await onSuccess(result === true ? { success: true } : result);
+      }
       if (!isCurrentAttempt()) return;
       if (updateCashMovementLock(
         scope.key,
         null,
-        'Movimiento confirmado y Caja verificó el saldo actualizado.',
-        'success',
+        isCurrentCashPresentationContext(presentationContext)
+          ? 'Movimiento confirmado y Caja verificó el saldo actualizado.'
+          : '',
+        isCurrentCashPresentationContext(presentationContext) ? 'success' : undefined,
         attemptId
       )) {
         consumeCashMovementFormForLock({ ...form, attemptId, operation, scopeKey: scope.key });
@@ -1763,6 +1988,8 @@ export default function CajaPage() {
 
   const handleAuditConfirm = async (montoFisicoTotal, montoFondoSiguienteTurno, comentarios) => {
     if (operationDisabled || cashCloseInFlightRef.current) return;
+    const closeContext = captureCashPresentationContext();
+    if (!isCurrentCashPresentationContext(closeContext)) return;
     cashCloseInFlightRef.current = true;
     setBackupLoading(true);
     let backgroundBackupStarted = false;
@@ -1771,6 +1998,7 @@ export default function CajaPage() {
       const result = await realizarAuditoriaYCerrar(montoFisicoTotal, montoFondoSiguienteTurno, comentarios);
 
       if (!result.success) {
+        if (!isCurrentCashPresentationContext(closeContext)) return;
         if (result.error && result.error.details) {
           handleActionableError(result.error);
         } else {
@@ -1780,6 +2008,8 @@ export default function CajaPage() {
       }
 
       const confirmedSessionId = result.cashSessionId || cajaActual?.id || null;
+      if (!isCurrentConfirmedCashCloseContext(closeContext, confirmedSessionId)) return;
+      setCashMovementPresentation(null);
       const summary = result.summary
         ? { ...result.summary, cashSessionId: result.summary.cashSessionId || confirmedSessionId }
         : null;
@@ -1789,8 +2019,8 @@ export default function CajaPage() {
         confirmedSessionId,
         operationConfirmed: true,
         operationClosingMode: 'normal',
-        source: isCloudCash ? 'close_cloud' : 'close_local',
-        cashAuthority: isCloudCash ? 'cloud' : 'local',
+        source: closeContext.authority === 'cloud' ? 'close_cloud' : 'close_local',
+        cashAuthority: closeContext.authority,
         businessName,
         businessTimezone
       };
@@ -1818,19 +2048,21 @@ export default function CajaPage() {
       setIsAuditOpen(false);
       setCashClosePresentationState({
         scopeKey: cashClosePresentationScope,
+        sessionContextId: closeContext.cashSessionId,
+        context: closeContext,
         receiptInput,
         backup: initialBackup,
         sync,
-        initiallyOpen: true
+        presentationMode: 'result'
       });
       notifyCashSessionAttentionRefresh();
 
-      const closeGeneration = cashHistoryGeneration;
-      const closeScope = cashClosePresentationScope;
-      const isCurrentCloseContext = () => actorRuntimeController.getState().generation === closeGeneration;
+      const isCurrentCloseContext = () => isCurrentConfirmedCashCloseContext(closeContext, confirmedSessionId);
       const updateBackup = (backup) => {
         if (!isCurrentCloseContext()) return;
-        setCashClosePresentationState((current) => current?.receiptInput === receiptInput && current.scopeKey === closeScope
+        setCashClosePresentationState((current) => current?.receiptInput === receiptInput
+          && current.context === closeContext
+          && isCurrentCloseContext()
           ? { ...current, backup }
           : current);
       };
@@ -2153,7 +2385,7 @@ export default function CajaPage() {
             cashSessionId={reviewCashSessionId}
             onClose={handleAdminCashAuditClose}
             getCashSessionDetailForAudit={getCashSessionDetailForAudit}
-            cerrarCajaAdministrativamente={cerrarCajaAdministrativamente}
+            cerrarCajaAdministrativamente={closeAdminCashSessionForPresentation}
             isReadOnly={isCloudCashReadOnly}
             businessTimezone={businessTimezone}
           />
@@ -2332,7 +2564,7 @@ export default function CajaPage() {
           && !cashEntryModal.isOpen && !cashExitModal.isOpen && !cashAdjustmentModal.isOpen && (
           <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="alert">
             <strong>Movimiento pendiente de verificación</strong>
-            <p>{cashMovementMessage || CASH_MOVEMENT_PENDING_MESSAGE}</p>
+            <p>{cashMovementPageMessage || CASH_MOVEMENT_PENDING_MESSAGE}</p>
             <button type="button" className="ui-button ui-button--secondary" onClick={handleReviewPendingCashMovement}>
               Revisar diagnóstico financiero
             </button>
@@ -2347,15 +2579,17 @@ export default function CajaPage() {
           && !cashEntryModal.isOpen && !cashExitModal.isOpen && !cashAdjustmentModal.isOpen && (
           <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="alert">
             <strong>Saldo de Caja sin verificar</strong>
-            <p>{cashMovementMessage || CASH_MOVEMENT_REFRESH_PENDING_MESSAGE}</p>
+            <p>{cashMovementPageMessage || CASH_MOVEMENT_REFRESH_PENDING_MESSAGE}</p>
             <button type="button" className="ui-button ui-button--secondary" onClick={handleRetryCashMovementVerification}>
               Reintentar verificación de Caja
             </button>
           </div>
         )}
-        {cashMovementState === 'recovery_completed' && (
+        {cashMovementState === 'recovery_completed'
+          && cashMovementPresentation?.scopeKey === (cashMovementScope?.key || null)
+          && cashMovementPresentation.messageType === 'success' && (
           <div className="ui-alert ui-alert--success caja-cash-operation-recovered" role="status">
-            <p>{cashMovementMessage || CASH_MOVEMENT_RECOVERY_COMPLETE_MESSAGE}</p>
+            <p>{cashMovementPresentation.message || CASH_MOVEMENT_RECOVERY_COMPLETE_MESSAGE}</p>
           </div>
         )}
         <CajaSectionTabs
@@ -2527,8 +2761,8 @@ export default function CajaPage() {
           onClose={closeCashEntryForm}
           onSubmit={handleEntradaSubmit}
           isDisabled={cashMovementDisabled}
-          operationMessage={cashMovementMessage}
-          operationMessageType={cashMovementMessageType}
+          operationMessage={getCashMovementFormPresentation('manual_entry', cashEntryFormAttemptId)?.message || ''}
+          operationMessageType={getCashMovementFormPresentation('manual_entry', cashEntryFormAttemptId)?.messageType || 'error'}
           onReviewFinancialStatus={handleReviewPendingCashMovement}
           onRetryCashVerification={handleRetryCashMovementVerification}
         />
@@ -2538,8 +2772,8 @@ export default function CajaPage() {
           onClose={closeCashExitForm}
           onSubmit={handleSalidaSubmit}
           isDisabled={cashMovementDisabled}
-          operationMessage={cashMovementMessage}
-          operationMessageType={cashMovementMessageType}
+          operationMessage={getCashMovementFormPresentation('manual_exit', cashExitFormAttemptId)?.message || ''}
+          operationMessageType={getCashMovementFormPresentation('manual_exit', cashExitFormAttemptId)?.messageType || 'error'}
           onReviewFinancialStatus={handleReviewPendingCashMovement}
           onRetryCashVerification={handleRetryCashMovementVerification}
         />
@@ -2550,8 +2784,8 @@ export default function CajaPage() {
           onConfirm={handleAjusteSubmit}
           totalTeorico={totalTeorico}
           isDisabled={cashMovementDisabled}
-          operationMessage={cashMovementMessage}
-          operationMessageType={cashMovementMessageType}
+          operationMessage={getCashMovementFormPresentation('manual_adjustment', cashAdjustmentFormAttemptId)?.message || ''}
+          operationMessageType={getCashMovementFormPresentation('manual_adjustment', cashAdjustmentFormAttemptId)?.messageType || 'error'}
           onReviewFinancialStatus={handleReviewPendingCashMovement}
           onRetryCashVerification={handleRetryCashMovementVerification}
         />
