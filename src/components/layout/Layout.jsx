@@ -256,7 +256,7 @@ function LayoutContent() {
 
       <div className={`content-wrapper ${isPosPage ? 'content-wrapper--pos' : ''} ${isNotFoundPage ? 'content-wrapper--not-found' : ''}`.trim()}>
         <GlobalShellToolFeedback context={globalShellToolContext} />
-        {shouldShowTicker && <Ticker isSuppressed={isNotFoundPage} criticalOnly={/^\/caja\/?$/i.test(pathname)} licenseCritical={isLicenseCritical} />}
+        {shouldShowTicker && <Ticker isSuppressed={isNotFoundPage} />}
         <PostDowngradeRecoveryBanner isSuppressed={isNotFoundPage} />
         <CloudProtocolUpdateNotice isSuppressed={isNotFoundPage} />
         {showBusinessTimezoneNotice && (

@@ -5,7 +5,7 @@ import {
   useRef,
   useState
 } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   BellDot,
@@ -142,7 +142,7 @@ function useBackupAlert(enabled) {
   return backupAlert;
 }
 
-function useTickerVisibility() {
+function useTickerVisibility(enabled) {
   const containerRef = useRef(null);
   const [isPageVisible, setIsPageVisible] = useState(
     () => document.visibilityState === 'visible'
@@ -150,15 +150,17 @@ function useTickerVisibility() {
   const [isIntersecting, setIsIntersecting] = useState(true);
 
   useEffect(() => {
+    if (!enabled) return undefined;
     const handleVisibility = () => {
       setIsPageVisible(document.visibilityState === 'visible');
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
+    if (!enabled) return undefined;
     const node = containerRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') return undefined;
 
@@ -168,7 +170,7 @@ function useTickerVisibility() {
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [enabled]);
 
   return {
     containerRef,
@@ -373,8 +375,9 @@ function buildSummaryMessages({
   return messages.slice(0, 3);
 }
 
-export default function Ticker({ isSuppressed = false, criticalOnly = false, licenseCritical = false } = {}) {
+export default function Ticker({ isSuppressed = false } = {}) {
   const navigate = useNavigate();
+  const criticalOnly = /^\/caja\/?$/i.test(useLocation().pathname);
   const licenseStatus = useAppStore(state => state.licenseStatus);
   const gracePeriodEnds = useAppStore(state => state.gracePeriodEnds);
   const licenseDetails = useAppStore(state => state.licenseDetails);
@@ -405,26 +408,14 @@ export default function Ticker({ isSuppressed = false, criticalOnly = false, lic
   );
   const { catalogSize, alerts } = useTickerAlerts(useLocalTicker);
   const backupAlert = useBackupAlert(useLocalTicker && catalogSize > BACKUP_ALERT_THRESHOLD);
-  const { containerRef, shouldPauseAnimation } = useTickerVisibility();
+  const { containerRef, shouldPauseAnimation } = useTickerVisibility(!criticalOnly && !isSuppressed);
 
   useEffect(() => {
     if (!useSummaryTicker) return;
     loadNotifications?.();
   }, [loadNotifications, useSummaryTicker]);
 
-  const { messages, isPriority } = useMemo(() => {
-    if (useSummaryTicker) {
-      return {
-        messages: buildSummaryMessages({
-          notifications,
-          notificationsUnreadCount,
-          supportTickets,
-          notificationPreferences
-        }),
-        isPriority: false
-      };
-    }
-
+  const { messages, isPriority, licenseCritical } = useMemo(() => {
     const now = new Date();
     const licenseForPresentation = {
       ...licenseDetails,
@@ -435,6 +426,20 @@ export default function Ticker({ isSuppressed = false, criticalOnly = false, lic
       now,
       { licenseStatus }
     ).status;
+    const licenseCritical = ['grace_period', 'expired', 'locked_renewal'].includes(effectiveLicenseStatus);
+    if (useSummaryTicker) {
+      return {
+        messages: buildSummaryMessages({
+          notifications,
+          notificationsUnreadCount,
+          supportTickets,
+          notificationPreferences
+        }),
+        licenseCritical,
+        isPriority: false
+      };
+    }
+
     const effectiveGracePeriodEnds =
       licenseForPresentation.grace_period_ends ||
       (effectiveLicenseStatus === 'grace_period'
@@ -464,6 +469,7 @@ export default function Ticker({ isSuppressed = false, criticalOnly = false, lic
           { ...warning, id: 'license-grace-2' },
           { ...warning, id: 'license-grace-3' }
         ],
+        licenseCritical,
         isPriority: true
       };
     }
@@ -491,6 +497,7 @@ export default function Ticker({ isSuppressed = false, criticalOnly = false, lic
       messages: prioritizedMessages.length > 0
         ? prioritizedMessages
         : promotionalMessages,
+      licenseCritical,
       isPriority: false
     };
   }, [
@@ -538,10 +545,10 @@ export default function Ticker({ isSuppressed = false, criticalOnly = false, lic
   if (isSuppressed) return null;
   if (criticalOnly) {
     const alert = useSummaryTicker && messages.find(item => item.urgency === URGENCY.CRITICAL);
-    if (!licenseCritical && !alert && !isPriority) return null;
+    if (!licenseCritical && !alert) return null;
     return (
       <div role="status" className="cash-opening-notice cash-opening-notice--warning">
-        {(licenseCritical || isPriority) && <span>Licencia requiere atención. Revisa Configuración.</span>}
+        {licenseCritical && <span>Licencia requiere atención. Revisa Configuración.</span>}
         {alert && <button type="button" onClick={() => handleAlertClick(alert)}>{alert.text}</button>}
       </div>
     );

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -94,6 +94,12 @@ const expiryAlert = {
   expiryDays: -1,
   urgency: 0
 };
+
+const atRoute = pathname => (
+  <MemoryRouter>
+    <Routes location={pathname}><Route path="*" element={<Ticker />} /></Routes>
+  </MemoryRouter>
+);
 
 const renderTicker = (isSuppressed = false) => render(
   <MemoryRouter>
@@ -229,7 +235,7 @@ describe('Ticker Pro cloud inventory summary', () => {
 
   it('retains the notification center and loads only once across Caja transitions', () => {
     mocks.app.notifications[0] = { id: 'security', type: 'security', severity: 'critical' };
-    const view = flag => <MemoryRouter><Ticker criticalOnly={flag} /></MemoryRouter>;
+    const view = flag => atRoute(flag ? '/caja' : '/');
     const { rerender } = render(view(true));
     fireEvent.click(screen.getByRole('button', { name: /Centro de Notificaciones/ }));
     rerender(view(false));
@@ -461,9 +467,13 @@ describe('Ticker license lifecycle copy', () => {
 });
 
 it('keeps Caja static through repeated route changes and exposes critical license status', () => {
-  mocks.app = createAppState();
   mocks.actorRuntime = adminRuntime;
-  const view = criticalOnly => <MemoryRouter><Ticker criticalOnly={criticalOnly} licenseCritical={criticalOnly} /></MemoryRouter>;
+  mocks.app = createAppState({
+    licenseStatus: 'grace_period',
+    licenseDetails: { ...localLicense, valid: true, is_entitled: true, is_in_grace: true,
+      expires_at: '2025-01-01', grace_period_ends: '2099-01-01' }
+  });
+  const view = flag => atRoute(flag ? '/caja' : '/inventario');
   const { container, rerender } = render(view(false));
   for (let i = 0; i < 2; i++) {
     expect(container.querySelector('.notification-ticker-container')).toBeTruthy();
@@ -472,4 +482,14 @@ it('keeps Caja static through repeated route changes and exposes critical licens
     expect(screen.getByRole('status')).toHaveTextContent('Licencia');
     rerender(view(false));
   }
+});
+
+it('renders no ordinary inventory strip on Caja even with local alerts enabled', () => {
+  mocks.actorRuntime = adminRuntime;
+  mocks.app = createAppState();
+  mocks.ticker = { catalogSize: 1, alerts: [stockAlert] };
+  const { container, rerender } = render(atRoute('/caja'));
+  expect(container).toBeEmptyDOMElement();
+  rerender(atRoute('/'));
+  expect(container.querySelector('.notification-ticker-container')).toBeTruthy();
 });
