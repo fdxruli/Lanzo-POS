@@ -145,7 +145,10 @@ create function public.pos_loyalty_search_exclusion_catalog_v1(
   p_entity_type text default null,
   p_query text default '',
   p_page_size integer default 25,
-  p_cursor jsonb default null
+  p_cursor jsonb default null,
+  p_category_id text default null,
+  p_laboratory_id text default null,
+  p_status text default null
 )
 returns jsonb
 language plpgsql
@@ -160,6 +163,7 @@ declare
   v_like_query text;
   v_cursor_name text;
   v_cursor_id text;
+  v_cursor_scope jsonb;
   v_items jsonb := '[]'::jsonb;
   v_has_more boolean := false;
   v_next_name text;
@@ -177,13 +181,45 @@ begin
      or p_page_size is null or p_page_size < 1 or p_page_size > 50 then
     raise exception 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' using errcode = 'P0001';
   end if;
+  if p_status is not null and p_status not in ('active', 'inactive', 'archived') then
+    raise exception 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' using errcode = 'P0001';
+  end if;
+  if p_entity_type <> 'product' and (p_category_id is not null or p_laboratory_id is not null) then
+    raise exception 'LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID' using errcode = 'P0001';
+  end if;
+  if p_category_id is not null then
+    if p_category_id = '' or btrim(p_category_id) <> p_category_id or char_length(p_category_id) > 256 then
+      raise exception 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' using errcode = 'P0001';
+    end if;
+    perform 1 from public.pos_categories c where c.license_id = v_license_id and c.id = p_category_id;
+    if not found then raise exception 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID' using errcode = 'P0001'; end if;
+  end if;
+  if p_laboratory_id is not null then
+    if p_laboratory_id = '' or btrim(p_laboratory_id) <> p_laboratory_id or char_length(p_laboratory_id) > 256 then
+      raise exception 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' using errcode = 'P0001';
+    end if;
+    perform 1 from public.pos_laboratories l where l.license_id = v_license_id and l.id = p_laboratory_id;
+    if not found then raise exception 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID' using errcode = 'P0001'; end if;
+  end if;
+  v_cursor_scope := jsonb_build_object(
+    'entity_type', p_entity_type,
+    'query', p_query,
+    'category_id', p_category_id,
+    'laboratory_id', p_laboratory_id,
+    'status', p_status
+  );
   if p_cursor is not null then
     if jsonb_typeof(p_cursor) <> 'object'
        or jsonb_typeof(p_cursor->'sort_name') <> 'string'
        or jsonb_typeof(p_cursor->'id') <> 'string'
+       or (p_cursor ? 'scope' and jsonb_typeof(p_cursor->'scope') <> 'object')
        or char_length(p_cursor->>'sort_name') not between 1 and 256
        or char_length(p_cursor->>'id') not between 1 and 256 then
       raise exception 'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID' using errcode = 'P0001';
+    end if;
+    if (p_cursor ? 'scope' and p_cursor->'scope' is distinct from v_cursor_scope)
+       or (not (p_cursor ? 'scope') and (p_category_id is not null or p_laboratory_id is not null or p_status is not null)) then
+      raise exception 'LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE' using errcode = 'P0001';
     end if;
     v_cursor_name := p_cursor->>'sort_name';
     v_cursor_id := p_cursor->>'id';
@@ -222,6 +258,11 @@ begin
       left join public.pos_categories c on c.license_id = p.license_id and c.id = p.category_id
       left join public.pos_laboratories l on l.license_id = p.license_id and l.id = p.laboratory_id
       where p.license_id = v_license_id
+        and (p_category_id is null or p.category_id = p_category_id)
+        and (p_laboratory_id is null or p.laboratory_id = p_laboratory_id)
+        and (p_status is null or
+          (case when p.deleted_at is not null then 'archived'
+            when not p.is_active then 'inactive' else 'active' end) = p_status)
         and (v_query = ''
           or private.pos_loyalty_exclusion_search_key_v1(p.name) like v_like_query escape E'\\'
           or lower(coalesce(p.barcode_key, '')) like v_code_query escape E'\\'
@@ -256,6 +297,9 @@ begin
         ) as item
       from public.pos_categories c
       where c.license_id = v_license_id
+        and (p_status is null or
+          (case when c.deleted_at is not null then 'archived'
+            when not c.is_active then 'inactive' else 'active' end) = p_status)
         and (v_query = '' or private.pos_loyalty_exclusion_search_key_v1(c.name) like v_like_query escape E'\\')
         and (v_cursor_name is null or
           (private.pos_loyalty_exclusion_search_key_v1(c.name) collate "C", c.id collate "C")
@@ -290,6 +334,9 @@ begin
         ) as item
       from public.pos_laboratories l
       where l.license_id = v_license_id
+        and (p_status is null or
+          (case when l.deleted_at is not null then 'archived'
+            when not l.is_active then 'inactive' else 'active' end) = p_status)
         and (v_query = ''
           or private.pos_loyalty_exclusion_search_key_v1(l.name) like v_like_query escape E'\\'
           or exists (select 1 from public.pos_products p
@@ -319,14 +366,15 @@ begin
     'items', v_items,
     'has_more', v_has_more,
     'page_size', p_page_size,
-    'next_cursor', case when v_has_more then jsonb_build_object('sort_name', v_next_name, 'id', v_next_id) else null end
+    'next_cursor', case when v_has_more then jsonb_build_object(
+      'sort_name', v_next_name, 'id', v_next_id, 'scope', v_cursor_scope) else null end
   );
 end;
 $function$;
-alter function public.pos_loyalty_search_exclusion_catalog_v1(text,text,text,text,text,text,integer,jsonb) owner to postgres;
-revoke all on function public.pos_loyalty_search_exclusion_catalog_v1(text,text,text,text,text,text,integer,jsonb)
+alter function public.pos_loyalty_search_exclusion_catalog_v1(text,text,text,text,text,text,integer,jsonb,text,text,text) owner to postgres;
+revoke all on function public.pos_loyalty_search_exclusion_catalog_v1(text,text,text,text,text,text,integer,jsonb,text,text,text)
   from public, anon, authenticated, service_role;
-grant execute on function public.pos_loyalty_search_exclusion_catalog_v1(text,text,text,text,text,text,integer,jsonb)
+grant execute on function public.pos_loyalty_search_exclusion_catalog_v1(text,text,text,text,text,text,integer,jsonb,text,text,text)
   to anon, authenticated;
 
 create function public.pos_loyalty_resolve_exclusions_v1(

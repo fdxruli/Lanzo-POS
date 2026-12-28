@@ -44,6 +44,56 @@ select 'loy-bulk-' || lpad(n::text, 4, '0'), '00000000-0000-0000-0000-0000000000
 from generate_series(1, 525) n
 on conflict (id) do nothing;
 
+-- A-filter rows sort before Z-filter rows. A correct SQL filter must remove
+-- the first group before LIMIT, otherwise the first filtered page is empty.
+insert into public.pos_products (
+  id, license_id, category_id, name, name_key, laboratory, laboratory_id,
+  requires_prescription, prescription_type
+)
+select 'loy-filter-category-a-' || lpad(n::text, 3, '0'),
+  '00000000-0000-0000-0000-000000000001', 'loy-excl-cat-archived',
+  'LOY-FILTER-CATEGORY-A-' || lpad(n::text, 3, '0'),
+  lower('LOY-FILTER-CATEGORY-A-' || lpad(n::text, 3, '0')),
+  'Laboratorios Prismex', 'loy-excl-lab-active', false, 'otc'
+from generate_series(1, 30) n
+on conflict (id) do nothing;
+update public.pos_products set is_active = false, deleted_at = clock_timestamp()
+where license_id = '00000000-0000-0000-0000-000000000001'
+  and id like 'loy-filter-category-a-%';
+insert into public.pos_products (
+  id, license_id, category_id, name, name_key, laboratory, laboratory_id,
+  requires_prescription, prescription_type
+)
+select 'loy-filter-category-z-' || lpad(n::text, 3, '0'),
+  '00000000-0000-0000-0000-000000000001', 'loy-excl-cat-active',
+  'LOY-FILTER-CATEGORY-Z-' || lpad(n::text, 3, '0'),
+  lower('LOY-FILTER-CATEGORY-Z-' || lpad(n::text, 3, '0')),
+  'Laboratorios Prismex', 'loy-excl-lab-active', false, 'otc'
+from generate_series(1, 30) n
+on conflict (id) do nothing;
+insert into public.pos_products (
+  id, license_id, category_id, name, name_key, laboratory, laboratory_id,
+  requires_prescription, prescription_type
+)
+select 'loy-filter-lab-a-' || lpad(n::text, 3, '0'),
+  '00000000-0000-0000-0000-000000000001', 'loy-excl-cat-active',
+  'LOY-FILTER-LAB-A-' || lpad(n::text, 3, '0'),
+  lower('LOY-FILTER-LAB-A-' || lpad(n::text, 3, '0')),
+  'Laboratorios Archivados', 'loy-excl-lab-archived', false, 'otc'
+from generate_series(1, 30) n
+on conflict (id) do nothing;
+insert into public.pos_products (
+  id, license_id, category_id, name, name_key, laboratory, laboratory_id,
+  requires_prescription, prescription_type
+)
+select 'loy-filter-lab-z-' || lpad(n::text, 3, '0'),
+  '00000000-0000-0000-0000-000000000001', 'loy-excl-cat-active',
+  'LOY-FILTER-LAB-Z-' || lpad(n::text, 3, '0'),
+  lower('LOY-FILTER-LAB-Z-' || lpad(n::text, 3, '0')),
+  'Laboratorios Prismex', 'loy-excl-lab-active', false, 'otc'
+from generate_series(1, 30) n
+on conflict (id) do nothing;
+
 do $catalog$
 declare
   v_response jsonb;
@@ -116,6 +166,110 @@ begin
   if jsonb_array_length(v_response->'items') <> 0 then
     raise exception 'LOY_EXCLUSION_LAB_SEARCH_CROSSED_TENANT: %', v_response;
   end if;
+
+  -- Individual category filter runs in SQL before page size is applied.
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-FILTER-CATEGORY-', 10, null, 'loy-excl-cat-active', null, null);
+  if jsonb_array_length(v_response->'items') <> 10 or v_response->>'has_more' <> 'true'
+     or v_response #>> '{items,0,id}' <> 'loy-filter-category-z-001' then
+    raise exception 'LOY_EXCLUSION_CATEGORY_FILTER_NOT_APPLIED_BEFORE_LIMIT: %', v_response;
+  end if;
+  -- Individual laboratory and combined category/laboratory/status filters.
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-FILTER-LAB-', 10, null, null, 'loy-excl-lab-active', null);
+  if jsonb_array_length(v_response->'items') <> 10 or v_response->>'has_more' <> 'true'
+     or v_response #>> '{items,0,id}' <> 'loy-filter-lab-z-001' then
+    raise exception 'LOY_EXCLUSION_LAB_FILTER_NOT_APPLIED_BEFORE_LIMIT: %', v_response;
+  end if;
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-FILTER-CATEGORY-', 10, null,
+    'loy-excl-cat-active', 'loy-excl-lab-active', 'active');
+  if jsonb_array_length(v_response->'items') <> 10 or v_response->>'has_more' <> 'true'
+     or v_response #>> '{items,0,id}' <> 'loy-filter-category-z-001' then
+    raise exception 'LOY_EXCLUSION_COMBINED_FILTER_FAILED: %', v_response;
+  end if;
+  v_cursor := v_response->'next_cursor';
+  v_page := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-FILTER-CATEGORY-', 10, v_cursor,
+    'loy-excl-cat-active', 'loy-excl-lab-active', 'active');
+  if jsonb_array_length(v_page->'items') <> 10
+     or v_page #>> '{items,0,id}' <> 'loy-filter-category-z-011' then
+    raise exception 'LOY_EXCLUSION_FILTERED_CURSOR_CONTINUATION_FAILED: %', v_page;
+  end if;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-FILTER-CATEGORY-', 10, v_cursor,
+      'loy-excl-cat-archived', 'loy-excl-lab-active', 'active');
+    raise exception 'LOY_EXCLUSION_CHANGED_FILTER_REUSED_CURSOR';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE' then raise; end if;
+  end;
+
+  -- State filters work for each entity type and preserve the legacy no-filter call.
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'Producto archivado LOY', 25, null, null, null, 'archived');
+  if jsonb_array_length(v_response->'items') <> 1
+     or v_response #>> '{items,0,id}' <> 'loy-excl-product-archived' then
+    raise exception 'LOY_EXCLUSION_PRODUCT_STATUS_FILTER_FAILED: %', v_response;
+  end if;
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-FILTER-CATEGORY-', 10, null, null, null, 'active');
+  if jsonb_array_length(v_response->'items') <> 10 or v_response->>'has_more' <> 'true'
+     or v_response #>> '{items,0,id}' <> 'loy-filter-category-z-001' then
+    raise exception 'LOY_EXCLUSION_STATUS_FILTER_NOT_APPLIED_BEFORE_LIMIT: %', v_response;
+  end if;
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'category', 'CATEGORIA ARCHIVADA', 25, null, null, null, 'archived');
+  if jsonb_array_length(v_response->'items') <> 1
+     or v_response #>> '{items,0,id}' <> 'loy-excl-cat-archived' then
+    raise exception 'LOY_EXCLUSION_CATEGORY_STATUS_FILTER_FAILED: %', v_response;
+  end if;
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'laboratory', 'LABORATORIOS ARCHIVADOS', 25, null, null, null, 'archived');
+  if jsonb_array_length(v_response->'items') <> 1
+     or v_response #>> '{items,0,id}' <> 'loy-excl-lab-archived' then
+    raise exception 'LOY_EXCLUSION_LAB_STATUS_FILTER_FAILED: %', v_response;
+  end if;
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-FILTER-CATEGORY-', 10, null);
+  if jsonb_array_length(v_response->'items') <> 10
+     or v_response #>> '{items,0,id}' <> 'loy-filter-category-a-001' then
+    raise exception 'LOY_EXCLUSION_NO_FILTER_COMPATIBILITY_FAILED: %', v_response;
+  end if;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-FILTER-CATEGORY-', 10, null, 'loy-excl-cat-other', null, null);
+    raise exception 'LOY_EXCLUSION_CROSS_TENANT_CATEGORY_FILTER_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID' then raise; end if;
+  end;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-FILTER-LAB-', 10, null, null, 'loy-excl-lab-other', null);
+    raise exception 'LOY_EXCLUSION_CROSS_TENANT_LAB_FILTER_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID' then raise; end if;
+  end;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'category', 'CATEGORIA ACTIVA', 10, null, 'loy-excl-cat-active', null, null);
+    raise exception 'LOY_EXCLUSION_INCOMPATIBLE_FILTER_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID' then raise; end if;
+  end;
 
   while true loop
     v_turn := v_turn + 1;

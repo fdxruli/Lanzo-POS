@@ -21,7 +21,10 @@ const SERVER_ERROR_CODES = Object.freeze([
   'LOYALTY_PHARMACY_PRO_CLOUD_REQUIRED',
   'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID',
   'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID',
+  'LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE',
   'LOYALTY_EXCLUSION_CATALOG_QUERY_TOO_SHORT',
+  'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID',
+  'LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID',
   'LOYALTY_EXCLUSION_RESOLUTION_PARAMETER_INVALID',
   'LOYALTY_EXCLUSION_REFERENCE_INVALID',
   'LOYALTY_EXCLUSION_DUPLICATE',
@@ -63,7 +66,23 @@ const callExclusionRpc = async (args, unavailableCode) => {
   }
 };
 
-const normalizeCursor = (cursor) => {
+const toSqlCursorScope = (scope) => ({
+  entity_type: scope.entityType,
+  query: scope.query,
+  category_id: scope.categoryId,
+  laboratory_id: scope.laboratoryId,
+  status: scope.status
+});
+
+const matchesSqlCursorScope = (candidate, scope) => Boolean(candidate && typeof candidate === 'object'
+  && !Array.isArray(candidate)
+  && candidate.entity_type === scope.entityType
+  && candidate.query === scope.query
+  && candidate.category_id === scope.categoryId
+  && candidate.laboratory_id === scope.laboratoryId
+  && candidate.status === scope.status);
+
+const normalizeCursor = (cursor, scope) => {
   if (cursor === null || cursor === undefined) return null;
   if (typeof cursor !== 'object' || Array.isArray(cursor)
       || typeof cursor.sortName !== 'string' || !cursor.sortName
@@ -71,7 +90,34 @@ const normalizeCursor = (cursor) => {
       || cursor.sortName.length > 256 || cursor.id.length > 256) {
     throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', 'Cursor de catálogo inválido.');
   }
-  return { sort_name: cursor.sortName, id: cursor.id };
+  const hasFilters = scope.categoryId !== null || scope.laboratoryId !== null || scope.status !== null;
+  if (cursor.scope === undefined) {
+    // Keep accepting the original cursor shape for callers that have not
+    // started sending filters. A filter change always discards that cursor.
+    return hasFilters ? null : { sort_name: cursor.sortName, id: cursor.id };
+  }
+  if (!cursor.scope || typeof cursor.scope !== 'object' || Array.isArray(cursor.scope)
+      || typeof cursor.scope.entityType !== 'string' || typeof cursor.scope.query !== 'string'
+      || !(cursor.scope.categoryId === null || typeof cursor.scope.categoryId === 'string')
+      || !(cursor.scope.laboratoryId === null || typeof cursor.scope.laboratoryId === 'string')
+      || !(cursor.scope.status === null || typeof cursor.scope.status === 'string')) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', 'Alcance de cursor inválido.');
+  }
+  const matchesScope = cursor.scope.entityType === scope.entityType
+    && cursor.scope.query === scope.query
+    && cursor.scope.categoryId === scope.categoryId
+    && cursor.scope.laboratoryId === scope.laboratoryId
+    && cursor.scope.status === scope.status;
+  if (!matchesScope) return null;
+  return { sort_name: cursor.sortName, id: cursor.id, scope: toSqlCursorScope(scope) };
+};
+
+const normalizeCatalogFilterId = (value, fieldName) => {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string' || !value || value.trim() !== value || value.length > 256) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', `Filtro ${fieldName} inválido.`);
+  }
+  return value;
 };
 
 const toCatalogItem = (entityType, item) => {
@@ -114,6 +160,9 @@ export const searchLoyaltyExclusionCatalog = async ({
   query = '',
   cursor = null,
   pageSize = LOYALTY_EXCLUSION_PAGE_SIZE_DEFAULT,
+  categoryId = null,
+  laboratoryId = null,
+  status = null,
   actorHandle = null,
   signal = null
 } = {}) => {
@@ -127,6 +176,24 @@ export const searchLoyaltyExclusionCatalog = async ({
   if (normalizedQuery && normalizedQuery.length < 3) {
     throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_QUERY_TOO_SHORT', 'La búsqueda necesita al menos tres caracteres.');
   }
+  const normalizedCategoryId = normalizeCatalogFilterId(categoryId, 'categoryId');
+  const normalizedLaboratoryId = normalizeCatalogFilterId(laboratoryId, 'laboratoryId');
+  if (status !== null && status !== undefined && !CATALOG_STATES.has(status)) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', 'Filtro de estado inválido.');
+  }
+  if (entityType !== 'product' && (normalizedCategoryId !== null || normalizedLaboratoryId !== null)) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID',
+      'Los filtros de categoría y laboratorio solo aplican a productos.');
+  }
+  const searchScope = {
+    entityType,
+    query,
+    categoryId: normalizedCategoryId,
+    laboratoryId: normalizedLaboratoryId,
+    status: status ?? null
+  };
+  const normalizedRequestCursor = normalizeCursor(cursor, searchScope);
+  const cursorReset = cursor !== null && cursor !== undefined && normalizedRequestCursor === null;
   assertSignalCurrent(signal);
   actorHandle?.assertCurrent?.('settings_controls');
 
@@ -140,7 +207,10 @@ export const searchLoyaltyExclusionCatalog = async ({
         p_entity_type: entityType,
         p_query: query,
         p_page_size: pageSize,
-        p_cursor: normalizeCursor(cursor)
+        p_cursor: normalizedRequestCursor,
+        p_category_id: normalizedCategoryId,
+        p_laboratory_id: normalizedLaboratoryId,
+        p_status: status ?? null
       }
     }, 'LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE');
     assertSignalCurrent(signal);
@@ -148,7 +218,9 @@ export const searchLoyaltyExclusionCatalog = async ({
     if (response?.success !== true || response?.entity_type !== entityType
         || !Array.isArray(response.items) || response.items.length > pageSize
         || (response.next_cursor !== null && response.next_cursor !== undefined
-          && (typeof response.next_cursor?.sort_name !== 'string' || typeof response.next_cursor?.id !== 'string'))) {
+          && (typeof response.next_cursor?.sort_name !== 'string' || typeof response.next_cursor?.id !== 'string'
+            || !matchesSqlCursorScope(response.next_cursor?.scope, searchScope)))
+        || (response.has_more === true && !response.next_cursor)) {
       throw createCatalogError(response?.code || 'LOYALTY_EXCLUSION_CATALOG_RESPONSE_INVALID');
     }
     return {
@@ -157,10 +229,16 @@ export const searchLoyaltyExclusionCatalog = async ({
       entityType,
       query,
       pageSize,
+      filters: {
+        categoryId: normalizedCategoryId,
+        laboratoryId: normalizedLaboratoryId,
+        status: status ?? null
+      },
+      cursorReset,
       items: response.items.map((item) => toCatalogItem(entityType, item)),
       hasMore: response.has_more === true,
       nextCursor: response.next_cursor
-        ? { sortName: response.next_cursor.sort_name, id: response.next_cursor.id }
+        ? { sortName: response.next_cursor.sort_name, id: response.next_cursor.id, scope: searchScope }
         : null
     };
   } catch (error) {
@@ -198,7 +276,12 @@ const localUnverifiedState = (record) => {
   return 'unknown';
 };
 
-const readLocalResolutionEvidence = async (idsByType, licenseKey, actorHandle) => {
+const assertResolutionContextCurrent = (signal, actorHandle) => {
+  assertSignalCurrent(signal);
+  actorHandle?.assertCurrent?.('settings_controls');
+};
+
+const readLocalResolutionEvidence = async (idsByType, licenseKey, actorHandle, signal) => {
   const unknownIds = Object.fromEntries(LOYALTY_EXCLUSION_ENTITY_TYPES.map((entityType) => [entityType, new Set()]));
   for (const entityType of LOYALTY_EXCLUSION_ENTITY_TYPES) {
     for (const item of idsByType[entityType]) {
@@ -206,14 +289,16 @@ const readLocalResolutionEvidence = async (idsByType, licenseKey, actorHandle) =
     }
   }
   if (!LOYALTY_EXCLUSION_ENTITY_TYPES.some((entityType) => unknownIds[entityType].size)) return {};
-  if (!db.isOpen()) await db.open();
-  actorHandle?.assertCurrent?.('settings_controls');
+  if (!db.isOpen()) {
+    await db.open();
+    assertResolutionContextCurrent(signal, actorHandle);
+  }
   const [productRows, categoryRows, laboratoryRows] = await Promise.all([
     unknownIds.product.size ? db.table(STORES.MENU).bulkGet([...unknownIds.product]) : [],
     unknownIds.category.size ? db.table(STORES.CATEGORIES).bulkGet([...unknownIds.category]) : [],
     unknownIds.laboratory.size ? db.table(STORES.LABORATORIES).bulkGet([...unknownIds.laboratory]) : []
   ]);
-  actorHandle?.assertCurrent?.('settings_controls');
+  assertResolutionContextCurrent(signal, actorHandle);
   const belongsToCurrentLocalTenant = (record) => record?.businessKey === licenseKey || record?.businessKey === db.name;
   const records = {
     product: new Map([...unknownIds.product].map((id, index) => [id, belongsToCurrentLocalTenant(productRows[index]) ? productRows[index] : null])),
@@ -226,7 +311,7 @@ const readLocalResolutionEvidence = async (idsByType, licenseKey, actorHandle) =
   // from a similar name.
   if ([...unknownIds.laboratory].some((id) => !records.laboratory.get(id))) {
     const localLaboratories = await db.table(STORES.LABORATORIES).toArray();
-    actorHandle?.assertCurrent?.('settings_controls');
+    assertResolutionContextCurrent(signal, actorHandle);
     for (const id of unknownIds.laboratory) {
       if (records.laboratory.get(id)) continue;
       const canonical = localLaboratories.find((row) => belongsToCurrentLocalTenant(row)
@@ -299,10 +384,14 @@ export const resolveLoyaltyExclusions = async ({
 
   let localEvidence = {};
   try {
-    localEvidence = await readLocalResolutionEvidence(itemsByType, licenseKey, actorHandle);
+    localEvidence = await readLocalResolutionEvidence(itemsByType, licenseKey, actorHandle, signal);
   } catch (error) {
-    if (isAbortError(error, signal)) throw error;
+    if (signal?.aborted) assertSignalCurrent(signal);
+    if (isAbortError(error)) throw error;
   }
+  // Local reads are best effort, but a cancellation or actor switch that
+  // happens as the promise settles must never produce a stale resolution.
+  assertResolutionContextCurrent(signal, actorHandle);
   const aliases = [];
   for (const entityType of LOYALTY_EXCLUSION_ENTITY_TYPES) {
     for (const item of itemsByType[entityType]) {

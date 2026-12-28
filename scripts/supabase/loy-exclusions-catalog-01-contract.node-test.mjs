@@ -65,10 +65,17 @@ test('search is normalized, indexed, deterministic and bounded with a keyset cur
   assert.match(migration, /order by sort_name collate "C", id collate "C"/u);
   assert.match(migration, /v_cursor_name collate "C", v_cursor_id collate "C"/u);
   assert.match(migration, /'next_cursor', case when v_has_more/u);
+  assert.match(migration, /'scope', v_cursor_scope/u);
+  assert.match(migration, /p_cursor->'scope' is distinct from v_cursor_scope/u);
+  assert.match(migration, /where c\.license_id = v_license_id and c\.id = p_category_id/u);
+  assert.match(migration, /where l\.license_id = v_license_id and l\.id = p_laboratory_id/u);
+  assert.match(migration, /and \(p_category_id is null or p\.category_id = p_category_id\)[\s\S]*and \(p_laboratory_id is null or p\.laboratory_id = p_laboratory_id\)[\s\S]*and \(p_status is null or[\s\S]*?\), page as \([\s\S]*?limit p_page_size \+ 1/u);
   assert.match(service, /LOYALTY_EXCLUSION_PAGE_SIZE_DEFAULT = 25/u);
   assert.match(service, /LOYALTY_EXCLUSION_PAGE_SIZE_MAX = 50/u);
   assert.match(service, /source: 'cloud',[\s\S]*verified: true/u);
-  assert.match(service, /signal,[\s\S]*p_cursor: normalizeCursor\(cursor\)/u);
+  assert.match(service, /p_cursor: normalizedRequestCursor/u);
+  assert.match(service, /cursorReset,/u);
+  assert.match(service, /assertResolutionContextCurrent\(signal, actorHandle\)/u);
 });
 
 test('resolution hides foreign and unknown names and keeps historical IDs intact', () => {
@@ -93,7 +100,14 @@ test('resolution hides foreign and unknown names and keeps historical IDs intact
 });
 
 test('the focused disposable PostgreSQL fixture and service tests cover the exposed contract', () => {
-  for (const value of ['7501234567890', 'SKU-ACIDO', 'ACIDO acetilsalicilico', 'LOY-BULK-', '525', 'loy-excl-product-other', 'archived', 'LOYALTY_EXCLUSION_DUPLICATE', 'LOYALTY_POLICY_VERSION_CONFLICT']) {
+  for (const value of [
+    '7501234567890', 'SKU-ACIDO', 'ACIDO acetilsalicilico', 'LOY-BULK-', '525',
+    'loy-excl-product-other', 'loy-excl-cat-other', 'loy-excl-lab-other',
+    'LOY-FILTER-CATEGORY-', 'LOY-FILTER-LAB-', 'loy-filter-category-z-011',
+    'LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE', 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID',
+    'LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID', 'archived',
+    'LOYALTY_EXCLUSION_DUPLICATE', 'LOYALTY_POLICY_VERSION_CONFLICT'
+  ]) {
     assert.ok(sqlFixture.includes(value), `missing PostgreSQL fixture case ${value}`);
   }
   assert.match(postgresRunner, /20261230130000_loy_exclusions_catalog_01\.sql/u);

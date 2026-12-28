@@ -26,6 +26,9 @@ const page = await searchLoyaltyExclusionCatalog({
   query: 'paracetamol',
   cursor: null,
   pageSize: 25,
+  categoryId: null, // opcional; solo product, identidad Cloud del tenant actual
+  laboratoryId: null, // opcional; solo product, identidad Cloud del tenant actual
+  status: 'active', // opcional: 'active' | 'inactive' | 'archived'
   actorHandle,
   signal: abortController.signal
 });
@@ -40,6 +43,8 @@ Respuesta:
   entityType: 'product',
   query: 'paracetamol',
   pageSize: 25,
+  filters: { categoryId: null, laboratoryId: null, status: 'active' },
+  cursorReset: false, // true si el cursor recibido pertenecía a otro alcance
   items: [{
     id: 'product-cloud-id', // identidad canónica Cloud
     name: 'Paracetamol 500 mg',
@@ -53,15 +58,21 @@ Respuesta:
     selectable: true
   }],
   hasMore: true,
-  nextCursor: { sortName: 'paracetamol 500 mg', id: 'product-cloud-id' }
+  nextCursor: {
+    sortName: 'paracetamol 500 mg', id: 'product-cloud-id',
+    scope: {
+      entityType: 'product', query: 'paracetamol',
+      categoryId: null, laboratoryId: null, status: 'active'
+    }
+  }
 }
 ```
 
-Categorías y laboratorios devuelven `id`, `name`, `status` y `selectable`. Una coincidencia de nombre histórico del laboratorio puede incluir `matchedAlias`; se acepta solo desde texto de producto que ya está ligado al laboratorio por su FK canónica `laboratory_id`. Los productos no incluyen precio, costo, existencias, movimientos ni datos de clientes.
+Categorías y laboratorios devuelven `id`, `name`, `status` y `selectable`. Los filtros `categoryId` y `laboratoryId` solo se admiten para productos; `status` se admite para los tres tipos. La RPC valida cada ID de filtro contra el tenant efectivo y aplica todas las condiciones en SQL antes de keyset y `LIMIT`. Una combinación incompatible falla con `LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID`; un filtro inexistente o de otro tenant falla con `LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID`. Una coincidencia de nombre histórico del laboratorio puede incluir `matchedAlias`; se acepta solo desde texto de producto que ya está ligado al laboratorio por su FK canónica `laboratory_id`. Los productos no incluyen precio, costo, existencias, movimientos ni datos de clientes.
 
 `pageSize` predeterminado es 25 y el máximo servidor es 50. El query admite hasta 120 caracteres y requiere al menos 3 caracteres cuando no está vacío, para que la búsqueda parcial use índices de trigramas en catálogos grandes. La búsqueda es insensible a mayúsculas y acentos. Código de barras y SKU se normalizan sin espacios y admiten búsqueda parcial. El cursor continúa por la pareja ordenada normalizada `name,id`, sin offset ni recuento total. No hay un snapshot entre peticiones: una inserción/borrado no repite filas, pero un cambio de nombre puede mover una fila entre páginas. Query vacío devuelve una página acotada; la UI no debe llamar el servicio al abrir Configuración ni descargar todas las páginas para seleccionar todo.
 
-Usar un `AbortController` por consulta y descartar una respuesta anterior cuando cambie query, entidad, licencia o actor. `actorHandle` se vuelve a comprobar alrededor de cada llamada. El servicio propaga cancelaciones y contexto obsoleto.
+Usar un `AbortController` por consulta y descartar una respuesta anterior cuando cambie query, entidad, licencia, actor o filtro. El cursor queda ligado a tipo, query y filtros; al pasar un cursor de otro alcance, el servicio lo descarta, inicia la primera página y devuelve `cursorReset: true`. Si un cliente llama directamente a la RPC con un cursor cuyo alcance no coincide, el servidor responde `LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE`. `actorHandle` se vuelve a comprobar alrededor de cada llamada y operación Local asíncrona; el servicio propaga cancelaciones y contexto obsoleto, mientras que errores Local ordinarios se tratan como evidencia no disponible y no alteran referencias persistidas.
 
 ### `resolveLoyaltyExclusions`
 
@@ -110,7 +121,7 @@ Cada array admite hasta 500 IDs. El resolver mantiene orden y duplicados de entr
 
 ### `pos_loyalty_search_exclusion_catalog_v1`
 
-Argumentos funcionales: `p_entity_type`, `p_query`, `p_page_size`, `p_cursor`. El transporte agrega `p_license_key`, `p_device_fingerprint`, `p_security_token` y `p_staff_session_token`. El servidor valida tipo, query, cursor y máximo de página. Devuelve como máximo 50 items y un cursor solo si hay más. No calcula total de productos afectados por categoría.
+Argumentos funcionales: `p_entity_type`, `p_query`, `p_page_size`, `p_cursor`, más `p_category_id`, `p_laboratory_id` y `p_status`, todos opcionales después de los argumentos existentes. El transporte agrega `p_license_key`, `p_device_fingerprint`, `p_security_token` y `p_staff_session_token`. El servidor valida tipo, query, cursor, combinaciones, pertenencia al tenant y máximo de página. Devuelve como máximo 50 items y un cursor solo si hay más. No calcula total de productos afectados por categoría.
 
 ### `pos_loyalty_resolve_exclusions_v1`
 
@@ -132,7 +143,7 @@ No se limpian arrays históricos ni se convierten aliases durante lectura o guar
 
 ## Errores para la UI
 
-- `LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID`, `LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID`, `LOYALTY_EXCLUSION_CATALOG_QUERY_TOO_SHORT`: corregir parámetros y empezar una búsqueda nueva.
+- `LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID`, `LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID`, `LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE`, `LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID`, `LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID`, `LOYALTY_EXCLUSION_CATALOG_QUERY_TOO_SHORT`: corregir parámetros y empezar una búsqueda nueva. El servicio reinicia automáticamente un cursor de otro alcance e informa `cursorReset`.
 - `LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE`, fallo de red o respuesta inválida: mostrar que no hubo verificación; conservar el borrador y la política persistida.
 - `POS_PERMISSION_DENIED` o `LOYALTY_PHARMACY_PRO_CLOUD_REQUIRED`: invalidar contexto y pedir reautorización o informar que el programa no está disponible.
 - `LOYALTY_EXCLUSION_RESOLUTION_UNAVAILABLE` o `LOYALTY_EXCLUSION_RESOLUTION_PARAMETER_INVALID`: mantener la lista guardada y reportar error de resolución.
