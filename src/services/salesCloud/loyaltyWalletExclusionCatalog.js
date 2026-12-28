@@ -1,5 +1,12 @@
 import { callLoyaltySettingsRpc } from './loyaltyWalletRepository';
 import { db, STORES } from '../db/dexie';
+import { getActiveTenantRuntime } from '../db/tenantRuntimeRouter';
+import {
+  ACTOR_RUNTIME_ERROR_CODES,
+  ActorRuntimeError,
+  actorRuntimeController,
+  isActorRuntimeError
+} from '../auth/actorRuntimeController';
 import { PRODUCT_SYNC_STATUS, isCatalogRecordReadyForCloud } from '../products/productConstants';
 
 export const LOYALTY_EXCLUSION_ENTITY_TYPES = Object.freeze(['product', 'category', 'laboratory']);
@@ -33,7 +40,7 @@ const SERVER_ERROR_CODES = Object.freeze([
 
 const createCatalogError = (code, message = code) => Object.assign(new Error(message), { code });
 const isAbortError = (error, signal) => signal?.aborted || error?.name === 'AbortError'
-  || error?.code === 'ACTOR_CONTEXT_STALE' || error?.message?.includes('ACTOR_CONTEXT_STALE');
+  || isActorRuntimeError(error) || error?.message?.includes('ACTOR_CONTEXT_STALE');
 
 const assertEntityType = (entityType) => {
   if (!LOYALTY_EXCLUSION_ENTITY_TYPES.includes(entityType)) {
@@ -53,11 +60,27 @@ const assertSignalCurrent = (signal) => {
   throw createCatalogError('AbortError', 'La consulta fue cancelada.');
 };
 
+const assertActorHandleCurrent = (actorHandle) => {
+  try {
+    return actorHandle.assertCurrent('settings_controls');
+  } catch (error) {
+    if (error?.code === ACTOR_RUNTIME_ERROR_CODES.TENANT_MISMATCH) {
+      throw new ActorRuntimeError(ACTOR_RUNTIME_ERROR_CODES.CONTEXT_STALE, {
+        reason: 'actor_tenant_changed',
+        cause: error
+      });
+    }
+    throw error;
+  }
+};
+
 const callExclusionRpc = async (args, unavailableCode) => {
   try {
     return await callLoyaltySettingsRpc(args);
   } catch (error) {
-    if (isAbortError(error, args.signal)) throw error;
+    assertSignalCurrent(args.signal);
+    assertActorHandleCurrent(args.actorHandle);
+    if (isAbortError(error, args.signal) || isActorRuntimeError(error)) throw error;
     const message = String(error?.message || '');
     const domainCode = SERVER_ERROR_CODES.find((code) => message.includes(code));
     if (domainCode) throw createCatalogError(domainCode, domainCode);
@@ -86,15 +109,13 @@ const normalizeCursor = (cursor, scope) => {
   if (cursor === null || cursor === undefined) return null;
   if (typeof cursor !== 'object' || Array.isArray(cursor)
       || typeof cursor.sortName !== 'string' || !cursor.sortName
-      || typeof cursor.id !== 'string' || !cursor.id
-      || cursor.sortName.length > 256 || cursor.id.length > 256) {
+      || typeof cursor.id !== 'string' || !cursor.id) {
     throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', 'Cursor de catálogo inválido.');
   }
-  const hasFilters = scope.categoryId !== null || scope.laboratoryId !== null || scope.status !== null;
+  // Cursor positions are only meaningful when the caller can prove their full
+  // search scope. Legacy unscoped cursors restart at the first page.
   if (cursor.scope === undefined) {
-    // Keep accepting the original cursor shape for callers that have not
-    // started sending filters. A filter change always discards that cursor.
-    return hasFilters ? null : { sort_name: cursor.sortName, id: cursor.id };
+    return null;
   }
   if (!cursor.scope || typeof cursor.scope !== 'object' || Array.isArray(cursor.scope)
       || typeof cursor.scope.entityType !== 'string' || typeof cursor.scope.query !== 'string'
@@ -168,6 +189,7 @@ export const searchLoyaltyExclusionCatalog = async ({
 } = {}) => {
   assertLicenseKey(licenseKey);
   assertEntityType(entityType);
+  const stableActorHandle = actorHandle ?? actorRuntimeController.capture('settings_controls');
   if (typeof query !== 'string' || query.length > 120 || !Number.isInteger(pageSize)
       || pageSize < 1 || pageSize > LOYALTY_EXCLUSION_PAGE_SIZE_MAX) {
     throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', 'Parámetros de búsqueda inválidos.');
@@ -195,13 +217,13 @@ export const searchLoyaltyExclusionCatalog = async ({
   const normalizedRequestCursor = normalizeCursor(cursor, searchScope);
   const cursorReset = cursor !== null && cursor !== undefined && normalizedRequestCursor === null;
   assertSignalCurrent(signal);
-  actorHandle?.assertCurrent?.('settings_controls');
+  assertActorHandleCurrent(stableActorHandle);
 
   try {
     const response = await callExclusionRpc({
       rpcName: 'pos_loyalty_search_exclusion_catalog_v1',
       licenseKey,
-      actorHandle,
+      actorHandle: stableActorHandle,
       signal,
       params: {
         p_entity_type: entityType,
@@ -213,17 +235,17 @@ export const searchLoyaltyExclusionCatalog = async ({
         p_status: status ?? null
       }
     }, 'LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE');
-    assertSignalCurrent(signal);
-    actorHandle?.assertCurrent?.('settings_controls');
+    assertResolutionContextCurrent(signal, stableActorHandle);
     if (response?.success !== true || response?.entity_type !== entityType
         || !Array.isArray(response.items) || response.items.length > pageSize
         || (response.next_cursor !== null && response.next_cursor !== undefined
-          && (typeof response.next_cursor?.sort_name !== 'string' || typeof response.next_cursor?.id !== 'string'
+          && (typeof response.next_cursor?.sort_name !== 'string' || !response.next_cursor.sort_name
+            || typeof response.next_cursor?.id !== 'string' || !response.next_cursor.id
             || !matchesSqlCursorScope(response.next_cursor?.scope, searchScope)))
         || (response.has_more === true && !response.next_cursor)) {
       throw createCatalogError(response?.code || 'LOYALTY_EXCLUSION_CATALOG_RESPONSE_INVALID');
     }
-    return {
+    const result = {
       source: 'cloud',
       verified: true,
       entityType,
@@ -241,8 +263,10 @@ export const searchLoyaltyExclusionCatalog = async ({
         ? { sortName: response.next_cursor.sort_name, id: response.next_cursor.id, scope: searchScope }
         : null
     };
+    assertResolutionContextCurrent(signal, stableActorHandle);
+    return result;
   } catch (error) {
-    if (isAbortError(error, signal)) throw error;
+    if (isAbortError(error, signal) || isActorRuntimeError(error)) throw error;
     if (error?.code === 'LOYALTY_EXCLUSION_CATALOG_RESPONSE_INVALID'
         || SERVER_ERROR_CODES.includes(error?.code) || error?.code === 'P0001') throw error;
     throw Object.assign(error instanceof Error ? error : new Error('LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE'), {
@@ -259,7 +283,7 @@ const validateIdsByType = (idsByType = {}) => {
   for (const entityType of LOYALTY_EXCLUSION_ENTITY_TYPES) {
     const ids = idsByType[entityType] ?? [];
     if (!Array.isArray(ids) || ids.length > LOYALTY_EXCLUSION_IDS_MAX
-        || ids.some((id) => typeof id !== 'string' || !id.trim() || id.length > 256)) {
+        || ids.some((id) => typeof id !== 'string' || !id.trim())) {
       throw createCatalogError('LOYALTY_EXCLUSION_RESOLUTION_PARAMETER_INVALID', 'Las referencias deben ser IDs de texto y no exceder 500 por tipo.');
     }
     normalized[entityType] = ids;
@@ -278,7 +302,35 @@ const localUnverifiedState = (record) => {
 
 const assertResolutionContextCurrent = (signal, actorHandle) => {
   assertSignalCurrent(signal);
-  actorHandle?.assertCurrent?.('settings_controls');
+  assertActorHandleCurrent(actorHandle);
+};
+
+const sameTenantRuntime = (left, right) => Boolean(left && right
+  && left.opaqueId === right.opaqueId
+  && left.databaseName === right.databaseName
+  && left.generation === right.generation);
+
+const captureLocalTenantAuthority = (actorHandle, signal) => {
+  assertResolutionContextCurrent(signal, actorHandle);
+  const actor = assertActorHandleCurrent(actorHandle);
+  const localRuntime = getActiveTenantRuntime();
+  if (!sameTenantRuntime(actor?.tenant, localRuntime)) {
+    throw new ActorRuntimeError(ACTOR_RUNTIME_ERROR_CODES.CONTEXT_STALE, {
+      reason: 'local_tenant_runtime_changed'
+    });
+  }
+  return Object.freeze({ ...localRuntime });
+};
+
+const assertLocalTenantAuthorityCurrent = (actorHandle, localRuntime, signal) => {
+  assertResolutionContextCurrent(signal, actorHandle);
+  const actor = assertActorHandleCurrent(actorHandle);
+  if (!sameTenantRuntime(actor?.tenant, localRuntime)
+      || !sameTenantRuntime(getActiveTenantRuntime(), localRuntime)) {
+    throw new ActorRuntimeError(ACTOR_RUNTIME_ERROR_CODES.CONTEXT_STALE, {
+      reason: 'local_tenant_runtime_changed'
+    });
+  }
 };
 
 const readLocalResolutionEvidence = async (idsByType, licenseKey, actorHandle, signal) => {
@@ -289,17 +341,25 @@ const readLocalResolutionEvidence = async (idsByType, licenseKey, actorHandle, s
     }
   }
   if (!LOYALTY_EXCLUSION_ENTITY_TYPES.some((entityType) => unknownIds[entityType].size)) return {};
+  const localRuntime = captureLocalTenantAuthority(actorHandle, signal);
+  const assertLocalContext = () => assertLocalTenantAuthorityCurrent(actorHandle, localRuntime, signal);
   if (!db.isOpen()) {
     await db.open();
-    assertResolutionContextCurrent(signal, actorHandle);
+    assertLocalContext();
   }
   const [productRows, categoryRows, laboratoryRows] = await Promise.all([
     unknownIds.product.size ? db.table(STORES.MENU).bulkGet([...unknownIds.product]) : [],
     unknownIds.category.size ? db.table(STORES.CATEGORIES).bulkGet([...unknownIds.category]) : [],
     unknownIds.laboratory.size ? db.table(STORES.LABORATORIES).bulkGet([...unknownIds.laboratory]) : []
   ]);
-  assertResolutionContextCurrent(signal, actorHandle);
-  const belongsToCurrentLocalTenant = (record) => record?.businessKey === licenseKey || record?.businessKey === db.name;
+  assertLocalContext();
+  const allowedBusinessKeys = new Set([licenseKey, localRuntime.databaseName, localRuntime.opaqueId]);
+  const belongsToCurrentLocalTenant = (record) => {
+    if (!record) return false;
+    if (!Object.prototype.hasOwnProperty.call(record, 'businessKey') || record.businessKey === null
+        || record.businessKey === undefined || record.businessKey === '') return true;
+    return typeof record.businessKey === 'string' && allowedBusinessKeys.has(record.businessKey);
+  };
   const records = {
     product: new Map([...unknownIds.product].map((id, index) => [id, belongsToCurrentLocalTenant(productRows[index]) ? productRows[index] : null])),
     category: new Map([...unknownIds.category].map((id, index) => [id, belongsToCurrentLocalTenant(categoryRows[index]) ? categoryRows[index] : null])),
@@ -311,7 +371,7 @@ const readLocalResolutionEvidence = async (idsByType, licenseKey, actorHandle, s
   // from a similar name.
   if ([...unknownIds.laboratory].some((id) => !records.laboratory.get(id))) {
     const localLaboratories = await db.table(STORES.LABORATORIES).toArray();
-    assertResolutionContextCurrent(signal, actorHandle);
+    assertLocalContext();
     for (const id of unknownIds.laboratory) {
       if (records.laboratory.get(id)) continue;
       const canonical = localLaboratories.find((row) => belongsToCurrentLocalTenant(row)
@@ -346,7 +406,12 @@ const normalizeResolutionResponse = (response, idsByType) => {
       throw createCatalogError('LOYALTY_EXCLUSION_RESOLUTION_RESPONSE_INVALID');
     }
     return [entityType, rows.map((item, index) => {
-      if (item?.id !== idsByType[entityType][index]) {
+      if (item?.id !== idsByType[entityType][index]
+          || (!CATALOG_STATES.has(item?.status) && item?.status !== 'unknown')
+          || (item.status === 'unknown'
+            && (item.canonical_id !== null || item.name !== null || item.selectable === true))
+          || (CATALOG_STATES.has(item.status)
+            && (item.canonical_id !== item.id || typeof item.name !== 'string'))) {
         throw createCatalogError('LOYALTY_EXCLUSION_RESOLUTION_RESPONSE_INVALID');
       }
       return toResolvedItem(item.id, item);
@@ -365,41 +430,50 @@ export const resolveLoyaltyExclusions = async ({
   signal = null
 } = {}) => {
   assertLicenseKey(licenseKey);
+  const stableActorHandle = actorHandle ?? actorRuntimeController.capture('settings_controls');
   const normalizedIds = validateIdsByType(idsByType);
   assertSignalCurrent(signal);
-  actorHandle?.assertCurrent?.('settings_controls');
+  assertActorHandleCurrent(stableActorHandle);
   const request = Object.fromEntries(LOYALTY_EXCLUSION_ENTITY_TYPES.map((entityType) => [
     POLICY_FIELDS[entityType], normalizedIds[entityType]
   ]));
   const response = await callExclusionRpc({
     rpcName: 'pos_loyalty_resolve_exclusions_v1',
     licenseKey,
-    actorHandle,
+    actorHandle: stableActorHandle,
     signal,
     params: { p_exclusions: request }
   }, 'LOYALTY_EXCLUSION_RESOLUTION_UNAVAILABLE');
-  assertSignalCurrent(signal);
-  actorHandle?.assertCurrent?.('settings_controls');
+  assertResolutionContextCurrent(signal, stableActorHandle);
   const itemsByType = normalizeResolutionResponse(response, normalizedIds);
 
   let localEvidence = {};
   try {
-    localEvidence = await readLocalResolutionEvidence(itemsByType, licenseKey, actorHandle, signal);
+    localEvidence = await readLocalResolutionEvidence(itemsByType, licenseKey, stableActorHandle, signal);
   } catch (error) {
-    if (signal?.aborted) assertSignalCurrent(signal);
-    if (isAbortError(error)) throw error;
+    // Re-check authority even when Dexie rejects. A stale table handle or a
+    // tenant switch must not be downgraded to unavailable Local evidence.
+    assertResolutionContextCurrent(signal, stableActorHandle);
+    if (isAbortError(error, signal) || isActorRuntimeError(error)) throw error;
   }
   // Local reads are best effort, but a cancellation or actor switch that
   // happens as the promise settles must never produce a stale resolution.
-  assertResolutionContextCurrent(signal, actorHandle);
+  assertResolutionContextCurrent(signal, stableActorHandle);
   const aliases = [];
+  const aliasPositionByType = Object.fromEntries(LOYALTY_EXCLUSION_ENTITY_TYPES.map((entityType) => [entityType, 0]));
   for (const entityType of LOYALTY_EXCLUSION_ENTITY_TYPES) {
-    for (const item of itemsByType[entityType]) {
+    for (const [storedIndex, item] of itemsByType[entityType].entries()) {
       if (item.status !== 'unknown') continue;
       const local = localEvidence[entityType]?.get(item.storedId) || null;
       if (local?.id && local.id !== item.storedId && Array.isArray(local.clientIds)
           && local.clientIds.includes(item.storedId) && isCatalogRecordReadyForCloud(local)) {
-        aliases.push({ entityType, storedId: item.storedId, canonicalId: local.id });
+        aliases.push({
+          entityType,
+          storedIndex,
+          storedId: item.storedId,
+          canonicalId: local.id,
+          canonicalIndex: aliasPositionByType[entityType]++
+        });
         continue;
       }
       item.status = localUnverifiedState(local);
@@ -413,7 +487,7 @@ export const resolveLoyaltyExclusions = async ({
     const canonicalResponse = await callExclusionRpc({
       rpcName: 'pos_loyalty_resolve_exclusions_v1',
       licenseKey,
-      actorHandle,
+      actorHandle: stableActorHandle,
       signal,
       params: {
         p_exclusions: Object.fromEntries(LOYALTY_EXCLUSION_ENTITY_TYPES.map((entityType) => [
@@ -421,13 +495,11 @@ export const resolveLoyaltyExclusions = async ({
         ]))
       }
     }, 'LOYALTY_EXCLUSION_RESOLUTION_UNAVAILABLE');
-    assertSignalCurrent(signal);
-    actorHandle?.assertCurrent?.('settings_controls');
+    assertResolutionContextCurrent(signal, stableActorHandle);
     const resolvedCanonicals = normalizeResolutionResponse(canonicalResponse, canonicalIds);
     for (const alias of aliases) {
-      const index = canonicalIds[alias.entityType].indexOf(alias.canonicalId);
-      const canonical = resolvedCanonicals[alias.entityType][index];
-      const original = itemsByType[alias.entityType].find((item) => item.storedId === alias.storedId);
+      const canonical = resolvedCanonicals[alias.entityType][alias.canonicalIndex];
+      const original = itemsByType[alias.entityType][alias.storedIndex];
       if (!original || canonical.status === 'unknown') continue;
       Object.assign(original, {
         canonicalId: canonical.canonicalId,
@@ -440,5 +512,6 @@ export const resolveLoyaltyExclusions = async ({
     }
   }
 
+  assertResolutionContextCurrent(signal, stableActorHandle);
   return { source: 'cloud', verified: true, itemsByType };
 };

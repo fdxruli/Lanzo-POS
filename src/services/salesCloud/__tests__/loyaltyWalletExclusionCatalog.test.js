@@ -1,10 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   callRpc: vi.fn(),
   tables: {},
   dbOpen: true,
-  dbOpenFn: vi.fn()
+  dbOpenFn: vi.fn(),
+  localRuntime: {
+    opaqueId: 'tenant-a',
+    databaseName: 'LanzoDB_t_tenant-a',
+    generation: 1
+  }
 }));
 
 vi.mock('../loyaltyWalletRepository', () => ({
@@ -13,7 +18,7 @@ vi.mock('../loyaltyWalletRepository', () => ({
 
 vi.mock('../../db/dexie', () => ({
   db: {
-    name: 'license-1',
+    name: 'LanzoDB_t_tenant-a',
     isOpen: () => mocks.dbOpen,
     open: (...args) => mocks.dbOpenFn(...args),
     table: (name) => mocks.tables[name] || { bulkGet: async () => [], toArray: async () => [] }
@@ -21,12 +26,31 @@ vi.mock('../../db/dexie', () => ({
   STORES: { MENU: 'menu', CATEGORIES: 'categories', LABORATORIES: 'laboratories' }
 }));
 
+vi.mock('../../db/tenantRuntimeRouter', () => ({
+  getTenantRuntimeReadiness: () => ({ ready: true, runtime: { ...mocks.localRuntime } }),
+  getActiveTenantRuntime: () => ({ ...mocks.localRuntime })
+}));
+
 import {
   resolveLoyaltyExclusions,
   searchLoyaltyExclusionCatalog
 } from '../loyaltyWalletExclusionCatalog';
+import { actorRuntimeController } from '../../auth/actorRuntimeController';
+import { cloudCategoryToLocal, cloudProductToLocal, productToCloudPayload } from '../../products/productMapper';
 
-const actorHandle = { assertCurrent: vi.fn() };
+let actorHandle;
+const activateActor = ({ actorId = 'staff-a', sessionId = 'session-a', tenantOpaqueId = mocks.localRuntime.opaqueId } = {}) => {
+  actorRuntimeController.lock('loyalty_exclusion_fixture_reset');
+  actorRuntimeController.beginAuthentication({ actorType: 'staff' });
+  actorRuntimeController.grant({
+    actorType: 'staff', actorId, sessionId, permissions: ['settings_controls'], tenantOpaqueId
+  });
+};
+const grantActor = (options = {}) => {
+  activateActor(options);
+  return actorRuntimeController.capture('settings_controls');
+};
+const switchActor = (options = {}) => activateActor(options);
 const product = (id, overrides = {}) => ({
   id, name: `Producto ${id}`, status: 'active', selectable: true,
   barcode: null, sku: null, active_substance: null, presentation: null,
@@ -51,11 +75,29 @@ const resolved = (id, status = 'active', name = `Nombre ${id}`) => ({
   selectable: status === 'active',
   reason: status === 'unknown' ? 'cloud_identity_not_found' : null
 });
+const mappedPendingProduct = (id) => cloudProductToLocal({
+  ...productToCloudPayload({ id, name: `Producto Local ${id}`, laboratoryId: null }),
+  license_id: 'tenant-a', deleted_at: null, server_version: 3, requires_prescription: false
+}, null, { syncStatus: 'pending', pendingOperationId: `outbox:${id}` });
+const mappedPendingCategory = (id) => cloudCategoryToLocal({
+  id, name: `Categoría Local ${id}`, is_active: true, server_version: 2
+}, null, { syncStatus: 'pending', pendingOperationId: `outbox:${id}` });
 
 afterEach(() => {
+  actorRuntimeController.lock('loyalty_exclusion_fixture_cleanup');
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   mocks.tables = {};
   mocks.dbOpen = true;
+  mocks.localRuntime = {
+    opaqueId: 'tenant-a',
+    databaseName: 'LanzoDB_t_tenant-a',
+    generation: 1
+  };
+});
+
+beforeEach(() => {
+  actorHandle = grantActor();
 });
 
 describe('loyalty wallet exclusion Cloud catalog', () => {
@@ -146,6 +188,88 @@ describe('loyalty wallet exclusion Cloud catalog', () => {
       licenseKey: 'license-1', entityType: 'wallet'
     })).rejects.toMatchObject({ code: 'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID' });
     expect(mocks.callRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets an unscoped legacy cursor and keeps the full catalog sort key', async () => {
+    const longSortName = 'x'.repeat(257);
+    mocks.callRpc.mockResolvedValueOnce({
+      success: true, entity_type: 'product', has_more: true, page_size: 25,
+      next_cursor: { sort_name: longSortName, id: 'product-25', scope: cursorScope({ entityType: 'product' }) },
+      items: []
+    }).mockResolvedValueOnce({
+      success: true, entity_type: 'product', has_more: false, page_size: 25, next_cursor: null, items: []
+    });
+
+    const firstPage = await searchLoyaltyExclusionCatalog({
+      licenseKey: 'license-1', entityType: 'product', cursor: { sortName: 'legacy-name', id: 'legacy-id' }
+    });
+    expect(firstPage.cursorReset).toBe(true);
+    expect(mocks.callRpc.mock.calls[0][0].params.p_cursor).toBeNull();
+    expect(firstPage.nextCursor.sortName).toBe(longSortName);
+
+    await searchLoyaltyExclusionCatalog({
+      licenseKey: 'license-1', entityType: 'product', cursor: firstPage.nextCursor
+    });
+    expect(mocks.callRpc.mock.calls[1][0].params.p_cursor).toEqual({
+      sort_name: longSortName,
+      id: 'product-25',
+      scope: cursorScope({ entityType: 'product' })
+    });
+  });
+
+  it.each([
+    ['entityType', { entityType: 'category', query: 'paracetamol' }],
+    ['query', { entityType: 'product', query: 'ibuprofen' }],
+    ['categoryId', { entityType: 'product', query: 'paracetamol', categoryId: 'category-2' }],
+    ['laboratoryId', { entityType: 'product', query: 'paracetamol', laboratoryId: 'laboratory-2' }],
+    ['status', { entityType: 'product', query: 'paracetamol', status: 'archived' }]
+  ])('restarts pagination when %s changes', async (_changedField, nextSearch) => {
+    mocks.callRpc.mockResolvedValue({
+      success: true, entity_type: nextSearch.entityType, has_more: false, page_size: 25,
+      next_cursor: null, items: []
+    });
+    const cursor = {
+      sortName: 'paracetamol', id: 'product-25',
+      scope: {
+        entityType: 'product', query: 'paracetamol', categoryId: null,
+        laboratoryId: null, status: null
+      }
+    };
+    const result = await searchLoyaltyExclusionCatalog({ licenseKey: 'license-1', ...nextSearch, cursor });
+
+    expect(result.cursorReset).toBe(true);
+    expect(mocks.callRpc.mock.calls[0][0].params.p_cursor).toBeNull();
+  });
+
+  it('captures one real actor handle when a catalog search omits actorHandle', async () => {
+    mocks.callRpc.mockResolvedValue({
+      success: true, entity_type: 'category', has_more: false, page_size: 25, next_cursor: null,
+      items: [{ id: 'category-1', name: 'Categoría', status: 'active', selectable: true }]
+    });
+    const capture = vi.spyOn(actorRuntimeController, 'capture');
+
+    const result = await searchLoyaltyExclusionCatalog({ licenseKey: 'license-1', entityType: 'category' });
+
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(mocks.callRpc.mock.calls[0][0].actorHandle).toBe(capture.mock.results[0].value);
+    expect(result.verified).toBe(true);
+  });
+
+  it('rejects a catalog response when the captured actor changes during its RPC', async () => {
+    mocks.callRpc.mockImplementationOnce(async () => {
+      switchActor({ actorId: 'staff-b', sessionId: 'session-b' });
+      return {
+        success: true, entity_type: 'category', has_more: false, page_size: 25, next_cursor: null,
+        items: [{ id: 'category-1', name: 'Categoría', status: 'active', selectable: true }]
+      };
+    });
+    const capture = vi.spyOn(actorRuntimeController, 'capture');
+
+    await expect(searchLoyaltyExclusionCatalog({
+      licenseKey: 'license-1', entityType: 'category'
+    })).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(mocks.callRpc.mock.calls[0][0].actorHandle).toBe(capture.mock.results[0].value);
   });
 
   it.each([
@@ -273,23 +397,28 @@ describe('loyalty wallet exclusion Cloud catalog', () => {
     expect(mocks.callRpc.mock.calls.every(([args]) => args.params.p_page_size === 50)).toBe(true);
   });
 
-  it('preserves stored IDs and exposes archived, unknown, and local-pending states', async () => {
+  it('preserves stored IDs and uses real pending product/category mapper rows without businessKey', async () => {
     mocks.callRpc.mockResolvedValue(resolution([
       resolved('cloud-active'),
       resolved('cloud-archived', 'archived'),
       resolved('other-license-id', 'unknown'),
       resolved('local-pending-id', 'unknown')
-    ]));
+    ], [resolved('local-pending-category', 'unknown')]));
+    const productRow = mappedPendingProduct('local-pending-id');
+    const categoryRow = mappedPendingCategory('local-pending-category');
+    expect(productRow).not.toHaveProperty('businessKey');
+    expect(categoryRow).not.toHaveProperty('businessKey');
     mocks.tables.menu = {
-      bulkGet: vi.fn(async (ids) => ids.map((id) => (id === 'local-pending-id'
-        ? { id, businessKey: 'license-1', syncStatus: 'pending', pendingOperationId: 'outbox-id' }
-        : undefined)))
+      bulkGet: vi.fn(async (ids) => ids.map((id) => (id === 'local-pending-id' ? productRow : undefined)))
+    };
+    mocks.tables.categories = {
+      bulkGet: vi.fn(async (ids) => ids.map((id) => (id === 'local-pending-category' ? categoryRow : undefined)))
     };
 
     const result = await resolveLoyaltyExclusions({
       licenseKey: 'license-1', idsByType: { product: [
         'cloud-active', 'cloud-archived', 'other-license-id', 'local-pending-id'
-      ] }, actorHandle
+      ], category: ['local-pending-category'] }, actorHandle
     });
 
     expect(result.itemsByType.product.map((item) => item.storedId)).toEqual([
@@ -298,13 +427,40 @@ describe('loyalty wallet exclusion Cloud catalog', () => {
     expect(result.itemsByType.product[0]).toMatchObject({ canonicalId: 'cloud-active', name: 'Nombre cloud-active', status: 'active', eligibleForNewExclusion: true });
     expect(result.itemsByType.product[1]).toMatchObject({ status: 'archived', eligibleForNewExclusion: false });
     expect(result.itemsByType.product[2]).toMatchObject({ status: 'unknown', name: null, canonicalId: null });
-    expect(result.itemsByType.product[3]).toMatchObject({ status: 'pending_sync', name: null, canonicalId: null });
+    expect(result.itemsByType.product[3]).toMatchObject({
+      status: 'pending_sync', name: null, canonicalId: null, identitySource: 'unverified', eligibleForNewExclusion: false
+    });
+    expect(result.itemsByType.category[0]).toMatchObject({
+      storedId: 'local-pending-category', status: 'pending_sync', name: null,
+      canonicalId: null, identitySource: 'unverified', eligibleForNewExclusion: false
+    });
     expect(mocks.callRpc).toHaveBeenCalledTimes(1);
   });
 
-  it('resolves an exact Local laboratory alias only after Cloud confirms its canonical ID', async () => {
-    mocks.callRpc.mockResolvedValueOnce(resolution([], [], [resolved('lab-local-old', 'unknown')]))
-      .mockResolvedValueOnce(resolution([], [], [resolved('lab-cloud-canonical')]));
+  it('discards Local evidence with an explicit foreign businessKey', async () => {
+    mocks.callRpc.mockResolvedValue(resolution([resolved('foreign-local', 'unknown')]));
+    mocks.tables.menu = {
+      bulkGet: vi.fn(async () => [{
+        id: 'foreign-local', businessKey: 'tenant-b', syncStatus: 'pending', pendingOperationId: 'outbox:foreign'
+      }])
+    };
+
+    const result = await resolveLoyaltyExclusions({
+      licenseKey: 'license-1', idsByType: { product: ['foreign-local'] }, actorHandle
+    });
+
+    expect(result.itemsByType.product[0]).toMatchObject({
+      storedId: 'foreign-local', status: 'unknown', canonicalId: null, name: null,
+      eligibleForNewExclusion: false
+    });
+  });
+
+  it.each([2, 3])('resolves all %i occurrences of a historical Local laboratory alias by stable position', async (occurrenceCount) => {
+    mocks.callRpc.mockResolvedValueOnce(resolution([], [], Array.from(
+      { length: occurrenceCount }, () => resolved('lab-local-old', 'unknown')
+    ))).mockResolvedValueOnce(resolution([], [], Array.from(
+      { length: occurrenceCount }, () => resolved('lab-cloud-canonical')
+    )));
     mocks.tables.laboratories = {
       bulkGet: vi.fn(async () => [undefined]),
       toArray: vi.fn(async () => [{
@@ -312,15 +468,74 @@ describe('loyalty wallet exclusion Cloud catalog', () => {
         syncStatus: 'synced', serverVersion: 3, lastSyncedAt: '2026-12-01T00:00:00.000Z'
       }])
     };
+    const capture = vi.spyOn(actorRuntimeController, 'capture');
     const result = await resolveLoyaltyExclusions({
-      licenseKey: 'license-1', idsByType: { laboratory: ['lab-local-old'] }
+      licenseKey: 'license-1', idsByType: {
+        laboratory: Array.from({ length: occurrenceCount }, () => 'lab-local-old')
+      }
     });
-    expect(result.itemsByType.laboratory[0]).toMatchObject({
+    expect(result.itemsByType.laboratory).toHaveLength(occurrenceCount);
+    expect(result.itemsByType.laboratory.map((item) => item.storedId))
+      .toEqual(Array.from({ length: occurrenceCount }, () => 'lab-local-old'));
+    expect(result.itemsByType.laboratory).toEqual(Array.from({ length: occurrenceCount }, () => expect.objectContaining({
       storedId: 'lab-local-old', canonicalId: 'lab-cloud-canonical', name: 'Nombre lab-cloud-canonical',
       status: 'active', identitySource: 'verified_local_alias', eligibleForNewExclusion: false
-    });
+    })));
     expect(mocks.callRpc).toHaveBeenCalledTimes(2);
-    expect(mocks.callRpc.mock.calls[1][0].params.p_exclusions.excluded_laboratory_ids).toEqual(['lab-cloud-canonical']);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(mocks.callRpc.mock.calls[0][0].actorHandle).toBe(capture.mock.results[0].value);
+    expect(mocks.callRpc.mock.calls[1][0].actorHandle).toBe(mocks.callRpc.mock.calls[0][0].actorHandle);
+    expect(mocks.callRpc.mock.calls[1][0].params.p_exclusions.excluded_laboratory_ids)
+      .toEqual(Array.from({ length: occurrenceCount }, () => 'lab-cloud-canonical'));
+  });
+
+  it('leaves duplicate historical aliases unverified when Cloud cannot confirm the canonical ID', async () => {
+    mocks.callRpc.mockResolvedValueOnce(resolution([], [], [
+      resolved('lab-local-old', 'unknown'), resolved('lab-local-old', 'unknown')
+    ])).mockResolvedValueOnce(resolution([], [], [
+      resolved('lab-cloud-canonical', 'unknown'), resolved('lab-cloud-canonical', 'unknown')
+    ]));
+    mocks.tables.laboratories = {
+      bulkGet: vi.fn(async () => [undefined]),
+      toArray: vi.fn(async () => [{
+        id: 'lab-cloud-canonical', clientIds: ['lab-local-old'], businessKey: 'license-1',
+        syncStatus: 'synced', serverVersion: 3, lastSyncedAt: '2026-12-01T00:00:00.000Z'
+      }])
+    };
+
+    const result = await resolveLoyaltyExclusions({
+      licenseKey: 'license-1', idsByType: { laboratory: ['lab-local-old', 'lab-local-old'] }, actorHandle
+    });
+
+    expect(result.itemsByType.laboratory).toHaveLength(2);
+    expect(result.itemsByType.laboratory.map((item) => item.storedId)).toEqual(['lab-local-old', 'lab-local-old']);
+    expect(result.itemsByType.laboratory.every((item) => item.status === 'unknown'
+      && item.canonicalId === null && item.name === null && item.eligibleForNewExclusion === false)).toBe(true);
+  });
+
+  it('discards the whole alias resolution when the actor changes during its second Cloud RPC', async () => {
+    mocks.callRpc.mockImplementationOnce(async () => resolution([], [], [resolved('lab-local-old', 'unknown')]))
+      .mockImplementationOnce(async () => {
+        switchActor({ actorId: 'staff-b', sessionId: 'session-b' });
+        return resolution([], [], [resolved('lab-cloud-canonical')]);
+      });
+    mocks.tables.laboratories = {
+      bulkGet: vi.fn(async () => [undefined]),
+      toArray: vi.fn(async () => [{
+        id: 'lab-cloud-canonical', clientIds: ['lab-local-old'], businessKey: 'license-1',
+        syncStatus: 'synced', serverVersion: 3, lastSyncedAt: '2026-12-01T00:00:00.000Z'
+      }])
+    };
+    const capture = vi.spyOn(actorRuntimeController, 'capture');
+
+    await expect(resolveLoyaltyExclusions({
+      licenseKey: 'license-1', idsByType: { laboratory: ['lab-local-old'] }
+    })).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(mocks.callRpc).toHaveBeenCalledTimes(2);
+    expect(mocks.callRpc.mock.calls[0][0].actorHandle).toBe(capture.mock.results[0].value);
+    expect(mocks.callRpc.mock.calls[1][0].actorHandle).toBe(mocks.callRpc.mock.calls[0][0].actorHandle);
   });
 
   it('propagates cancellation that arrives while Local evidence is read without an alias', async () => {
@@ -379,25 +594,88 @@ describe('loyalty wallet exclusion Cloud catalog', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('drops Local resolution when the actor changes during an asynchronous read', async () => {
-    let actorChanged = false;
-    const changingActor = {
-      assertCurrent: vi.fn(() => {
-        if (actorChanged) throw new Error('ACTOR_CONTEXT_STALE');
-      })
-    };
+  it('rejects A-to-B actor changes during bulkGet instead of returning A evidence', async () => {
     mocks.callRpc.mockResolvedValue(resolution([resolved('local-pending', 'unknown')]));
     mocks.tables.menu = {
       bulkGet: vi.fn(async () => {
-        actorChanged = true;
-        return [undefined];
+        switchActor({ actorId: 'staff-b', sessionId: 'session-b' });
+        return [mappedPendingProduct('local-pending')];
+      })
+    };
+    const capture = vi.spyOn(actorRuntimeController, 'capture');
+
+    await expect(resolveLoyaltyExclusions({
+      licenseKey: 'license-1', idsByType: { product: ['local-pending'] }
+    })).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(mocks.tables.menu.bulkGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects A-to-B actor changes during laboratory toArray instead of returning alias evidence', async () => {
+    mocks.callRpc.mockResolvedValue(resolution([], [], [resolved('lab-local-old', 'unknown')]));
+    mocks.tables.laboratories = {
+      bulkGet: vi.fn(async () => [undefined]),
+      toArray: vi.fn(async () => {
+        switchActor({ actorId: 'staff-b', sessionId: 'session-b' });
+        return [{
+          id: 'lab-cloud-canonical', clientIds: ['lab-local-old'], businessKey: 'license-1',
+          syncStatus: 'synced', serverVersion: 3, lastSyncedAt: '2026-12-01T00:00:00.000Z'
+        }];
+      })
+    };
+    const capture = vi.spyOn(actorRuntimeController, 'capture');
+
+    await expect(resolveLoyaltyExclusions({
+      licenseKey: 'license-1', idsByType: { laboratory: ['lab-local-old'] }
+    })).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(mocks.tables.laboratories.toArray).toHaveBeenCalledTimes(1);
+  });
+
+  it('revalidates the captured actor after opening the tenant database', async () => {
+    mocks.dbOpen = false;
+    mocks.callRpc.mockResolvedValue(resolution([resolved('local-pending', 'unknown')]));
+    mocks.dbOpenFn.mockImplementationOnce(async () => {
+      switchActor({ actorId: 'staff-b', sessionId: 'session-b' });
+      mocks.dbOpen = true;
+    });
+
+    await expect(resolveLoyaltyExclusions({
+      licenseKey: 'license-1', idsByType: { product: ['local-pending'] }
+    })).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(mocks.dbOpenFn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['session', 'license', 'generation'])('rejects a %s context change during bulkGet explicitly', async (changeType) => {
+    mocks.callRpc.mockResolvedValue(resolution([resolved('local-pending', 'unknown')]));
+    mocks.tables.menu = {
+      bulkGet: vi.fn(async () => {
+        if (changeType === 'session') switchActor({ actorId: 'staff-a', sessionId: 'session-b' });
+        if (changeType === 'license') {
+          mocks.localRuntime.opaqueId = 'tenant-b';
+          mocks.localRuntime.databaseName = 'LanzoDB_t_tenant-b';
+        }
+        if (changeType === 'generation') mocks.localRuntime.generation += 1;
+        return [mappedPendingProduct('local-pending')];
       })
     };
 
     await expect(resolveLoyaltyExclusions({
-      licenseKey: 'license-1', idsByType: { product: ['local-pending'] }, actorHandle: changingActor
-    })).rejects.toThrow('ACTOR_CONTEXT_STALE');
-    expect(changingActor.assertCurrent).toHaveBeenCalledTimes(3);
+      licenseKey: 'license-1', idsByType: { product: ['local-pending'] }, actorHandle
+    })).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+  });
+
+  it('rejects a physical Local database from another tenant before accepting its evidence', async () => {
+    mocks.localRuntime = {
+      opaqueId: 'tenant-b', databaseName: 'LanzoDB_t_tenant-b', generation: 2
+    };
+    mocks.callRpc.mockResolvedValue(resolution([resolved('tenant-b-only', 'unknown')]));
+    mocks.tables.menu = { bulkGet: vi.fn(async () => [mappedPendingProduct('tenant-b-only')]) };
+
+    await expect(resolveLoyaltyExclusions({
+      licenseKey: 'license-1', idsByType: { product: ['tenant-b-only'] }, actorHandle
+    })).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    expect(mocks.tables.menu.bulkGet).not.toHaveBeenCalled();
   });
 
   it('keeps Local read failures recoverable while preserving unresolved references', async () => {
@@ -425,6 +703,48 @@ describe('loyalty wallet exclusion Cloud catalog', () => {
       licenseKey: 'license-1', entityType: 'product', signal: controller.signal
     })).rejects.toMatchObject({ name: 'AbortError' });
     expect(mocks.callRpc).not.toHaveBeenCalled();
+  });
+
+  it('resolves mixed long and ordinary historical IDs without changing either stored value', async () => {
+    const longStoredId = `historical-${'x'.repeat(300)}`;
+    const ids = [longStoredId, 'historical-normal'];
+    mocks.callRpc.mockResolvedValue(resolution([
+      resolved(longStoredId, 'unknown'), resolved('historical-normal', 'unknown')
+    ]));
+
+    const result = await resolveLoyaltyExclusions({
+      licenseKey: 'license-1', idsByType: { product: ids }, actorHandle
+    });
+
+    expect(mocks.callRpc.mock.calls[0][0].params.p_exclusions.excluded_product_ids).toEqual(ids);
+    expect(result.itemsByType.product.map((item) => item.storedId)).toEqual(ids);
+    expect(result.itemsByType.product).toEqual([
+      expect.objectContaining({ storedId: longStoredId, canonicalId: null, name: null, status: 'unknown' }),
+      expect.objectContaining({ storedId: 'historical-normal', canonicalId: null, name: null, status: 'unknown' })
+    ]);
+    expect(result.itemsByType.product.every((item) => item.eligibleForNewExclusion === false)).toBe(true);
+  });
+
+  it('rejects a Cloud resolution that supplies a canonical ID different from its confirmed row', async () => {
+    mocks.callRpc.mockResolvedValue(resolution([{
+      ...resolved('stored-product'), canonical_id: 'different-product'
+    }]));
+
+    await expect(resolveLoyaltyExclusions({
+      licenseKey: 'license-1', idsByType: { product: ['stored-product'] }, actorHandle
+    })).rejects.toMatchObject({ code: 'LOYALTY_EXCLUSION_RESOLUTION_RESPONSE_INVALID' });
+  });
+
+  it('does not recapture an explicit actor handle', async () => {
+    mocks.callRpc.mockResolvedValue({
+      success: true, entity_type: 'category', has_more: false, page_size: 25, next_cursor: null, items: []
+    });
+    const capture = vi.spyOn(actorRuntimeController, 'capture');
+
+    await searchLoyaltyExclusionCatalog({ licenseKey: 'license-1', entityType: 'category', actorHandle });
+
+    expect(capture).not.toHaveBeenCalled();
+    expect(mocks.callRpc.mock.calls[0][0].actorHandle).toBe(actorHandle);
   });
 
   it('distinguishes resolution unavailability from a verified empty result', async () => {

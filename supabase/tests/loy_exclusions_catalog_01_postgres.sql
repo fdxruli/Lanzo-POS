@@ -37,6 +37,14 @@ on conflict (id) do nothing;
 update public.pos_products set is_active = false, deleted_at = clock_timestamp()
 where id = 'loy-excl-product-archived' and license_id = '00000000-0000-0000-0000-000000000001';
 
+insert into public.pos_products (id, license_id, name, name_key, requires_prescription, prescription_type)
+values
+  ('loy-excl-product-long-' || repeat('a', 300), '00000000-0000-0000-0000-000000000001',
+    left('LOY-LONG-CURSOR-' || repeat('x', 300), 257), lower(left('LOY-LONG-CURSOR-' || repeat('x', 300), 257)), false, 'otc'),
+  ('loy-excl-product-long-' || repeat('b', 300), '00000000-0000-0000-0000-000000000001',
+    left('LOY-LONG-CURSOR-' || repeat('x', 300), 257), lower(left('LOY-LONG-CURSOR-' || repeat('x', 300), 257)), false, 'otc')
+on conflict (id) do nothing;
+
 insert into public.pos_products (id, license_id, category_id, name, name_key)
 select 'loy-bulk-' || lpad(n::text, 4, '0'), '00000000-0000-0000-0000-000000000001',
   'loy-excl-cat-active', 'LOY-BULK-' || lpad(n::text, 4, '0') || ' producto de prueba',
@@ -103,6 +111,7 @@ declare
   v_count integer := 0;
   v_turn integer := 0;
   v_item jsonb;
+  v_long_id text := 'loy-unknown-historical-' || repeat('x', 300);
 begin
   v_response := public.pos_loyalty_search_exclusion_catalog_v1(
     'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
@@ -209,6 +218,35 @@ begin
   exception when raise_exception then
     if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE' then raise; end if;
   end;
+  begin
+    perform public.pos_loyalty_search_exclusion_catalog_v1(
+      'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+      'product', 'LOY-FILTER-CATEGORY-', 10,
+      '{"sort_name":"legacy","id":"legacy-id"}'::jsonb);
+    raise exception 'LOY_EXCLUSION_UNSCOPED_CURSOR_ACCEPTED';
+  exception when raise_exception then
+    if sqlerrm <> 'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID' then raise; end if;
+  end;
+
+  -- Names and IDs are PostgreSQL text. A full 257-character sort key and a
+  -- 300-character catalog ID must survive keyset continuation unchanged.
+  v_response := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-LONG-CURSOR-', 1, null);
+  if jsonb_array_length(v_response->'items') <> 1 or v_response->>'has_more' <> 'true'
+     or char_length(v_response #>> '{next_cursor,sort_name}') is distinct from 257
+     or v_response #>> '{next_cursor,id}' is null
+     or char_length(v_response #>> '{next_cursor,id}') <= 256 then
+    raise exception 'LOY_EXCLUSION_LONG_CURSOR_EMISSION_FAILED: %', v_response;
+  end if;
+  v_cursor := v_response->'next_cursor';
+  v_page := public.pos_loyalty_search_exclusion_catalog_v1(
+    'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
+    'product', 'LOY-LONG-CURSOR-', 1, v_cursor);
+  if jsonb_array_length(v_page->'items') <> 1
+     or v_page #>> '{items,0,id}' is not distinct from v_response #>> '{items,0,id}' then
+    raise exception 'LOY_EXCLUSION_LONG_CURSOR_CONTINUATION_FAILED: %', v_page;
+  end if;
 
   -- State filters work for each entity type and preserve the legacy no-filter call.
   v_response := public.pos_loyalty_search_exclusion_catalog_v1(
@@ -296,11 +334,20 @@ begin
 
   v_response := public.pos_loyalty_resolve_exclusions_v1(
     'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session',
-    '{"excluded_product_ids":["loy-excl-product-archived","loy-excl-product-other","loy-unknown-historical"],"excluded_category_ids":["loy-excl-cat-archived"],"excluded_laboratory_ids":["loy-excl-lab-archived"]}'::jsonb);
+    jsonb_build_object(
+      'excluded_product_ids', jsonb_build_array(
+        'loy-excl-product-archived', 'loy-excl-product-other', 'loy-unknown-historical',
+        v_long_id, 'loy-unknown-normal'),
+      'excluded_category_ids', jsonb_build_array('loy-excl-cat-archived'),
+      'excluded_laboratory_ids', jsonb_build_array('loy-excl-lab-archived')));
   if v_response #>> '{items_by_type,excluded_product_ids,0,status}' <> 'archived'
      or v_response #>> '{items_by_type,excluded_product_ids,1,status}' <> 'unknown'
      or v_response #>> '{items_by_type,excluded_product_ids,1,name}' is not null
      or v_response #>> '{items_by_type,excluded_product_ids,2,status}' <> 'unknown'
+     or v_response #>> '{items_by_type,excluded_product_ids,3,id}' <> v_long_id
+     or v_response #>> '{items_by_type,excluded_product_ids,3,status}' <> 'unknown'
+     or v_response #>> '{items_by_type,excluded_product_ids,3,name}' is not null
+     or v_response #>> '{items_by_type,excluded_product_ids,4,id}' <> 'loy-unknown-normal'
      or v_response #>> '{items_by_type,excluded_category_ids,0,status}' <> 'archived'
      or v_response #>> '{items_by_type,excluded_laboratory_ids,0,status}' <> 'archived' then
     raise exception 'LOY_EXCLUSION_HISTORICAL_RESOLUTION_FAILED: %', v_response;
@@ -337,7 +384,8 @@ begin
   -- pretending that a currently unknown identity was newly verified.
   update private.pos_loyalty_program_policies
   set policy = jsonb_set(policy, '{excluded_product_ids}',
-    (policy->'excluded_product_ids') || '["loy-unknown-historical"]'::jsonb)
+    (policy->'excluded_product_ids') || jsonb_build_array(
+      'loy-unknown-historical', 'loy-unknown-historical-long-' || repeat('x', 300)))
   where license_id = '00000000-0000-0000-0000-000000000001'
     and version = 2 and program_id = (select id from private.pos_loyalty_programs
       where license_id = '00000000-0000-0000-0000-000000000001' and program_key = 'pharmacy.wallet');
@@ -346,7 +394,9 @@ begin
   v_policy := jsonb_set(v_policy, '{monthly_budget}', '10'::jsonb);
   v_result := public.pos_loyalty_save_program_policy_v1(
     'lab-license-a', 'lab-device-a', 'lab-device-token-a', 'lab-admin-session', 2, v_policy);
-  if v_result->>'success' <> 'true' or v_result #>> '{policy,excluded_product_ids,1}' <> 'loy-unknown-historical' then
+  if v_result->>'success' <> 'true'
+     or v_result #>> '{policy,excluded_product_ids,1}' <> 'loy-unknown-historical'
+     or v_result #>> '{policy,excluded_product_ids,2}' <> ('loy-unknown-historical-long-' || repeat('x', 300)) then
     raise exception 'LOY_EXCLUSION_LEGACY_SAVE_COMPATIBILITY_FAILED: %', v_result;
   end if;
 

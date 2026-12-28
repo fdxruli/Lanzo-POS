@@ -72,7 +72,9 @@ Categorías y laboratorios devuelven `id`, `name`, `status` y `selectable`. Los 
 
 `pageSize` predeterminado es 25 y el máximo servidor es 50. El query admite hasta 120 caracteres y requiere al menos 3 caracteres cuando no está vacío, para que la búsqueda parcial use índices de trigramas en catálogos grandes. La búsqueda es insensible a mayúsculas y acentos. Código de barras y SKU se normalizan sin espacios y admiten búsqueda parcial. El cursor continúa por la pareja ordenada normalizada `name,id`, sin offset ni recuento total. No hay un snapshot entre peticiones: una inserción/borrado no repite filas, pero un cambio de nombre puede mover una fila entre páginas. Query vacío devuelve una página acotada; la UI no debe llamar el servicio al abrir Configuración ni descargar todas las páginas para seleccionar todo.
 
-Usar un `AbortController` por consulta y descartar una respuesta anterior cuando cambie query, entidad, licencia, actor o filtro. El cursor queda ligado a tipo, query y filtros; al pasar un cursor de otro alcance, el servicio lo descarta, inicia la primera página y devuelve `cursorReset: true`. Si un cliente llama directamente a la RPC con un cursor cuyo alcance no coincide, el servidor responde `LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE`. `actorHandle` se vuelve a comprobar alrededor de cada llamada y operación Local asíncrona; el servicio propaga cancelaciones y contexto obsoleto, mientras que errores Local ordinarios se tratan como evidencia no disponible y no alteran referencias persistidas.
+Usar un `AbortController` por consulta y descartar una respuesta anterior cuando cambie query, entidad, licencia, actor o filtro. El cursor queda ligado obligatoriamente a tipo, query y filtros; al pasar un cursor de otro alcance o un cursor legacy sin `scope`, el servicio lo descarta, inicia la primera página y devuelve `cursorReset: true`. Si un cliente llama directamente a la RPC con un cursor sin `scope`, el servidor lo rechaza con `LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID`; un alcance completo pero diferente falla con `LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE`. La clave `sortName` conserva el texto completo del catálogo y no se trunca.
+
+Cuando se omite `actorHandle`, cada servicio captura una sola autoridad con `actorRuntimeController` y la reutiliza para RPC y lecturas Local. Un handle explícito mantiene el mismo contrato. Actor, sesión, licencia, tenant físico o generación que cambien durante una operación producen un rechazo de contexto obsoleto; nunca convierten la evidencia Local en un resultado recuperable. La lectura Local queda ligada al nombre, identidad opaca y generación de la base física tenant-scoped. Los mappers Cloud de productos y categorías pueden producir filas sin `businessKey`; al estar ya aisladas por esa base física se pueden usar para etiquetar estado pendiente. Si una fila declara un `businessKey` ajeno, se descarta. La evidencia Local sigue sin confirmar identidad Cloud ni permitir nuevas exclusiones.
 
 ### `resolveLoyaltyExclusions`
 
@@ -111,9 +113,11 @@ Respuesta:
 }
 ```
 
-Estados de resolución: `active`, `inactive`, `archived`, `unknown`, `pending_sync`, `sync_conflict` y `local_only`. Para `unknown` no se presenta nombre ni identidad canónica. Que una referencia no exista en el tenant Cloud también cubre una ID de otro tenant; no se informa si ese otro registro existe. El estado Local es una pista no autoritativa y nunca habilita una selección. Un ID Local pendiente no se transforma en ID Cloud.
+Estados de resolución: `active`, `inactive`, `archived`, `unknown`, `pending_sync`, `sync_conflict` y `local_only`. Para `unknown` no se presenta nombre ni identidad canónica. Que una referencia no exista en el tenant Cloud también cubre una ID de otro tenant; no se informa si ese otro registro existe. El estado Local es una pista no autoritativa y nunca habilita una selección. Un ID Local pendiente no se transforma en ID Cloud. Las referencias históricas largas siguen siendo texto íntegro: resolución y cursor no aplican el límite nuevo de 256 caracteres que imponía esta API; se mantiene el máximo de 500 referencias por array.
 
-Un alias histórico de laboratorio se puede resolver para mostrar el nombre solo cuando la proyección contiene ese ID exacto en `clientIds`, está sincronizada y Cloud confirma el ID canónico. La respuesta conserva `storedId`, informa `canonicalId` y marca `identitySource: 'verified_local_alias'`; no reescribe la política ni lo habilita para nuevas selecciones. Los nombres legacy sin relación canónica verificable quedan sin resolver.
+Un alias histórico de laboratorio se puede resolver para mostrar el nombre solo cuando la proyección contiene ese ID exacto en `clientIds`, está sincronizada y Cloud confirma el ID canónico. La respuesta conserva cada ocurrencia y su `storedId` original, informa `canonicalId` solo tras la confirmación Cloud y marca `identitySource: 'verified_local_alias'`; no reescribe la política ni lo habilita para nuevas selecciones. Los alias duplicados siguen el orden y la cardinalidad persistidos. Los nombres legacy sin relación canónica verificable quedan sin resolver.
+
+Esta confirmación es nominal: indica qué entidad Cloud corresponde al alias para mostrar su nombre. No acredita que la política persistida contenga el `canonicalId` ni que el evaluador económico esté excluyendo esa entidad. El evaluador continúa usando los IDs que están guardados en los arrays; la resolución no modifica sus entradas ni sus efectos.
 
 Cada array admite hasta 500 IDs. El resolver mantiene orden y duplicados de entrada para representar la política persistida. Nunca limpia, reemplaza o guarda una política.
 
@@ -125,7 +129,7 @@ Argumentos funcionales: `p_entity_type`, `p_query`, `p_page_size`, `p_cursor`, m
 
 ### `pos_loyalty_resolve_exclusions_v1`
 
-`p_exclusions` acepta únicamente los tres nombres de arrays de la política, con hasta 500 strings por tipo. Cada join usa tanto el ID como el `license_id` autorizado. Un registro de otra licencia y una ID desconocida tienen la misma respuesta `unknown` sin nombre.
+`p_exclusions` acepta únicamente los tres nombres de arrays de la política, con hasta 500 strings por tipo. Cada join usa tanto el ID como el `license_id` autorizado y conserva textos históricos largos. Un registro de otra licencia y una ID desconocida tienen la misma respuesta `unknown` sin nombre.
 
 Ambas funciones siguen el contrato efectivo POS de autenticación y permisos. La migración no otorga lectura directa de tablas ni credenciales nuevas.
 
@@ -143,7 +147,7 @@ No se limpian arrays históricos ni se convierten aliases durante lectura o guar
 
 ## Errores para la UI
 
-- `LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID`, `LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID`, `LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE`, `LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID`, `LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID`, `LOYALTY_EXCLUSION_CATALOG_QUERY_TOO_SHORT`: corregir parámetros y empezar una búsqueda nueva. El servicio reinicia automáticamente un cursor de otro alcance e informa `cursorReset`.
+- `LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID`, `LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID`, `LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE`, `LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID`, `LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID`, `LOYALTY_EXCLUSION_CATALOG_QUERY_TOO_SHORT`: corregir parámetros y empezar una búsqueda nueva. El servicio reinicia automáticamente un cursor legacy sin alcance o de otro alcance e informa `cursorReset`.
 - `LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE`, fallo de red o respuesta inválida: mostrar que no hubo verificación; conservar el borrador y la política persistida.
 - `POS_PERMISSION_DENIED` o `LOYALTY_PHARMACY_PRO_CLOUD_REQUIRED`: invalidar contexto y pedir reautorización o informar que el programa no está disponible.
 - `LOYALTY_EXCLUSION_RESOLUTION_UNAVAILABLE` o `LOYALTY_EXCLUSION_RESOLUTION_PARAMETER_INVALID`: mantener la lista guardada y reportar error de resolución.

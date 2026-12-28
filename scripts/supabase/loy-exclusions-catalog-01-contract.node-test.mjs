@@ -66,7 +66,9 @@ test('search is normalized, indexed, deterministic and bounded with a keyset cur
   assert.match(migration, /v_cursor_name collate "C", v_cursor_id collate "C"/u);
   assert.match(migration, /'next_cursor', case when v_has_more/u);
   assert.match(migration, /'scope', v_cursor_scope/u);
+  assert.match(migration, /or not \(p_cursor \? 'scope'\)/u);
   assert.match(migration, /p_cursor->'scope' is distinct from v_cursor_scope/u);
+  assert.doesNotMatch(migration, /not \(p_cursor \? 'scope'\) and \(p_category_id/u);
   assert.match(migration, /where c\.license_id = v_license_id and c\.id = p_category_id/u);
   assert.match(migration, /where l\.license_id = v_license_id and l\.id = p_laboratory_id/u);
   assert.match(migration, /and \(p_category_id is null or p\.category_id = p_category_id\)[\s\S]*and \(p_laboratory_id is null or p\.laboratory_id = p_laboratory_id\)[\s\S]*and \(p_status is null or[\s\S]*?\), page as \([\s\S]*?limit p_page_size \+ 1/u);
@@ -75,7 +77,8 @@ test('search is normalized, indexed, deterministic and bounded with a keyset cur
   assert.match(service, /source: 'cloud',[\s\S]*verified: true/u);
   assert.match(service, /p_cursor: normalizedRequestCursor/u);
   assert.match(service, /cursorReset,/u);
-  assert.match(service, /assertResolutionContextCurrent\(signal, actorHandle\)/u);
+  assert.match(service, /actorRuntimeController\.capture\('settings_controls'\)/u);
+  assert.match(service, /if \(cursor\.scope === undefined\) \{\s*return null;/u);
 });
 
 test('resolution hides foreign and unknown names and keeps historical IDs intact', () => {
@@ -84,10 +87,12 @@ test('resolution hides foreign and unknown names and keeps historical IDs intact
   assert.match(migration, /left join public\.pos_laboratories l on l\.license_id = v_license_id and l\.id = entry\.value/u);
   assert.match(migration, /'status', case when p\.id is null then 'unknown'/u);
   assert.match(migration, /'name', case when p\.id is null then null else p\.name end/u);
+  assert.doesNotMatch(migration, /and char_length\(entry\.value #>> '\{\}'\) <= 256/u);
   assert.match(migration, /'status', case when c\.id is null then 'unknown'/u);
   assert.match(migration, /'status', case when l\.id is null then 'unknown'/u);
   assert.match(service, /storedId,[\s\S]*canonicalId:/u);
   assert.match(service, /clientIds\.includes\(item\.storedId\) && isCatalogRecordReadyForCloud\(local\)/u);
+  assert.match(service, /storedIndex,[\s\S]*canonicalIndex:/u);
   assert.match(service, /identitySource: 'verified_local_alias'/u);
   assert.match(service, /eligibleForNewExclusion: false/u);
   assert.match(migration, /private\.pos_loyalty_validate_exclusion_additions_v1\(v_license_id, v_previous_policy, v_input\)/u);
@@ -106,6 +111,9 @@ test('the focused disposable PostgreSQL fixture and service tests cover the expo
     'LOY-FILTER-CATEGORY-', 'LOY-FILTER-LAB-', 'loy-filter-category-z-011',
     'LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE', 'LOYALTY_EXCLUSION_CATALOG_FILTER_INVALID',
     'LOYALTY_EXCLUSION_CATALOG_FILTER_COMBINATION_INVALID', 'archived',
+    'LOY_EXCLUSION_UNSCOPED_CURSOR_ACCEPTED', 'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID',
+    'LOY_EXCLUSION_LONG_CURSOR_EMISSION_FAILED', 'LOY_EXCLUSION_LONG_CURSOR_CONTINUATION_FAILED',
+    'LOY_EXCLUSION_HISTORICAL_RESOLUTION_FAILED', 'loy-unknown-historical-long-',
     'LOYALTY_EXCLUSION_DUPLICATE', 'LOYALTY_POLICY_VERSION_CONFLICT'
   ]) {
     assert.ok(sqlFixture.includes(value), `missing PostgreSQL fixture case ${value}`);
@@ -116,5 +124,7 @@ test('the focused disposable PostgreSQL fixture and service tests cover the expo
   assert.match(docs, /searchLoyaltyExclusionCatalog/u);
   assert.match(docs, /resolveLoyaltyExclusions/u);
   assert.match(docs, /selectable/u);
+  assert.match(docs, /cursor legacy sin `scope`/u);
+  assert.match(docs, /confirmación es nominal/u);
   assert.match(laterLoyaltyMigrations, /pos_loyalty_save_program_policy_v1/u);
 });

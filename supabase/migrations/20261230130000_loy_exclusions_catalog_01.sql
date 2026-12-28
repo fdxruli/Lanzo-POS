@@ -212,13 +212,13 @@ begin
     if jsonb_typeof(p_cursor) <> 'object'
        or jsonb_typeof(p_cursor->'sort_name') <> 'string'
        or jsonb_typeof(p_cursor->'id') <> 'string'
-       or (p_cursor ? 'scope' and jsonb_typeof(p_cursor->'scope') <> 'object')
-       or char_length(p_cursor->>'sort_name') not between 1 and 256
-       or char_length(p_cursor->>'id') not between 1 and 256 then
+       or not (p_cursor ? 'scope')
+       or jsonb_typeof(p_cursor->'scope') <> 'object'
+       or char_length(p_cursor->>'sort_name') < 1
+       or char_length(p_cursor->>'id') < 1 then
       raise exception 'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID' using errcode = 'P0001';
     end if;
-    if (p_cursor ? 'scope' and p_cursor->'scope' is distinct from v_cursor_scope)
-       or (not (p_cursor ? 'scope') and (p_category_id is not null or p_laboratory_id is not null or p_status is not null)) then
+    if p_cursor->'scope' is distinct from v_cursor_scope then
       raise exception 'LOYALTY_EXCLUSION_CATALOG_CURSOR_STALE' using errcode = 'P0001';
     end if;
     v_cursor_name := p_cursor->>'sort_name';
@@ -433,8 +433,7 @@ begin
         'reason', case when p.id is null then 'cloud_identity_not_found' else null end
       ) order by entry.ordinality), '[]'::jsonb) into v_items
       from jsonb_array_elements(coalesce(p_exclusions->v_field, '[]'::jsonb)) with ordinality as entry(value, ordinality)
-      left join public.pos_products p on p.license_id = v_license_id and p.id = entry.value #>> '{}'
-        and char_length(entry.value #>> '{}') <= 256;
+      left join public.pos_products p on p.license_id = v_license_id and p.id = entry.value #>> '{}';
     elsif v_field = 'excluded_category_ids' then
       select coalesce(jsonb_agg(jsonb_build_object(
         'id', entry.value #>> '{}',
@@ -447,8 +446,7 @@ begin
         'reason', case when c.id is null then 'cloud_identity_not_found' else null end
       ) order by entry.ordinality), '[]'::jsonb) into v_items
       from jsonb_array_elements(coalesce(p_exclusions->v_field, '[]'::jsonb)) with ordinality as entry(value, ordinality)
-      left join public.pos_categories c on c.license_id = v_license_id and c.id = entry.value #>> '{}'
-        and char_length(entry.value #>> '{}') <= 256;
+      left join public.pos_categories c on c.license_id = v_license_id and c.id = entry.value #>> '{}';
     else
       select coalesce(jsonb_agg(jsonb_build_object(
         'id', entry.value #>> '{}',
@@ -461,8 +459,7 @@ begin
         'reason', case when l.id is null then 'cloud_identity_not_found' else null end
       ) order by entry.ordinality), '[]'::jsonb) into v_items
       from jsonb_array_elements(coalesce(p_exclusions->v_field, '[]'::jsonb)) with ordinality as entry(value, ordinality)
-      left join public.pos_laboratories l on l.license_id = v_license_id and l.id = entry.value #>> '{}'
-        and char_length(entry.value #>> '{}') <= 256;
+      left join public.pos_laboratories l on l.license_id = v_license_id and l.id = entry.value #>> '{}';
     end if;
     v_items_by_type := v_items_by_type || jsonb_build_object(v_field, v_items);
   end loop;
