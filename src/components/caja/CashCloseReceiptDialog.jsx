@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, CheckCircle2, FileText, Printer, ShieldCheck, X } from 'lucide-react';
 import { buildCashCloseReceipt } from '../../services/cash/cashCloseReceipt';
@@ -154,12 +154,17 @@ const CashCloseReceiptDialog = ({
   onPresentationChange = null
 }) => {
   const receipt = useMemo(() => suppliedReceipt || (receiptInput ? buildCashCloseReceipt(receiptInput) : null), [receiptInput, suppliedReceipt]);
+  const printReceiptKey = receipt
+    ? JSON.stringify([receipt.sessionId, receipt.source, receipt.businessName, receipt.closedAt, receipt.cashType])
+    : null;
   const dialogRef = useRef(null);
   const backdropRef = useRef(null);
   const titleRef = useRef(null);
   const previousFocusRef = useRef(null);
   const printAttemptRef = useRef(null);
   const printAttemptSequenceRef = useRef(0);
+  const currentPrintReceiptKeyRef = useRef(printReceiptKey);
+  const previousPrintReceiptKeyRef = useRef(printReceiptKey);
   const onCloseRef = useRef(onClose);
   const onPresentationChangeRef = useRef(onPresentationChange);
   const returnFocusTargetRef = useRef(null);
@@ -215,9 +220,20 @@ const CashCloseReceiptDialog = ({
     hasActionWarningRef.current = hasActionWarning;
   }, [hasActionWarning, onClose, onPresentationChange, returnFocusRef]);
 
+  useLayoutEffect(() => {
+    currentPrintReceiptKeyRef.current = printReceiptKey;
+    if (previousPrintReceiptKeyRef.current === printReceiptKey) return;
+    clearPrintPreparation();
+    setPrintPreparationPending(false);
+    setPrintMessage('');
+    previousPrintReceiptKeyRef.current = printReceiptKey;
+  }, [clearPrintPreparation, printReceiptKey]);
+
   const handleClose = useCallback(() => {
     if (!isOpen) return;
     clearPrintPreparation();
+    setPrintPreparationPending(false);
+    setPrintMessage('');
     requestPresentationChange('minimized');
     onCloseRef.current?.({ keepVisible: hasActionWarningRef.current });
   }, [clearPrintPreparation, isOpen, requestPresentationChange]);
@@ -290,6 +306,7 @@ const CashCloseReceiptDialog = ({
       printStyle.textContent = '@page { size: auto; margin: 12mm; }';
       attempt = {
         id: ++printAttemptSequenceRef.current,
+        receiptKey: currentPrintReceiptKeyRef.current,
         startedAt: performance.now(),
         style: printStyle,
         backdrop,
@@ -306,7 +323,8 @@ const CashCloseReceiptDialog = ({
       backdrop.dataset.cashCloseReceiptPrintAttempt = String(attempt.id);
       backdrop.classList.add(RECEIPT_PRINT_ACTIVE_CLASS);
       const finishAttempt = (event) => {
-        if (printAttemptRef.current !== attempt) return;
+        if (printAttemptRef.current !== attempt
+          || currentPrintReceiptKeyRef.current !== attempt.receiptKey) return;
         if (Number.isFinite(event?.timeStamp) && event.timeStamp + 1 < attempt.startedAt) return;
         if (!clearPrintPreparation(attempt.id)) return;
         setPrintMessage('La ventana de impresión se cerró. El corte sigue confirmado; el navegador controla si se imprimió o guardó.');
