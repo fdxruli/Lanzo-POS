@@ -133,64 +133,73 @@ const scanFinancialIntentDiagnostics = async ({
     failedStatuses: []
   };
 
-  for (const status of scanStatuses) {
-    let offset = 0;
-    let completed = false;
-    let failed = false;
-    while (offset < MAX_ROWS_PER_STATUS) {
-      const pageLimit = Math.min(SCAN_PAGE_SIZE, MAX_ROWS_PER_STATUS - offset);
-      let rows;
-      try {
-        rows = await rowsForStatus({ table, status, actorHandle: handle, offset, limit: pageLimit });
-      } catch {
-        handle.assertCurrent();
-        failed = true;
-        break;
-      }
-      handle.assertCurrent();
-      coverage.scannedRows += rows.length;
-      for (const row of rows) {
-        let authorized = false;
-        try {
-          assertFinancialIntentObservabilityAuthority({ row, actorHandle: handle });
-          authorized = true;
-        } catch {
-          // A row outside this business/operator scope is never surfaced.
+  try {
+    await db.transaction('r', table, async () => {
+      for (const status of scanStatuses) {
+        let offset = 0;
+        let completed = false;
+        let failed = false;
+        while (offset < MAX_ROWS_PER_STATUS) {
+          const pageLimit = Math.min(SCAN_PAGE_SIZE, MAX_ROWS_PER_STATUS - offset);
+          let rows;
+          try {
+            rows = await rowsForStatus({ table, status, actorHandle: handle, offset, limit: pageLimit });
+          } catch {
+            handle.assertCurrent();
+            failed = true;
+            break;
+          }
+          handle.assertCurrent();
+          coverage.scannedRows += rows.length;
+          for (const row of rows) {
+            let authorized = false;
+            try {
+              assertFinancialIntentObservabilityAuthority({ row, actorHandle: handle });
+              authorized = true;
+            } catch {
+              // A row outside this business/operator scope is never surfaced.
+            }
+            if (!authorized) continue;
+
+            const diagnostic = toFinancialIntentDiagnostic(row, { currentTime });
+            coverage.authorizedRows += 1;
+            if (includeSummary) addToSummary(summary, diagnostic);
+            if (!displayStatuses.has(status)) continue;
+            if (Number.isFinite(beforeTime) && Date.parse(diagnostic.updatedAt || diagnostic.createdAt || '') >= beforeTime) continue;
+            if (!matchesScope(diagnostic, scope)) continue;
+            diagnostics.push(Object.freeze({ ...diagnostic, allowedActions: actionAuthority(row, handle, diagnostic) }));
+            diagnostics.sort(diagnosticOrder);
+            if (diagnostics.length > safeLimit) diagnostics.pop();
+          }
+          if (rows.length < pageLimit) {
+            completed = true;
+            break;
+          }
+          offset += rows.length;
         }
-        if (!authorized) continue;
 
-        const diagnostic = toFinancialIntentDiagnostic(row, { currentTime });
-        coverage.authorizedRows += 1;
-        if (includeSummary) addToSummary(summary, diagnostic);
-        if (!displayStatuses.has(status)) continue;
-        if (Number.isFinite(beforeTime) && Date.parse(diagnostic.updatedAt || diagnostic.createdAt || '') >= beforeTime) continue;
-        if (!matchesScope(diagnostic, scope)) continue;
-        diagnostics.push(Object.freeze({ ...diagnostic, allowedActions: actionAuthority(row, handle, diagnostic) }));
-        diagnostics.sort(diagnosticOrder);
-        if (diagnostics.length > safeLimit) diagnostics.pop();
+        if (!failed && offset >= MAX_ROWS_PER_STATUS) {
+          try {
+            const sentinel = await rowsForStatus({ table, status, actorHandle: handle, offset, limit: 1 });
+            handle.assertCurrent();
+            completed = sentinel.length === 0;
+          } catch {
+            handle.assertCurrent();
+            failed = true;
+          }
+        }
+        if (completed && !failed) coverage.completeStatuses.push(status);
+        else {
+          coverage.partialStatuses.push(status);
+          if (failed) coverage.failedStatuses.push(status);
+        }
       }
-      if (rows.length < pageLimit) {
-        completed = true;
-        break;
-      }
-      offset += rows.length;
-    }
-
-    if (!failed && offset >= MAX_ROWS_PER_STATUS) {
-      try {
-        const sentinel = await rowsForStatus({ table, status, actorHandle: handle, offset, limit: 1 });
-        handle.assertCurrent();
-        completed = sentinel.length === 0;
-      } catch {
-        handle.assertCurrent();
-        failed = true;
-      }
-    }
-    if (completed && !failed) coverage.completeStatuses.push(status);
-    else {
-      coverage.partialStatuses.push(status);
-      if (failed) coverage.failedStatuses.push(status);
-    }
+    });
+  } catch {
+    handle.assertCurrent();
+    coverage.completeStatuses = [];
+    coverage.partialStatuses = [...scanStatuses];
+    coverage.failedStatuses = [...scanStatuses];
   }
 
   handle.assertCurrent();

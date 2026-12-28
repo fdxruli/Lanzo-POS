@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runtime = vi.hoisted(() => ({
-  rows: [], calls: [], writes: 0, handle: null, failAtOffset: null
+  rows: [], calls: [], writes: 0, handle: null, failAtOffset: null,
+  transactionCalls: [], transactionDepth: 0
 }));
 
 const makeHandle = (actorKey = 'admin:a', tenant = 'tenant-a', deviceRef = 'device-a') => ({
@@ -13,6 +14,15 @@ const makeHandle = (actorKey = 'admin:a', tenant = 'tenant-a', deviceRef = 'devi
 vi.mock('../../db/dexie', () => ({
   STORES: { FINANCIAL_INTENTS: 'financial_intents' },
   db: {
+    transaction: async (mode, table, callback) => {
+      runtime.transactionCalls.push({ mode, table });
+      runtime.transactionDepth += 1;
+      try {
+        return await callback();
+      } finally {
+        runtime.transactionDepth -= 1;
+      }
+    },
     table: () => ({
       where(index) {
         return {
@@ -66,6 +76,7 @@ const row = (id, changes = {}) => ({
 
 beforeEach(() => {
   runtime.rows = []; runtime.calls = []; runtime.writes = 0; runtime.handle = makeHandle(); runtime.failAtOffset = null;
+  runtime.transactionCalls = []; runtime.transactionDepth = 0;
 });
 
 describe('financial intent observability authority and bounded reads', () => {
@@ -170,7 +181,28 @@ describe('financial intent observability authority and bounded reads', () => {
 
     expect(result.diagnostics.map(item => item.intentId)).toEqual(['late-discrepancy']);
     expect(result.summary).toMatchObject({ receiptDiscrepancy: 1, coverage: { complete: true } });
+    expect(runtime.transactionCalls).toHaveLength(1);
+    expect(runtime.transactionCalls[0]).toMatchObject({ mode: 'r' });
+    expect(runtime.transactionCalls[0].table).toHaveProperty('where');
     expect(runtime.calls.some(call => call.index === 'status' && call.value === 'COMPLETED' && call.offset === 100)).toBe(true);
+    expect(runtime.writes).toBe(0);
+  });
+
+  it('marks a status partial when the bounded scan reaches its cap and the sentinel finds more rows', async () => {
+    runtime.rows = Array.from({ length: 1001 }, (_, index) => row(`completed-${String(index).padStart(4, '0')}`, {
+      status: 'COMPLETED', projectionStatus: 'APPLIED',
+      ...(index === 1000 ? { receiptDiscrepancy: 'FINANCIAL_RECEIPT_MISMATCH' } : {})
+    }));
+
+    const result = await getFinancialDiagnosticSnapshot({ scope: 'discrepancy', limit: 50 });
+
+    expect(result.diagnostics).toEqual([]);
+    expect(result.summary).toMatchObject({
+      receiptDiscrepancy: 0,
+      countsExact: false,
+      coverage: { complete: false, partialStatuses: ['COMPLETED'], failedStatuses: [] }
+    });
+    expect(runtime.calls.some(call => call.index === 'status' && call.value === 'COMPLETED' && call.offset === 1000 && call.limit === 1)).toBe(true);
     expect(runtime.writes).toBe(0);
   });
 
@@ -251,7 +283,8 @@ describe('financial intent observability authority and bounded reads', () => {
     expect(result.diagnostics).toEqual([]);
     expect(result.summary).toMatchObject({
       receiptDiscrepancy: 0,
-      coverage: { complete: false, failedStatuses: ['COMPLETED'] }
+      countsExact: false,
+      coverage: { complete: false, partialStatuses: ['COMPLETED'], failedStatuses: ['COMPLETED'] }
     });
     expect(result.writes).toBeUndefined();
     expect(runtime.writes).toBe(0);

@@ -149,6 +149,7 @@ const FinancialDiagnosticsPanel = ({
     runtimeSnapshot.tenant?.generation ?? 'unknown'
   ].join(':');
   const [filter, setFilter] = useState('attention');
+  const queryContextKey = `${actionContextKey}:${filter}:${enabled ? 'enabled' : 'disabled'}:${cashMode.cloudEnabled ? 'cloud' : 'local'}`;
   const [diagnostics, setDiagnostics] = useState([]);
   const [summary, setSummary] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
@@ -160,30 +161,64 @@ const FinancialDiagnosticsPanel = ({
   const actionLockRef = useRef(false);
   const activeActionRef = useRef(null);
   const onDiagnosticsRefreshedRef = useRef(onDiagnosticsRefreshed);
+  const queryGenerationRef = useRef(0);
+  const queryContextKeyRef = useRef(queryContextKey);
+  const mountedRef = useRef(false);
+  queryContextKeyRef.current = queryContextKey;
 
   useEffect(() => { onDiagnosticsRefreshedRef.current = onDiagnosticsRefreshed; }, [onDiagnosticsRefreshed]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      queryGenerationRef.current += 1;
+    };
+  }, []);
+
   const reload = useCallback(async ({ notifyParent = true } = {}) => {
-    if (!enabled || !getCashMode().cloudEnabled) return [];
+    const requestGeneration = ++queryGenerationRef.current;
+    const requestContextKey = queryContextKey;
+    const isCurrent = () => (
+      mountedRef.current
+      && queryGenerationRef.current === requestGeneration
+      && queryContextKeyRef.current === requestContextKey
+    );
+    if (!isCurrent()) return [];
+    if (!enabled || !getCashMode().cloudEnabled) {
+      setLoading(false);
+      return [];
+    }
     setLoading(true);
     setMessage('');
+    let actorHandle;
     try {
+      actorHandle = actorRuntimeController.capture();
+      actorHandle.assertCurrent();
       const options = diagnosticsOptions(filter);
-      const snapshot = await getFinancialDiagnosticSnapshot({ ...options, limit: 50 });
+      const snapshot = await getFinancialDiagnosticSnapshot({ ...options, limit: 50, actorHandle });
+      actorHandle.assertCurrent();
+      if (!isCurrent()) return [];
       const visible = snapshot.diagnostics;
       setDiagnostics(visible);
       setSummary(snapshot.summary);
       if (notifyParent) onDiagnosticsRefreshedRef.current?.();
       return visible;
     } catch (error) {
+      try {
+        actorHandle?.assertCurrent?.();
+      } catch {
+        return [];
+      }
+      if (!isCurrent()) return [];
       setDiagnostics([]);
       setSummary(null);
       setMessage(error?.code || 'No se pudo leer el diagnóstico financiero.');
       return [];
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [enabled, filter]);
+  }, [enabled, filter, queryContextKey]);
 
   useEffect(() => { reload(); }, [reload]);
 

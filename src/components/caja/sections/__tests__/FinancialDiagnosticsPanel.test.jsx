@@ -9,6 +9,7 @@ const CORRELATION_ID = `financial:v1:${'a'.repeat(40)}`;
 const fixtures = vi.hoisted(() => ({
   list: vi.fn(), summary: vi.fn(), snapshot: vi.fn(), getDiagnostic: vi.fn(), receipt: vi.fn(), projection: vi.fn(),
   listTickets: vi.fn(), actorChanged: false, tenantChanged: false,
+  contextIdentity: 'admin:a:tenant-a:session-a',
   mode: null,
   actorAccess: null,
   store: null
@@ -25,11 +26,14 @@ vi.mock('../../../../services/auth/useActorRuntimeSnapshot', () => ({
 }));
 vi.mock('../../../../services/auth/actorRuntimeController', () => ({
   actorRuntimeController: {
-    capture: () => ({
-      assertCurrent: () => {
-        if (fixtures.actorChanged || fixtures.tenantChanged) throw new Error('ACTOR_CONTEXT_CHANGED');
-      }
-    })
+    capture: () => {
+      const capturedContext = fixtures.contextIdentity;
+      return {
+        assertCurrent: () => {
+          if (fixtures.actorChanged || fixtures.tenantChanged || capturedContext !== fixtures.contextIdentity) throw new Error('ACTOR_CONTEXT_CHANGED');
+        }
+      };
+    }
   }
 }));
 vi.mock('../../../../store/useAppStore', () => ({
@@ -61,6 +65,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixtures.actorChanged = false;
   fixtures.tenantChanged = false;
+  fixtures.contextIdentity = 'admin:a:tenant-a:session-a';
   fixtures.mode = {
     cloudEnabled: true,
     licenseKey: 'transient-only',
@@ -135,6 +140,16 @@ const pendingDiagnostic = (changes = {}) => diagnostic({
 
 const attentionSummary = () => ({ requiringAttention: 1, pendingReceipt: 1, pendingProlonged: 0, conflict: 0, blocked: 0, projectionFailed: 0 });
 
+const deferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+};
+
 const renderDiagnostic = async (row) => {
   fixtures.list.mockResolvedValue([row]);
   fixtures.summary.mockResolvedValue(attentionSummary());
@@ -145,6 +160,69 @@ const renderDiagnostic = async (row) => {
 };
 
 describe('FinancialDiagnosticsPanel', () => {
+  it('only publishes the latest filter query when A resolves after B', async () => {
+    const first = deferred();
+    const second = deferred();
+    fixtures.snapshot.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const onDiagnosticsRefreshed = vi.fn();
+    render(<FinancialDiagnosticsPanel enabled initiallyExpanded onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Discrepancias' }));
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(2));
+
+    second.resolve({ diagnostics: [diagnostic({ intentId: 'query-b', operationLabel: 'Resultado B vigente' })], summary: { visible: 1 } });
+    expect(await screen.findByText('Resultado B vigente')).toBeVisible();
+    first.reject(Object.assign(new Error('late A failure'), { code: 'LATE_A_ERROR' }));
+
+    await waitFor(() => expect(screen.queryByText('No se pudo leer el diagnóstico financiero.')).not.toBeInTheDocument());
+    expect(screen.getByText('Resultado B vigente')).toBeVisible();
+    expect(screen.queryByText('Venta de cajero')).not.toBeInTheDocument();
+    expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['actor', 'tenant'])('discards a pending read after a %s context change', async changedContext => {
+    const first = deferred();
+    const second = deferred();
+    fixtures.snapshot.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const onDiagnosticsRefreshed = vi.fn();
+    const view = render(<FinancialDiagnosticsPanel enabled initiallyExpanded onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(1));
+
+    if (changedContext === 'actor') {
+      fixtures.mode = { ...fixtures.mode, actor: { actorKey: 'admin:b', isStaff: false } };
+      fixtures.actorAccess = { ...fixtures.actorAccess, actorId: 'admin-b', runtimeSnapshot: { ...fixtures.actorAccess.runtimeSnapshot, actorId: 'admin', sessionId: 'admin-session-b', generation: 2 } };
+      fixtures.contextIdentity = 'admin:b:tenant-a:session-b';
+    } else {
+      fixtures.actorAccess = { ...fixtures.actorAccess, runtimeSnapshot: { ...fixtures.actorAccess.runtimeSnapshot, sessionId: 'admin-session-a', tenant: { opaqueId: 'tenant-b', databaseName: 'LanzoDB_t_tenant-b', generation: 2 } } };
+      fixtures.contextIdentity = 'admin:a:tenant-b:session-a';
+    }
+    view.rerender(<FinancialDiagnosticsPanel enabled initiallyExpanded onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(2));
+
+    second.resolve({ diagnostics: [diagnostic({ intentId: `${changedContext}-new`, operationLabel: 'Contexto vigente' })], summary: { visible: 1 } });
+    expect(await screen.findByText('Contexto vigente')).toBeVisible();
+    first.resolve({ diagnostics: [diagnostic({ intentId: `${changedContext}-old`, operationLabel: 'Contexto anterior' })], summary: { visible: 1 } });
+
+    await waitFor(() => expect(screen.queryByText('Contexto anterior')).not.toBeInTheDocument());
+    expect(screen.getByText('Contexto vigente')).toBeVisible();
+    expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish or notify after the panel unmounts with a read pending', async () => {
+    const pending = deferred();
+    fixtures.snapshot.mockReturnValueOnce(pending.promise);
+    const onDiagnosticsRefreshed = vi.fn();
+    const view = render(<FinancialDiagnosticsPanel enabled onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(1));
+
+    view.unmount();
+    pending.resolve({ diagnostics: [diagnostic({ intentId: 'unmounted', operationLabel: 'No publicar' })], summary: { visible: 1 } });
+    await Promise.resolve();
+
+    expect(onDiagnosticsRefreshed).not.toHaveBeenCalled();
+  });
+
   it('notifies Caja after a successful normal diagnostic refresh', async () => {
     const onDiagnosticsRefreshed = vi.fn();
     fixtures.list.mockResolvedValue([]);
