@@ -79,6 +79,16 @@ const CASH_MOVEMENT_SYNC_PENDING_MESSAGE = 'El movimiento se confirmó, pero la 
 const CASH_MOVEMENT_REFRESH_PENDING_MESSAGE = 'El movimiento fue confirmado, pero Caja no pudo verificar el saldo actualizado. Mantén esta pantalla abierta y vuelve a verificar antes de otro movimiento.';
 const CASH_MOVEMENT_IDENTITY_PENDING_MESSAGE = 'Caja conserva el bloqueo porque todavía no pudo vincular esta operación con un intent verificable. Revisa Diagnóstico financiero; no repitas el movimiento.';
 const CASH_MOVEMENT_RECOVERY_COMPLETE_MESSAGE = 'La recuperación financiera quedó confirmada y Caja verificó el saldo actualizado.';
+const getCashPresentationRuntimeKey = (runtime) => JSON.stringify([
+  runtime.generation,
+  runtime.sessionId || null,
+  runtime.actorType || null,
+  runtime.actorId || null,
+  runtime.actorKey || null,
+  runtime.tenant?.opaqueId || null,
+  runtime.tenant?.databaseName || null,
+  runtime.tenant?.generation ?? null
+]);
 
 const CajaPageShell = ({ status, statusTone = 'info', sectionLabel = 'Contenido de Caja', cashClosePresentation = null, children }) => (
   <main className="ui-page caja-page" aria-label="Caja">
@@ -472,16 +482,7 @@ export default function CajaPage() {
   const cashClosePresentationContextMatches = cashClosePresentationState?.scopeKey === cashClosePresentationScope
     && (!cajaActual?.id || cashClosePresentationState.sessionContextId === cajaActual.id)
     && (!cashClosePresentationState.context
-      || (
-        cashClosePresentationState.context.actorRuntimeGeneration === runtimeCashContext.generation
-        && cashClosePresentationState.context.actorRuntimeSessionId === (runtimeCashContext.sessionId || null)
-        && cashClosePresentationState.context.actorRuntimeActorType === (runtimeCashContext.actorType || null)
-        && cashClosePresentationState.context.actorRuntimeActorId === (runtimeCashContext.actorId || null)
-        && cashClosePresentationState.context.actorRuntimeActorKey === (runtimeCashContext.actorKey || null)
-        && cashClosePresentationState.context.tenantOpaqueId === (runtimeCashContext.tenant?.opaqueId || null)
-        && cashClosePresentationState.context.tenantDatabaseName === (runtimeCashContext.tenant?.databaseName || null)
-        && cashClosePresentationState.context.tenantGeneration === (runtimeCashContext.tenant?.generation ?? null)
-      ));
+      || cashClosePresentationState.context.runtimeKey === getCashPresentationRuntimeKey(runtimeCashContext));
   const cashClosePresentation = cashClosePresentationContextMatches
     ? (
       <LazyCashCloseReceiptDialog
@@ -622,53 +623,34 @@ export default function CajaPage() {
   }, [cashActor?.actorKey, cashHistoryGeneration, cajaActual?.id, isCloudCash]);
 
   const currentCashPresentationContext = {
-    generation: cashHistoryGeneration,
-    actorRuntimeGeneration: runtimeCashContext.generation,
-    actorRuntimeSessionId: runtimeCashContext.sessionId || null,
-    actorRuntimeActorType: runtimeCashContext.actorType || null,
-    actorRuntimeActorId: runtimeCashContext.actorId || null,
-    actorRuntimeActorKey: runtimeCashContext.actorKey || null,
-    tenantOpaqueId: runtimeCashContext.tenant?.opaqueId || null,
-    tenantDatabaseName: runtimeCashContext.tenant?.databaseName || null,
-    tenantGeneration: runtimeCashContext.tenant?.generation ?? null,
+    runtimeKey: getCashPresentationRuntimeKey(runtimeCashContext),
     actorKey: cashActor?.actorKey || runtimeCashContext.actorKey || null,
     authority: isCloudCash ? 'cloud' : 'local',
     businessScope: cashHistoryPreferenceScope || null,
     cashSessionId: cajaActual?.id || null,
     movementScopeKey: cashMovementScope?.key || null
   };
+  currentCashPresentationContext.contextKey = JSON.stringify([
+    cashHistoryGeneration,
+    currentCashPresentationContext.runtimeKey,
+    currentCashPresentationContext.actorKey,
+    currentCashPresentationContext.authority,
+    currentCashPresentationContext.businessScope,
+    currentCashPresentationContext.cashSessionId,
+    currentCashPresentationContext.movementScopeKey
+  ]);
   currentCashPresentationContextRef.current = currentCashPresentationContext;
 
   const captureCashPresentationContext = () => ({
     ...currentCashPresentationContextRef.current
   });
   const areCashPresentationContextsEqual = (left, right) => Boolean(left && right)
-    && left.generation === right.generation
-    && left.actorRuntimeGeneration === right.actorRuntimeGeneration
-    && left.actorRuntimeSessionId === right.actorRuntimeSessionId
-    && left.actorRuntimeActorType === right.actorRuntimeActorType
-    && left.actorRuntimeActorId === right.actorRuntimeActorId
-    && left.actorRuntimeActorKey === right.actorRuntimeActorKey
-    && left.tenantOpaqueId === right.tenantOpaqueId
-    && left.tenantDatabaseName === right.tenantDatabaseName
-    && left.tenantGeneration === right.tenantGeneration
-    && left.actorKey === right.actorKey
-    && left.authority === right.authority
-    && left.businessScope === right.businessScope
-    && left.cashSessionId === right.cashSessionId
-    && left.movementScopeKey === right.movementScopeKey;
+    && left.contextKey === right.contextKey;
   const isCurrentCashPresentationContext = (context) => {
     const runtime = actorRuntimeController.getState();
     const current = currentCashPresentationContextRef.current;
     return areCashPresentationContextsEqual(context, current)
-      && runtime.generation === context?.actorRuntimeGeneration
-      && (runtime.sessionId || null) === context?.actorRuntimeSessionId
-      && (runtime.actorType || null) === context?.actorRuntimeActorType
-      && (runtime.actorId || null) === context?.actorRuntimeActorId
-      && (runtime.actorKey || null) === context?.actorRuntimeActorKey
-      && (runtime.tenant?.opaqueId || null) === context?.tenantOpaqueId
-      && (runtime.tenant?.databaseName || null) === context?.tenantDatabaseName
-      && (runtime.tenant?.generation ?? null) === context?.tenantGeneration;
+      && context?.runtimeKey === getCashPresentationRuntimeKey(runtime);
   };
 
   const isCashMovementScopePending = Boolean(
@@ -704,7 +686,7 @@ export default function CajaPage() {
       cashMovementLockRef.current = lock || null;
       cashMovementInFlightRef.current = lock?.state === 'submitting';
       setCashMovementState(lock?.state || 'idle');
-      const contextIsCurrent = currentContext.actorRuntimeGeneration === actorRuntimeController.getState().generation;
+      const contextIsCurrent = currentContext.runtimeKey === getCashPresentationRuntimeKey(actorRuntimeController.getState());
       const text = !contextIsCurrent && !lock ? '' : message ?? lock?.message ?? '';
       const origin = presentationOrigin || lock || cashMovementFormRef.current;
       setCashMovementPresentation(text ? {
