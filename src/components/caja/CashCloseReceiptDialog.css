@@ -56,8 +56,8 @@
   place-items: center;
   border: 1px solid var(--ui-border, #dbe2ea);
   border-radius: 11px;
-  background: var(--ui-surface, #fff);
-  color: inherit;
+  background: #fff;
+  color: #17212f;
   cursor: pointer;
 }
 
