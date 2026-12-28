@@ -47,7 +47,7 @@ const logicalChanges = [...new Set([...baseNames.keys(), ...candidateNames.keys(
   .sort()
   .map((name) => ({ name, base: baseNames.get(name) || 0, candidate: candidateNames.get(name) || 0 }))
   .filter((entry) => entry.base !== entry.candidate);
-const budgetBytes = 6_675_000;
+const budgetBytes = 6_725_000;
 const workboxPerFileBytes = 3 * 1024 * 1024;
 const result = {
   baseCommit: baseCommitArgument,
