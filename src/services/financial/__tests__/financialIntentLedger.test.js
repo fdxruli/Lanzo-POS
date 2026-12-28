@@ -674,7 +674,27 @@ describe('financial intent ledger', () => {
       idempotencyKey: intent.idempotencyKey,
       requestHash: intent.requestHash
     });
+    expect(row.receiptDiscrepancy).toBeUndefined();
     expect(runtime.rpcCalls.filter((call) => call.name === 'pos_execute_financial_operation_v2')).toHaveLength(1);
+  });
+
+  it('preserves a confirmed receipt and flags a later contradictory receipt observation', async () => {
+    const intent = await createOpenIntent();
+    runtime.execute = async () => ({ success: true, receipt: 'original-authoritative' });
+    await expect(executeFinancialIntent({ intent, licenseKey: 'fixture-license-secret', actorHandle: runtime.handle }))
+      .resolves.toMatchObject({ response: { success: true, receipt: 'original-authoritative' } });
+    const completed = await getFinancialIntent(intent.id);
+    const claim = await claimFinancialIntentRecovery({ intentId: intent.id, actorHandle: runtime.handle });
+    await updateFinancialIntentForRecovery(intent.id, { lastReceiptStatus: 'NOT_FOUND' }, runtime.handle, {
+      recoveryLeaseId: claim.recoveryLeaseId, expectedIntent: claim, expectedStatus: FINANCIAL_INTENT_STATUS.COMPLETED
+    });
+
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      status: FINANCIAL_INTENT_STATUS.COMPLETED,
+      lastReceiptStatus: completed.lastReceiptStatus,
+      responsePayload: completed.responsePayload,
+      receiptDiscrepancy: 'FINANCIAL_RECEIPT_MISMATCH'
+    });
   });
 
   it('keeps an explicit network failure receipt-first and pending after NOT_FOUND without resending', async () => {

@@ -13,6 +13,7 @@ import {
 const ALL_STATUSES = Object.freeze(['PREPARED', 'DISPATCHING', 'PENDING_RECEIPT', 'COMPLETED', 'CONFLICT', 'BLOCKED', 'ABORTED']);
 const ATTENTION_HEALTH = new Set([
   FINANCIAL_DIAGNOSTIC_HEALTH.PROJECTION_ATTENTION,
+  FINANCIAL_DIAGNOSTIC_HEALTH.RECEIPT_DISCREPANCY,
   FINANCIAL_DIAGNOSTIC_HEALTH.PREPARED_NOT_DISPATCHED,
   FINANCIAL_DIAGNOSTIC_HEALTH.RECEIPT_PENDING,
   FINANCIAL_DIAGNOSTIC_HEALTH.RECEIPT_PENDING_PROLONGED,
@@ -130,6 +131,7 @@ export const getFinancialDiagnosticSummary = async (options = {}) => {
     conflict: 0,
     blocked: 0,
     projectionFailed: 0,
+    receiptDiscrepancy: 0,
     preparedNotDispatched: 0,
     activeRecoveryLeases: 0
   };
@@ -140,6 +142,7 @@ export const getFinancialDiagnosticSummary = async (options = {}) => {
     if (diagnostic.healthStatus === FINANCIAL_DIAGNOSTIC_HEALTH.CONFLICT) summary.conflict += 1;
     if (diagnostic.healthStatus === FINANCIAL_DIAGNOSTIC_HEALTH.BLOCKED) summary.blocked += 1;
     if (diagnostic.projectionStatus === 'FAILED') summary.projectionFailed += 1;
+    if (diagnostic.receiptDiscrepancy) summary.receiptDiscrepancy += 1;
     if (diagnostic.healthStatus === FINANCIAL_DIAGNOSTIC_HEALTH.PREPARED_NOT_DISPATCHED) summary.preparedNotDispatched += 1;
     if (diagnostic.recoveryLeaseState === 'ACTIVE') summary.activeRecoveryLeases += 1;
     return summary;

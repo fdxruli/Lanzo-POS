@@ -127,7 +127,7 @@ const parkDurablePendingCloudCheckout = async (snapshot, result, mode, verificat
             || (result?.financialIdempotencyKey && order.checkoutFinancialIdempotencyKey !== result.financialIdempotencyKey))) return null;
         const intent = await intents.get(order.checkoutFinancialIntentId);
         if (!hasBoundDispatchedDirectReview(order, intent)
-            || (await checkoutIntentsForOrder(intents, orderId)).length !== 1) return null;
+            || (await checkoutIntentsForOrder(intents, orderId, order, actorHandle)).length !== 1) return null;
         // Preserve the old explicit BLOCKED verification; other classifications
         // are only accepted for checkouts created under this release.
         if (historical ? !checkoutLeaseAllowsParking(intent) || intent.status !== 'BLOCKED' || intent.lastReceiptStatus !== 'BLOCKED'
@@ -782,10 +782,10 @@ export function usePosCheckout({
         try {
             const sales = db.table(STORES.SALES);
             const intents = db.table(STORES.FINANCIAL_INTENTS);
-            const evidence = await db.transaction('r', sales, intents, async () => ({
-                order: await sales.get(snapshot.orderId),
-                intents: await checkoutIntentsForOrder(intents, snapshot.orderId)
-            }));
+            const evidence = await db.transaction('r', sales, intents, async () => {
+                const order = await sales.get(snapshot.orderId);
+                return { order, intents: await checkoutIntentsForOrder(intents, snapshot.orderId, order, handle) };
+            });
             const order = evidence.order;
             return Boolean(isLive() && order?.isLockedForCheckout === true
                 && order.checkoutAttemptId === snapshot.checkoutAttemptId
@@ -1391,7 +1391,7 @@ export function usePosCheckout({
                     return { success: true, code: 'CHECKOUT_RECOVERED_UNSENT' };
                 }
             }
-            const intents = await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), orderId);
+            const intents = await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), orderId, durableOrder, actorHandle);
             actorHandle.assertCurrent('pos');
             const intent = intents.length === 1 ? intents[0] : null;
             if (hasDirectEvidenceMismatch(durableOrder, intents, actorHandle)) {

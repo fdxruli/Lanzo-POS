@@ -65,6 +65,8 @@ const DEVICE_MISMATCH = 'FINANCIAL_RECOVERY_DEVICE_MISMATCH';
 const OPERATION_ORIGIN_MISMATCH = 'FINANCIAL_OPERATION_ORIGIN_MISMATCH';
 const INCONSISTENT_PREPARED_STATE = 'FINANCIAL_RECOVERY_INCONSISTENT_PREPARED_STATE';
 const BLOCKED_STATE_INVALID = 'FINANCIAL_RECOVERY_BLOCKED_STATE_INVALID';
+const RECEIPT_PENDING_RECOVERY = 'FINANCIAL_RECOVERY_RECEIPT_PENDING';
+const CUSTOMER_PAYMENT_REPLAY_REQUIRED = 'CUSTOMER_PAYMENT_SAME_KEY_REPLAY_REQUIRED';
 
 const IMMUTABLE_FIELDS = new Set([
   'id', 'ledgerVersion', 'operationType', 'idempotencyKey', 'requestHash', 'requestContractVersion',
@@ -1885,6 +1887,20 @@ const executeDurableFinancialIntentForRecovery = async ({
   const persistDispatchResult = (fromStatus, changes) => updateFinancialIntentForRecovery(
     intentId, changes, handle, { recoveryLeaseId, expectedIntent: durableIntent, expectedStatus: fromStatus }
   );
+  const markAmbiguous = (error, details = {}) => Object.assign(error, {
+    isFinancialOperationAmbiguous: true,
+    financialStatus: PENDING_RECEIPT,
+    financialIntentId: intentId,
+    financialIdempotencyKey: durableIntent.idempotencyKey,
+    ...details
+  });
+  const completedReceiptChanges = responsePayload => ({
+    status: COMPLETED,
+    lastReceiptStatus: 'COMPLETED',
+    lastProtocolCode: null,
+    responsePayload,
+    completedAt: now()
+  });
   const dispatchAttemptCount = Number(durableIntent.dispatchAttemptCount || 0) + 1;
   await updateFinancialIntentForRecoveryInternal(intentId, {
     status: DISPATCHING,
@@ -2005,12 +2021,8 @@ const executeDurableFinancialIntentForRecovery = async ({
       ? error
       : new Error(String(error));
     if (validatedResponse) {
-      Object.assign(surfacedError, {
-        isFinancialOperationAmbiguous: true,
-        financialStatus: PENDING_RECEIPT,
-        financialIntentId: intentId,
-        financialIdempotencyKey: durableIntent.idempotencyKey,
-        financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING',
+      markAmbiguous(surfacedError, {
+        financialRecoveryCode: RECEIPT_PENDING_RECOVERY,
         financialResponseValidated: true
       });
       throw surfacedError;
@@ -2039,9 +2051,7 @@ const executeDurableFinancialIntentForRecovery = async ({
       if ((!checkoutSale && !layawayPayment && !customerPayment && !creditRefund) || !sent) throw persistenceError;
       // The old context cannot persist into a replacement session/tenant.
       // DISPATCHING remains durable and receipt-required, never redispatched.
-      throw Object.assign(surfacedError, { isFinancialOperationAmbiguous: true,
-        financialStatus: PENDING_RECEIPT,
-        financialIntentId: intentId, financialIdempotencyKey: durableIntent.idempotencyKey });
+      throw markAmbiguous(surfacedError);
     }
 
     if (resolveAmbiguousReceipt && status === PENDING_RECEIPT) {
@@ -2058,13 +2068,7 @@ const executeDurableFinancialIntentForRecovery = async ({
           executionScope
         });
         if (receipt?.status === 'COMPLETED') {
-          await persistDispatchResult(PENDING_RECEIPT, {
-            status: COMPLETED,
-            lastReceiptStatus: 'COMPLETED',
-            lastProtocolCode: null,
-            responsePayload: receipt?.result || receipt,
-            completedAt: now()
-          });
+          await persistDispatchResult(PENDING_RECEIPT, completedReceiptChanges(receipt?.result || receipt));
           receiptCompleted = true;
           recoveredProjection = typeof project === 'function'
             ? await runFinancialProjectionUnderLease({
@@ -2074,8 +2078,7 @@ const executeDurableFinancialIntentForRecovery = async ({
               project
             })
             : null;
-        }
-        if (receipt?.status === 'CONFLICT') {
+        } else if (receipt?.status === 'CONFLICT') {
           await persistDispatchResult(PENDING_RECEIPT, {
             status: CONFLICT,
             lastReceiptStatus: 'CONFLICT',
@@ -2105,21 +2108,15 @@ const executeDurableFinancialIntentForRecovery = async ({
         // Preserve the original error identity while making the durable
         // ambiguity explicit to UI callers. The same idempotency key remains
         // attached to the intent and no automatic redispatch is allowed.
-        surfacedError.isFinancialOperationAmbiguous = true;
-        surfacedError.financialStatus = PENDING_RECEIPT;
-        surfacedError.financialIntentId = intentId;
-        surfacedError.financialIdempotencyKey = durableIntent.idempotencyKey;
-        surfacedError.financialRecoveryCode = 'FINANCIAL_RECOVERY_RECEIPT_PENDING';
-        surfacedError.receiptStatus = receipt?.status || null;
-        surfacedError.receiptErrorCode = receiptError?.code || null;
+        markAmbiguous(surfacedError, {
+          financialRecoveryCode: RECEIPT_PENDING_RECOVERY,
+          receiptStatus: receipt?.status || null,
+          receiptErrorCode: receiptError?.code || null
+        });
       }
     }
     if (customerPayment && status === PENDING_RECEIPT) {
-      surfacedError.isFinancialOperationAmbiguous = true;
-      surfacedError.financialStatus = PENDING_RECEIPT;
-      surfacedError.financialIntentId = intentId;
-      surfacedError.financialIdempotencyKey = durableIntent.idempotencyKey;
-      surfacedError.financialRecoveryCode = 'CUSTOMER_PAYMENT_SAME_KEY_REPLAY_REQUIRED';
+      markAmbiguous(surfacedError, { financialRecoveryCode: CUSTOMER_PAYMENT_REPLAY_REQUIRED });
     } else if (customerPayment && status === CONFLICT) {
       surfacedError.code = code || 'IDEMPOTENCY_CONFLICT';
       surfacedError.financialStatus = CONFLICT;
@@ -2129,24 +2126,14 @@ const executeDurableFinancialIntentForRecovery = async ({
   }
 
   try {
-    await persistDispatchResult(DISPATCHING, {
-      status: COMPLETED,
-      lastReceiptStatus: 'COMPLETED',
-      lastProtocolCode: null,
-      responsePayload: result,
-      completedAt: now()
-    });
+    await persistDispatchResult(DISPATCHING, completedReceiptChanges(result));
   } catch (error) {
     if (!checkoutSale && !customerPayment) throw error;
     const surfacedError = error && (typeof error === 'object' || typeof error === 'function')
       ? error
       : new Error(String(error));
-    Object.assign(surfacedError, {
-      isFinancialOperationAmbiguous: true,
-      financialStatus: PENDING_RECEIPT,
-      financialIntentId: intentId,
-      financialIdempotencyKey: durableIntent.idempotencyKey,
-      financialRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING',
+    markAmbiguous(surfacedError, {
+      financialRecoveryCode: RECEIPT_PENDING_RECOVERY,
       financialResponseValidated: result?.success === true
     });
     throw surfacedError;

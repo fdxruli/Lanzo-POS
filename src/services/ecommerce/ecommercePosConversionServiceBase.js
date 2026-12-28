@@ -868,7 +868,7 @@ async function finalizeReconciledEcommerceSaleTracked(remote, handle, operationI
     if (!order) {
       const evidence = await db.transaction('r', sales, intents, async () =>
         await sales.get(orderId) || await intents.where('idempotencyKey').equals(key).first()
-        || (await checkoutIntentsForOrder(intents, orderId)).length);
+        || (await checkoutIntentsForOrder(intents, orderId, null, handle)).length);
       handle.assertCurrent('pos');
       if (evidence || current() || getActorCheckoutOwnerships().some(owner => owner.orderId === orderId)
         || legacyBusy(orderId, handle, operationId)) return pending;
@@ -935,7 +935,7 @@ async function finalizeReconciledEcommerceSaleTracked(remote, handle, operationI
         && item.requestPayload.sale.metadata?.ecommerceOrderId === remote.orderId;
       const validContext = async () => {
         const row = await sales.get(orderId);
-        const related = await checkoutIntentsForOrder(intents, orderId);
+        const related = await checkoutIntentsForOrder(intents, orderId, row, handle);
         handle.assertCurrent('pos');
         if (!matches(row) || !matches(current()) || busy() || row.checkoutActorKey !== handle.actorKey
           || row.deviceId !== handle.deviceRef || related.length !== 1 || !eligible(related[0])
@@ -985,7 +985,7 @@ async function finalizeReconciledEcommerceSaleTracked(remote, handle, operationI
     if (!validReceipt(intent)) return pending;
     const verify = async apply => db.transaction('rw', sales, intents, async () => {
       const row = await sales.get(orderId);
-      const related = await checkoutIntentsForOrder(intents, orderId);
+      const related = await checkoutIntentsForOrder(intents, orderId, row, handle);
       handle.assertCurrent('pos');
       if (!matches(row) || !matches(current()) || busy() || row.checkoutActorKey !== handle.actorKey
         || row.deviceId !== handle.deviceRef || related.length !== 1 || !validReceipt(related[0])) return false;
@@ -1144,7 +1144,7 @@ export async function finalizeEcommerceConversionLocally({ orderId, saleId, conf
           || row.ecommerceCloudBoundRequestHash !== intent.requestHash
           || row.checkoutFinancialIntentId !== intent.id
           || row.checkoutFinancialIdempotencyKey !== intent.idempotencyKey) return false;
-        const relatedIntents = await checkoutIntentsForOrder(intents, orderId);
+        const relatedIntents = await checkoutIntentsForOrder(intents, orderId, row, handle);
         if (relatedIntents.length !== 1 || relatedIntents[0]?.id !== intent.id
           || relatedIntents[0]?.idempotencyKey !== intent.idempotencyKey
           || relatedIntents[0]?.requestHash !== intent.requestHash) return false;
@@ -1374,7 +1374,7 @@ export async function cancelExpiredEcommercePrepayment({ orderId, conversionAtte
         || durable.checkoutAttemptId !== live.checkoutAttemptId) return false;
       if (durable.isLockedForCheckout !== live.isLockedForCheckout
         || (durable.isLockedForCheckout && !durable.checkoutAttemptId)
-        || (await checkoutIntentsForOrder(intents, orderId)).length > 0) return false;
+        || (await checkoutIntentsForOrder(intents, orderId, durable, handle)).length > 0) return false;
 
       // Fence the original Local writer in the same transaction as the
       // intent check. Keep the ecommerce identity for the authenticated RPC.
@@ -2233,7 +2233,7 @@ async function recoverCloudEcommerceCheckout({ order, allowPreparedFirstDispatch
     const intent = await getEcommerceFinancialIntent(order);
     handle.assertCurrent('pos');
     if (intent?.blocked) return pending(intent.code);
-    const relatedIntents = await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), order.id);
+    const relatedIntents = await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), order.id, order, handle);
     handle.assertCurrent('pos');
     if (relatedIntents.some(candidate => candidate.id !== intent?.id)
       || (intent && !relatedIntents.some(candidate => candidate.id === intent.id

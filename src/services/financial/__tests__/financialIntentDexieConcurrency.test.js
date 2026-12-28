@@ -508,7 +508,7 @@ describe('financial intent real Dexie fencing', () => {
     });
     const storedOrder = await runtime.database.table('sales').get(orderId);
     const storedIntent = await getFinancialIntent(intent.id);
-    const activeIntents = await checkoutIntentsForOrder(runtime.database.table('financial_intents'), orderId);
+    const activeIntents = await checkoutIntentsForOrder(runtime.database.table('financial_intents'), orderId, storedOrder, runtime.handle);
     if (reason) {
       expect(release).toEqual({ outcome: 'released', reason });
       expect(storedOrder.isLockedForCheckout).toBe(false);

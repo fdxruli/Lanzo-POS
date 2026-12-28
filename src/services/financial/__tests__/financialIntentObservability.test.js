@@ -84,6 +84,29 @@ describe('financial intent observability authority and bounded reads', () => {
     expect(JSON.stringify(staff)).not.toContain('forbidden');
   });
 
+  it('counts and filters only the accredited completed receipt discrepancy without adding financial actions', async () => {
+    runtime.rows = [
+      row('mismatch', { status: 'COMPLETED', projectionStatus: 'APPLIED', receiptDiscrepancy: 'FINANCIAL_RECEIPT_MISMATCH' }),
+      row('mismatch-projection-pending', { status: 'COMPLETED', projectionStatus: 'PENDING', receiptDiscrepancy: 'FINANCIAL_RECEIPT_MISMATCH' }),
+      row('healthy', { status: 'COMPLETED', projectionStatus: 'APPLIED' }),
+      row('unknown', { status: 'COMPLETED', projectionStatus: 'APPLIED', receiptDiscrepancy: 'UNTRUSTED_CODE' })
+    ];
+    const attention = await listFinancialIntentDiagnostics({ scope: 'attention' });
+    const summary = await getFinancialDiagnosticSummary();
+    expect(attention.map(item => item.intentId)).toEqual(['mismatch-projection-pending', 'mismatch']);
+    expect(attention[1]).toMatchObject({
+      healthStatus: 'RECEIPT_DISCREPANCY',
+      receiptDiscrepancy: true,
+      allowedActions: { refreshReceipt: false, retryProjection: false }
+    });
+    expect(JSON.stringify(attention)).not.toContain('UNTRUSTED_CODE');
+    expect(attention[0]).toMatchObject({
+      healthStatus: 'PROJECTION_ATTENTION', receiptDiscrepancy: true,
+      allowedActions: { refreshReceipt: false, retryProjection: true }
+    });
+    expect(summary).toMatchObject({ requiringAttention: 2, receiptDiscrepancy: 2 });
+  });
+
   it('fails closed across physical tenants even if a malformed row exists in the current store', async () => {
     runtime.rows = [row('current'), row('foreign', { originTenantOpaqueId: 'tenant-b', originTenantDatabaseName: 'LanzoDB_t_tenant-b' })];
     expect((await listFinancialIntentDiagnostics({ scope: 'all' })).map((item) => item.intentId)).toEqual(['current']);

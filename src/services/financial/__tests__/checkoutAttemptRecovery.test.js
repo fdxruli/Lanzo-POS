@@ -10,6 +10,7 @@ import {
   isParkedEcommerceFinancialReview,
   isPendingEcommerceFinancialReviewFence,
   preferredCommercialOrderId,
+  checkoutIntentsForOrder,
   releaseCheckoutWithoutIntent
 } from '../checkoutAttemptRecovery';
 
@@ -201,4 +202,20 @@ it('S1 rolls back a release if the actor changes while writing', async () => {
   await expect(release({ ...actorHandle, assertCurrent() { if (revoked) throw new Error('revoked'); } }))
     .rejects.toThrow('revoked');
   expect((await sales.get(orderId)).checkoutAttemptId).toBe(attemptId);
+});
+
+it('R3 includes incomplete FIN01 rows related by aliases, bindings, keys and attempt identity', async () => {
+  await intents.bulkPut([
+    { id: 'related-alias', operationType: undefined, status: 'PENDING_RECEIPT',
+      requestPayload: { sale: { localSaleId: orderId } } },
+    { id: 'related-binding', status: 'PENDING_RECEIPT', checkoutBinding: { orderId } },
+    { id: 'related-attempt', status: 'PENDING_RECEIPT', checkoutAttemptId: attemptId },
+    { id: 'related-key', status: 'PENDING_RECEIPT', idempotencyKey: `sales.cloud_commit:${orderId}:device-a` },
+    { id: 'other-order', status: 'PENDING_RECEIPT', requestPayload: { sale: { local_sale_id: 'other-order' } } }
+  ]);
+
+  const related = await checkoutIntentsForOrder(intents, orderId, await sales.get(orderId));
+  expect(related.map(row => row.id).sort()).toEqual([
+    'related-alias', 'related-attempt', 'related-binding', 'related-key'
+  ]);
 });

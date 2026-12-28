@@ -1,10 +1,11 @@
 import { markCheckoutFinancialDispatch, restoreAbortedCheckoutCancellation } from '../auth/actorOperationalHandoff';
+import { db, STORES } from '../db/dexie';
 import {
   FINANCIAL_INTENT_STATUS,
   getFinancialIntent,
   getFinancialIntentByIdempotencyKey
 } from '../financial/financialIntentLedger';
-import { cloudEcommerceFinancialKey, ownsDurableCloudEcommerceCheckout, verifyCheckoutAbort } from '../financial/checkoutAttemptRecovery';
+import { cloudEcommerceFinancialKey, ownsDurableCheckout, ownsDurableCloudEcommerceCheckout, verifyCheckoutAbort } from '../financial/checkoutAttemptRecovery';
 import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
 import Logger from '../Logger';
 import { getStableDeviceId } from '../supabase';
@@ -1760,7 +1761,16 @@ export const salesCloudCashierService = {
       if (!protectedCloudEcommerce && checkoutBinding?.attemptId && !getEcommerceBusinessIdempotencyKey(sale)) {
         const previous = await getFinancialIntentByIdempotencyKey({ idempotencyKey, actorHandle: authorityActorHandle });
         if (previous?.status === 'ABORTED') {
-          if (!await verifyCheckoutAbort(previous, checkoutBinding.orderId, authorityActorHandle, idempotencyKey)) {
+          const durableOrder = await db.table(STORES.SALES).get(checkoutBinding.orderId);
+          const owner = durableOrder && {
+            actorKey: durableOrder.checkoutActorKey,
+            deviceRef: durableOrder.checkoutDeviceRef,
+            tenant: { opaqueId: durableOrder.checkoutTenantOpaqueId,
+              databaseName: durableOrder.checkoutTenantDatabaseName }
+          };
+          const ownsAttempt = ownsDurableCheckout(durableOrder, checkoutBinding.attemptId, authorityActorHandle);
+          const validAbort = await verifyCheckoutAbort(previous, checkoutBinding.orderId, owner, idempotencyKey);
+          if (!ownsAttempt || !validAbort) {
             throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
           }
           binding = { ...checkoutBinding, predecessor: previous };

@@ -50,6 +50,7 @@ vi.mock('../../db/dexie', () => ({
     transaction: async (...args) => args.at(-1)(),
     table: () => ({
       get: (...args) => mocks.getSale(...args),
+      toArray: async () => mocks.financialIntents,
       where: () => ({
         equals: (...args) => {
           mocks.intentKeyLookup(...args);

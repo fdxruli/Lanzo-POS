@@ -3,6 +3,7 @@ import { actorRuntimeController } from '../../../services/auth/actorRuntimeContr
 import { useActorRuntimeSnapshot } from '../../../services/auth/useActorRuntimeSnapshot';
 import {
   buildFinancialDiagnosticText,
+  FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE,
   getFinancialDiagnosticActionGuidance,
   getFinancialIntentOperationalGuidance
 } from '../../../services/financial/financialIntentDiagnostics';
@@ -22,6 +23,7 @@ const FILTERS = Object.freeze([
   ['attention', 'Requiere revisión'],
   ['pending', 'Pendientes'],
   ['projection', 'Actualización local'],
+  ['discrepancy', 'Discrepancias'],
   ['conflict', 'Conflictos'],
   ['blocked', 'Bloqueadas'],
   ['all', 'Todas']
@@ -30,6 +32,7 @@ const FILTERS = Object.freeze([
 const HEALTH_LABELS = Object.freeze({
   HEALTHY: 'Correcta',
   PROJECTION_ATTENTION: 'Actualización local pendiente',
+  RECEIPT_DISCREPANCY: 'Venta confirmada · requiere revisión',
   PREPARED_NOT_DISPATCHED: 'Preparada sin envío',
   RECEIPT_PENDING: 'Recibo pendiente',
   RECEIPT_PENDING_PROLONGED: 'Recibo pendiente prolongado',
@@ -43,6 +46,7 @@ const diagnosticsOptions = (filter) => {
   if (filter === 'all') return { scope: 'all' };
   if (filter === 'pending') return { scope: 'all', statuses: ['PREPARED', 'DISPATCHING', 'PENDING_RECEIPT'] };
   if (filter === 'projection') return { scope: 'all', statuses: ['COMPLETED'] };
+  if (filter === 'discrepancy') return { scope: 'all', statuses: ['COMPLETED'] };
   if (filter === 'conflict') return { scope: 'all', statuses: ['CONFLICT'] };
   if (filter === 'blocked') return { scope: 'all', statuses: ['BLOCKED'] };
   return { scope: 'attention' };
@@ -50,6 +54,7 @@ const diagnosticsOptions = (filter) => {
 
 const matchesFilter = (diagnostic, filter) => {
   if (filter === 'projection') return diagnostic.healthStatus === 'PROJECTION_ATTENTION';
+  if (filter === 'discrepancy') return diagnostic.receiptDiscrepancy === true;
   return true;
 };
 
@@ -371,6 +376,7 @@ const FinancialDiagnosticsPanel = ({
           <span><small>Recibos pendientes</small><strong>{summary.pendingReceipt + summary.pendingProlonged}</strong></span>
           <span><small>Conflictos / bloqueadas</small><strong>{summary.conflict + summary.blocked}</strong></span>
           <span><small>Actualización local fallida</small><strong>{summary.projectionFailed}</strong></span>
+          <span><small>Discrepancias posteriores</small><strong>{summary.receiptDiscrepancy || 0}</strong></span>
         </div>
       )}
       <div className="financial-diagnostics__filters" aria-label="Filtros de diagnóstico">
@@ -445,6 +451,7 @@ const FinancialDiagnosticsPanel = ({
         <section className="financial-diagnostics__detail" aria-label="Detalle de intent financiero">
           <header><h3>Detalle sanitizado</h3><button type="button" onClick={() => setSelectedId(null)}>Cerrar</button></header>
           <dl>
+            {selected.receiptDiscrepancy && <div><dt>Estado de verificación</dt><dd>{FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE}</dd></div>}
             <div><dt>Operación</dt><dd>{selected.operationLabel}</dd></div>
             <div><dt>Estado financiero</dt><dd>{selected.financialStatus}</dd></div>
             <div><dt>Estado local</dt><dd>{selected.projectionStatus}</dd></div>

@@ -3,10 +3,13 @@ import { classifyCheckoutLease, isCheckoutSaleIntent } from './checkoutLease';
 export const FINANCIAL_DIAGNOSTIC_PENDING_THRESHOLD_MS = 15 * 60 * 1000;
 export const FINANCIAL_DIAGNOSTIC_DEFAULT_LIMIT = 50;
 export const FINANCIAL_DIAGNOSTIC_MAX_LIMIT = 100;
+export const FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE = 'Venta confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.';
+const RECEIPT_MISMATCH_CODE = 'FINANCIAL_RECEIPT_MISMATCH';
 
 export const FINANCIAL_DIAGNOSTIC_HEALTH = Object.freeze({
   HEALTHY: 'HEALTHY',
   PROJECTION_ATTENTION: 'PROJECTION_ATTENTION',
+  RECEIPT_DISCREPANCY: 'RECEIPT_DISCREPANCY',
   PREPARED_NOT_DISPATCHED: 'PREPARED_NOT_DISPATCHED',
   RECEIPT_PENDING: 'RECEIPT_PENDING',
   RECEIPT_PENDING_PROLONGED: 'RECEIPT_PENDING_PROLONGED',
@@ -97,6 +100,7 @@ export const buildFinancialSupportTicketSummary = (diagnostic, { appVersion = nu
       `Identificador de correlación: ${correlationId}`,
       `Estado financiero: ${SUPPORT_FINANCIAL_STATUSES.has(financialStatus) ? financialStatus : 'UNKNOWN'}`,
       `Estado de proyección: ${SUPPORT_PROJECTION_STATUSES.has(projectionStatus) ? projectionStatus : 'UNKNOWN'}`,
+      `Revisión posterior: ${diagnostic?.receiptDiscrepancy === true ? 'Discrepancia detectada' : 'Sin discrepancia acreditada'}`,
       `Códigos operativos: ${codes.length ? [...new Set(codes)].join(', ') : 'No disponibles'}`,
       `Fecha de operación: ${intentDate || 'No disponible'}`,
       ...(latestCheck ? [`Última consulta: ${latestCheck}`] : []),
@@ -133,12 +137,13 @@ export const classifyFinancialIntentHealth = (row, {
   const pendingIsProlonged = ageMs !== null && ageMs >= pendingThresholdMs;
 
   if (status === 'COMPLETED') {
-    return [
-      'PENDING',
-      'FAILED'
-    ].includes(projectionStatus)
-      ? FINANCIAL_DIAGNOSTIC_HEALTH.PROJECTION_ATTENTION
-      : FINANCIAL_DIAGNOSTIC_HEALTH.HEALTHY;
+    if (['PENDING', 'FAILED'].includes(projectionStatus)) {
+      return FINANCIAL_DIAGNOSTIC_HEALTH.PROJECTION_ATTENTION;
+    }
+    if (row?.receiptDiscrepancy === RECEIPT_MISMATCH_CODE) {
+      return FINANCIAL_DIAGNOSTIC_HEALTH.RECEIPT_DISCREPANCY;
+    }
+    return FINANCIAL_DIAGNOSTIC_HEALTH.HEALTHY;
   }
   if (status === 'CONFLICT') return FINANCIAL_DIAGNOSTIC_HEALTH.CONFLICT;
   if (status === 'BLOCKED') return FINANCIAL_DIAGNOSTIC_HEALTH.BLOCKED;
@@ -162,7 +167,8 @@ const leaseState = (row, currentTime) => {
 };
 
 const diagnosticCandidates = (row, recoveryLeaseState) => ({
-  refreshReceipt: !['ACTIVE', 'INVALID'].includes(recoveryLeaseState) && !['ABORTED', 'CONFLICT', 'BLOCKED'].includes(String(row?.status || '').toUpperCase()),
+  refreshReceipt: row?.receiptDiscrepancy !== RECEIPT_MISMATCH_CODE
+    && !['ACTIVE', 'INVALID'].includes(recoveryLeaseState) && !['ABORTED', 'CONFLICT', 'BLOCKED'].includes(String(row?.status || '').toUpperCase()),
   retryProjection: !['ACTIVE', 'INVALID'].includes(recoveryLeaseState)
     && String(row?.status || '').toUpperCase() === 'COMPLETED'
     && ['PENDING', 'FAILED'].includes(String(row?.projectionStatus || '').toUpperCase()),
@@ -199,6 +205,7 @@ export const toFinancialIntentDiagnostic = (row, {
     lastProtocolCode: row?.lastProtocolCode || null,
     lastRecoveryCode: row?.lastRecoveryCode || null,
     projectionErrorCode: row?.projectionErrorCode || null,
+    receiptDiscrepancy: row?.receiptDiscrepancy === RECEIPT_MISMATCH_CODE,
     createdAt: row?.createdAt || null,
     updatedAt: row?.updatedAt || null,
     completedAt: row?.completedAt || null,
@@ -220,10 +227,11 @@ export const financialDiagnosticHealthPriority = (diagnostic) => ({
   BLOCKED: 0,
   CONFLICT: 1,
   PROJECTION_ATTENTION: 2,
-  RECEIPT_PENDING_PROLONGED: 3,
-  PREPARED_NOT_DISPATCHED: 4,
-  RECEIPT_PENDING: 5,
-  HEALTHY: 6
+  RECEIPT_DISCREPANCY: 3,
+  RECEIPT_PENDING_PROLONGED: 4,
+  PREPARED_NOT_DISPATCHED: 5,
+  RECEIPT_PENDING: 6,
+  HEALTHY: 7
 }[diagnostic?.healthStatus] ?? 7);
 
 export const getFinancialIntentOperationalGuidance = (diagnostic = {}) => {
@@ -233,6 +241,9 @@ export const getFinancialIntentOperationalGuidance = (diagnostic = {}) => {
 
   if (actions.requiresOriginActorLogin) {
     return 'Inicia sesión con el actor de origen antes de usar las opciones de revisión. No vuelvas a ejecutar esta operación.';
+  }
+  if (diagnostic.receiptDiscrepancy === true) {
+    return FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE;
   }
 
   if (status === 'BLOCKED') {
@@ -270,6 +281,9 @@ export const getFinancialDiagnosticActionGuidance = (diagnostic = {}, action, { 
   if (actionAllowed) return null;
   if (actions.requiresOriginActorLogin) {
     return 'Inicia sesión con el actor de origen para habilitar esta acción.';
+  }
+  if (diagnostic.receiptDiscrepancy === true && action === 'receipt') {
+    return FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE;
   }
   if (String(diagnostic.recoveryLeaseState || '').toUpperCase() === 'ACTIVE') {
     return 'Hay una verificación en curso. Espera a que termine antes de intentar esta acción.';
@@ -310,6 +324,8 @@ export const buildFinancialDiagnosticText = (diagnostic, {
   `Estado financiero: ${diagnostic?.financialStatus || 'No disponible'}`,
   `Estado local: ${diagnostic?.projectionStatus || 'No disponible'}`,
   `Salud: ${diagnostic?.healthStatus || 'No disponible'}`,
+  diagnostic?.receiptDiscrepancy === true
+    ? `Observación: ${FINANCIAL_RECEIPT_DISCREPANCY_MESSAGE}` : null,
   `K: ${diagnostic?.idempotencyKeyFingerprint || 'No disponible'}`,
   `H: ${diagnostic?.requestHashFingerprint || 'No disponible'}`,
   `Creado: ${diagnostic?.createdAt || 'No disponible'}`,

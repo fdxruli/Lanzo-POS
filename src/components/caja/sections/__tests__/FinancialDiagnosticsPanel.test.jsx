@@ -226,6 +226,32 @@ describe('FinancialDiagnosticsPanel', () => {
     expect(document.getElementById(projection.getAttribute('aria-describedby'))).toHaveTextContent('La actualización local solo está disponible después de confirmar la operación.');
   });
 
+  it.each(['owner', 'staff'])('shows a sanitized completed-sale discrepancy to %s without recovery actions', async viewer => {
+    const actorKey = viewer === 'staff' ? 'staff:b' : 'admin:a';
+    if (viewer === 'staff') {
+      fixtures.mode = { ...fixtures.mode, actor: { actorKey, isStaff: true } };
+      fixtures.actorAccess = { ...fixtures.actorAccess, isAdmin: false, actorType: 'staff', actorId: 'b' };
+    }
+    const mismatch = diagnostic({
+      originActorKey: actorKey,
+      financialStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      healthStatus: 'RECEIPT_DISCREPANCY', receiptDiscrepancy: true,
+      allowedActions: { refreshReceipt: false, retryProjection: false, copyDiagnostic: true, requiresOriginActorLogin: false }
+    });
+    fixtures.list.mockResolvedValue([mismatch]);
+    fixtures.getDiagnostic.mockResolvedValue(mismatch);
+    fixtures.summary.mockResolvedValue({ ...attentionSummary(), receiptDiscrepancy: 1 });
+    render(<FinancialDiagnosticsPanel enabled />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revisar detalles' }));
+    expect(await screen.findAllByText('Venta confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.')).not.toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Consultar recibo' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reintentar actualización local' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Discrepancias' }));
+    expect(await screen.findByText('Venta confirmada · requiere revisión')).toBeVisible();
+    expect(fixtures.receipt).not.toHaveBeenCalled();
+    expect(fixtures.projection).not.toHaveBeenCalled();
+  });
+
   it('explains a confirmed receipt and verifies the local projection state', async () => {
     const row = pendingDiagnostic();
     fixtures.getDiagnostic.mockResolvedValue(diagnostic({ financialStatus: 'COMPLETED', projectionStatus: 'PENDING' }));
