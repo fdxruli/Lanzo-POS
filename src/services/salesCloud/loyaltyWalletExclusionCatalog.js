@@ -1,0 +1,355 @@
+import { callLoyaltySettingsRpc } from './loyaltyWalletRepository';
+import { db, STORES } from '../db/dexie';
+import { PRODUCT_SYNC_STATUS, isCatalogRecordReadyForCloud } from '../products/productConstants';
+
+export const LOYALTY_EXCLUSION_ENTITY_TYPES = Object.freeze(['product', 'category', 'laboratory']);
+export const LOYALTY_EXCLUSION_PAGE_SIZE_DEFAULT = 25;
+export const LOYALTY_EXCLUSION_PAGE_SIZE_MAX = 50;
+export const LOYALTY_EXCLUSION_IDS_MAX = 500;
+
+const POLICY_FIELDS = Object.freeze({
+  product: 'excluded_product_ids',
+  category: 'excluded_category_ids',
+  laboratory: 'excluded_laboratory_ids'
+});
+const CATALOG_STATES = new Set(['active', 'inactive', 'archived']);
+const RESOLUTION_STATES = new Set([
+  ...CATALOG_STATES, 'unknown', 'pending_sync', 'sync_conflict', 'local_only'
+]);
+const SERVER_ERROR_CODES = Object.freeze([
+  'POS_PERMISSION_DENIED',
+  'LOYALTY_PHARMACY_PRO_CLOUD_REQUIRED',
+  'LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID',
+  'LOYALTY_EXCLUSION_CATALOG_CURSOR_INVALID',
+  'LOYALTY_EXCLUSION_CATALOG_QUERY_TOO_SHORT',
+  'LOYALTY_EXCLUSION_RESOLUTION_PARAMETER_INVALID',
+  'LOYALTY_EXCLUSION_REFERENCE_INVALID',
+  'LOYALTY_EXCLUSION_DUPLICATE',
+  'LOYALTY_POLICY_VERSION_CONFLICT'
+]);
+
+const createCatalogError = (code, message = code) => Object.assign(new Error(message), { code });
+const isAbortError = (error, signal) => signal?.aborted || error?.name === 'AbortError'
+  || error?.code === 'ACTOR_CONTEXT_STALE' || error?.message?.includes('ACTOR_CONTEXT_STALE');
+
+const assertEntityType = (entityType) => {
+  if (!LOYALTY_EXCLUSION_ENTITY_TYPES.includes(entityType)) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', 'Tipo de entidad no admitido.');
+  }
+};
+
+const assertLicenseKey = (licenseKey) => {
+  if (typeof licenseKey !== 'string' || !licenseKey.trim()) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', 'Falta el contexto de licencia POS.');
+  }
+};
+
+const assertSignalCurrent = (signal) => {
+  if (!signal?.aborted) return;
+  if (typeof signal.throwIfAborted === 'function') signal.throwIfAborted();
+  throw createCatalogError('AbortError', 'La consulta fue cancelada.');
+};
+
+const callExclusionRpc = async (args, unavailableCode) => {
+  try {
+    return await callLoyaltySettingsRpc(args);
+  } catch (error) {
+    if (isAbortError(error, args.signal)) throw error;
+    const message = String(error?.message || '');
+    const domainCode = SERVER_ERROR_CODES.find((code) => message.includes(code));
+    if (domainCode) throw createCatalogError(domainCode, domainCode);
+    if (error?.code === 'P0001') throw error;
+    throw Object.assign(createCatalogError(unavailableCode, unavailableCode), { cause: error });
+  }
+};
+
+const normalizeCursor = (cursor) => {
+  if (cursor === null || cursor === undefined) return null;
+  if (typeof cursor !== 'object' || Array.isArray(cursor)
+      || typeof cursor.sortName !== 'string' || !cursor.sortName
+      || typeof cursor.id !== 'string' || !cursor.id
+      || cursor.sortName.length > 256 || cursor.id.length > 256) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', 'Cursor de catálogo inválido.');
+  }
+  return { sort_name: cursor.sortName, id: cursor.id };
+};
+
+const toCatalogItem = (entityType, item) => {
+  if (!item || typeof item.id !== 'string' || !item.id
+      || typeof item.name !== 'string' || !item.name || !CATALOG_STATES.has(item.status)) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_RESPONSE_INVALID');
+  }
+  const selectable = item.status === 'active' && item.selectable === true;
+  const base = { id: item.id, name: item.name, status: item.status, selectable };
+  if (entityType === 'laboratory') {
+    return {
+      ...base,
+      matchedAlias: typeof item.matched_alias === 'string' && item.matched_alias ? item.matched_alias : null
+    };
+  }
+  if (entityType !== 'product') return base;
+  const relation = (value) => (value && typeof value.id === 'string' && typeof value.name === 'string'
+    ? { id: value.id, name: value.name, status: CATALOG_STATES.has(value.status) ? value.status : 'unknown' }
+    : null);
+  return {
+    ...base,
+    barcode: typeof item.barcode === 'string' && item.barcode ? item.barcode : null,
+    sku: typeof item.sku === 'string' && item.sku ? item.sku : null,
+    matchedAlias: typeof item.matched_alias === 'string' && item.matched_alias ? item.matched_alias : null,
+    activeSubstance: typeof item.active_substance === 'string' && item.active_substance ? item.active_substance : null,
+    presentation: typeof item.presentation === 'string' && item.presentation ? item.presentation : null,
+    category: relation(item.category),
+    laboratory: relation(item.laboratory)
+  };
+};
+
+/**
+ * Search the authorized Cloud catalog using keyset pagination.
+ * The returned IDs are canonical IDs from the server catalog. Empty query
+ * returns a bounded alphabetical page and never triggers an implicit full load.
+ */
+export const searchLoyaltyExclusionCatalog = async ({
+  licenseKey,
+  entityType,
+  query = '',
+  cursor = null,
+  pageSize = LOYALTY_EXCLUSION_PAGE_SIZE_DEFAULT,
+  actorHandle = null,
+  signal = null
+} = {}) => {
+  assertLicenseKey(licenseKey);
+  assertEntityType(entityType);
+  if (typeof query !== 'string' || query.length > 120 || !Number.isInteger(pageSize)
+      || pageSize < 1 || pageSize > LOYALTY_EXCLUSION_PAGE_SIZE_MAX) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_PARAMETER_INVALID', 'Parámetros de búsqueda inválidos.');
+  }
+  const normalizedQuery = query.normalize('NFD').replace(/\p{M}/gu, '').replace(/\s+/gu, ' ').trim();
+  if (normalizedQuery && normalizedQuery.length < 3) {
+    throw createCatalogError('LOYALTY_EXCLUSION_CATALOG_QUERY_TOO_SHORT', 'La búsqueda necesita al menos tres caracteres.');
+  }
+  assertSignalCurrent(signal);
+  actorHandle?.assertCurrent?.('settings_controls');
+
+  try {
+    const response = await callExclusionRpc({
+      rpcName: 'pos_loyalty_search_exclusion_catalog_v1',
+      licenseKey,
+      actorHandle,
+      signal,
+      params: {
+        p_entity_type: entityType,
+        p_query: query,
+        p_page_size: pageSize,
+        p_cursor: normalizeCursor(cursor)
+      }
+    }, 'LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE');
+    assertSignalCurrent(signal);
+    actorHandle?.assertCurrent?.('settings_controls');
+    if (response?.success !== true || response?.entity_type !== entityType
+        || !Array.isArray(response.items) || response.items.length > pageSize
+        || (response.next_cursor !== null && response.next_cursor !== undefined
+          && (typeof response.next_cursor?.sort_name !== 'string' || typeof response.next_cursor?.id !== 'string'))) {
+      throw createCatalogError(response?.code || 'LOYALTY_EXCLUSION_CATALOG_RESPONSE_INVALID');
+    }
+    return {
+      source: 'cloud',
+      verified: true,
+      entityType,
+      query,
+      pageSize,
+      items: response.items.map((item) => toCatalogItem(entityType, item)),
+      hasMore: response.has_more === true,
+      nextCursor: response.next_cursor
+        ? { sortName: response.next_cursor.sort_name, id: response.next_cursor.id }
+        : null
+    };
+  } catch (error) {
+    if (isAbortError(error, signal)) throw error;
+    if (error?.code === 'LOYALTY_EXCLUSION_CATALOG_RESPONSE_INVALID'
+        || SERVER_ERROR_CODES.includes(error?.code) || error?.code === 'P0001') throw error;
+    throw Object.assign(error instanceof Error ? error : new Error('LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE'), {
+      code: error?.code || 'LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE'
+    });
+  }
+};
+
+const validateIdsByType = (idsByType = {}) => {
+  if (!idsByType || typeof idsByType !== 'object' || Array.isArray(idsByType)) {
+    throw createCatalogError('LOYALTY_EXCLUSION_RESOLUTION_PARAMETER_INVALID');
+  }
+  const normalized = {};
+  for (const entityType of LOYALTY_EXCLUSION_ENTITY_TYPES) {
+    const ids = idsByType[entityType] ?? [];
+    if (!Array.isArray(ids) || ids.length > LOYALTY_EXCLUSION_IDS_MAX
+        || ids.some((id) => typeof id !== 'string' || !id.trim() || id.length > 256)) {
+      throw createCatalogError('LOYALTY_EXCLUSION_RESOLUTION_PARAMETER_INVALID', 'Las referencias deben ser IDs de texto y no exceder 500 por tipo.');
+    }
+    normalized[entityType] = ids;
+  }
+  return normalized;
+};
+
+const localUnverifiedState = (record) => {
+  if (!record) return 'unknown';
+  if (record.syncStatus === PRODUCT_SYNC_STATUS.CONFLICT || record.conflictReason) return 'sync_conflict';
+  if (record.pendingOperationId || record.deletionPending || record.syncStatus === PRODUCT_SYNC_STATUS.PENDING) return 'pending_sync';
+  if (record.syncStatus === PRODUCT_SYNC_STATUS.ERROR) return 'sync_conflict';
+  if (record.syncStatus === PRODUCT_SYNC_STATUS.LOCAL) return 'local_only';
+  return 'unknown';
+};
+
+const readLocalResolutionEvidence = async (idsByType, licenseKey, actorHandle) => {
+  const unknownIds = Object.fromEntries(LOYALTY_EXCLUSION_ENTITY_TYPES.map((entityType) => [entityType, new Set()]));
+  for (const entityType of LOYALTY_EXCLUSION_ENTITY_TYPES) {
+    for (const item of idsByType[entityType]) {
+      if (item.status === 'unknown') unknownIds[entityType].add(item.storedId);
+    }
+  }
+  if (!LOYALTY_EXCLUSION_ENTITY_TYPES.some((entityType) => unknownIds[entityType].size)) return {};
+  if (!db.isOpen()) await db.open();
+  actorHandle?.assertCurrent?.('settings_controls');
+  const [productRows, categoryRows, laboratoryRows] = await Promise.all([
+    unknownIds.product.size ? db.table(STORES.MENU).bulkGet([...unknownIds.product]) : [],
+    unknownIds.category.size ? db.table(STORES.CATEGORIES).bulkGet([...unknownIds.category]) : [],
+    unknownIds.laboratory.size ? db.table(STORES.LABORATORIES).bulkGet([...unknownIds.laboratory]) : []
+  ]);
+  actorHandle?.assertCurrent?.('settings_controls');
+  const belongsToCurrentLocalTenant = (record) => record?.businessKey === licenseKey || record?.businessKey === db.name;
+  const records = {
+    product: new Map([...unknownIds.product].map((id, index) => [id, belongsToCurrentLocalTenant(productRows[index]) ? productRows[index] : null])),
+    category: new Map([...unknownIds.category].map((id, index) => [id, belongsToCurrentLocalTenant(categoryRows[index]) ? categoryRows[index] : null])),
+    laboratory: new Map([...unknownIds.laboratory].map((id, index) => [id, belongsToCurrentLocalTenant(laboratoryRows[index]) ? laboratoryRows[index] : null]))
+  };
+
+  // Laboratory synchronization records an explicit clientIds alias when Cloud
+  // accepts a Local identity. Read that small catalog once; never infer aliases
+  // from a similar name.
+  if ([...unknownIds.laboratory].some((id) => !records.laboratory.get(id))) {
+    const localLaboratories = await db.table(STORES.LABORATORIES).toArray();
+    actorHandle?.assertCurrent?.('settings_controls');
+    for (const id of unknownIds.laboratory) {
+      if (records.laboratory.get(id)) continue;
+      const canonical = localLaboratories.find((row) => belongsToCurrentLocalTenant(row)
+        && Array.isArray(row.clientIds) && row.clientIds.includes(id));
+      if (canonical) records.laboratory.set(id, canonical);
+    }
+  }
+  return records;
+};
+
+const toResolvedItem = (storedId, item, overrides = {}) => {
+  const status = RESOLUTION_STATES.has(item?.status) ? item.status : 'unknown';
+  return {
+    storedId,
+    canonicalId: typeof item?.canonical_id === 'string' ? item.canonical_id : null,
+    name: typeof item?.name === 'string' ? item.name : null,
+    status,
+    eligibleForNewExclusion: item?.selectable === true && status === 'active',
+    identitySource: item?.identity_source || (status === 'active' || status === 'inactive' || status === 'archived' ? 'cloud' : 'unverified'),
+    reason: item?.reason || (status === 'unknown' ? 'cloud_identity_not_found' : null),
+    ...overrides
+  };
+};
+
+const normalizeResolutionResponse = (response, idsByType) => {
+  if (response?.success !== true || !response.items_by_type || typeof response.items_by_type !== 'object') {
+    throw createCatalogError(response?.code || 'LOYALTY_EXCLUSION_RESOLUTION_RESPONSE_INVALID');
+  }
+  return Object.fromEntries(LOYALTY_EXCLUSION_ENTITY_TYPES.map((entityType) => {
+    const rows = response.items_by_type[POLICY_FIELDS[entityType]];
+    if (!Array.isArray(rows) || rows.length !== idsByType[entityType].length) {
+      throw createCatalogError('LOYALTY_EXCLUSION_RESOLUTION_RESPONSE_INVALID');
+    }
+    return [entityType, rows.map((item, index) => {
+      if (item?.id !== idsByType[entityType][index]) {
+        throw createCatalogError('LOYALTY_EXCLUSION_RESOLUTION_RESPONSE_INVALID');
+      }
+      return toResolvedItem(item.id, item);
+    })];
+  }));
+};
+
+/**
+ * Resolve stored exclusions without rewriting them. Cloud is authoritative;
+ * Local reads only label pending/conflicted IDs and verify explicit sync aliases.
+ */
+export const resolveLoyaltyExclusions = async ({
+  licenseKey,
+  idsByType = {},
+  actorHandle = null,
+  signal = null
+} = {}) => {
+  assertLicenseKey(licenseKey);
+  const normalizedIds = validateIdsByType(idsByType);
+  assertSignalCurrent(signal);
+  actorHandle?.assertCurrent?.('settings_controls');
+  const request = Object.fromEntries(LOYALTY_EXCLUSION_ENTITY_TYPES.map((entityType) => [
+    POLICY_FIELDS[entityType], normalizedIds[entityType]
+  ]));
+  const response = await callExclusionRpc({
+    rpcName: 'pos_loyalty_resolve_exclusions_v1',
+    licenseKey,
+    actorHandle,
+    signal,
+    params: { p_exclusions: request }
+  }, 'LOYALTY_EXCLUSION_RESOLUTION_UNAVAILABLE');
+  assertSignalCurrent(signal);
+  actorHandle?.assertCurrent?.('settings_controls');
+  const itemsByType = normalizeResolutionResponse(response, normalizedIds);
+
+  let localEvidence = {};
+  try {
+    localEvidence = await readLocalResolutionEvidence(itemsByType, licenseKey, actorHandle);
+  } catch (error) {
+    if (isAbortError(error, signal)) throw error;
+  }
+  const aliases = [];
+  for (const entityType of LOYALTY_EXCLUSION_ENTITY_TYPES) {
+    for (const item of itemsByType[entityType]) {
+      if (item.status !== 'unknown') continue;
+      const local = localEvidence[entityType]?.get(item.storedId) || null;
+      if (local?.id && local.id !== item.storedId && Array.isArray(local.clientIds)
+          && local.clientIds.includes(item.storedId) && isCatalogRecordReadyForCloud(local)) {
+        aliases.push({ entityType, storedId: item.storedId, canonicalId: local.id });
+        continue;
+      }
+      item.status = localUnverifiedState(local);
+      item.reason = item.status === 'unknown' ? 'cloud_identity_not_found' : item.status;
+    }
+  }
+
+  if (aliases.length) {
+    const canonicalIds = Object.fromEntries(LOYALTY_EXCLUSION_ENTITY_TYPES.map((entityType) => [entityType, []]));
+    for (const alias of aliases) canonicalIds[alias.entityType].push(alias.canonicalId);
+    const canonicalResponse = await callExclusionRpc({
+      rpcName: 'pos_loyalty_resolve_exclusions_v1',
+      licenseKey,
+      actorHandle,
+      signal,
+      params: {
+        p_exclusions: Object.fromEntries(LOYALTY_EXCLUSION_ENTITY_TYPES.map((entityType) => [
+          POLICY_FIELDS[entityType], canonicalIds[entityType]
+        ]))
+      }
+    }, 'LOYALTY_EXCLUSION_RESOLUTION_UNAVAILABLE');
+    assertSignalCurrent(signal);
+    actorHandle?.assertCurrent?.('settings_controls');
+    const resolvedCanonicals = normalizeResolutionResponse(canonicalResponse, canonicalIds);
+    for (const alias of aliases) {
+      const index = canonicalIds[alias.entityType].indexOf(alias.canonicalId);
+      const canonical = resolvedCanonicals[alias.entityType][index];
+      const original = itemsByType[alias.entityType].find((item) => item.storedId === alias.storedId);
+      if (!original || canonical.status === 'unknown') continue;
+      Object.assign(original, {
+        canonicalId: canonical.canonicalId,
+        name: canonical.name,
+        status: canonical.status,
+        eligibleForNewExclusion: false,
+        identitySource: 'verified_local_alias',
+        reason: null
+      });
+    }
+  }
+
+  return { source: 'cloud', verified: true, itemsByType };
+};
