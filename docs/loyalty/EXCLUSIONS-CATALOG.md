@@ -155,6 +155,7 @@ No se limpian arrays históricos ni se convierten aliases durante lectura o guar
 - `LOYALTY_EXCLUSION_RESOLUTION_UNAVAILABLE` o `LOYALTY_EXCLUSION_RESOLUTION_PARAMETER_INVALID`: mantener la lista guardada y reportar error de resolución.
 - `LOYALTY_EXCLUSION_REFERENCE_INVALID` o `LOYALTY_EXCLUSION_DUPLICATE` al guardar: no confirmar el borrador; volver a consultar y presentar las IDs rechazadas.
 - `LOYALTY_POLICY_VERSION_CONFLICT`: recargar la política versionada antes de volver a editar.
+- `LOYALTY_PROGRAM_CLOSED`: el servidor cerró definitivamente el programa; conservar el borrador para revisión, indicar el estado cerrado y no volver a ofrecer el guardado.
 
 Errores de consulta/resolución no implican escritura. La interfaz no debe guardar ni cambiar el estado del programa por completar una búsqueda.
 
@@ -177,3 +178,5 @@ Errores de consulta/resolución no implican escritura. La interfaz no debe guard
 ## Validación
 
 El contrato de servicio tiene pruebas Vitest y el runner LOY-FOUNDATION de PostgreSQL puede aplicar esta migración más `supabase/tests/loy_exclusions_catalog_01_postgres.sql` dentro de su base loopback descartable. La verificación SQL real queda pendiente cuando dicho runner no esté disponible; los tests de contrato por texto no sustituyen aplicar la migración a PostgreSQL.
+
+El guardado versionado también rechaza de forma autoritativa un programa `closed` con `LOYALTY_PROGRAM_CLOSED`. El cambio de servidor, la precondición de definición y la carrera cierre/guardado están documentados en [LOY-POLICY-CLOSED-GUARD-01](POLICY-CLOSED-GUARD.md). No se altera la identidad ni la evaluación económica de exclusiones.
