@@ -1282,7 +1282,8 @@ export default function CajaPage() {
     && !showBusinessCashSummary;
   const staffAuditPanel = showAdminAuditPanel ? (
     <CajaStaffAuditPanel
-      key={JSON.stringify([cashClosePresentationScope, isCloudCashReadOnly, cajaActual?.id])}
+      key={JSON.stringify([currentCashPresentationContext.contextKey, isCloudCashReadOnly])}
+      businessName={businessName}
       initialStatus={showBusinessCashSummary ? 'closed' : 'open'}
       businessTimezone={businessTimezone}
       adminCashSessions={adminCashSessions}
@@ -2458,7 +2459,7 @@ export default function CajaPage() {
         >
           {visibleVisitedSections.has('movimientos') && (
             <CajaHistoryList movementMode readClosedMovements={readClosedMovements}
-              key={JSON.stringify([cashClosePresentationScope, getCashPresentationRuntimeKey(runtimeCashContext),
+              key={JSON.stringify([currentCashPresentationContext.contextKey,
                 isCloudCashReadOnly, cashActor?.isStaff, aperturaPendiente?.cashStationId, aperturaPendiente?.localStationKey])}
               isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory}
               historyPreferenceScope={cashHistoryPreferenceScope} businessTimezone={businessTimezone} />

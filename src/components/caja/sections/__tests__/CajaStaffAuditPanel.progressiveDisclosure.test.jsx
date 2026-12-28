@@ -386,4 +386,8 @@ it('requests a bounded closed page and discards the previous tenant response', a
   expect(screen.queryByText('Responsable: Ana García')).toBeNull();
   expect(screen.getByText(/Consulta parcial/)).toBeVisible();
   expect(screen.getByText('Esperado al cierre')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  expect(await screen.findByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
+  expect(screen.queryByText('Revisar')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
 });

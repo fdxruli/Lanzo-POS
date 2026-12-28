@@ -631,3 +631,29 @@ describe('cashRepository network recovery', () => {
     expect(runtime.stationState).toHaveBeenCalledTimes(1);
   });
 });
+
+it('reads Staff movement references only for mine without writing projections', async () => {
+  runtime.mode.actor = { actorKey: 'staff:one', isStaff: true, staffUserId: 'one' };
+  vi.spyOn(actorRuntimeController, 'capture').mockReturnValue({
+    actorType: 'staff', actorKey: 'staff:one', assertCurrent: vi.fn()
+  });
+  const identity = { actor_key: 'staff:one', cash_station_id: STATION_A };
+  const movement = { ...identity, cash_session_id: 'mine', type: 'salida', amount: '25.10',
+    reference_type: 'sale', reference_id: 'EC-9', created_at: '2026-01-01T12:34:00Z' };
+  runtime.snapshot.mockResolvedValueOnce({
+    success: true, scope: 'mine', snapshot_contract: 'keyset_reference_v1', snapshot_contract_version: 1,
+    snapshot_reference_change_seq: 4, safe_change_seq: 4, sync_deferred: false, limit: 500,
+    cash_sessions: [{ ...identity, id: 'mine', status: 'closed', opening_amount: '100',
+      opened_at: '2026-01-01T10:00:00Z', closed_at: '2026-01-01T13:00:00Z' }],
+    movements: [{ ...movement, id: 'm' }, { ...movement, id: 'wrong', cash_station_id: STATION_B }],
+    has_more: false, snapshot_complete: true, next_page_cursor: null
+  });
+  const result = await cashRepository.readCashHistory({ includeMovements: true });
+  expect(runtime.snapshot).toHaveBeenCalledWith(expect.objectContaining({ scope: 'mine' }));
+  expect(result.omittedCount).toBe(1);
+  expect(result.cashSessions[0].historyMovements).toEqual([
+    expect.objectContaining({ id: 'm', monto: '25.10', referenceId: 'EC-9' })
+  ]);
+  expect(cashLocalRepository.applyCloudCashMovements).not.toHaveBeenCalled();
+  expect(cashLocalRepository.applyCloudCashSessions).not.toHaveBeenCalled();
+});

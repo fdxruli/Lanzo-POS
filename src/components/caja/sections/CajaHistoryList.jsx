@@ -216,7 +216,7 @@ const CajaHistoryList = ({
       setHistoryMessage([
         response.truncated ? 'Se alcanzó el límite de la consulta. Pueden faltar turnos o movimientos.' : '',
         response.syncDeferred ? 'Existen cambios todavía pendientes de sincronización.' : '',
-        response.omittedCount ? `${response.omittedCount} sesiones sin identidad financiera verificable no se muestran.` : ''
+        response.omittedCount ? `${response.omittedCount} ${movementMode ? 'registros' : 'sesiones'} sin identidad financiera verificable no se muestran.` : ''
       ].filter(Boolean).join(' '));
     } catch (error) {
       if (requestSequence !== requestSequenceRef.current || requestScopeHash !== currentScopeHashRef.current) return;
@@ -320,6 +320,7 @@ const CajaHistoryList = ({
   );
 
   const historialRender = useMemo(() => {
+    if (movementMode) return [];
     const startIndex = (paginaActual - 1) * itemsPerPage;
     const historialPaginado = historialOrdenado.slice(startIndex, startIndex + itemsPerPage);
 
@@ -416,7 +417,7 @@ const CajaHistoryList = ({
         comentarios: c.comentarios_auditoria || c.audit_comments || ''
       };
     });
-  }, [historialOrdenado, paginaActual, itemsPerPage, isCloudCash]);
+  }, [historialOrdenado, paginaActual, itemsPerPage, isCloudCash, movementMode]);
 
   const totalPaginas = Math.ceil(historialOrdenado.length / itemsPerPage);
 

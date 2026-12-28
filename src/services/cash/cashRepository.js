@@ -2623,6 +2623,8 @@ export const cashRepository = {
       return fail('Sin conexión a Caja Cloud. Solo está disponible el historial local.', 'CASH_HISTORY_CLOUD_UNAVAILABLE');
     }
     const actorHandle = actorRuntimeController.capture('cash_register');
+    if (includeMovements && (actorHandle.actorKey !== mode.actor.actorKey
+      || Boolean(mode.actor.isStaff) !== (actorHandle.actorType === 'staff'))) throw new Error('CASH_CONTEXT_STALE');
     const scope = actorHandle.actorType === 'staff' ? 'mine' : 'all';
     const assertCurrent = () => {
       assertCurrentCashMode(mode, actorHandle, 'cash_register');
@@ -2667,7 +2669,9 @@ export const cashRepository = {
     for (const row of result.movements || []) {
       const session = byId.get(row.cash_session_id);
       if (!session || row.deleted_at) continue;
-      if (!isCompleteCloudCashMovement(row) || getCloudRecordStationId(row) !== getCloudRecordStationId(session)) {
+      if (!isCompleteCloudCashMovement(row) || !row.type || !hasCloudValue(row.amount)
+        || !Number.isFinite(Number(row.amount)) || !row.created_at
+        || !areCashStationsEquivalent(getCloudRecordStationId(row), getCloudRecordStationId(session))) {
         omitted++;
         continue;
       }
@@ -2688,6 +2692,9 @@ export const cashRepository = {
   async listCashSessionsForAudit(filters = {}) {
     const mode = getCashMode();
     if (isAuthorityUnavailable(mode)) return authorityUnavailableResult(mode);
+    if (filters.summaryOnly && (mode.actor?.isStaff || !canAuditCashSessions())) {
+      return fail('Sin permiso de auditoría.', 'CASH_AUDIT_PERMISSION_DENIED');
+    }
     if (isLocalMode(mode) || !mode.online || !canAuditCashSessions()) {
       let station = null;
       try {

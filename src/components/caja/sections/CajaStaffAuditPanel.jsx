@@ -12,6 +12,7 @@ import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { addBusinessCalendarDays, businessDateKeyToStart, getBusinessDateKey } from '../../../utils/businessTime';
 import { chooseCashSessionSnapshot, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { resolveExpectedCashAmount } from '../../../services/cajaProjection';
+import LazyCashCloseReceiptDialog from '../LazyCashCloseReceiptDialog';
 import BusinessInstantValue from '../BusinessInstantValue';
 import { getCashClosingModeLabel } from './cashClosingPresentation';
 
@@ -136,6 +137,7 @@ const matchesStaffFilter = (session, staffFilter) => {
 };
 
 const CajaStaffAuditPanel = ({
+  businessName = null,
   businessTimezone = null,
   adminCashSessions = [],
   adminCashSessionsSource = 'cached',
@@ -145,6 +147,7 @@ const CajaStaffAuditPanel = ({
   isReadOnly = false,
   onReviewSession = null
 }) => {
+  const [receipt, setReceipt] = useState(null);
   const [status, setStatus] = useState(initialStatus);
   const [staffFilter, setStaffFilter] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
@@ -203,6 +206,7 @@ const CajaStaffAuditPanel = ({
       requestId === requestSequenceRef.current
       && requestQueryKey === currentQueryKeyRef.current
     );
+    setReceipt(null);
     setIsRefreshing(true);
     setAuditStatus('loading');
     setMessage('');
@@ -263,7 +267,7 @@ const CajaStaffAuditPanel = ({
       });
       setAuditStatus(localOnly ? 'cached' : 'cloud');
       setMessage(localOnly
-        ? 'Mostrando el ultimo estado disponible; Cloud no confirmo su frescura.'
+        ? initialStatus === 'closed' ? 'Vista local. Puede estar incompleta.' : 'Mostrando el ultimo estado disponible; Cloud no confirmo su frescura.'
         : response.syncDeferred || response.response?.sync_deferred || response.omittedCount ? 'Consulta parcial. Pendiente de verificación.' : '');
     } catch (error) {
       if (isCurrentRequest()) {
@@ -287,7 +291,7 @@ const CajaStaffAuditPanel = ({
     : auditStatus === 'failed'
       ? 'No se pudo verificar la consulta actual; se conserva el último estado disponible.'
       : displayedSource === 'cloud'
-        ? 'Fuente: consulta Cloud confirmada.'
+        ? initialStatus === 'closed' ? 'Fuente: consulta Cloud disponible. Sincronización pendiente de verificación.' : 'Fuente: consulta Cloud confirmada.'
         : displayedSource === 'cached'
           ? `Fuente: ${currentAuditResult?.source === 'cached' || adminCashSessionsSource === 'cached'
             ? 'último estado disponible, sin verificación Cloud'
@@ -448,7 +452,14 @@ const CajaStaffAuditPanel = ({
                 </div>
 
                 <div className="staff-audit-actions">
-                  {onReviewSession && (
+                  {isClosedSession ? (
+                    <button type="button" className="business-cash-review" disabled={Boolean(conflicting)}
+                      onClick={event => setReceipt({
+                        queryKey, trigger: event.currentTarget,
+                        input: { session, businessName, businessTimezone, cashAuthority: 'cloud',
+                          source: displayedSource === 'cloud' ? 'history_cloud' : 'history_local' }
+                      })}>Ver comprobante</button>
+                  ) : onReviewSession && (
                     <button type="button" className="business-cash-review" onClick={() => onReviewSession(session)} disabled={isReadOnly}>
                       {isReadOnly ? 'Sin conexion' : 'Revisar'}
                     </button>
@@ -480,7 +491,11 @@ const CajaStaffAuditPanel = ({
           {isRefreshing ? 'Cargando…' : 'Cargar más cajas'}
         </button>
       )}
-      <p className="staff-audit-meta">Selecciona Revisar para cargar movimientos y eventos de auditoria de una sola caja.</p>
+      {status !== 'closed' && <p className="staff-audit-meta">Selecciona Revisar para cargar movimientos y eventos de auditoria de una sola caja.</p>}
+      {receipt?.queryKey === queryKey && visibleSessions.includes(receipt.input.session) && (
+        <LazyCashCloseReceiptDialog receiptInput={receipt.input}
+          returnFocusRef={{ current: receipt.trigger }} onClose={() => setReceipt(null)} />
+      )}
     </section>
   );
 };
