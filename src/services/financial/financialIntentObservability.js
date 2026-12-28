@@ -1,4 +1,4 @@
-import { actorRuntimeController } from '../auth/actorRuntimeController';
+import { actorRuntimeController, createActorKey } from '../auth/actorRuntimeController';
 import { db, STORES } from '../db/dexie';
 import { assertFinancialIntentRecoveryAuthority } from './financialIntentLedger';
 import {
@@ -220,6 +220,51 @@ const scanFinancialIntentDiagnostics = async ({
 export const listFinancialIntentDiagnostics = async (options = {}) => (
   (await scanFinancialIntentDiagnostics(options)).diagnostics
 );
+
+// This scan is an authorization preflight, not a ranked UI query. A cursor
+// includes legacy rows missing secondary-index fields and bounds memory use.
+export const scanCashMovementPreflight = async ({ actorHandle, cashSessionId } = {}) => {
+  const handle = actorHandle || actorRuntimeController.capture();
+  handle.assertCurrent();
+  if (!cashSessionId || !handle.actorKey || !handle.actorId || !handle.tenant?.opaqueId || !handle.tenant?.databaseName) {
+    throw new Error('CASH_PREFLIGHT_CONTEXT_INVALID');
+  }
+  const table = db.table(STORES.FINANCIAL_INTENTS);
+  const blocking = [];
+  let ambiguous = false;
+  let moreBlocking = false;
+  let authorityError = null;
+  await db.transaction('r', table, async () => {
+    await table.toCollection().each((row) => {
+      try { handle.assertCurrent(); } catch (error) { authorityError = error; return; }
+      if (authorityError) return;
+      const type = row.operationType;
+      let actorKey = null;
+      try { actorKey = createActorKey(row.originActorType, row.originActorId); } catch { /* incomplete identity */ }
+      const tenantValid = Boolean(row.originTenantOpaqueId && row.originTenantDatabaseName);
+      const actorValid = Boolean(actorKey && actorKey === row.originActorKey);
+      const operationValid = Boolean(FINANCIAL_OPERATION_LABELS[type]);
+      const otherTenant = tenantValid && row.originTenantOpaqueId !== handle.tenant.opaqueId && row.originTenantDatabaseName !== handle.tenant.databaseName;
+      if (otherTenant && actorValid && operationValid && row.cashSessionId) return;
+      if (operationValid && type !== 'cash.movement') return;
+      if (actorValid && actorKey !== handle.actorKey) return;
+      if (tenantValid && actorValid && operationValid && row.cashSessionId && row.cashSessionId !== cashSessionId) return;
+      if (!tenantValid || row.originTenantOpaqueId !== handle.tenant.opaqueId || row.originTenantDatabaseName !== handle.tenant.databaseName || !actorValid || type !== 'cash.movement' || !row.cashSessionId
+        || row.originActorType !== handle.actorType || row.originActorId !== handle.actorId
+        || row.originTenantGeneration !== handle.tenant.generation || !row.id || !ALL_STATUSES.includes(row.status)) {
+        ambiguous = true;
+        return;
+      }
+      const projection = row.projectionStatus;
+      if (row.status === 'ABORTED' || (row.status === 'COMPLETED' && ['APPLIED', 'NOT_REQUIRED'].includes(projection))) return;
+      if (blocking.length >= 100) { moreBlocking = true; return; }
+      blocking.push(toFinancialIntentDiagnostic(row));
+    });
+    if (authorityError) throw authorityError;
+  });
+  handle.assertCurrent();
+  return Object.freeze({ complete: true, ambiguous, moreBlocking, blocking: Object.freeze(blocking) });
+};
 
 export const getFinancialDiagnosticSnapshot = async (options = {}) => (
   scanFinancialIntentDiagnostics({ ...options, includeSummary: true })

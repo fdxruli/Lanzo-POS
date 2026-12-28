@@ -443,6 +443,15 @@ describe('FinancialDiagnosticsPanel', () => {
     expect(fixtures.getDiagnostic).toHaveBeenCalledWith({ intentId: CORRELATION_ID });
   });
 
+  it('reports a later receipt discrepancy without denying the confirmed operation', async () => {
+    fixtures.receipt.mockResolvedValue({ outcome: 'receipt_discrepancy' });
+    fixtures.getDiagnostic.mockResolvedValue(diagnostic({ financialStatus: 'COMPLETED', projectionStatus: 'APPLIED' }));
+    await renderDiagnostic(pendingDiagnostic());
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar recibo' }));
+    expect(await screen.findByText(/La operación original sigue confirmada.*discrepancia/)).toBeVisible();
+    expect(screen.queryByText(/No se confirmó el resultado del recibo/)).not.toBeInTheDocument();
+  });
+
   it('shows operational guidance in the list and returns only verified statuses after a safe action', async () => {
     const row = pendingDiagnostic();
     const onFinancialIntentUpdated = vi.fn();

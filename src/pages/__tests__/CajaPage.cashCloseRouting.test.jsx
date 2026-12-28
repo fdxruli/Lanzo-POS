@@ -15,6 +15,7 @@ const fixtures = vi.hoisted(() => ({
   actorRuntime: null,
   actorListeners: [],
   listCashIntents: vi.fn(),
+  scanCashIntents: vi.fn(),
   getCashIntentDiagnostic: vi.fn(),
   getCashIntentByIdempotencyKey: vi.fn(),
   entryCloseCallbacks: [],
@@ -56,7 +57,7 @@ vi.mock('../../services/financial/financialIntentLedger', () => ({
 }));
 vi.mock('../../services/financial/financialIntentObservability', () => ({
   getFinancialIntentDiagnostic: (...args) => fixtures.getCashIntentDiagnostic(...args),
-  listFinancialIntentDiagnostics: (...args) => fixtures.listCashIntents(...args)
+  scanCashMovementPreflight: (...args) => fixtures.scanCashIntents(...args)
 }));
 vi.mock('../../hooks/useModal', async () => {
   const React = await import('react');
@@ -334,6 +335,15 @@ beforeEach(() => {
   fixtures.actorListeners = [];
   fixtures.entryCloseCallbacks = [];
   fixtures.listCashIntents.mockReset().mockResolvedValue([]);
+  fixtures.scanCashIntents.mockReset().mockImplementation(async ({ actorHandle, cashSessionId }) => {
+    const diagnostics = await fixtures.listCashIntents({ scope: 'attention', limit: 100, actorHandle });
+    if (!Array.isArray(diagnostics)) throw new Error('READ_FAILED');
+    const blocking = diagnostics.filter((item) => item.operationType === 'cash.movement'
+      && item.originActorKey === actorHandle.actorKey && item.originActorType === actorHandle.actorType
+      && item.cashSessionId === cashSessionId
+      && !(item.financialStatus === 'ABORTED' || (item.financialStatus === 'COMPLETED' && ['APPLIED', 'NOT_REQUIRED'].includes(item.projectionStatus))));
+    return { complete: true, ambiguous: false, moreBlocking: false, blocking };
+  });
   fixtures.getCashIntentDiagnostic.mockReset().mockResolvedValue(null);
   fixtures.getCashIntentByIdempotencyKey.mockReset().mockResolvedValue(null);
   fixtures.closeAdmin.mockResolvedValue({ success: true });
@@ -372,6 +382,46 @@ describe('CajaPage cash close routing', () => {
     await act(async () => pending.resolve([]));
     await waitForCashPageReady();
     expect(screen.queryByText('Verificación de Caja pendiente')).not.toBeInTheDocument();
+  });
+
+  it('keeps initial preflight protection after a read error and releases after a complete retry', async () => {
+    fixtures.listCashIntents.mockRejectedValueOnce(new Error('DEXIE_READ_FAILED'));
+    renderCajaPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Reintentar verificación segura' })).toBeVisible();
+    fixtures.listCashIntents.mockResolvedValue([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar verificación segura' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeEnabled());
+    expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledWith({ force: true });
+  });
+
+  it('keeps the preflight locked when coverage is incomplete, then retries to a verified release', async () => {
+    fixtures.scanCashIntents.mockResolvedValueOnce({ complete: false, ambiguous: false, moreBlocking: false, blocking: [] });
+    renderCajaPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir entrada' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Reintentar verificación segura' })).toBeVisible();
+    fixtures.scanCashIntents.mockResolvedValueOnce({ complete: true, ambiguous: false, moreBlocking: false, blocking: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar verificación segura' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir entrada' })).toBeEnabled());
+    expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledWith({ force: true });
+  });
+
+  it('keeps a known blocker through incomplete retry and releases only after a complete empty preflight', async () => {
+    const blocker = cashDiagnostic({ financialStatus: 'PENDING_RECEIPT', projectionStatus: 'PENDING' });
+    fixtures.scanCashIntents
+      .mockResolvedValueOnce({ complete: true, ambiguous: false, moreBlocking: false, blocking: [blocker] })
+      .mockResolvedValueOnce({ complete: false, ambiguous: false, moreBlocking: false, blocking: [] })
+      .mockResolvedValueOnce({ complete: true, ambiguous: false, moreBlocking: false, blocking: [] });
+    renderCajaPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled());
+    expect(fixtures.hookState.sincronizarEstadoCaja).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar diagnóstico financiero' }));
+    await waitFor(() => expect(fixtures.scanCashIntents).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled();
+    expect(fixtures.hookState.sincronizarEstadoCaja).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar diagnóstico financiero' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeEnabled());
+    expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledWith({ force: true });
   });
 
   it('sends one entry for repeated clicks while its response is delayed', async () => {
@@ -1090,18 +1140,12 @@ describe('CajaPage cash close routing', () => {
     );
   });
 
-  it('keeps a saturated diagnostic scan blocked until a complete safe review is available', async () => {
+  it('does not let more than 100 irrelevant other-session rows hide continuity', async () => {
     fixtures.listCashIntents.mockResolvedValueOnce(Array.from({ length: 100 }, (_, index) => cashDiagnostic({
       intentId: `financial:v1:other-session-${index}`,
       cashSessionId: 'another-cash-session'
     })));
     renderCajaPage();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeDisabled());
-    expect(screen.getByRole('button', { name: 'Revisar diagnóstico financiero' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Reintentar verificación segura' })).toBeVisible();
-
-    fixtures.listCashIntents.mockResolvedValue([]);
-    fireEvent.click(screen.getByRole('button', { name: 'Reintentar verificación segura' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Abrir salida' })).toBeEnabled());
     expect(fixtures.hookState.sincronizarEstadoCaja).toHaveBeenCalledWith({ force: true });
   });

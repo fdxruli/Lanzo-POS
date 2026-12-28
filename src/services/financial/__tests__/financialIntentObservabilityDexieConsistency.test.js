@@ -44,7 +44,7 @@ vi.mock('../../db/dexie', () => ({
     transaction: (...args) => runtime.database.transaction(...args)
   }
 }));
-vi.mock('../../auth/actorRuntimeController', () => ({ actorRuntimeController: { capture: () => runtime.handle } }));
+vi.mock('../../auth/actorRuntimeController', () => ({ actorRuntimeController: { capture: () => runtime.handle }, createActorKey: (type, id) => { if (!['admin', 'staff'].includes(type) || !id) throw new Error('invalid'); return `${type}:${id}`; } }));
 vi.mock('../financialIntentLedger', () => ({
   assertFinancialIntentRecoveryAuthority(row, handle) {
     handle.assertCurrent();
@@ -54,7 +54,7 @@ vi.mock('../financialIntentLedger', () => ({
   }
 }));
 
-import { getFinancialDiagnosticSnapshot } from '../financialIntentObservability';
+import { getFinancialDiagnosticSnapshot, scanCashMovementPreflight } from '../financialIntentObservability';
 
 let databaseName;
 
@@ -91,6 +91,43 @@ afterEach(async () => {
 });
 
 describe('financial diagnostics Dexie snapshot consistency', () => {
+  it('scans the full primary key cursor and preserves ambiguity for missing identity', async () => {
+    const rows = Array.from({ length: 1200 }, (_, i) => ({ ...makeRow(`cash-${String(i).padStart(4, '0')}`), operationType: 'cash.movement', cashSessionId: 'turn-a', originTenantGeneration: 1 }));
+    await runtime.database.table('financial_intents').bulkAdd([...rows, { ...rows[0], id: 'z-blocker', idempotencyKey: 'z-key', status: 'COMPLETED', projectionStatus: 'FAILED' }]);
+    let result = await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' });
+    expect(result).toMatchObject({ complete: true, ambiguous: false });
+    expect(result.blocking.map(row => row.intentId)).toEqual(['z-blocker']);
+    await runtime.database.table('financial_intents').delete('z-blocker');
+    result = await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' });
+    expect(result).toMatchObject({ complete: true, ambiguous: false, blocking: [] });
+    for (const field of ['cashSessionId', 'originActorKey', 'operationType']) {
+      const incomplete = { ...rows[0], id: `missing-${field}`, idempotencyKey: `missing-${field}`, status: 'PENDING_RECEIPT' };
+      delete incomplete[field];
+      await runtime.database.table('financial_intents').put(incomplete);
+      result = await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' });
+      expect(result.ambiguous).toBe(true);
+      await runtime.database.table('financial_intents').delete(incomplete.id);
+    }
+  });
+
+  it('ignores a different coherent turn but protects a contradictory actor', async () => {
+    const base = { ...makeRow('other-turn'), operationType: 'cash.movement', cashSessionId: 'turn-b', originTenantGeneration: 1, status: 'PENDING_RECEIPT' };
+    await runtime.database.table('financial_intents').put(base);
+    expect(await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' })).toMatchObject({ complete: true, ambiguous: false, blocking: [] });
+    await runtime.database.table('financial_intents').put({ ...base, id: 'contradictory', idempotencyKey: 'contradictory-key', cashSessionId: 'turn-a', originActorKey: 'staff:b' });
+    expect(await scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' })).toMatchObject({ complete: true, ambiguous: true });
+  });
+
+  it('rejects a cursor failure and a change of authority', async () => {
+    await runtime.database.table('financial_intents').put({ ...makeRow('candidate'), operationType: 'cash.movement', cashSessionId: 'turn-a', originTenantGeneration: 1 });
+    runtime.handle.assertCurrent.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('ACTOR_CHANGED'); });
+    await expect(scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' })).rejects.toThrow('ACTOR_CHANGED');
+    runtime.handle = makeHandle();
+    const table = runtime.database.table('financial_intents');
+    const spy = vi.spyOn(table, 'toCollection').mockImplementationOnce(() => ({ each: async () => { throw new Error('CURSOR_FAILED'); } }));
+    await expect(scanCashMovementPreflight({ actorHandle: runtime.handle, cashSessionId: 'turn-a' })).rejects.toThrow('CURSOR_FAILED');
+    spy.mockRestore();
+  });
   it('keeps all pages and counts on one read-only snapshot during a concurrent status change and insert', async () => {
     await runtime.database.table('financial_intents').bulkAdd(
       Array.from({ length: 130 }, (_, index) => makeRow(`row-${String(index).padStart(4, '0')}`, 'COMPLETED'))

@@ -41,7 +41,7 @@ import { CASH_NETWORK_UNAVAILABLE_MESSAGE } from '../services/cash/cashNetwork';
 import { getFinancialIntentByIdempotencyKey } from '../services/financial/financialIntentLedger';
 import {
   getFinancialIntentDiagnostic,
-  listFinancialIntentDiagnostics
+  scanCashMovementPreflight
 } from '../services/financial/financialIntentObservability';
 
 // Componentes de secciones
@@ -182,15 +182,6 @@ const cashMovementScopeKey = (actorHandle, cashSessionId) => JSON.stringify([
   actorHandle?.actorId || null,
   cashSessionId || null
 ]);
-
-const isBlockingCashMovementDiagnostic = (diagnostic, { actorKey, actorType, cashSessionId } = {}) => {
-  if (!isCashMovementDiagnosticForScope(diagnostic, { actorKey, actorType, cashSessionId })) return false;
-  const status = String(diagnostic.financialStatus || '').toUpperCase();
-  const projectionStatus = String(diagnostic.projectionStatus || '').toUpperCase();
-  if (status === 'ABORTED') return false;
-  if (status === 'COMPLETED') return !['APPLIED', 'NOT_REQUIRED'].includes(projectionStatus);
-  return true;
-};
 
 const isCashMovementDiagnosticForScope = (diagnostic, { actorKey, actorType, cashSessionId } = {}) => (
   diagnostic?.operationType === 'cash.movement'
@@ -846,20 +837,12 @@ export default function CajaPage() {
     const scanAttemptId = createCashMovementLockAttemptId();
     const scan = async () => {
       try {
-        const diagnostics = await listFinancialIntentDiagnostics({
-          scope: 'attention',
-          limit: 100,
-          actorHandle: scope.actorHandle
-        });
+        const result = await scanCashMovementPreflight({ cashSessionId: scope.cashSessionId, actorHandle: scope.actorHandle });
         scope.actorHandle.assertCurrent();
         if (!current || currentCashMovementScopeKeyRef.current !== scope.key) return;
         if (activeCashMovementLocks.has(scope.key)) return;
-        if (!Array.isArray(diagnostics)) throw new Error('FINANCIAL_DIAGNOSTICS_INVALID_RESULT');
-        const blocking = diagnostics.filter((diagnostic) => isBlockingCashMovementDiagnostic(diagnostic, {
-          actorKey: scope.actorKey,
-          actorType: scope.actorType,
-          cashSessionId: scope.cashSessionId
-        }));
+        if (!result?.complete || !Array.isArray(result.blocking)) throw new Error('FINANCIAL_DIAGNOSTICS_INVALID_RESULT');
+        const blocking = result.blocking;
         if (blocking.length) {
           const state = blocking.some((diagnostic) => cashMovementLockStateForDiagnostic(diagnostic) === 'projection_pending')
             ? 'projection_pending'
@@ -877,13 +860,13 @@ export default function CajaPage() {
             intentIds: blocking.map((diagnostic) => diagnostic.intentId).filter(Boolean),
             idempotencyKey: null,
             financialResolved: false,
-            preflight: diagnostics.length >= 100,
+            preflight: true,
             state,
             message,
             messageType: 'pending'
           };
           updateCashMovementLock(scope.key, lock, undefined, undefined, null);
-        } else if (diagnostics.length >= 100) {
+        } else if (result.ambiguous || result.moreBlocking) {
           updateCashMovementLock(scope.key, {
             attemptId: scanAttemptId,
             scopeKey: scope.key,
@@ -1102,22 +1085,14 @@ export default function CajaPage() {
 
         let diagnostics = [];
         if (currentLock.preflight) {
-          const allDiagnostics = await listFinancialIntentDiagnostics({
-            scope: 'attention',
-            limit: 100,
-            actorHandle: handle
-          });
+          const preflight = await scanCashMovementPreflight({ cashSessionId: scope.cashSessionId, actorHandle: handle });
           handle.assertCurrent();
           if (!isCurrentScope() || !isCurrentAttempt()) return false;
           currentLock = getCurrentLock();
           if (!currentLock || currentLock.state === 'submitting') return false;
-          if (!Array.isArray(allDiagnostics)) return updateAsUnavailable();
-          diagnostics = allDiagnostics.filter((diagnostic) => isBlockingCashMovementDiagnostic(diagnostic, {
-            actorKey: scope.actorKey,
-            actorType: scope.actorType,
-            cashSessionId: scope.cashSessionId
-          }));
-          if (allDiagnostics.length >= 100) {
+          if (!preflight?.complete || !Array.isArray(preflight.blocking)) return updateAsUnavailable();
+          diagnostics = preflight.blocking;
+          if (preflight.ambiguous || preflight.moreBlocking || diagnostics.length) {
             if (diagnostics.length) {
               const state = diagnostics.some((diagnostic) => cashMovementLockStateForDiagnostic(diagnostic) === 'projection_pending')
                 ? 'projection_pending'

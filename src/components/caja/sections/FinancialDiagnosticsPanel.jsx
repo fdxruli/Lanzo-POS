@@ -68,6 +68,8 @@ const isSupportUncertain = (diagnostic, feedback) => (
 const receiptFeedback = (result, diagnostic) => {
   const outcome = result?.outcome;
   switch (outcome) {
+    case 'receipt_discrepancy':
+      return 'La operación original sigue confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión; no vuelvas a cobrar.';
     case 'receipt_completed': {
       if (!diagnostic) {
         return 'El recibo confirma la operación. No se pudo verificar la proyección local; actualiza el diagnóstico. No vuelvas a cobrar.';
