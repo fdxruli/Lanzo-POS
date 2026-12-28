@@ -62,7 +62,9 @@ async function precacheInventory() {
 // envelope rejected the initial base build; a bounded 25,000-byte adjustment
 // leaves 15,043 bytes for the rebased candidate. Offline integrity checks
 // remain unchanged.
-const MAX_ADMIN_PRECACHE_BYTES = 6_675_000;
+// PWA-PRECACHE-BUDGET-03 authorizes 50,000 additional bytes for controlled
+// POS growth; all individual-file, JavaScript-count and offline checks remain.
+const MAX_ADMIN_PRECACHE_BYTES = 6_725_000;
 const MAX_ADMIN_OFFLINE_JAVASCRIPT = 48;
 
 describe('ECOM.PUBLIC.PWA.1 architecture', () => {

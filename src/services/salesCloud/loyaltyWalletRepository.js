@@ -31,7 +31,7 @@ const buildBaseRpcArgs = async (licenseKey) => {
   };
 };
 
-const runLoyaltyRpc = async ({ rpcName, licenseKey, params = {}, actorHandle = null, permission = null }) => {
+const runLoyaltyRpc = async ({ rpcName, licenseKey, params = {}, actorHandle = null, permission = null, signal = null }) => {
   assertSupabase();
   const handle = actorHandle || actorRuntimeController.capture(permission);
   if (permission) handle.assertCurrent(permission);
@@ -39,12 +39,19 @@ const runLoyaltyRpc = async ({ rpcName, licenseKey, params = {}, actorHandle = n
   const baseArgs = await buildBaseRpcArgs(licenseKey);
   if (permission) handle.assertCurrent(permission);
   else handle.assertCurrent();
-  const { data, error } = await supabaseClient.rpc(rpcName, { ...baseArgs, ...params });
+  let request = supabaseClient.rpc(rpcName, { ...baseArgs, ...params });
+  if (signal && typeof request?.abortSignal === 'function') request = request.abortSignal(signal);
+  const { data, error } = await request;
   if (permission) handle.assertCurrent(permission);
   else handle.assertCurrent();
   if (error) throw error;
   return typeof data === 'string' ? JSON.parse(data) : data || {};
 };
+
+export const callLoyaltySettingsRpc = (args = {}) => runLoyaltyRpc({
+  ...args,
+  permission: 'settings_controls'
+});
 
 export const getLoyaltyProgramPolicy = ({ licenseKey, actorHandle = null } = {}) => runLoyaltyRpc({
   rpcName: 'pos_loyalty_get_program_policy_v1', licenseKey, actorHandle,
