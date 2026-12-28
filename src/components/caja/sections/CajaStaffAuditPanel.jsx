@@ -12,10 +12,10 @@ import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { addBusinessCalendarDays, businessDateKeyToStart, getBusinessDateKey } from '../../../utils/businessTime';
 import { chooseCashSessionSnapshot, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { resolveExpectedCashAmount } from '../../../services/cajaProjection';
+import { buildCashCloseReceipt } from '../../../services/cash/cashCloseReceipt';
+import LazyCashCloseReceiptDialog from '../LazyCashCloseReceiptDialog';
 import BusinessInstantValue from '../BusinessInstantValue';
 import { getCashClosingModeLabel } from './cashClosingPresentation';
-
-const formatMoney = (value) => formatCurrencyMXN(Money.toNumber(value ?? 0), 'Dato no disponible');
 
 const amountOrNull = (value) => {
   if (value === null || value === undefined || value === '') return null;
@@ -24,6 +24,11 @@ const amountOrNull = (value) => {
   } catch {
     return null;
   }
+};
+
+const formatMoney = (value) => {
+  const amount = amountOrNull(value);
+  return amount ? formatCurrencyMXN(Money.toNumber(amount), 'No disponible') : 'No disponible';
 };
 
 const formatDate = (value, timeZone) => {
@@ -110,6 +115,20 @@ const matchesDateFilter = (session = {}, dateFrom, dateTo, timeZone) => {
 
 const getStatusLabel = (session = {}) => getCashStatusLabel(session.estado || session.status || 'N/A');
 
+const hasPartialAuditCoverage = (coverage = null) => Boolean(coverage && (
+  coverage.complete === false
+  || coverage.syncDeferred === true
+  || coverage.truncated === true
+  || (Number.isSafeInteger(coverage.omittedCount) && coverage.omittedCount > 0)
+));
+
+const getAuditVerificationStatus = (status, source, coverage = null) => {
+  if (status === 'failed') return 'failed';
+  if (status === 'loading') return 'pending';
+  if (status === 'cloud' && source === 'cloud') return hasPartialAuditCoverage(coverage) ? 'partial' : 'verified';
+  return 'unverified';
+};
+
 const buildStaffOptions = (sessions = []) => {
   const seen = new Set();
   return sessions
@@ -136,15 +155,20 @@ const matchesStaffFilter = (session, staffFilter) => {
 };
 
 const CajaStaffAuditPanel = ({
+  businessName = null,
   businessTimezone = null,
+  isCloudCash = false,
   adminCashSessions = [],
   adminCashSessionsSource = 'cached',
+  initialStatus = 'open',
   auditContextKey = 'default',
   listCashSessionsForAudit,
   isReadOnly = false,
   onReviewSession = null
 }) => {
-  const [status, setStatus] = useState('open');
+  const cashAuthority = isCloudCash ? 'cloud' : 'local';
+  const [receipt, setReceipt] = useState(null);
+  const [status, setStatus] = useState(initialStatus);
   const [staffFilter, setStaffFilter] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -202,6 +226,7 @@ const CajaStaffAuditPanel = ({
       requestId === requestSequenceRef.current
       && requestQueryKey === currentQueryKeyRef.current
     );
+    setReceipt(null);
     setIsRefreshing(true);
     setAuditStatus('loading');
     setMessage('');
@@ -220,7 +245,8 @@ const CajaStaffAuditPanel = ({
         staffUserId: selectedStaff?.staffUserId || null,
         dateFrom: startDateFrom?.toISOString() || null,
         dateTo: upperBound,
-        limit: 100,
+        limit: initialStatus === 'closed' ? 20 : 100,
+        ...(initialStatus === 'closed' ? { summaryOnly: true } : {}),
         offset: append ? auditPage.nextOffset : 0,
         force: true,
         allowCache: false
@@ -237,13 +263,46 @@ const CajaStaffAuditPanel = ({
         ? 'cloud'
         : 'cached';
       const localOnly = source !== 'cloud';
+      const responseCoverage = response?.historyCoverage || response?.history_coverage
+        || response?.response?.historyCoverage || response?.response?.history_coverage || {};
+      const omittedCounts = [response?.omittedCount, response?.omitted_count,
+        response?.response?.omittedCount, response?.response?.omitted_count,
+        responseCoverage.omittedCount, responseCoverage.omitted_count]
+        .map((count) => typeof count === 'number' ? count : /^\d+$/.test(String(count ?? '').trim()) ? Number(count) : 0)
+        .filter(Number.isSafeInteger);
+      const historyCoverage = {
+        syncDeferred: Boolean(response?.syncDeferred || response?.response?.sync_deferred || response?.response?.syncDeferred
+          || response?.response?.history_coverage?.sync_deferred || responseCoverage.syncDeferred
+          || responseCoverage.sync_deferred),
+        truncated: Boolean(response?.truncated || response?.response?.truncated || responseCoverage.truncated),
+        omittedCount: Math.max(0, ...omittedCounts),
+        ...(typeof responseCoverage.complete === 'boolean' ? { complete: responseCoverage.complete } : {})
+      };
+      const previousCoverage = append ? currentAuditResult?.historyCoverage : null;
+      const combinedCoverage = previousCoverage ? {
+        syncDeferred: Boolean(previousCoverage.syncDeferred || historyCoverage.syncDeferred),
+        truncated: Boolean(previousCoverage.truncated || historyCoverage.truncated),
+        omittedCount: Math.max(previousCoverage.omittedCount || 0, historyCoverage.omittedCount || 0),
+        ...(previousCoverage.complete === false || historyCoverage.complete === false ? { complete: false }
+          : previousCoverage.complete === true && historyCoverage.complete === true ? { complete: true } : {})
+      } : historyCoverage;
       const currentRows = currentAuditResult?.sessions || [];
-      if (append && (localOnly || rows.some((row) => currentRows.some((previous) => previous.id === row.id)))) {
+      const duplicatePageRows = append && rows.some((row) => currentRows.some((previous) => previous.id === row.id));
+      if (append && (localOnly || duplicatePageRows)) {
         setAuditPage(null);
+        if (duplicatePageRows) {
+          setAuditResult({
+            scopeKey: auditContextKey,
+            filterKey,
+            source: currentAuditResult?.source || source,
+            historyCoverage: { ...(currentAuditResult?.historyCoverage || {}), ...combinedCoverage, complete: false },
+            sessions: currentRows
+          });
+        }
         setAuditStatus(localOnly ? 'cached' : 'cloud');
         setMessage(localOnly
           ? 'Cloud no disponible. Actualiza para consultar el historial local.'
-          : 'La lista cambió durante la consulta. Actualiza para volver a empezar sin duplicados.');
+          : 'La lista cambió durante la consulta. Se conserva la lista anterior como copia parcial no verificada; actualiza para volver a empezar sin duplicados.');
         return;
       }
 
@@ -251,6 +310,7 @@ const CajaStaffAuditPanel = ({
         scopeKey: auditContextKey,
         filterKey,
         source,
+        historyCoverage: combinedCoverage,
         sessions: append ? [...currentRows, ...rows] : rows
       });
       setAuditPage({
@@ -261,8 +321,8 @@ const CajaStaffAuditPanel = ({
       });
       setAuditStatus(localOnly ? 'cached' : 'cloud');
       setMessage(localOnly
-        ? 'Mostrando el ultimo estado disponible; Cloud no confirmo su frescura.'
-        : '');
+        ? initialStatus === 'closed' ? 'Vista local. Puede estar incompleta.' : 'Mostrando el ultimo estado disponible; Cloud no confirmo su frescura.'
+        : hasPartialAuditCoverage(historyCoverage) ? 'Consulta parcial. Pendiente de verificación.' : '');
     } catch (error) {
       if (isCurrentRequest()) {
         setAuditStatus('failed');
@@ -280,12 +340,21 @@ const CajaStaffAuditPanel = ({
 
   const displayedSource = currentAuditResult?.source
     || (adminCashSessions.length > 0 ? adminCashSessionsSource : null);
+  const currentVerificationStatus = getAuditVerificationStatus(
+    auditStatus,
+    displayedSource,
+    currentAuditResult?.historyCoverage
+  );
   const sourceLabel = isRefreshing
     ? 'Consultando Auditoría…'
     : auditStatus === 'failed'
       ? 'No se pudo verificar la consulta actual; se conserva el último estado disponible.'
       : displayedSource === 'cloud'
-        ? 'Fuente: consulta Cloud confirmada.'
+        ? currentVerificationStatus === 'partial'
+          ? 'Fuente: consulta Cloud parcial; cobertura histórica incompleta.'
+          : currentVerificationStatus === 'verified' ? 'Fuente: consulta Cloud confirmada.'
+            : initialStatus === 'closed' ? 'Fuente: consulta Cloud disponible. Sincronización pendiente de verificación.'
+              : 'Fuente: consulta Cloud disponible.'
         : displayedSource === 'cached'
           ? `Fuente: ${currentAuditResult?.source === 'cached' || adminCashSessionsSource === 'cached'
             ? 'último estado disponible, sin verificación Cloud'
@@ -369,7 +438,6 @@ const CajaStaffAuditPanel = ({
             const deviceLabel = getDeviceLabel(session);
             const statusLabel = getStatusLabel(session);
             const statusTone = statusLabel === 'abierta' ? 'success' : 'neutral';
-            const rawDifference = session.diferencia ?? session.cash_difference;
             const countedAmount = session.monto_cierre ?? session.closing_counted_amount;
             const hasCountValue = countedAmount !== null && countedAmount !== undefined && countedAmount !== '';
             const countedSafe = amountOrNull(countedAmount);
@@ -383,15 +451,37 @@ const CajaStaffAuditPanel = ({
               : 'Cierre no registrado';
             const isExplicitUnverifiedClose = isClosedSession && closingMode === 'admin_unverified' && !hasCountValue;
             const awaitingCount = isOpenSession && !hasCountValue;
-            const differenceSafe = hasSessionCount ? amountOrNull(rawDifference) : null;
-            const difference = differenceSafe;
-            const differenceLabel = difference
-              ? `${difference.eq(0) ? 'Caja cuadrada' : difference.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatMoney(difference.abs())}`
-              : awaitingCount
-                ? 'Pendiente de conteo'
-                : isExplicitUnverifiedClose
-                  ? 'Cierre sin conteo · Diferencia no determinada'
-                  : 'Dato no disponible';
+            const verificationStatus = getAuditVerificationStatus(
+              auditStatus,
+              displayedSource,
+              currentAuditResult?.historyCoverage
+            );
+            const closeReceipt = isClosedSession ? buildCashCloseReceipt({
+              session,
+              source: displayedSource === 'cloud' ? 'history_cloud' : 'history_local',
+              cashAuthority,
+              historyCoverage: currentAuditResult?.historyCoverage,
+              syncDeferred: currentAuditResult?.historyCoverage?.syncDeferred,
+              omittedCount: currentAuditResult?.historyCoverage?.omittedCount,
+              businessName,
+              businessTimezone,
+              verificationStatus
+            }) : null;
+            const closeDifference = closeReceipt?.amounts?.difference;
+            const conflicting = closeDifference?.status === 'conflicting';
+            const difference = isClosedSession
+              ? closeDifference?.status === 'available' ? closeDifference.amount : null
+              : hasSessionCount ? amountOrNull(session.diferencia ?? session.cash_difference) : null;
+            const differenceLabel = isClosedSession
+              ? isExplicitUnverifiedClose ? 'Cierre sin conteo · Diferencia no determinada'
+                : conflicting ? 'Datos contradictorios' : closeDifference?.label || 'Dato no disponible'
+              : difference
+                ? `${difference.eq(0) ? 'Caja cuadrada' : difference.gt(0) ? 'Sobrante' : 'Faltante'} · ${formatMoney(difference.abs())}`
+                : awaitingCount
+                  ? 'Pendiente de conteo'
+                  : isExplicitUnverifiedClose
+                    ? 'Cierre sin conteo · Diferencia no determinada'
+                    : 'Dato no disponible';
             const countDisplay = hasSessionCount
               ? formatMoney(countedSafe)
               : !hasCountValue && isOpenSession
@@ -417,10 +507,14 @@ const CajaStaffAuditPanel = ({
                 <div className="staff-audit-primary">
                   <span className="staff-audit-primary-field">
                     <small>Apertura</small>
-                    <strong>{formatDate(session.fecha_apertura, businessTimezone)}</strong>
+                    <strong>{formatDate(session.fecha_apertura || session.opened_at, businessTimezone)}</strong>
                   </span>
+                  {isClosedSession && <span className="staff-audit-primary-field">
+                    <small>Cierre del turno</small>
+                    <strong>{formatDate(session.fecha_cierre || session.closed_at, businessTimezone)}</strong>
+                  </span>}
                   <span className="staff-audit-primary-field staff-audit-primary-field--expected">
-                    <small>Efectivo esperado</small>
+                    <small>{isClosedSession ? 'Esperado al cierre' : 'Efectivo esperado'}</small>
                     <strong>{formatExpectedCash(session)}</strong>
                   </span>
                   <span className="staff-audit-primary-field staff-audit-primary-field--difference">
@@ -437,7 +531,23 @@ const CajaStaffAuditPanel = ({
                 </div>
 
                 <div className="staff-audit-actions">
-                  {onReviewSession && (
+                  {isClosedSession ? (
+                    <button type="button" className="business-cash-review" disabled={Boolean(conflicting)}
+                      onClick={event => setReceipt({
+                        queryKey, trigger: event.currentTarget,
+                        input: { session, businessName, businessTimezone,
+                          cashAuthority,
+                          source: displayedSource === 'cloud' ? 'history_cloud' : 'history_local',
+                          historyCoverage: currentAuditResult?.historyCoverage,
+                          syncDeferred: currentAuditResult?.historyCoverage?.syncDeferred,
+                          omittedCount: currentAuditResult?.historyCoverage?.omittedCount,
+                          verificationStatus: getAuditVerificationStatus(
+                            auditStatus,
+                            displayedSource,
+                            currentAuditResult?.historyCoverage
+                          ) }
+                      })}>Ver comprobante</button>
+                  ) : onReviewSession && (
                     <button type="button" className="business-cash-review" onClick={() => onReviewSession(session)} disabled={isReadOnly}>
                       {isReadOnly ? 'Sin conexion' : 'Revisar'}
                     </button>
@@ -446,13 +556,13 @@ const CajaStaffAuditPanel = ({
                     <summary>Detalles</summary>
                     <div className="staff-audit-secondary">
                       <span><small>Modalidad del cierre</small><strong>{closingModeLabel}</strong></span>
-                      <span><small>Cierre</small><strong>{formatDate(session.fecha_cierre, businessTimezone)}</strong></span>
+                      <span><small>Cierre</small><strong>{formatDate(session.fecha_cierre || session.closed_at, businessTimezone)}</strong></span>
                       <span><small>Conteo físico</small><strong>{countDisplay}</strong></span>
-                      <span><small>Monto inicial</small><strong>{formatCurrencyMXN(Money.toNumber(session.monto_inicial))}</strong></span>
-                      <span><small>Ventas en efectivo netas</small><strong>{formatCurrencyMXN(cashSales, 'No disponible')}</strong></span>
+                      <span><small>Monto inicial</small><strong>{formatMoney(session.monto_inicial ?? session.opening_amount)}</strong></span>
+                      <span><small>Ventas en efectivo netas</small><strong>{formatMoney(cashSales)}</strong></span>
                       <span><small>Entradas</small><strong>{formatMoney(session.entradas_efectivo)}</strong></span>
                       <span><small>Salidas</small><strong>{formatMoney(session.salidas_efectivo)}</strong></span>
-                      <span><small>Abonos/clientes</small><strong>{formatMoney(session.abonos_fiado || session.customer_payments_total)}</strong></span>
+                      <span><small>Abonos/clientes</small><strong>{formatMoney(session.abonos_fiado ?? session.customer_payments_total)}</strong></span>
                       {staffLabel && <span><small>Staff</small><strong>{staffLabel}</strong></span>}
                       {deviceLabel && <span><small>Dispositivo</small><strong>{deviceLabel}</strong></span>}
                     </div>
@@ -469,7 +579,11 @@ const CajaStaffAuditPanel = ({
           {isRefreshing ? 'Cargando…' : 'Cargar más cajas'}
         </button>
       )}
-      <p className="staff-audit-meta">Selecciona Revisar para cargar movimientos y eventos de auditoria de una sola caja.</p>
+      {status !== 'closed' && <p className="staff-audit-meta">Selecciona Revisar para cargar movimientos y eventos de auditoria de una sola caja.</p>}
+      {receipt?.queryKey === queryKey && visibleSessions.includes(receipt.input.session) && (
+        <LazyCashCloseReceiptDialog receiptInput={receipt.input}
+          returnFocusRef={{ current: receipt.trigger }} onClose={() => setReceipt(null)} />
+      )}
     </section>
   );
 };

@@ -73,3 +73,21 @@ describe('cash history read-only keyset traversal', () => {
     })).rejects.toThrow('ACTOR_CONTEXT_STALE');
   });
 });
+
+it('bounds movement pages and rejects rows outside the authorized snapshot', async () => {
+  const read = fetchPage => readCashSessionHistory({
+    actorHandle: handle(), scope: 'mine', limit: 1, includeMovements: true, fetchPage
+  });
+  let index = 0;
+  const fetchPage = vi.fn(async () => page(index ? [] : [session('a')], {
+    limit: 1, movements: index ? [{ id: String(index), cash_session_id: 'a', actor_key: 'staff:test' }] : [],
+    has_more: true, snapshot_complete: false, next_page_cursor: { position_id: ++index }
+  }));
+  const result = await read(fetchPage);
+  expect(result.truncated).toBe(true);
+  expect(result.movements).toHaveLength(3);
+  expect(fetchPage).toHaveBeenCalledTimes(4);
+  await expect(read(async () => page([], { limit: 1,
+    movements: [{ id: 'm', cash_session_id: 'foreign', actor_key: 'staff:test' }]
+  }))).rejects.toThrow('CASH_HISTORY_MOVEMENT_INVALID');
+});

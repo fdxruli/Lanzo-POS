@@ -1466,7 +1466,7 @@ export function useCaja({ executionScope = null } = {}) {
     return totalTeorico.gt(CAJA_CONFIG.MAX_CASH_THRESHOLD);
   }, [cajaActual, calcularTotalTeorico]);
 
-  const readCashHistory = useCallback(() => cashRepository.readCashHistory(), []);
+  const readCashHistory = useCallback(options => cashRepository.readCashHistory(options), []);
 
   const listCashSessionsForAudit = useCallback((filters = {}) => cashRepository.listCashSessionsForAudit(filters), []);
 
@@ -1578,6 +1578,7 @@ export function useCaja({ executionScope = null } = {}) {
     descargarReporteCaja,
     verificarExcesoLiquidez,
     readCashHistory,
+    readClosedMovements: cashRepository.readClosedMovements,
     listCashSessionsForAudit,
     getCashSessionDetailForAudit,
     cerrarCajaAdministrativamente,

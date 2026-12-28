@@ -169,9 +169,9 @@ describe('CajaPage progressive disclosure', () => {
 
     expect(screen.getByRole('heading', { level: 1, name: 'Caja' })).toBeVisible();
     expect(screen.getByText('Requiere apertura')).toBeVisible();
-    expect(tabLabels()).toEqual(['Turno', 'Historial']);
+    expect(tabLabels()).toEqual(['Turno', 'Movimientos', 'Historial']);
     expect(screen.getByTestId('cash-opening-panel')).toBeVisible();
-    expect(screen.queryByRole('tab', { name: 'Movimientos' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Movimientos' })).toBeVisible();
     expect(screen.queryByTestId('history-list')).not.toBeInTheDocument();
 
     clickTab('Historial');
@@ -185,7 +185,7 @@ describe('CajaPage progressive disclosure', () => {
     fx.hook = makeState({ estadoCaja: 'needs_opening', cajaActual: null, isCloudCash: true, actorKey: 'admin:one' });
     renderCajaPage();
 
-    expect(tabLabels()).toEqual(['Turno', 'Historial', 'Negocio']);
+    expect(tabLabels()).toEqual(['Turno', 'Movimientos', 'Historial', 'Negocio']);
     expect(screen.queryByTestId('business-summary')).not.toBeInTheDocument();
     clickTab('Negocio');
     expect(screen.getByTestId('business-summary')).toBeVisible();
@@ -206,7 +206,7 @@ describe('CajaPage progressive disclosure', () => {
     renderCajaPage();
 
     expect(screen.getByText('Solo consulta')).toBeVisible();
-    expect(tabLabels()).toEqual(['Turno', 'Historial', 'Auditoría']);
+    expect(tabLabels()).toEqual(['Turno', 'Movimientos', 'Historial', 'Auditoría']);
     expect(screen.queryByRole('tab', { name: 'Negocio' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Confirmar y abrir turno' })).toBeDisabled();
     expect(screen.queryByTestId('staff-audit')).not.toBeInTheDocument();
@@ -226,7 +226,7 @@ describe('CajaPage progressive disclosure', () => {
     });
     renderCajaPage();
 
-    expect(tabLabels()).toEqual(['Turno', 'Historial']);
+    expect(tabLabels()).toEqual(['Turno', 'Movimientos', 'Historial']);
     expect(screen.queryByRole('tab', { name: 'Negocio' })).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Auditoría' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('staff-audit')).not.toBeInTheDocument();

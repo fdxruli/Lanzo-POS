@@ -1,10 +1,11 @@
 // Read-only UI traversal. It must not advance the sync cursor, checkpoint a
 // snapshot or reapply cash movements. The server orders sessions before movements.
-export async function readCashSessionHistory({ fetchPage, scope, actorHandle, limit = 500 }) {
+export async function readCashSessionHistory({ fetchPage, scope, actorHandle, limit = 500, includeMovements = false }) {
   let referenceChangeSeq = null;
   let pageCursor = null;
   let syncDeferred = false;
   const seen = new Set();
+  const movements = new Map();
   const sessions = new Map();
   for (let page = 0; page < 10000; page += 1) {
     actorHandle.assertCurrent();
@@ -47,11 +48,25 @@ export async function readCashSessionHistory({ fetchPage, scope, actorHandle, li
     }
     // The V2 SQL returns rank 1 (sessions), then rank 2 (movements).
     // Once a movement is encountered, no further sessions can be present.
-    if (!response.has_more || response.movements.length > 0) {
+    if (includeMovements) {
+      for (const movement of response.movements) {
+        if (!movement?.id || movements.has(movement.id) || !sessions.has(movement.cash_session_id)
+          || (scope === 'mine' && movement.actor_key !== actorHandle.actorKey)) {
+          throw new Error('CASH_HISTORY_MOVEMENT_INVALID');
+        }
+        movements.set(movement.id, movement);
+      }
+      // Bound interactive reads independently of the durable sync protocol.
+      if (!response.has_more || page >= 3) {
+        actorHandle.assertCurrent();
+        return { sessions: [...sessions.values()], movements: [...movements.values()],
+          referenceChangeSeq, syncDeferred, truncated: response.has_more };
+      }
+    } else if (!response.has_more || response.movements.length > 0) {
       actorHandle.assertCurrent();
       return { sessions: [...sessions.values()], referenceChangeSeq, syncDeferred };
     }
-    if (response.cash_sessions.length === 0) {
+    if (count === 0) {
       throw new Error('CASH_HISTORY_CURSOR_INVALID');
     }
     seen.add(key);
