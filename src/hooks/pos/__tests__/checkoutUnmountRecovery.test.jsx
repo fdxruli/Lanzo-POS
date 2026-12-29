@@ -155,6 +155,44 @@ it('automatically releases a restored checkout lock when no financial intent or 
   second.unmount();
 });
 
+it('returns the confirmed result when Verify converges and clears the completed order', async () => {
+  const actor = actorRuntimeController.capture('pos');
+  const attemptId = 'attempt-local-committed';
+  const committed = {
+    ...order,
+    status: 'closed',
+    isLockedForCheckout: true,
+    checkoutActorKey: actor.actorKey,
+    checkoutActorGeneration: actor.generation,
+    checkoutAttemptId: attemptId,
+    localCheckoutAttemptId: attemptId,
+    localCommitBinding: {
+      actorKey: actor.actorKey, sessionId: actor.sessionId,
+      deviceRef: actor.deviceRef, tenant: actor.tenant
+    }
+  };
+  await db.sales.put(committed);
+  await db.transaction_log.put({ id: 'log-local-committed', saleId: order.id, type: 'SALE', status: 'COMPLETED' });
+  useActiveOrders.setState({ activeOrders: new Map([[order.id, committed]]), currentOrderId: order.id,
+    isCurrentOrderLocked: true });
+
+  const hook = mount();
+  let result;
+  await act(async () => { result = await hook.result.current.handleInitiateCheckout(); });
+
+  expect(result).toMatchObject({ success: true, code: 'CHECKOUT_RECOVERED_COMMITTED', orderId: order.id,
+    viewConverged: true });
+  const after = useActiveOrders.getState();
+  const nextOrder = after.activeOrders.get(after.currentOrderId);
+  expect(nextOrder.items).toEqual([]);
+  expect(nextOrder.isLockedForCheckout).not.toBe(true);
+  expect(nextOrder.checkoutAttemptId).toBeFalsy();
+  expect((await db.sales.get(order.id)).isLockedForCheckout).toBe(false);
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(1);
+  hook.unmount();
+});
+
 it('defers passive recovery while a checkout modal is active and resumes after it closes', async () => {
   const directOrder = { ...order, isSaved: false, checkoutDraft: true };
   await db.table('sales').put({ ...directOrder, status: 'open' });

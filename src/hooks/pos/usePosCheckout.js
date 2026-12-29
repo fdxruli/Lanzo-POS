@@ -777,18 +777,31 @@ export function usePosCheckout({
         };
     }, [pos.activeOrderId]);
 
-    const checkoutActionOwnerContextIsCurrent = useCallback((context, { allowClearedSnapshot = false } = {}) => {
+    const checkoutActionOwnerContextIsCurrent = useCallback((context, {
+        allowClearedSnapshot = false, allowCompletedOrderCleared = false
+    } = {}) => {
         if (!context) return true;
         try {
             context.actorHandle.assertCurrent('pos');
         } catch {
             return false;
         }
-        if (context.interactionGeneration !== checkoutInteractionGenerationRef.current) return false;
         const state = useActiveOrders.getState();
+        const selectedOrder = state.currentOrderId ? state.activeOrders.get(state.currentOrderId) : null;
+        const completedOrderCleared = allowCompletedOrderCleared
+            && Boolean(selectedOrder)
+            && state.currentOrderId !== context.orderId
+            && selectedOrder.isSaved !== true
+            && selectedOrder.isLockedForCheckout !== true
+            && !selectedOrder.checkoutAttemptId
+            && !selectedOrder.origin
+            && !selectedOrder.ecommerceOrderId
+            && Array.isArray(selectedOrder.items) && selectedOrder.items.length === 0
+            && checkoutSnapshotRef.current === null;
+        if (context.interactionGeneration !== checkoutInteractionGenerationRef.current && !completedOrderCleared) return false;
         const selectedOrderId = state.currentOrderId || pos.activeOrderId || null;
         if (!context.orderId) return selectedOrderId === null && !context.presentationSnapshot;
-        if (selectedOrderId !== context.orderId) return false;
+        if (selectedOrderId !== context.orderId && !completedOrderCleared) return false;
         if (context.presentationSnapshot && checkoutSnapshotRef.current !== context.presentationSnapshot) {
             if (!allowClearedSnapshot || checkoutSnapshotRef.current) return false;
         }
@@ -2248,12 +2261,16 @@ export function usePosCheckout({
             return buildObsoleteCheckoutActionResult(actionContext);
         }
         const verifyForAction = async (targetOrderId, durable) => {
-            const ownerContextCurrent = () => checkoutActionOwnerContextIsCurrent(actionContext, {
-                allowClearedSnapshot: true
+            const ownerContextCurrent = verified => checkoutActionOwnerContextIsCurrent(actionContext, {
+                allowClearedSnapshot: true,
+                allowCompletedOrderCleared: verified?.success === true
+                    && verified?.viewConverged === true
+                    && verified?.orderId === actionContext?.orderId
+                    && verified?.checkoutAttemptId === actionContext?.checkoutAttemptId
             });
             try {
                 const verified = await verifyLockedCheckout(targetOrderId, durable);
-                return ownerContextCurrent()
+                return ownerContextCurrent(verified)
                     ? verified : buildObsoleteCheckoutActionResult(actionContext);
             } catch (error) {
                 if (!ownerContextCurrent()) return buildObsoleteCheckoutActionResult(actionContext);
@@ -3414,7 +3431,8 @@ export function usePosCheckout({
             const pendingMutation = recoveryMutationPromiseRef.current;
             if (pendingMutation) await pendingMutation;
             if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
-            result = await runPosCheckoutOperation(handleProcessOrder, ...args, actionContext);
+            result = await runPosCheckoutOperation(handleProcessOrder,
+                args[0], args[1] ?? false, args[2] ?? null, args[3] ?? null, actionContext);
             return result;
         }
         finally {

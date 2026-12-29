@@ -418,6 +418,7 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     await act(async () => { pending = result.current.handleProcessOrder({ paymentMethod: 'efectivo' }); });
     await waitFor(() => expect(result.current.checkoutPresentation?.phase).toBe('processing'));
     expect(mocks.processSale).toHaveBeenCalledOnce();
+    expect(mocks.processSale.mock.calls[0][0]).toMatchObject({ ignoreStock: false, partialAuthorization: null });
     await act(async () => {
       sale.resolve({ success: false, code: 'LOCAL_COMMIT_UNCERTAIN', retryable: false });
       await pending;
@@ -1812,9 +1813,8 @@ describe('direct FIN01 BLOCKED commercial continuity', () => {
     const evidence=await financialRequestHashV1({operationType,request:requestPayload,actorKey:originActorKey,cashSessionId,cashStationId});
     const intent=await makeBlockedIntent({order,actor,operationType,requestPayload,status,lastReceiptStatus:receipt,originActorKey,...evidence,
       ...(status==='COMPLETED'?{projectionStatus:'PENDING',responsePayload:{sale:{id:'remote-a'}}}:{})});
-    let bound;
     mocks.processSale.mockImplementationOnce(async()=>{
-      bound=populate({order:mocks.sales.get(order.id),attemptId:checkoutAttemptId,actor,intent});
+      populate({order:mocks.sales.get(order.id),attemptId:checkoutAttemptId,actor,intent});
       if(shape==='throw')throw new Error('R0 injected service exception after dispatch');
       if(shape==='generic')return {success:false,errorType:'UNEXPECTED_ERROR',message:'R0 generic failure'};
       if(shape==='uncertain')return {success:false,saleId:order.id,code:'CLOUD_COMMIT_UNCERTAIN',financialIntentId:intent.id,financialIdempotencyKey:intent.idempotencyKey,retryable:false};
