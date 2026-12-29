@@ -187,8 +187,8 @@ La UI no implementa ni sustituye `settings_controls`, validación de licencia, i
 - No hay snapshot transaccional de catálogo entre páginas; keyset y orden estable evitan el desplazamiento típico de offset, pero un rename puede mover una fila.
 - Un hard delete o un ID ajeno se muestra como `unknown`; no se consulta otro tenant para diferenciarlos. Un ID Local pendiente/conflictivo solo se etiqueta si existe una fila Local de la licencia actual.
 - Alias de laboratorio sin FK canónica ni `clientIds` sincronizado no se infieren por similitud de nombre.
-- La migración requiere la extensión PostgreSQL `pg_trgm` en el esquema `extensions` para índices de búsqueda parcial. Está declarada en la migración y no se instaló en Supabase por este cambio.
-- La disponibilidad de una firma RPC en el catálogo del proyecto no demuestra acceso de un operador ni ejecución bajo un tenant Farmacia PRO específico. La aceptación integrada debe repetirse en un entorno autorizado después de desplegar/verificar las migraciones de #759.
+- La migración requiere la extensión PostgreSQL `pg_trgm` en el esquema `extensions` para índices de búsqueda parcial. Está declarada en la migración y actualmente está instalada en el proyecto activo.
+- Las migraciones #759 y #764, incluida `20261230133000`, están aplicadas en el proyecto activo. La disponibilidad de sus firmas RPC no demuestra acceso de un operador ni ejecución bajo un tenant Farmacia PRO específico; la aceptación integrada con tenant y actor autorizados sigue pendiente.
 
 ## Validación y evidencia
 

@@ -658,7 +658,7 @@ describe('PharmacyWalletSettings', () => {
       hint: 'Internal database hint'
     });
 
-    renderWallet({ licenseKey: 'license-1', captureSettingsAction });
+    const { router } = renderWallet({ licenseKey: 'license-1', captureSettingsAction });
 
     const monthlyBudget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
     await user.clear(monthlyBudget);
@@ -669,7 +669,9 @@ describe('PharmacyWalletSettings', () => {
       'Otro administrador cerró el programa. El borrador se conserva para revisión y ya no puede guardarse.'
     );
     expect(screen.getByText('Cerrado')).toBeInTheDocument();
-    expect(screen.getByText(/Hay cambios en el borrador/)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'El borrador tiene cambios sin guardar. El programa está cerrado: los cambios se conservan para revisión, pero no pueden guardarse.'
+    );
     expect(screen.getByText('Versión 7')).toBeInTheDocument();
     expect(monthlyBudget).toHaveValue(250);
     expect(monthlyBudget).toBeDisabled();
@@ -677,6 +679,18 @@ describe('PharmacyWalletSettings', () => {
     expect(screen.getByRole('button', { name: 'Guardar política' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Recargar política actual y descartar este borrador' })).not.toBeInTheDocument();
     expect(screen.queryByText(/Sensitive PostgreSQL statement details|Internal database hint/)).not.toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+
+    await act(async () => { await router.navigate('/next'); });
+    expect(router.state.location.pathname).toBe('/');
+    expect(await screen.findByText('¿Salir de la configuración del monedero?')).toBeInTheDocument();
+    expect(screen.getByText(
+      'El programa está cerrado. El borrador se conserva para revisión, pero no puede guardarse. Salir descartará el borrador.'
+    )).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Continuar editando' }));
+    expect(router.state.location.pathname).toBe('/');
+    expect(monthlyBudget).toHaveValue(250);
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'Consultar catálogo' }));
     const dialog = screen.getByRole('dialog', { name: 'Administrar exclusiones' });

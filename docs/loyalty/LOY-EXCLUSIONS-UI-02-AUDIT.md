@@ -1,8 +1,8 @@
 # LOY-EXCLUSIONS-UI-02 audit follow-up
 
-Status: **BLOCKED for integrated acceptance** until a separate backend migration prevents policy saves after program closure. This document records a local disposable PostgreSQL reproduction. No SQL was applied to Supabase.
+Status: **The terminal-save defect was fixed by PR #764.** PR #764 is merged and migration `20261230133000` is applied in the active project. The authorized integrated acceptance with a Farmacia PRO tenant and actor remains pending. The reproduction below is historical evidence of the behavior before #764; this #763 follow-up made no remote SQL changes.
 
-## Closed program policy save race
+## Historical pre-#764 reproduction
 
 Reproduced against PostgreSQL `17.0.6` in a local Docker container. The disposable database was cloned from the repository's `pr338_integrated_fixture`, then prepared with `00-schema-compat.sql`, the LOY wallet core, lifecycle and pending-restitution close-guard migrations, checkout eligibility, the exclusion catalog migration, the LOY schema contracts, and `01-seed.sql`.
 
@@ -16,9 +16,9 @@ Final database evidence was `status=closed`, `current_policy_version=2`, with po
 
 The fixture used real PostgreSQL RPC execution and server authorization with synthetic test credentials; this is not a remote Cloud deployment or production evidence.
 
-### Minimal separate migration recommendation
+### Terminal guard implemented by #764
 
-In a **new migration**, replace `public.pos_loyalty_save_program_policy_v1` with the existing body plus a terminal-state check immediately after its `SELECT ... FOR UPDATE` of `private.pos_loyalty_programs`:
+Migration `20261230133000` replaces `public.pos_loyalty_save_program_policy_v1` with the existing body plus a terminal-state check immediately after its `SELECT ... FOR UPDATE` of `private.pos_loyalty_programs`:
 
 ```sql
 if v_program.status = 'closed' then
@@ -26,7 +26,7 @@ if v_program.status = 'closed' then
 end if;
 ```
 
-Keep the existing actor validation, row lock, OCC check, policy validation, and atomic insert/version update. The close and save functions already serialize on the program row; checking the status while holding that lock makes a close/save race deterministic. Add the desired closed-save rejection to the server PostgreSQL fixture in that separate backend change. This recommendation has not been applied or deployed.
+PR #764 added this guard in migration `20261230133000`, preserving actor validation, the row lock, OCC, policy validation, and atomic insert/version update. The close and save functions serialize on the program row; checking status while holding that lock makes the close/save race deterministic. The migration is applied in the active project. The old reproduction above must not be read as current behavior or as evidence of an authorized Farmacia PRO tenant/actor call.
 
 ## UI regressions
 

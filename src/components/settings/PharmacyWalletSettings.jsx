@@ -253,6 +253,8 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   const [confirmationText, setConfirmationText] = useState('');
   const transitionOperationRef = useRef(null);
   const confirmationInputRef = useRef(null);
+  const closedDraftPending = state.status === 'closed' && state.dirty;
+  const closedDraftNavigationMessage = 'El programa está cerrado. El borrador se conserva para revisión, pero no puede guardarse. Salir descartará el borrador.';
   const exclusionIdsByType = useMemo(() => ({
     product: state.policy.excluded_product_ids,
     category: state.policy.excluded_category_ids,
@@ -288,6 +290,8 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
     title: '¿Salir de la configuración del monedero?',
     message: state.saving
       ? 'Hay un guardado del monedero en curso. Salir ahora cerrará este borrador; espera la confirmación de Cloud si necesitas verificar el resultado.'
+      : closedDraftPending
+        ? closedDraftNavigationMessage
       : state.versionConflict
         ? 'Hay un conflicto de versión pendiente de revisión. Salir cerrará el borrador sin sobrescribir la política más reciente.'
         : 'Hay cambios del monedero que todavía no están guardados en Cloud. Puedes seguir editando, guardar la política o confirmar que quieres descartar este borrador.',
@@ -749,7 +753,9 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         <span className="pharmacy-wallet-settings__status">{state.status === 'draft' ? 'Borrador' : state.status === 'suspended' ? 'Suspendido' : state.status === 'active' ? 'Activo' : state.status === 'closed' ? 'Cerrado' : state.status}</span>
       </div>
       <p className="pharmacy-wallet-settings__notice" role="note">Guardar solo crea una versión de política; no cambia el estado del programa. La política inicial mantiene desactivadas la acumulación y el canje. La suspensión detiene nuevas emisiones, pero conserva los canjes que permita la política guardada.</p>
-      {state.dirty && <p className="pharmacy-wallet-settings__draft-status" role="status">Hay cambios en el borrador que todavía no están guardados en Cloud. Guarda la política antes de activar, suspender, reanudar o cerrar el programa.</p>}
+      {state.dirty && <p className="pharmacy-wallet-settings__draft-status" role="status">{closedDraftPending
+        ? 'El borrador tiene cambios sin guardar. El programa está cerrado: los cambios se conservan para revisión, pero no pueden guardarse.'
+        : 'Hay cambios en el borrador que todavía no están guardados en Cloud. Guarda la política antes de activar, suspender, reanudar o cerrar el programa.'}</p>}
       {state.metrics && <div className="pharmacy-wallet-settings__metrics" aria-label="Resumen del programa">
         <span>Versión {state.version}</span>
         <span>{Number(state.metrics.account_count || 0)} cuentas</span>
