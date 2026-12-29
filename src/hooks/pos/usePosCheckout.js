@@ -2334,6 +2334,13 @@ export function usePosCheckout({
                     persisted?.checkoutActorGeneration !== recovered.recoveryHandle.generation) {
                     return buildStaleCheckoutAttemptResult();
                 }
+                const relatedIntents = await checkoutIntentsForOrder(
+                    db.table(STORES.FINANCIAL_INTENTS), activeOrderId, persisted, recovered.recoveryHandle
+                );
+                if (!checkoutActivityContextIsCurrent(actionContext)) {
+                    return buildObsoleteCheckoutActionResult(actionContext);
+                }
+                if (relatedIntents.length > 0) return verifyForAction(activeOrderId, persisted);
                 checkoutSnapshotRef.current = recovered;
                 modal.openModal('payment');
                 showMessageModal('El cobro anterior sigue pendiente. Cierra el modal para cancelar ese intento antes de iniciar otro.',

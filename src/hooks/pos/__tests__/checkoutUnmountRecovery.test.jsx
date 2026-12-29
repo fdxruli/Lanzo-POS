@@ -193,6 +193,37 @@ it('returns the confirmed result when Verify converges and clears the completed 
   hook.unmount();
 });
 
+it('does not reopen a cached payment when an unbound financial intent refers to the locked sale', async () => {
+  const directOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.sales.put({ ...directOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
+    isCurrentOrderLocked: false });
+  const first = mount();
+  await act(async () => { expect(await first.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const locked = await db.sales.get(directOrder.id);
+  first.unmount();
+
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, locked]]), currentOrderId: directOrder.id,
+    isCurrentOrderLocked: true });
+  await db.intents.put({
+    id: 'unbound-financial-intent', operationType: 'sale.cashier',
+    idempotencyKey: `sales.cloud_commit:${directOrder.id}:device-qa`,
+    requestPayload: { sale: { local_sale_id: directOrder.id } },
+    status: 'PENDING_RECEIPT', originActorKey: actorRuntimeController.capture('pos').actorKey
+  });
+
+  const restored = mount();
+  let result;
+  await act(async () => { result = await restored.result.current.handleInitiateCheckout(); });
+
+  expect(result).toMatchObject({ success: false, code: 'CHECKOUT_EVIDENCE_MISMATCH' });
+  expect(restored.modal.openModal).not.toHaveBeenCalled();
+  expect((await db.sales.get(directOrder.id)).checkoutAttemptId).toBe(locked.checkoutAttemptId);
+  expect((await db.sales.get(directOrder.id)).isLockedForCheckout).toBe(true);
+  expect(await db.intents.count()).toBe(1);
+  restored.unmount();
+});
+
 it('defers passive recovery while a checkout modal is active and resumes after it closes', async () => {
   const directOrder = { ...order, isSaved: false, checkoutDraft: true };
   await db.table('sales').put({ ...directOrder, status: 'open' });
