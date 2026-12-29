@@ -38,7 +38,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { checkoutAttemptFields, clearedCheckoutAttempt, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
+import { checkoutAttemptFields, clearedCheckoutAttempt, releaseCheckoutWithoutIntent, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -2001,17 +2001,44 @@ export const useActiveOrders = create(
       if (!orderId) return { success: false };
 
       const state = get();
+      const draft = state.activeOrders.get(orderId);
+      const direct = isDirectCheckoutDraft(draft) || Boolean(draft?.checkoutRecoveryVersion);
 
       try {
         // The same attempt must still own the row. A linked financial
         // operation cannot be discarded by ordinary modal cleanup.
-        const released = await db.transaction('rw', db.table(STORES.SALES), async () => {
+        const tables = [db.table(STORES.SALES)];
+        if (direct) tables.push(db.table(STORES.FINANCIAL_INTENTS), db.table(STORES.TRANSACTION_LOG));
+        const released = await db.transaction('rw', ...tables, async () => {
           const existing = await db.table(STORES.SALES).get(orderId);
           if (isParkedEcommerceFinancialReview(existing) || existing?.ecommerceFinancialReviewFence
             || existing?.ecommerceFinancialReviewPersistencePending === true
             || isParkedEcommerceFinancialReview(state.activeOrders.get(orderId))
             || state.activeOrders.get(orderId)?.ecommerceFinancialReviewFence
             || state.activeOrders.get(orderId)?.ecommerceFinancialReviewPersistencePending === true) return false;
+          if (direct || isDirectCheckoutDraft(existing) || existing?.checkoutRecoveryVersion) {
+            // A missing/mismatched session draft cannot downgrade a direct
+            // checkout to the generic unlock path. The nested transaction
+            // shares the same physical stores and commit with this owner.
+            if (!direct || !expectedAttemptId || draft.checkoutAttemptId !== expectedAttemptId
+                || existing?.checkoutActorGeneration !== draft.checkoutActorGeneration) return false;
+            const actorHandle = actorRuntimeController.capture('pos');
+            if (existing.checkoutActorGeneration !== actorHandle.generation) return false;
+            const result = await releaseCheckoutWithoutIntent({
+              db, stores: STORES, orderId, attemptId: expectedAttemptId, actorHandle
+            });
+            if (result.outcome !== 'released') return false;
+            // Closing the modal rotates the unsaved cart in memory. Do not
+            // leave its temporary duplicate behind on the next hydration.
+            if (existing.checkoutDraft === true && draft.isSaved !== true) {
+              await db.table(STORES.SALES).delete(orderId);
+            }
+            if (get().activeOrders.get(orderId)?.checkoutAttemptId !== expectedAttemptId) {
+              throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+            }
+            actorHandle.assertCurrent('pos');
+            return true;
+          }
           if (existing?.ecommerceCloudAuthorityGeneration) {
             const handle = actorRuntimeController.capture('pos');
             if (!ownsDurableCloudEcommerceCheckout(existing, expectedAttemptId, handle)
@@ -2040,9 +2067,13 @@ export const useActiveOrders = create(
         if (!released) return { success: false, reason: 'CHECKOUT_RECOVERY_PENDING' };
 
         // Liberar en memoria
-        const order = state.activeOrders.get(orderId);
+        const latest = get();
+        const order = latest.activeOrders.get(orderId);
+        if (direct && order?.checkoutAttemptId !== expectedAttemptId) {
+          return { success: false, reason: 'CHECKOUT_RECOVERY_PENDING' };
+        }
         if (order) {
-          const nextOrders = new Map(state.activeOrders);
+          const nextOrders = new Map(latest.activeOrders);
           nextOrders.set(orderId, {
             ...order,
             ...clearedCheckoutAttempt,
@@ -2054,7 +2085,7 @@ export const useActiveOrders = create(
           set({
             activeOrders: nextOrders,
             isCurrentOrderLocked:
-              state.currentOrderId === orderId ? false : state.isCurrentOrderLocked
+              latest.currentOrderId === orderId ? false : latest.isCurrentOrderLocked
           });
         }
 

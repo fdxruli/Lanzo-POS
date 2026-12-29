@@ -105,6 +105,48 @@ describe('financial intent diagnostics', () => {
     expect(diagnostic.actionCandidates.refreshReceipt).toBe(false);
   });
 
+  it('sanitizes only a real receipt mismatch and keeps completed projection actions scoped', () => {
+    const source = row({ operationType: 'sale.cashier', receiptDiscrepancy: 'FINANCIAL_RECEIPT_MISMATCH' });
+    const diagnostic = toFinancialIntentDiagnostic(source, { currentTime: NOW });
+    expect(diagnostic).toMatchObject({
+      receiptDiscrepancy: true,
+      healthStatus: FINANCIAL_DIAGNOSTIC_HEALTH.RECEIPT_DISCREPANCY,
+      financialStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      actionCandidates: { refreshReceipt: false, retryProjection: false }
+    });
+    expect(getFinancialIntentOperationalGuidance(diagnostic)).toBe(
+      'Venta confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.'
+    );
+    const text = buildFinancialDiagnosticText(diagnostic);
+    expect(text).toContain('Venta confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.');
+    expect(text).not.toContain('FINANCIAL_RECEIPT_MISMATCH');
+
+    const pendingProjection = toFinancialIntentDiagnostic(row({
+      operationType: 'sale.cashier', projectionStatus: 'PENDING', receiptDiscrepancy: 'FINANCIAL_RECEIPT_MISMATCH'
+    }), { currentTime: NOW });
+    expect(pendingProjection).toMatchObject({
+      healthStatus: FINANCIAL_DIAGNOSTIC_HEALTH.PROJECTION_ATTENTION,
+      receiptDiscrepancy: true,
+      actionCandidates: { refreshReceipt: false, retryProjection: true }
+    });
+  });
+
+  it('labels cash receipt discrepancies as confirmed operations', () => {
+    const cash = toFinancialIntentDiagnostic(row({
+      operationType: 'cash.movement', receiptDiscrepancy: 'FINANCIAL_RECEIPT_MISMATCH'
+    }), { currentTime: NOW });
+    const expected = 'Operación confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.';
+    expect(getFinancialIntentOperationalGuidance(cash)).toBe(expected);
+    expect(buildFinancialDiagnosticText(cash)).toContain(expected);
+  });
+
+  it('does not recognize arbitrary receipt discrepancy values or expose them in the DTO', () => {
+    const diagnostic = toFinancialIntentDiagnostic(row({ receiptDiscrepancy: 'private arbitrary payload' }), { currentTime: NOW });
+    expect(diagnostic.receiptDiscrepancy).toBe(false);
+    expect(diagnostic.healthStatus).toBe(FINANCIAL_DIAGNOSTIC_HEALTH.HEALTHY);
+    expect(JSON.stringify(diagnostic)).not.toContain('private arbitrary payload');
+  });
+
   it('only exposes its allowlisted DTO and masks K/H without changing durable values', () => {
     const source = row();
     const diagnostic = toFinancialIntentDiagnostic(source, { currentTime: NOW });

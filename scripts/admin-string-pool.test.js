@@ -19,6 +19,8 @@ it('shares only values, leaving property names, imports and directives intact', 
   const property = fn.body.body[1].argument.properties[0];
   expect(property.key.value).toBe('Texto histórico repetido');
   expect(property.value.arguments[0].name).toBe(pool.declarations[0].id.name);
+  expect(transform(source, 'index').code).not.toBe(source);
+  expect(transform(source, 'useAppStore').code).not.toBe(source);
   expect(transform(source, 'vendor_react')).toBeNull();
   expect(transform(source, 'App', true)).toBeNull();
   expect(transform('let $$Q0;' + source)).toBeNull();

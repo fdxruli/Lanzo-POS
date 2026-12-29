@@ -127,7 +127,7 @@ const parkDurablePendingCloudCheckout = async (snapshot, result, mode, verificat
             || (result?.financialIdempotencyKey && order.checkoutFinancialIdempotencyKey !== result.financialIdempotencyKey))) return null;
         const intent = await intents.get(order.checkoutFinancialIntentId);
         if (!hasBoundDispatchedDirectReview(order, intent)
-            || (await checkoutIntentsForOrder(intents, orderId)).length !== 1) return null;
+            || (await checkoutIntentsForOrder(intents, orderId, order, actorHandle)).length !== 1) return null;
         // Preserve the old explicit BLOCKED verification; other classifications
         // are only accepted for checkouts created under this release.
         if (historical ? !checkoutLeaseAllowsParking(intent) || intent.status !== 'BLOCKED' || intent.lastReceiptStatus !== 'BLOCKED'
@@ -782,10 +782,10 @@ export function usePosCheckout({
         try {
             const sales = db.table(STORES.SALES);
             const intents = db.table(STORES.FINANCIAL_INTENTS);
-            const evidence = await db.transaction('r', sales, intents, async () => ({
-                order: await sales.get(snapshot.orderId),
-                intents: await checkoutIntentsForOrder(intents, snapshot.orderId)
-            }));
+            const evidence = await db.transaction('r', sales, intents, async () => {
+                const order = await sales.get(snapshot.orderId);
+                return { order, intents: await checkoutIntentsForOrder(intents, snapshot.orderId, order, handle) };
+            });
             const order = evidence.order;
             return Boolean(isLive() && order?.isLockedForCheckout === true
                 && order.checkoutAttemptId === snapshot.checkoutAttemptId
@@ -879,10 +879,6 @@ export function usePosCheckout({
                     if (persisted?.checkoutFinancialIntentId && persisted.status === 'open') throw new Error('CHECKOUT_FINANCIAL_PENDING');
                     if (snapshot.presentationFinancialStarted && isDirectCheckoutDraft(memoryOrder)
                         && persisted?.status === 'closed') throw new Error('CHECKOUT_COMMITTED_REVIEW_REQUIRED');
-                    if (snapshot.presentationFinancialStarted && isDirectCheckoutDraft(persisted)
-                        && (await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), snapshot.orderId)).length) {
-                        throw new Error('CHECKOUT_FINANCIAL_PENDING');
-                    }
                     if (snapshot.origin === 'ecommerce') snapshot.presentationHandle?.assertCurrent('pos');
                     unlockResult = await useActiveOrders.getState().unlockOrder(snapshot.orderId, { expectedAttemptId: snapshot.checkoutAttemptId });
                     if (unlockResult?.success === false) {
@@ -890,15 +886,14 @@ export function usePosCheckout({
                     }
                 };
 
-                if (snapshot.origin === 'ecommerce') {
-                    // The order store releases ecommerce checkout ownership in its
-                    // own transaction and checks the expected checkout attempt there.
+                const draft = useActiveOrders.getState().activeOrders.get(snapshot.orderId);
+                if (snapshot.origin === 'ecommerce' || draft?.checkoutRecoveryVersion) {
+                    // The store commits the appropriate release before publishing
+                    // an editable order. Never clear a direct attempt separately.
                     await unlock();
                 } else {
                     const sales = db.table(STORES.SALES);
-                    const tables = snapshot.presentationFinancialStarted && isDirectCheckoutDraft(useActiveOrders.getState().activeOrders.get(snapshot.orderId))
-                        ? [sales, db.table(STORES.FINANCIAL_INTENTS)] : [sales];
-                    await db.transaction('rw', ...tables, async () => {
+                    await db.transaction('rw', sales, async () => {
                         await unlock();
                         if (ownershipResult === 'owned' && await sales.get(snapshot.orderId)) {
                             await sales.update(snapshot.orderId, {
@@ -925,7 +920,7 @@ export function usePosCheckout({
                 }
 
                 forgetPrepaymentCheckout(snapshot.orderId, snapshot.checkoutAttemptId);
-                setCheckoutAttemptOwnerInMemory(snapshot.orderId, null);
+                if (!draft?.checkoutRecoveryVersion) setCheckoutAttemptOwnerInMemory(snapshot.orderId, null);
                 snapshot.lockReleased = true;
                 snapshot.lockOwnedByCheckout = false;
                 snapshot.lockReleaseInFlight = false;
@@ -1396,7 +1391,7 @@ export function usePosCheckout({
                     return { success: true, code: 'CHECKOUT_RECOVERED_UNSENT' };
                 }
             }
-            const intents = await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), orderId);
+            const intents = await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), orderId, durableOrder, actorHandle);
             actorHandle.assertCurrent('pos');
             const intent = intents.length === 1 ? intents[0] : null;
             if (hasDirectEvidenceMismatch(durableOrder, intents, actorHandle)) {

@@ -60,6 +60,12 @@ vi.mock('../../../services/db/dexie', () => ({
     transaction: vi.fn(async (...args) => args.at(-1)()),
     table: vi.fn((name) => ({
       bulkGet: vi.fn(async (ids) => ids.map(id => mocks.catalog.get(id))),
+      toArray: vi.fn(async () => {
+        const gate = name === 'intents' ? mocks.intentReadGate : null;
+        if (name === 'intents') mocks.intentReadGate = null;
+        if (gate) await gate;
+        return Array.from((name === 'intents' ? mocks.intents : mocks.sales).values());
+      }),
       get: vi.fn(async (id) => {
         if (name === 'sales' && mocks.salesUnavailable) throw new Error('IndexedDB unavailable');
         return (name === 'intents' ? mocks.intents : mocks.sales).get(id) || null;
