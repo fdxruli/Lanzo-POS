@@ -2297,10 +2297,10 @@ const runDirectBlockedContinuityProbe = async (browser, conflict = false) => {
     assert.equal(financialCalls().slice(writersBefore).filter(call=>call.saleId===rejectedId).length,1);
     await directPage.screenshot({path:join(output,tag+'-reloaded.png'),fullPage:true});
     evidence.steps.push({
-      name:conflict?'Direct prospective CONFLICT FIN01: genuine SQL rejection, reload, verification and independent sale':'Direct historical BLOCKED FIN01: genuine SQL rejection, verification, independent sale and reload',
+      name:conflict?'Direct prospective CONFLICT FIN01: genuine SQL rejection, passive recovery, independent sale and reload':'Direct historical BLOCKED FIN01: genuine SQL rejection, passive recovery, independent sale and reload',
       status:'PASS',fault:'P0001 '+rejectionMessage+' without rollback detail; disposable scoped trigger',
       ...(conflict?{actorHandoffGuardVerified:true,pwaCartAndOwnershipGuardsVerified:true}:{}),
-      oldSlot:legacy.commercialCount,verifiedSlot:verified.commercialCount,reloadedSlot:final.commercialCount,
+      recoveredSlot:recovered.commercialCount,reloadedSlot:final.commercialCount,
       historicalLedgerAndOrderUnchanged:true,rejectedSaleEffects:rejectedAfter,independentSale:sold
     });
   } catch (error) {
