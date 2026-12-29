@@ -328,15 +328,17 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
   });
 
   itWithAdminBuild('loads the cloud-only pharmacy wallet from Fidelización without adding it to the offline shell', async () => {
-    const [page, settings, app, inventory, emittedAssets] = await Promise.all([
+    const [page, settings, app, manager, inventory, emittedAssets] = await Promise.all([
       readProjectFile('src/pages/PharmacyLoyaltyPage.jsx'),
       readProjectFile('src/components/settings/OperationalSettings.jsx'),
       readProjectFile('src/App.jsx'),
+      readProjectFile('src/components/settings/PharmacyWalletSettings.jsx'),
       precacheInventory(),
       walk('dist/assets').then((assets) => assets.map((asset) => asset.replace(/^dist\//, ''))),
     ]);
     const loyaltyPageChunks = emittedAssets.filter((asset) => /^assets\/PharmacyLoyaltyPage-[^/]+\.js$/.test(asset));
     const walletChunks = emittedAssets.filter((asset) => /^assets\/PharmacyWalletSettings-[^/]+\.(?:js|css)$/.test(asset));
+    const exclusionManagerChunks = emittedAssets.filter((asset) => /^assets\/LoyaltyExclusionManager-[^/]+\.(?:js|css)$/.test(asset));
     const walletTenderChunks = emittedAssets.filter((asset) => /^assets\/LoyaltyWalletTender-[^/]+\.js$/.test(asset));
     const precached = inventory.uniqueUrls.join('\n');
 
@@ -349,6 +351,10 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     expect(walletChunks.some((asset) => asset.endsWith('.js'))).toBe(true);
     expect(walletChunks.some((asset) => asset.endsWith('.css'))).toBe(true);
     for (const asset of walletChunks) expect(precached).not.toContain(asset);
+    expect(manager).toContain("lazy(() => import('./LoyaltyExclusionManager')");
+    expect(exclusionManagerChunks.some((asset) => asset.endsWith('.js'))).toBe(true);
+    expect(exclusionManagerChunks.some((asset) => asset.endsWith('.css'))).toBe(true);
+    for (const asset of exclusionManagerChunks) expect(precached).not.toContain(asset);
     expect(walletTenderChunks).toHaveLength(1);
     for (const asset of walletTenderChunks) expect(precached).not.toContain(asset);
     expect(app).toContain("lazyRetry(() => import('./pages/PharmacyLoyaltyPage'), 'PharmacyLoyaltyPage')");
