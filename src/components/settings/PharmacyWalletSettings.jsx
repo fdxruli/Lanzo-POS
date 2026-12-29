@@ -252,8 +252,7 @@ const settingsAuthoritySignature = (actorHandle, contextKey, licenseKey) => JSON
     databaseName: actorHandle?.tenant?.databaseName || null,
     generation: actorHandle?.tenant?.generation ?? null
   },
-  deviceRef: actorHandle?.deviceRef || null,
-  authorizationExpiresAt: actorHandle?.authorizationExpiresAt || null
+  deviceRef: actorHandle?.deviceRef || null
 });
 
 export default function PharmacyWalletSettings({ licenseKey, contextKey = licenseKey, captureSettingsAction }) {

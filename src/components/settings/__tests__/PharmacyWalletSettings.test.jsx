@@ -58,12 +58,14 @@ const settingsHandle = ({
   sessionId = 'session-a',
   generation = 7,
   permissions = ['settings_controls'],
+  authorizationExpiresAt = null,
   tenant = { opaqueId: 'tenant-a', databaseName: 'tenant_a', generation: 3 }
 } = {}) => ({
   actorKey,
   sessionId,
   generation,
   permissions,
+  authorizationExpiresAt,
   tenant,
   assertCurrent: vi.fn()
 });
@@ -994,7 +996,7 @@ describe('PharmacyWalletSettings', () => {
 
   it('preserves a dirty draft when the capture callback refreshes with the same effective authority', async () => {
     const user = userEvent.setup();
-    const handle = settingsHandle();
+    const handle = settingsHandle({ authorizationExpiresAt: '2026-12-30T10:00:00.000Z' });
     const captureSettingsAction = vi.fn(() => handle);
     mocks.getPolicy.mockResolvedValue({
       success: true, program_status: 'draft', policy_version: 7,
@@ -1010,7 +1012,7 @@ describe('PharmacyWalletSettings', () => {
     expect(screen.getByText('Versión 7')).toBeInTheDocument();
     expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
 
-    const refreshedHandle = settingsHandle();
+    const refreshedHandle = settingsHandle({ authorizationExpiresAt: '2027-01-06T10:00:00.000Z' });
     const refreshedCapture = vi.fn(() => refreshedHandle);
     view.rerenderWallet({
       licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction: refreshedCapture
