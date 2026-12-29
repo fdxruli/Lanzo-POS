@@ -105,6 +105,17 @@ describe('UpdatePrompt controlled activation', () => {
     expect(useAppStore.getState().updateAvailable).toBe(true);
   });
 
+  it('keeps the deferred controller as the target while a newer worker is also waiting', async () => {
+    render(<UpdatePrompt />);
+    act(() => worker.listener({
+      registered: true, installing: false, waiting: true, waitingId: 'build-c',
+      active: true, error: false, reloadDeferred: true, updateId: 'build-b',
+    }));
+    expect(useAppStore.getState().updateId).toBe('build-b');
+    fireEvent.click(screen.getByRole('button', { name: /actualizar ahora/i }));
+    await vi.waitFor(() => expect(worker.activate).toHaveBeenCalledWith('build-b'));
+  });
+
   it('activates only after the user presses the update action', async () => {
     render(<UpdatePrompt />);
     act(() => worker.listener({

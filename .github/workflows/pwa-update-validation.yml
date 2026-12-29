@@ -5,6 +5,8 @@ on:
     paths:
       - 'src/pwa/**'
       - 'src/components/common/Update*'
+      - 'src/components/common/AppBootRecovery.jsx'
+      - 'src/components/common/AppBootRecovery.test.jsx'
       - 'src/components/common/PosApplicationBootstrap.jsx'
       - 'src/components/common/__tests__/PosApplicationBootstrap.coldAppImport.test.jsx'
       - 'src/architecture/__tests__/vercelPrebuiltDeployment.test.js'
@@ -54,6 +56,7 @@ jobs:
         run: >-
           npx vitest run src/pwa/__tests__ src/store/slices/createPWASlice.test.js
           src/components/common/UpdatePrompt.test.jsx src/components/common/UpdateControls.test.jsx
+          src/components/common/AppBootRecovery.test.jsx
           src/components/common/__tests__/PosApplicationBootstrap.coldAppImport.test.jsx
           src/services/sync/__tests__/posSyncOrchestrator.lifecycle.test.js
           src/architecture/__tests__/vercelPrebuiltDeployment.test.js
@@ -76,6 +79,10 @@ jobs:
           UPDATE_QA_OUTPUT: ${{ runner.temp }}/lanzo-update-browser
           UPDATE_QA_BASELINE_REF: ${{ github.event.pull_request.base.sha }}
           UPDATE_QA_CANDIDATE_REF: ${{ github.event.pull_request.head.sha }}
+      - name: Worker identity authorization in Chromium
+        run: node scripts/qa/pwa-updates/worker-identity.browser.mjs
+        env:
+          UPDATE_QA_PLAYWRIGHT: ${{ runner.temp }}/lanzo-update-qa/node_modules/playwright/index.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

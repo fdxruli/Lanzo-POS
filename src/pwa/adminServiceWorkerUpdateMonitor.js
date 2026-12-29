@@ -69,7 +69,7 @@ export function requestAdminServiceWorkerUpdateCheck({
     const result = {
       status: 'offline', documentStatus: 'unknown', workerStatus: 'unknown',
       documentVerified: false, installationVerified: false, workerIdentityVerified: false,
-      publishedBuild: null, checkedAt: null,
+      publishedBuild: null, checkedAt: null, waitingBuildId: null, controllerBuildId: null,
     };
     publish(result);
     return Promise.resolve(result);
@@ -82,7 +82,7 @@ export function requestAdminServiceWorkerUpdateCheck({
   publish({
     status: 'checking', documentStatus: 'unknown', workerStatus: 'unknown',
     documentVerified: false, installationVerified: false, workerIdentityVerified: false,
-    publishedBuild: null, checkedAt: null,
+    publishedBuild: null, checkedAt: null, waitingBuildId: null, controllerBuildId: null,
   });
   const abort = new AbortController();
   let timer;
@@ -125,7 +125,7 @@ export function requestAdminServiceWorkerUpdateCheck({
     let workerStatus;
     if (!serviceWorker) workerStatus = 'unsupported';
     else if (registration?.installing?.state === 'installing' || worker.installing) workerStatus = 'installing';
-    else if (registration?.waiting || worker.waiting) workerStatus = 'waiting';
+    else if (registration?.waiting || worker.waiting) workerStatus = worker.waitingId ? 'waiting' : 'waiting-unidentified';
     else if (!controller) workerStatus = registration?.active ? 'activation-pending' : 'uncontrolled';
     else if (!worker.controllerId) workerStatus = 'unidentified';
     else if (worker.controllerId !== runningBuildId) workerStatus = 'different';
@@ -134,6 +134,7 @@ export function requestAdminServiceWorkerUpdateCheck({
     let status;
     if (worker.reloadDeferred) status = 'pending';
     else if (workerStatus === 'waiting') status = 'waiting';
+    else if (workerStatus === 'waiting-unidentified') status = 'waiting-unverified';
     else if (workerStatus === 'installing') status = 'installing';
     else if (workerStatus === 'unsupported') status = documentStatus === 'outdated' ? 'available' : 'current';
     else if (workerStatus === 'activation-pending') status = 'activation-pending';
@@ -152,7 +153,11 @@ export function requestAdminServiceWorkerUpdateCheck({
     return {
       status, publishedBuild: build, checkedAt, documentStatus, workerStatus,
       documentVerified, installationVerified: workerStatus === 'current',
-      workerIdentityVerified: Boolean(worker.waitingId || worker.controllerId),
+      waitingBuildId: workerStatus === 'waiting' ? worker.waitingId : null,
+      controllerBuildId: worker.controllerId || null,
+      workerIdentityVerified: workerStatus === 'waiting'
+        ? Boolean(worker.waitingId)
+        : ['current', 'different'].includes(workerStatus) && Boolean(worker.controllerId),
     };
   };
   const promise = Promise.race([check(), timeout])
@@ -161,7 +166,7 @@ export function requestAdminServiceWorkerUpdateCheck({
       status: navigatorTarget?.onLine === false ? 'offline' : 'error',
       documentStatus: 'unknown', workerStatus: 'unknown',
       documentVerified: false, installationVerified: false, workerIdentityVerified: false,
-      publishedBuild: null, checkedAt: null,
+      publishedBuild: null, checkedAt: null, waitingBuildId: null, controllerBuildId: null,
       });
     })
     .then(result => { publish(result); return result; })
@@ -220,6 +225,7 @@ export function resetAdminServiceWorkerUpdateMonitorForTests() {
     status: 'idle', publishedBuild: null, checkedAt: null,
     documentStatus: 'unknown', workerStatus: 'unknown',
     documentVerified: false, installationVerified: false, workerIdentityVerified: false,
+    waitingBuildId: null, controllerBuildId: null,
   };
   listeners.clear();
 }

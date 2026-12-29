@@ -16,16 +16,18 @@ const UpdatePrompt = ({ isSuppressed = false } = {}) => {
   const showUpdateModal = useAppStore((state) => state.showUpdateModal);
   const updateError = useAppStore((state) => state.updateError);
   const isUpdating = useAppStore((state) => state.isUpdating);
+  const updateId = useAppStore((state) => state.updateId);
   const setUpdateAvailable = useAppStore((state) => state.setUpdateAvailable);
   const setTriggerUpdate = useAppStore((state) => state.setTriggerUpdate);
   const closeUpdateModal = useAppStore((state) => state.closeUpdateModal);
   const runUpdate = useAppStore((state) => state.runUpdate);
 
   useEffect(() => {
-    setTriggerUpdate(() => {
+    setTriggerUpdate((expectedBuildId) => {
       const state = getAdminServiceWorkerState();
       return state.waiting || state.reloadDeferred
-        ? activateAdminServiceWorkerUpdate() : reloadAdminWebUpdate();
+        ? activateAdminServiceWorkerUpdate(expectedBuildId)
+        : reloadAdminWebUpdate(expectedBuildId);
     });
 
     return () => {
@@ -35,16 +37,20 @@ const UpdatePrompt = ({ isSuppressed = false } = {}) => {
 
   useEffect(() => {
     const applyWorkerState = (workerState) => {
-      const needsIdentityCheck = (workerState.waiting && !workerState.waitingId)
-        || (workerState.reloadDeferred && !workerState.updateId);
+      const deferredAuthorized = workerState.reloadDeferred && Boolean(workerState.updateId);
+      const needsIdentityCheck = !deferredAuthorized && ((workerState.waiting && !workerState.waitingId)
+        || (workerState.reloadDeferred && !workerState.updateId));
+      const waitingAuthorized = workerState.waiting && Boolean(workerState.waitingId);
+      const documentOnlyAuthorized = !workerState.waiting && !workerState.reloadDeferred
+        && Boolean(workerState.updateId) && !navigator.serviceWorker?.controller;
       if (needsIdentityCheck) {
         setWaitingUnverified(true);
         setUpdateAvailable(false);
-      } else if (workerState.waiting || workerState.reloadDeferred || workerState.updateId) {
+      } else if (waitingAuthorized || deferredAuthorized || documentOnlyAuthorized) {
         setWaitingUnverified(false);
         setIdentityCheck(null);
-        setUpdateAvailable(true, workerState.updateId);
-      } else if (workerState.registered && workerState.active && !workerState.installing) {
+        setUpdateAvailable(true, deferredAuthorized ? workerState.updateId : workerState.waitingId || workerState.updateId);
+      } else if (workerState.registered || workerState.updateId) {
         setWaitingUnverified(false);
         setUpdateAvailable(false);
       }
@@ -109,7 +115,7 @@ const UpdatePrompt = ({ isSuppressed = false } = {}) => {
         type="button"
         className="ui-button ui-button--primary ui-button--block update-prompt__action"
         onClick={runUpdate}
-        disabled={isUpdating}
+        disabled={isUpdating || !updateId}
       >
         <RefreshCw size={16} />
         {isUpdating ? 'Actualizando...' : 'Actualizar ahora'}
