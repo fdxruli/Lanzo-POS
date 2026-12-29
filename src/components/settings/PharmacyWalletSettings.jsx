@@ -10,6 +10,7 @@ import {
   LOYALTY_EXCLUSION_POLICY_FIELDS,
   validateStoredExclusionIds
 } from '../../services/salesCloud/loyaltyWalletExclusionDraft';
+import { classifySettingsAuthorityLoss } from '../../services/auth/settingsAuthorityLoss';
 import { useNavigationGuard } from '../../hooks/useNavigationGuard';
 import './PharmacyWalletSettings.css';
 
@@ -253,6 +254,8 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   const [confirmationText, setConfirmationText] = useState('');
   const transitionOperationRef = useRef(null);
   const confirmationInputRef = useRef(null);
+  const authorityEpochRef = useRef(0);
+  const authorityLostContextRef = useRef(null);
   const closedDraftPending = state.status === 'closed' && state.dirty;
   const closedDraftNavigationMessage = 'El programa está cerrado. El borrador se conserva para revisión, pero no puede guardarse. Salir descartará el borrador.';
   const exclusionIdsByType = useMemo(() => ({
@@ -263,6 +266,9 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
 
   const handleAuthorityLost = useCallback((expectedContextKey, reason) => {
     if (expectedContextKey !== requestContextKey) return;
+    if (authorityLostContextRef.current === expectedContextKey) return;
+    authorityEpochRef.current += 1;
+    authorityLostContextRef.current = expectedContextKey;
     transitionOperationRef.current = null;
     setPendingTransition(null);
     setConfirmationText('');
@@ -300,6 +306,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   });
 
   const updateExclusionIds = (type, nextIds, actorHandle) => {
+    if (authorityLostContextRef.current === requestContextKey) return;
     const field = LOYALTY_EXCLUSION_POLICY_FIELDS[type];
     if (!field) return;
     try {
@@ -328,6 +335,8 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
 
   useEffect(() => {
     let active = true;
+    const authorityEpoch = authorityEpochRef.current;
+    authorityLostContextRef.current = null;
     transitionOperationRef.current = null;
     setPendingTransition(null);
     setConfirmationText('');
@@ -345,9 +354,16 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       getLoyaltyProgramPolicy({ licenseKey, actorHandle: handle }),
       getLoyaltyFin01Compatibility({ licenseKey, actorHandle: handle })
     ]).then(([policyRead, compatibilityRead]) => {
+      if (!active || authorityEpoch !== authorityEpochRef.current) return;
       handle.assertCurrent('settings_controls');
-      if (!active) return;
       if (policyRead.status === 'rejected') throw policyRead.reason;
+      if (compatibilityRead.status === 'rejected') {
+        const authorityReason = classifySettingsAuthorityLoss(compatibilityRead.reason);
+        if (authorityReason) {
+          handleAuthorityLost(requestContextKey, authorityReason);
+          return;
+        }
+      }
       if (compatibilityRead.status === 'rejected' && isPharmacyLicenseRequired(compatibilityRead.reason)) {
         setState({
           ...createInitialState(requestContextKey),
@@ -359,6 +375,11 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       }
       const result = policyRead.value;
       if (result?.success !== true) {
+        const authorityReason = classifySettingsAuthorityLoss(result);
+        if (authorityReason) {
+          handleAuthorityLost(requestContextKey, authorityReason);
+          return;
+        }
         if (isPharmacyLicenseRequired(result)) {
           setState({
             ...createInitialState(requestContextKey),
@@ -394,13 +415,14 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         contextKey: requestContextKey
       });
     }).catch((error) => {
-      if (!active) return;
+      if (!active || authorityEpoch !== authorityEpochRef.current) return;
+      const authorityReason = classifySettingsAuthorityLoss(error);
+      if (authorityReason) {
+        handleAuthorityLost(requestContextKey, authorityReason);
+        return;
+      }
       try { handle.assertCurrent('settings_controls'); } catch {
-        setState({
-          ...createInitialState(requestContextKey),
-          loading: false,
-          loadError: 'La sesión o el permiso de configuración cambió. Vuelve a verificar tu acceso.'
-        });
+        handleAuthorityLost(requestContextKey, 'context');
         return;
       }
       if (isPharmacyLicenseRequired(error)) {
@@ -419,7 +441,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       });
     });
     return () => { active = false; };
-  }, [captureSettingsAction, licenseKey, requestContextKey, retryCount]);
+  }, [captureSettingsAction, handleAuthorityLost, licenseKey, requestContextKey, retryCount]);
 
   useEffect(() => {
     if (pendingTransition) confirmationInputRef.current?.focus();
@@ -447,8 +469,14 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   }));
 
   const save = async (event) => {
+    if (event.target !== event.currentTarget) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     event.preventDefault();
-    if (state.saving || state.transitioning || state.loading || state.unavailable || state.loadError || state.status === 'closed' || state.versionConflict) return;
+    if (authorityLostContextRef.current === requestContextKey
+      || state.saving || state.transitioning || state.loading || state.unavailable || state.loadError || state.status === 'closed' || state.versionConflict) return;
     if (Object.keys(validatePolicy(state.policy)).length > 0) return;
     let handle;
     try {
@@ -486,11 +514,12 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
     setState((current) => current.contextKey === requestContextKey
       ? { ...current, saving: true, error: null, saved: false }
       : current);
+    const authorityEpoch = authorityEpochRef.current;
     try {
       const result = await saveLoyaltyProgramPolicy({
         licenseKey, expectedVersion: state.version, policy, actorHandle: handle
       });
-      if (!isRequestContextCurrent()) return;
+      if (!isRequestContextCurrent() || authorityEpoch !== authorityEpochRef.current) return;
       handle.assertCurrent('settings_controls');
       if (result?.success !== true) {
         throw result || new Error('LOYALTY_POLICY_SAVE_FAILED');
@@ -510,9 +539,14 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         }
       }));
     } catch (error) {
-      if (!isRequestContextCurrent()) return;
+      if (!isRequestContextCurrent() || authorityEpoch !== authorityEpochRef.current) return;
+      const authorityReason = classifySettingsAuthorityLoss(error);
+      if (authorityReason) {
+        handleAuthorityLost(requestContextKey, authorityReason);
+        return;
+      }
       try { handle.assertCurrent('settings_controls'); } catch {
-        handleAuthorityLost(requestContextKey, 'permission');
+        handleAuthorityLost(requestContextKey, 'context');
         return;
       }
       if (isPharmacyLicenseRequired(error)) {
@@ -532,7 +566,8 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   };
 
   const requestTransition = async (transition) => {
-    if (state.saving || state.transitioning || state.loading || state.unavailable || state.loadError || state.dirty) return;
+    if (authorityLostContextRef.current === requestContextKey
+      || state.saving || state.transitioning || state.loading || state.unavailable || state.loadError || state.dirty) return;
     let handle;
     try {
       handle = captureSettingsAction('settings_controls');
@@ -562,6 +597,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
     setState((current) => current.contextKey === requestContextKey
       ? { ...current, transitioning: true, error: null, saved: false }
       : current);
+    const authorityEpoch = authorityEpochRef.current;
     try {
       const result = await transitionLoyaltyProgram({
         licenseKey,
@@ -572,9 +608,15 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         confirmation,
         actorHandle: handle
       });
-      if (!isRequestContextCurrent()) return;
+      if (!isRequestContextCurrent() || authorityEpoch !== authorityEpochRef.current) return;
       handle.assertCurrent('settings_controls');
       if (result?.success !== true) {
+        const authorityReason = classifySettingsAuthorityLoss(result);
+        if (authorityReason) {
+          transitionOperationRef.current = null;
+          handleAuthorityLost(requestContextKey, authorityReason);
+          return;
+        }
         // A returned rejection is definitive and audited; an explicit retry
         // after the operator resolves its cause needs a fresh idempotency key.
         transitionOperationRef.current = null;
@@ -624,7 +666,13 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         }
       }));
     } catch (error) {
-      if (!isRequestContextCurrent()) return;
+      if (!isRequestContextCurrent() || authorityEpoch !== authorityEpochRef.current) return;
+      const authorityReason = classifySettingsAuthorityLoss(error);
+      if (authorityReason) {
+        transitionOperationRef.current = null;
+        handleAuthorityLost(requestContextKey, authorityReason);
+        return;
+      }
       try { handle.assertCurrent('settings_controls'); } catch {
         transitionOperationRef.current = null;
         setPendingTransition(null);

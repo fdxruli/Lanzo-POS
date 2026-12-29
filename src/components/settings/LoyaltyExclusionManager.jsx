@@ -1,14 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   resolveLoyaltyExclusions,
   searchLoyaltyExclusionCatalog
 } from '../../services/salesCloud/loyaltyWalletExclusionCatalog';
-import {
-  ACTOR_RUNTIME_ERROR_CODES,
-  isActorRuntimeError
-} from '../../services/auth/actorRuntimeController';
-import { classifyActorAuthorityError } from '../../services/auth/actorAuthorityErrors';
+import { classifySettingsAuthorityLoss } from '../../services/auth/settingsAuthorityLoss';
 import {
   addVerifiedCloudExclusion,
   LOYALTY_EXCLUSION_LIMIT,
@@ -42,25 +38,6 @@ const errorCodeOf = (error) => [error?.code, error?.message, error?.details]
   .filter((value) => typeof value === 'string').join(' ').toUpperCase();
 
 const isAbort = (error, signal) => signal?.aborted || error?.name === 'AbortError';
-const authorityLossReason = (error) => {
-  const code = errorCodeOf(error);
-  if (code.includes('LOYALTY_PHARMACY_PRO_CLOUD_REQUIRED') || code.includes('PHARMACY_PRO_CLOUD_REQUIRED')) return 'license';
-
-  const classification = classifyActorAuthorityError(error);
-  if (classification?.kind === 'permission_denied') return 'permission';
-  if (classification?.kind === 'session_required' || classification?.kind === 'device_auth'
-    || classification?.kind === 'foreign_tab' || classification?.kind === 'logout') return 'session';
-  if (classification) return 'context';
-
-  // Runtime errors are authority failures even when captureSettingsAction
-  // rejected before a handle was returned and no RPC had started.
-  if (isActorRuntimeError(error) || Object.values(ACTOR_RUNTIME_ERROR_CODES).some((value) => code.includes(value))) {
-    return code.includes(ACTOR_RUNTIME_ERROR_CODES.PERMISSION_DENIED) ? 'permission'
-      : code.includes(ACTOR_RUNTIME_ERROR_CODES.SESSION_REQUIRED) ? 'session' : 'context';
-  }
-  return null;
-};
-
 const friendlyCatalogError = (error) => {
   const code = errorCodeOf(error);
   if (code.includes('LOYALTY_EXCLUSION_CATALOG_QUERY_TOO_SHORT')) {
@@ -108,6 +85,7 @@ export default function LoyaltyExclusionManager({
   const [searchState, setSearchState] = useState({ status: 'idle', error: null, nextCursor: null, cursorReset: false, verified: false });
   const [loadingMore, setLoadingMore] = useState(false);
   const [additionError, setAdditionError] = useState('');
+  const [authorityLost, setAuthorityLost] = useState(false);
   const [reloadSearchCount, setReloadSearchCount] = useState(0);
   const [returnFocus, setReturnFocus] = useState(false);
   const [storedVisibleCounts, setStoredVisibleCounts] = useState({ product: STORED_REFERENCE_PAGE_SIZE, category: STORED_REFERENCE_PAGE_SIZE, laboratory: STORED_REFERENCE_PAGE_SIZE });
@@ -117,14 +95,24 @@ export default function LoyaltyExclusionManager({
   const searchGenerationRef = useRef(0);
   const activeControllersRef = useRef(new Set());
   const resolutionCacheRef = useRef(null);
+  const authorityLostRef = useRef(false);
 
   const counts = Object.fromEntries(LOYALTY_EXCLUSION_TYPES.map((type) => [type, idsByType?.[type]?.length || 0]));
   const totalCount = Object.values(counts).reduce((total, count) => total + count, 0);
   const hasStoredIds = totalCount > 0;
 
+  const reportAuthorityLost = useCallback((reason) => {
+    if (authorityLostRef.current) return;
+    authorityLostRef.current = true;
+    setAuthorityLost(true);
+    setOpen(false);
+    onAuthorityLost?.(contextKey, reason);
+  }, [contextKey, onAuthorityLost]);
+
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
+    if (authorityLost) return () => { active = false; controller.abort(); };
     const ids = Object.fromEntries(LOYALTY_EXCLUSION_TYPES.map((type) => [type, idsByType?.[type] || []]));
     if (!Object.values(ids).some((entries) => entries.length > 0)) {
       resolutionCacheRef.current = null;
@@ -137,7 +125,7 @@ export default function LoyaltyExclusionManager({
       actorHandle = captureSettingsAction('settings_controls');
       actorHandle.assertCurrent('settings_controls');
     } catch (error) {
-      if (active) onAuthorityLost?.(contextKey, authorityLossReason(error) || 'context');
+      if (active) reportAuthorityLost(classifySettingsAuthorityLoss(error) || 'context');
       return () => { active = false; controller.abort(); };
     }
 
@@ -198,12 +186,12 @@ export default function LoyaltyExclusionManager({
       .catch((error) => {
         if (!active || isAbort(error, controller.signal)) return;
         try { actorHandle.assertCurrent('settings_controls'); } catch (authorityError) {
-          onAuthorityLost?.(contextKey, authorityLossReason(authorityError) || 'context');
+          reportAuthorityLost(classifySettingsAuthorityLoss(authorityError) || 'context');
           return;
         }
-        const reason = authorityLossReason(error);
+        const reason = classifySettingsAuthorityLoss(error);
         if (reason) {
-          onAuthorityLost?.(contextKey, reason);
+          reportAuthorityLost(reason);
           return;
         }
         if (resolutionCacheRef.current?.scopeKey === scopeKey) {
@@ -211,7 +199,7 @@ export default function LoyaltyExclusionManager({
         }
       });
     return () => { active = false; controller.abort(); };
-  }, [captureSettingsAction, contextKey, idsByType, idsByType?.product, idsByType?.category, idsByType?.laboratory, licenseKey, onAuthorityLost]);
+  }, [authorityLost, captureSettingsAction, contextKey, idsByType, idsByType?.product, idsByType?.category, idsByType?.laboratory, licenseKey, reportAuthorityLost]);
 
   useEffect(() => {
     if (!returnFocus || open) return;
@@ -220,15 +208,15 @@ export default function LoyaltyExclusionManager({
   }, [open, returnFocus]);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || authorityLost) return undefined;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     dialogRef.current?.focus();
     return () => { document.body.style.overflow = previousOverflow; };
-  }, [open]);
+  }, [authorityLost, open]);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || authorityLost) return undefined;
     const activeControllers = activeControllersRef.current;
     const generation = ++searchGenerationRef.current;
     activeControllers.forEach((controller) => controller.abort());
@@ -280,16 +268,16 @@ export default function LoyaltyExclusionManager({
       } catch (error) {
         if (!active || isAbort(error, controller.signal) || generation !== searchGenerationRef.current) return;
         if (!actorHandle) {
-          onAuthorityLost?.(contextKey, authorityLossReason(error) || 'context');
+          reportAuthorityLost(classifySettingsAuthorityLoss(error) || 'context');
           return;
         }
         try { actorHandle.assertCurrent('settings_controls'); } catch (authorityError) {
-          onAuthorityLost?.(contextKey, authorityLossReason(authorityError) || 'context');
+          reportAuthorityLost(classifySettingsAuthorityLoss(authorityError) || 'context');
           return;
         }
-        const authorityReason = authorityLossReason(error);
+        const authorityReason = classifySettingsAuthorityLoss(error);
         if (authorityReason) {
-          onAuthorityLost?.(contextKey, authorityReason);
+          reportAuthorityLost(authorityReason);
           return;
         }
         setSearchState({ status: 'error', error: friendlyCatalogError(error), nextCursor: null, cursorReset: false, verified: false });
@@ -303,8 +291,8 @@ export default function LoyaltyExclusionManager({
       controller.abort();
       activeControllers.delete(controller);
     };
-  }, [open, entityType, query, statusFilter, categoryFilter?.id, laboratoryFilter?.id, emptyQueryArmed,
-    reloadSearchCount, licenseKey, contextKey, captureSettingsAction, onAuthorityLost]);
+  }, [authorityLost, open, entityType, query, statusFilter, categoryFilter?.id, laboratoryFilter?.id, emptyQueryArmed,
+    reloadSearchCount, licenseKey, contextKey, captureSettingsAction, reportAuthorityLost]);
 
   useEffect(() => {
     const activeControllers = activeControllersRef.current;
@@ -321,14 +309,14 @@ export default function LoyaltyExclusionManager({
   };
 
   const addItem = (type, item) => {
-    if (readOnly || saving) return;
+    if (authorityLostRef.current || readOnly || saving) return;
     setAdditionError('');
     let actorHandle;
     try {
       actorHandle = captureSettingsAction('settings_controls');
       actorHandle.assertCurrent('settings_controls');
     } catch (error) {
-      onAuthorityLost?.(contextKey, authorityLossReason(error) || 'context');
+      reportAuthorityLost(classifySettingsAuthorityLoss(error) || 'context');
       return;
     }
     const currentIds = idsByType?.[type] || [];
@@ -345,20 +333,20 @@ export default function LoyaltyExclusionManager({
       return;
     }
     try { actorHandle.assertCurrent('settings_controls'); } catch (error) {
-      onAuthorityLost?.(contextKey, authorityLossReason(error) || 'context');
+      reportAuthorityLost(classifySettingsAuthorityLoss(error) || 'context');
       return;
     }
     onChange?.(type, result.ids, actorHandle);
   };
 
   const removeItem = (type, occurrenceIndex) => {
-    if (readOnly || saving) return;
+    if (authorityLostRef.current || readOnly || saving) return;
     let actorHandle;
     try {
       actorHandle = captureSettingsAction('settings_controls');
       actorHandle.assertCurrent('settings_controls');
     } catch (error) {
-      onAuthorityLost?.(contextKey, authorityLossReason(error) || 'context');
+      reportAuthorityLost(classifySettingsAuthorityLoss(error) || 'context');
       return;
     }
     onChange?.(type, (ids) => removeExclusionOccurrence(ids, occurrenceIndex), actorHandle);
@@ -367,7 +355,7 @@ export default function LoyaltyExclusionManager({
   const loadNextPage = async () => {
     const cursor = searchState.nextCursor;
     const generation = searchGenerationRef.current;
-    if (!cursor || loadingMore || !searchState.verified) return;
+    if (authorityLostRef.current || !cursor || loadingMore || !searchState.verified) return;
     const controller = new AbortController();
     activeControllersRef.current.add(controller);
     setLoadingMore(true);
@@ -402,16 +390,16 @@ export default function LoyaltyExclusionManager({
     } catch (error) {
       if (isAbort(error, controller.signal) || generation !== searchGenerationRef.current) return;
       if (!actorHandle) {
-        onAuthorityLost?.(contextKey, authorityLossReason(error) || 'context');
+        reportAuthorityLost(classifySettingsAuthorityLoss(error) || 'context');
         return;
       }
       try { actorHandle.assertCurrent('settings_controls'); } catch (authorityError) {
-        onAuthorityLost?.(contextKey, authorityLossReason(authorityError) || 'context');
+        reportAuthorityLost(classifySettingsAuthorityLoss(authorityError) || 'context');
         return;
       }
-      const authorityReason = authorityLossReason(error);
+      const authorityReason = classifySettingsAuthorityLoss(error);
       if (authorityReason) {
-        onAuthorityLost?.(contextKey, authorityReason);
+        reportAuthorityLost(authorityReason);
         return;
       }
       setSearchState({ status: 'error', error: friendlyCatalogError(error), nextCursor: cursor, cursorReset: false, verified: searchState.verified });
@@ -422,6 +410,7 @@ export default function LoyaltyExclusionManager({
   };
 
   const retrySearch = () => {
+    if (authorityLostRef.current) return;
     if (!normalizedQuery(query)) setEmptyQueryArmed(true);
     setReloadSearchCount((current) => current + 1);
   };
@@ -461,7 +450,7 @@ export default function LoyaltyExclusionManager({
             type="button"
             className="ui-button loyalty-exclusion-manager__remove"
             aria-label={`Retirar ocurrencia ${index + 1} de ${TYPE_SINGULAR[type]}${name ? ` ${name}` : ''}`}
-            disabled={saving}
+            disabled={authorityLost || saving}
             onClick={() => removeItem(type, index)}
           >Retirar</button>}
         </li>;
@@ -532,7 +521,11 @@ export default function LoyaltyExclusionManager({
             >{TYPE_LABELS[type]} <span>{counts[type]}/500</span></button>)}
           </nav>
 
-          <form className="loyalty-exclusion-manager__search" onSubmit={(event) => { event.preventDefault(); retrySearch(); }}>
+          <form className="loyalty-exclusion-manager__search" onSubmit={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            retrySearch();
+          }}>
             <label htmlFor="loyalty-exclusion-search">Buscar {TYPE_LABELS[entityType].toLowerCase()}</label>
             <div className="loyalty-exclusion-manager__search-row">
               <input
@@ -541,6 +534,7 @@ export default function LoyaltyExclusionManager({
                 type="search"
                 maxLength="120"
                 autoComplete="off"
+                disabled={authorityLost}
                 placeholder={entityType === 'product' ? 'Nombre, código de barras, SKU…' : 'Escribe al menos tres caracteres'}
                 value={query}
                 aria-describedby={searchState.status === 'too-short'
@@ -553,7 +547,7 @@ export default function LoyaltyExclusionManager({
                   setAdditionError('');
                 }}
               />
-              <button className="ui-button" type="submit" disabled={searchState.status === 'loading' || loadingMore}>Buscar</button>
+              <button className="ui-button" type="submit" disabled={authorityLost || searchState.status === 'loading' || loadingMore}>Buscar</button>
             </div>
             <small id="loyalty-exclusion-search-help">Mínimo 3 y máximo 120 caracteres. La consulta vacía carga una página limitada solo tras una acción explícita.</small>
             <label className="loyalty-exclusion-manager__status-filter" htmlFor="loyalty-exclusion-status">Estado Cloud</label>
@@ -624,7 +618,7 @@ export default function LoyaltyExclusionManager({
                     >Usar como filtro de productos</button>}
                     {alreadyAdded
                       ? <span className="loyalty-exclusion-manager__already-added" role="status">Ya agregado</span>
-                      : canAdd && !readOnly && !saving
+                      : canAdd && !authorityLost && !readOnly && !saving
                         ? <button type="button" className="ui-button ui-button--primary" onClick={() => addItem(entityType, item)}>Agregar al borrador</button>
                         : <span className="loyalty-exclusion-manager__cannot-add">{readOnly || saving ? 'Solo lectura' : item.selectable ? 'Límite 500 alcanzado' : 'No se puede añadir'}</span>}
                   </div>
@@ -636,7 +630,7 @@ export default function LoyaltyExclusionManager({
           {searchState.verified && searchState.nextCursor && <button
             type="button"
             className="ui-button loyalty-exclusion-manager__more"
-            disabled={loadingMore}
+            disabled={authorityLost || loadingMore}
             aria-busy={loadingMore}
             onClick={() => void loadNextPage()}
           >{loadingMore ? 'Cargando…' : 'Cargar más resultados'}</button>}
@@ -662,6 +656,7 @@ export default function LoyaltyExclusionManager({
         type="button"
         className="ui-button ui-button--primary loyalty-exclusion-manager__open"
         aria-haspopup="dialog"
+        disabled={authorityLost}
         onClick={() => {
           setEmptyQueryArmed(!normalizedQuery(query));
           setOpen(true);

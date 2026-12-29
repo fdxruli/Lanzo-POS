@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  getPolicy: vi.fn(), getCompatibility: vi.fn(), savePolicy: vi.fn(), transitionProgram: vi.fn(), resolveExclusions: vi.fn()
+  getPolicy: vi.fn(), getCompatibility: vi.fn(), savePolicy: vi.fn(), transitionProgram: vi.fn(), resolveExclusions: vi.fn(), searchExclusions: vi.fn()
 }));
 
 vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
@@ -19,7 +19,7 @@ vi.mock('../../../services/salesCloud/loyaltyWalletRepository', () => ({
 
 vi.mock('../../../services/salesCloud/loyaltyWalletExclusionCatalog', () => ({
   resolveLoyaltyExclusions: (...args) => mocks.resolveExclusions(...args),
-  searchLoyaltyExclusionCatalog: vi.fn()
+  searchLoyaltyExclusionCatalog: (...args) => mocks.searchExclusions(...args)
 }));
 
 import MessageModal from '../../common/MessageModal';
@@ -75,6 +75,12 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  mocks.searchExclusions.mockImplementation(async ({ entityType, query }) => ({
+    source: 'cloud', verified: true, entityType, query, pageSize: 25,
+    filters: { categoryId: null, laboratoryId: null, status: null },
+    cursorReset: false, hasMore: false, nextCursor: null,
+    items: query ? [{ id: 'cloud-product-1', name: 'Producto encontrado', status: 'active', selectable: true }] : []
+  }));
   mocks.resolveExclusions.mockImplementation(async ({ idsByType }) => ({
     source: 'cloud', verified: true,
     itemsByType: Object.fromEntries(Object.entries(idsByType).map(([type, ids]) => [type, ids.map((storedId) => ({
@@ -699,6 +705,118 @@ describe('PharmacyWalletSettings', () => {
 
     fireEvent.submit(screen.getByRole('button', { name: 'Guardar política' }).closest('form'));
     expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['clic en Buscar', async (user, search) => user.click(within(search.closest('[role="dialog"]')).getByRole('button', { name: 'Buscar' }))],
+    ['Enter', async (user, search) => user.type(search, '{Enter}')]
+  ])('la búsqueda por %s conserva el borrador y no guarda la política', async (_method, submitSearch) => {
+    const user = userEvent.setup();
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'active', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    renderWallet({ licenseKey: 'license-1', captureSettingsAction: () => ({ assertCurrent: vi.fn() }) });
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Administrar exclusiones' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Administrar exclusiones' });
+    const search = within(dialog).getByRole('searchbox', { name: 'Buscar productos' });
+    await user.type(search, 'amoxicilina');
+    await submitSearch(user, search);
+
+    expect(await within(dialog).findByText('Producto encontrado')).toBeInTheDocument();
+    expect(mocks.searchExclusions).toHaveBeenCalledWith(expect.objectContaining({ query: 'amoxicilina' }));
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(0);
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Versión 7')).toBeInTheDocument();
+    expect(budget).toHaveValue(150);
+    expect(screen.getByText(/Hay cambios en el borrador que todavía no están guardados en Cloud/)).toBeInTheDocument();
+    expect(screen.queryByText(/Política guardada en la versión/)).not.toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it('a submit de búsqueda propagado desde el portal no guarda, pero el submit directo del formulario principal sí', async () => {
+    const user = userEvent.setup();
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'active', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    mocks.savePolicy.mockResolvedValue(confirmedSave({ monthly_budget: 150 }, 8, 'active'));
+    renderWallet({ licenseKey: 'license-1', captureSettingsAction: () => ({ assertCurrent: vi.fn() }) });
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    const exclusionsTrigger = screen.getByRole('button', { name: 'Administrar exclusiones' });
+    await user.click(exclusionsTrigger);
+    const dialog = await screen.findByRole('dialog', { name: 'Administrar exclusiones' });
+    const search = within(dialog).getByRole('searchbox', { name: 'Buscar productos' });
+    await user.type(search, 'amoxicilina');
+    const searchForm = search.closest('form');
+    fireEvent.submit(searchForm);
+
+    expect(await within(dialog).findByText('Producto encontrado')).toBeInTheDocument();
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(0);
+    expect(budget).toHaveValue(150);
+    expect(screen.getByText('Versión 7')).toBeInTheDocument();
+
+    fireEvent.submit(budget.closest('form'));
+    await waitFor(() => expect(mocks.savePolicy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText('Versión 8')).toBeInTheDocument());
+    expect(budget).toHaveValue(150);
+    expect(getAdminUpdateDraftBlockReason()).toBeNull();
+  });
+
+  it('revoca la configuración ante POS_PERMISSION_DENIED aunque el actor local siga vigente y descarta respuestas tardías', async () => {
+    const user = userEvent.setup();
+    const assertCurrent = vi.fn();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent }));
+    let resolvePendingSearch;
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'active', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    mocks.searchExclusions.mockImplementationOnce(() => new Promise((resolve) => { resolvePendingSearch = resolve; }));
+    mocks.savePolicy.mockRejectedValue(Object.assign(new Error('POS_PERMISSION_DENIED:settings_controls'), {
+      code: 'POS_PERMISSION_DENIED:settings_controls'
+    }));
+    renderWallet({ licenseKey: 'license-1', captureSettingsAction });
+
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    const exclusionsTrigger = screen.getByRole('button', { name: 'Administrar exclusiones' });
+    await user.click(exclusionsTrigger);
+    await waitFor(() => expect(resolvePendingSearch).toBeTypeOf('function'));
+    const policyForm = budget.closest('form');
+    fireEvent.submit(policyForm);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/ya no tiene permiso para controlar esta configuración/i);
+    expect(screen.queryByText('POS_PERMISSION_DENIED:settings_controls')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Guardar política' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Administrar exclusiones' })).not.toBeInTheDocument();
+    expect(assertCurrent).toHaveBeenCalled();
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+
+    fireEvent.submit(policyForm);
+    await user.click(exclusionsTrigger);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.searchExclusions).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolvePendingSearch({
+        source: 'cloud', verified: true, entityType: 'product', query: '', pageSize: 25,
+        filters: { categoryId: null, laboratoryId: null, status: null }, cursorReset: false,
+        hasMore: false, nextCursor: null,
+        items: [{ id: 'late-product', name: 'Resultado tardío no autorizado', status: 'active', selectable: true }]
+      });
+    });
+    expect(screen.queryByText('Resultado tardío no autorizado')).not.toBeInTheDocument();
     expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
   });
 

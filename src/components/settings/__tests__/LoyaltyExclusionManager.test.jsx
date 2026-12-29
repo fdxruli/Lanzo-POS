@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -304,6 +304,68 @@ describe('LoyaltyExclusionManager', () => {
     await waitFor(() => expect(onAuthorityLost).toHaveBeenCalledWith('tenant-a:license-a:actor-a:g1', 'permission'));
     expect(mocks.search).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Reintentar consulta' })).not.toBeInTheDocument();
+  });
+
+  it('invalidates exclusion operations once when Cloud revokes settings_controls during search', async () => {
+    const user = userEvent.setup();
+    const onAuthorityLost = vi.fn();
+    const onChangeSpy = vi.fn();
+    let resolveStaleSearch;
+    mocks.search.mockImplementationOnce(() => new Promise((resolve) => { resolveStaleSearch = resolve; }))
+      .mockRejectedValueOnce(Object.assign(new Error('POS_PERMISSION_DENIED:settings_controls'), {
+        code: 'POS_PERMISSION_DENIED:settings_controls'
+      }));
+    render(<Harness
+      initial={{ product: ['historical-product'], category: [], laboratory: [] }}
+      onAuthorityLost={onAuthorityLost}
+      onChangeSpy={onChangeSpy}
+    />);
+
+    await user.click(screen.getByRole('button', { name: 'Administrar exclusiones' }));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(resolveStaleSearch).toBeTypeOf('function'));
+    const search = within(dialog).getByRole('searchbox', { name: 'Buscar productos' });
+    await user.type(search, 'amoxicilina');
+
+    await waitFor(() => {
+      expect(onAuthorityLost).toHaveBeenCalledTimes(1);
+      expect(onAuthorityLost).toHaveBeenCalledWith('tenant-a:license-a:actor-a:g1', 'permission');
+    });
+    expect(mocks.search).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Administrar exclusiones' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Retirar ocurrencia 1 de producto Nombre historical-product' })).toBeDisabled();
+    expect(onChangeSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveStaleSearch(page('product', [cloudItem('late-search-result', 'Resultado previo a revocación')]));
+    });
+    expect(screen.queryByText('Resultado previo a revocación')).not.toBeInTheDocument();
+    expect(onAuthorityLost).toHaveBeenCalledTimes(1);
+    expect(mocks.search).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates stored-reference management when Cloud denies history resolution', async () => {
+    const onAuthorityLost = vi.fn();
+    const onChangeSpy = vi.fn();
+    mocks.resolve.mockRejectedValueOnce(Object.assign(new Error('POS_PERMISSION_DENIED:settings_controls'), {
+      code: 'POS_PERMISSION_DENIED:settings_controls'
+    }));
+    render(<Harness
+      initial={{ product: ['historical-product'], category: [], laboratory: [] }}
+      onAuthorityLost={onAuthorityLost}
+      onChangeSpy={onChangeSpy}
+    />);
+
+    await waitFor(() => {
+      expect(onAuthorityLost).toHaveBeenCalledTimes(1);
+      expect(onAuthorityLost).toHaveBeenCalledWith('tenant-a:license-a:actor-a:g1', 'permission');
+    });
+    expect(screen.getByRole('button', { name: 'Administrar exclusiones' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Retirar ocurrencia 1 de producto' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Reintentar consulta' })).not.toBeInTheDocument();
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(onChangeSpy).not.toHaveBeenCalled();
   });
 
   it('discards a late resolution from tenant A after switching to tenant B', async () => {
