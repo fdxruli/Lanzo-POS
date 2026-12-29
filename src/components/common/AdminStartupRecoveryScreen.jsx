@@ -41,6 +41,7 @@ export default function AdminStartupRecoveryScreen({
           <p className="admin-startup-recovery__eyebrow">Centro de recuperación</p>
           <h1 id="admin-startup-recovery-title">{copy.title}</h1>
           <p className="admin-startup-recovery__message">{copy.message}</p>
+          <a href="/conoce-lanzo/recuperacion" target="_blank" rel="noopener">Abrir centro de recuperación</a>
           {!recovering && onRetry && (
             <button
               type="button"

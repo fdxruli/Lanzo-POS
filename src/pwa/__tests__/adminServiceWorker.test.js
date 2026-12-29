@@ -133,7 +133,7 @@ describe('administrative Service Worker coordinator', () => {
     expect(waiting.postMessage).toHaveBeenCalledOnce();
     expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
 
-    harness.serviceWorker.controller = { scriptURL: '/sw-new.js' };
+    harness.serviceWorker.controller = waiting;
     harness.registration.waiting = null;
     harness.registration.active = harness.serviceWorker.controller;
     harness.serviceWorker.dispatch('controllerchange');

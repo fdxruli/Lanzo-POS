@@ -8,7 +8,7 @@ const RECOVERY_ATTEMPT_KEY = 'lanzo:admin-startup-recovery:v1';
 const FORCED_RECOVERY_ATTEMPT_KEY = 'lanzo:admin-startup-recovery-force:v1';
 const RECOVERY_QUERY_PARAM = '__lanzo_recovery';
 const DEFAULT_UPDATE_TIMEOUT_MS = 5_000;
-const BUILD_ID = import.meta.env.VITE_BUILD_COMMIT || import.meta.env.VITE_APP_VERSION || 'unknown';
+const BUILD_ID = import.meta.env.VITE_BUILD_ID || import.meta.env.VITE_APP_VERSION || 'unknown';
 
 const RECOVERABLE_ERROR_PATTERNS = Object.freeze([
   /ChunkLoadError/i,
@@ -168,76 +168,11 @@ function waitForWaitingWorker(registration, windowTarget, timeoutMs) {
   });
 }
 
-function activateWaitingWorker({ serviceWorker, waitingWorker, windowTarget, timeoutMs }) {
-  if (!waitingWorker?.postMessage || !serviceWorker?.addEventListener) {
-    return Promise.resolve(false);
-  }
-
-  return new Promise((resolve) => {
-    let settled = false;
-    let timeoutId = null;
-
-    const cleanup = () => {
-      serviceWorker.removeEventListener?.('controllerchange', handleControllerChange);
-      if (timeoutId !== null) windowTarget?.clearTimeout?.(timeoutId);
-    };
-
-    const finish = (activated) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(activated);
-    };
-
-    const handleControllerChange = () => finish(true);
-    serviceWorker.addEventListener('controllerchange', handleControllerChange);
-    timeoutId = windowTarget?.setTimeout?.(() => finish(false), timeoutMs) ?? null;
-    waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-  });
-}
-
-async function clearLanzoAdminCaches(cacheStorage, origin, isContextCurrent, isOperationSafe) {
-  if (!cacheStorage?.keys || !cacheStorage?.delete) return [];
-
-  let cacheNames = [];
-  try {
-    cacheNames = await cacheStorage.keys();
-  } catch {
-    return [];
-  }
-
-  const matchingNames = cacheNames.filter((cacheName) => isLanzoAdminCacheName(cacheName, origin));
-  const deletedNames = [];
-  for (const cacheName of matchingNames) {
-    if (!isContextCurrent() || !isOperationSafe()) return deletedNames;
-    try {
-      if (await cacheStorage.delete(cacheName)) deletedNames.push(cacheName);
-    } catch {
-      // Continue clearing the remaining Lanzo caches.
-    }
-  }
-  return deletedNames;
-}
-
-function buildRecoveryUrl(windowTarget) {
-  const currentUrl = new URL(windowTarget.location.href);
-  const recoveryUrl = new URL(currentUrl.pathname, currentUrl.origin);
-  recoveryUrl.searchParams.set(RECOVERY_QUERY_PARAM, `${BUILD_ID}-${Date.now()}`);
-  return recoveryUrl.toString();
-}
-
-function replaceForRecovery(windowTarget) {
-  const nextUrl = buildRecoveryUrl(windowTarget);
-  windowTarget.location.replace(nextUrl);
-  return nextUrl;
-}
-
 async function performAdminStartupRecovery({
   error,
   force = false,
   navigatorTarget = globalThis.navigator,
   windowTarget = globalThis.window,
-  cacheStorage = globalThis.caches,
   timeoutMs = DEFAULT_UPDATE_TIMEOUT_MS,
   probeConnectivity = probeAdminOriginConnectivity,
   isContextCurrent = () => true,
@@ -332,22 +267,8 @@ async function performAdminStartupRecovery({
     if (waitingWorker) {
       if (!contextIsCurrent()) return staleContext();
       if (!operationsAreSafe()) return operationActive();
-      const activated = await activateWaitingWorker({
-        serviceWorker,
-        waitingWorker,
-        windowTarget,
-        timeoutMs,
-      });
-
-      if (activated) {
-        if (!contextIsCurrent()) return staleContext();
-        if (!operationsAreSafe()) return operationActive();
-        return {
-          status: 'reloading',
-          strategy: 'activate-waiting-worker',
-          url: replaceForRecovery(windowTarget),
-        };
-      }
+      // Only the guarded UpdatePrompt may interrupt this document.
+      return { status: 'staged', strategy: 'close-when-safe' };
     }
   }
 
@@ -366,22 +287,7 @@ async function performAdminStartupRecovery({
     };
   }
 
-  const origin = new URL(windowTarget.location.href).origin;
-  const clearedCaches = await clearLanzoAdminCaches(
-    cacheStorage,
-    origin,
-    contextIsCurrent,
-    operationsAreSafe,
-  );
-  if (!contextIsCurrent()) return staleContext();
-  if (!operationsAreSafe()) return operationActive();
-
-  return {
-    status: 'reloading',
-    strategy: 'reset-lanzo-shell',
-    clearedCaches,
-    url: replaceForRecovery(windowTarget),
-  };
+  return { status: 'preserved', strategy: 'open-recovery-center' };
 }
 
 export function recoverAdminStartup(options = {}) {

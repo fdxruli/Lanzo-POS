@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Recuperar aplicación · Lanzo POS</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef5f4;--paper:#fff;--ink:#153433;--accent:#01665b}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1d22;--paper:#172d32;--ink:#ebfaf9;--accent:#75ead0}}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.55 system-ui;padding:max(1rem,env(safe-area-inset-top)) max(.75rem,env(safe-area-inset-right)) max(2rem,env(safe-area-inset-bottom)) max(.75rem,env(safe-area-inset-left))}
+main{max-width:34rem;margin:4vh auto;overflow-wrap:anywhere}
+header,summary{color:var(--accent);font-weight:700}
+header{letter-spacing:.12em}
+h1{font-size:clamp(1.55rem,5vw,2.2rem);line-height:1.15}
+section,details{padding:clamp(1rem,4vw,1.6rem);border-radius:1.25rem;background:var(--paper);margin:1rem 0}
+h2{font-size:1.2rem;margin:0}
+button,a,textarea{display:block;width:100%;box-sizing:border-box;color:var(--accent);background:transparent;border:1px solid;border-radius:.8rem;padding:.8rem;margin-top:.8rem;text-align:center;font:inherit;font-weight:650;cursor:pointer;text-decoration:none}
+#repair{background:var(--accent);color:var(--paper)}
+button:disabled{opacity:.6;cursor:wait}
+summary{cursor:pointer;padding:.65rem 0}
+textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;color:inherit}
+:focus-visible{outline:3px solid #d57819;outline-offset:3px}
+</style>
+<main>
+<header>LANZO POS</header>
+<h1>Recuperar aplicación</h1>
+<p>Esta herramienta conserva tus ventas y datos locales. Si quedó un cobro pendiente, verifica su resultado antes de repetirlo.</p>
+<section>
+<h2 id="network">Estado de la instalación</h2>
+<p role="status" id="message">Revisando archivos y almacenamiento… Si no avanza, vuelve a abrir esta página con conexión.</p>
+<button id="repair" disabled>Reparar aplicación</button>
+<a href="/">Reintentar inicio</a>
+<button id="refresh">Revisar de nuevo</button>
+</section>
+<details id="support">
+<summary>Diagnóstico para soporte</summary>
+<p>Solo información técnica. No se comprueba el contenido de tus bases de datos. Comparte el informe solo con soporte.</p>
+<textarea readonly aria-label="Informe técnico" id="report"></textarea>
+<button id="copy">Copiar diagnóstico</button>
+<p role="status" id="result"></p>
+</details>
+</main>
+<script>
+(() => {
+  const assets = __RESOURCES__;
+  const build = '__BUILD__';
+  const el = id => document.getElementById(id);
+  const say = text => el('message').textContent = text;
+  const unavailable = 'sin verificar';
+  const valid = value => typeof value === 'string' && /^[a-f0-9]{40}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) ? value : null;
+  const history = [];
+  let busy = false, data;
+  const display = () => el('report').value = JSON.stringify(data, null, 2);
+  const network = () => el('network').textContent = navigator.onLine ? 'Con conexión aparente' : 'Sin conexión';
+  network();
+  addEventListener('online', network);
+  addEventListener('offline', network);
+  async function limited(fn, ms = 3500) {
+    let timer;
+    try {
+      return await Promise.race([Promise.resolve().then(fn), new Promise((_, reject) => {
+        timer = setTimeout(reject, ms);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+  const probe = fn => limited(fn).catch(() => unavailable);
+  const request = (path, method = 'GET') => fetch(path, {
+    method, cache:'no-store', redirect:'error', credentials:'omit', signal:AbortSignal.timeout(8000)
+  });
+  async function published() {
+    const r = await request('/build-info.json');
+    if (!r.ok || !r.headers.get('content-type')?.includes('application/json')) return null;
+    const info = await r.json();
+    return info.app === 'lanzo-pos' ? valid(info.buildId) : null;
+  }
+  function evidence() {
+    const events = [];
+    for (let i=0;i<12;i++) for (const suffix of ['', '.update']) {
+      try {
+        const {v,attempt,stage,build,target} = JSON.parse(localStorage.getItem('lanzo.boot.'+i+suffix));
+        if (v===1 && Number.isSafeInteger(attempt) && attempt<=Date.now() && Date.now()-attempt<86400000 &&
+            valid(build) && ['document','entry','database','runtime','ui','verified','error','fallback','requested','activated','reload'].includes(stage)) {
+          events.push({attempt,stage,build,target:valid(target)});
+        }
+      } catch { /* Absent or restricted. */ }
+    }
+    return events.sort((a,b)=>b.attempt-a.attempt).slice(0,6);
+  }
+  const workerURL = location.origin+'/sw.js';
+  async function identify(worker) {
+    if (!worker) return null;
+    if (worker.scriptURL !== workerURL) return unavailable;
+    const channel = new MessageChannel();
+    try {
+      return await limited(() => new Promise(resolve => {
+        channel.port1.onmessage = event => resolve(valid(event.data?.buildId));
+        worker.postMessage({type:'ADMIN_BUILD_INFO'}, [channel.port2]);
+      }), 1400) || unavailable;
+    } catch { return unavailable; }
+    finally { channel.port1.close(); channel.port2.close(); }
+  }
+  function scope(reg) {
+    return reg?.scope === location.origin+'/' && reg.active?.scriptURL === workerURL &&
+      [reg.waiting,reg.installing].every(w=>!w || w.scriptURL===workerURL);
+  }
+  const technical = name => name === 'workbox-precache-v2-'+location.origin+'/' ||
+    /^lanzo-admin-(static|media|upgrade-bridge)-v\d{1,3}$/.test(name);
+  const mime = (r,path) => r?.status===200 && (path.endsWith('.js') ?
+    /^(text|application)\/(javascript|ecmascript)(;|$)/i : /^text\/css(;|$)/i).test(r.headers.get('content-type'));
+  const precache = 'workbox-precache-v2-'+location.origin+'/';
+  async function diagnose() {
+    say('Revisando archivos y almacenamiento…');
+    data = {v:1, at:new Date().toISOString(), platform:/Android/.test(navigator.userAgent)?'Android':'otro',
+      installed:matchMedia('(display-mode: standalone)').matches, online:navigator.onLine,
+      center:valid(build), recent:evidence(), history, limits:'Sin inspección comercial. Red observada bajo el controlador.'};
+    const checks = {
+      local:()=>{localStorage.getItem('lanzo.boot.0');return true},
+      session:()=>{sessionStorage.getItem('lanzo.target');return true},
+      idb:async()=>{await indexedDB.databases?.();return !!indexedDB},
+      quota:async()=>{const {usage,quota}=await navigator.storage.estimate();return [usage,quota].map(n=>Math.round(n/1048576))},
+      caches:async()=>(await caches.keys()).filter(technical).slice(0,12),
+      published,
+      controller:()=>identify(navigator.serviceWorker.controller),
+      registration:async()=>{
+        const reg = await navigator.serviceWorker.getRegistration('/');
+        if (!scope(reg)) return false;
+        return Promise.all(['active','waiting','installing'].map(async key=>{
+          const w=reg[key];
+          return {key,state:w?.state||null,build:await identify(w)};
+        }));
+      },
+      resources:async()=>Promise.all(Object.keys(assets).map(async path=>{
+        const local=await probe(async()=>mime(await caches.match(path,{cacheName:precache}),path));
+        const remote=await probe(async()=>mime(await request(path,'HEAD'),path));
+        return {part:path.split('/').pop().split('-')[0],local,remote};
+      }))
+    };
+    await Promise.all(Object.entries(checks).map(async ([key,fn])=>data[key]=await probe(fn)));
+    const problem = !navigator.onLine ? 'offline' : data.published!==build ? 'version' :
+      !Array.isArray(data.registration) ? 'worker' :
+      data.registration[1].state ? 'waiting' :
+      !Array.isArray(data.resources) || data.resources.some(r=>r.remote!==true) ? 'network' :
+      data.controller!==build ? 'update' :
+      data.resources.some(r=>r.local!==true) ? 'cache' : 'unknown';
+    data.action=problem;
+    say({
+      offline:'Vuelve a conectarte para comprobar la versión publicada. Puedes reintentar el inicio local.',
+      version:'No se pudo confirmar la versión publicada. Revisa la conexión y vuelve a abrir el centro.',
+      worker:'No encontramos una instalación compatible. Reintenta el inicio o copia el informe para soporte.',
+      waiting:'Hay una versión en espera. Cuando termines tus operaciones, cierra todas las ventanas de Lanzo, incluida esta, y vuelve a abrir el POS.',
+      network:'No se pudieron verificar los archivos publicados. Revisa tu conexión y vuelve a intentarlo.',
+      update:'Puedes buscar y preparar la nueva versión sin interrumpir otras ventanas.',
+      cache:'Faltan archivos locales o no se pudieron leer. Puedes verificar y reponer los archivos de inicio.',
+      unknown:'Las comprobaciones básicas no detectaron una causa. Reintenta el inicio o verifica los archivos con Reparar aplicación.'
+    }[problem]);
+    return ['update','cache','unknown'].includes(problem);
+  }
+  async function repair(lock) {
+    if (!lock) throw Error();
+    const sw=navigator.serviceWorker;
+    const reg=await limited(()=>sw.getRegistration('/'));
+    const active=reg?.active;
+    const stable=()=>navigator.onLine && scope(reg) && active===sw.controller && active===reg.active && !reg.installing && !reg.waiting;
+    if (!stable() || await published()!==build || !stable()) throw Error();
+    if (await identify(active)!==build) {
+      if (!stable()) throw Error();
+      say('Buscando una actualización. Mantén esta ventana abierta…');
+      await limited(()=>reg.update(),15000);
+      return 'check';
+    }
+    if (!(await limited(()=>caches.has(precache)))) throw Error();
+    const cache=await limited(()=>caches.open(precache));
+    const digest=async r=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await r.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
+    for (const [path,hash] of Object.entries(assets)) {
+      if (!stable()) throw Error();
+      const old=await limited(()=>cache.match(path));
+      if (mime(old,path) && await limited(()=>digest(old))===hash) continue;
+      say('Descargando y verificando un archivo de inicio…');
+      const response=await request(path+'?lanzo_verify=1');
+      if (!mime(response,path) || await digest(response.clone())!==hash || await published()!==build || !stable()) throw Error();
+      // Atomic replacement of this immutable resource only. No cache eviction.
+      await limited(()=>cache.put(path,response));
+      data.restored++;
+    }
+    return 'checked';
+  }
+  async function run(fix=false) {
+    if (busy) return;
+    busy=true;
+    el('repair').disabled=el('refresh').disabled=true;
+    try {
+      if (!fix) el('repair').disabled=!(await diagnose());
+      else {
+        history.push('started');
+        data.restored=0;
+        say('Verificando la instalación…');
+        const result=await navigator.locks.request('lanzo-recovery',{ifAvailable:true},repair);
+        history.push(result);
+        say(result==='check' ? 'Comprobación solicitada. Revisa de nuevo para ver si hay una versión en espera.' :
+          'Archivos de inicio verificados. Reintenta el inicio para comprobar si ya aparece la interfaz.');
+      }
+    } catch {
+      if (fix) history.push(data.restored?'partial':'blocked');
+      say('No se pudo completar la revisión. Conservamos tus datos. Revisa la conexión, espera si hay otra actualización y vuelve a intentarlo.');
+    } finally {
+      if (history.length>8) history.splice(0,history.length-8);
+      busy=el('refresh').disabled=false;
+      display();
+    }
+  }
+  el('refresh').onclick=()=>run();
+  el('repair').onclick=e=>{if(e.isTrusted && window.top===window) run(true)};
+  el('copy').onclick=async()=>{
+    try {
+      await navigator.clipboard.writeText(el('report').value);
+      el('result').textContent='Diagnóstico copiado.';
+    } catch {
+      el('report').select();
+      el('result').textContent='Mantén pulsado el informe y elige Copiar.';
+    }
+  };
+  run();
+})();
+</script>
+</html>

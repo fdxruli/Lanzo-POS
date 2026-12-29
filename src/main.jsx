@@ -115,6 +115,7 @@ if (isPublicStorePath(window.location.pathname)) {
   if (!import.meta.env.DEV) {
     installAdminPwaDocument();
   }
+  window.lanzoBoot?.('entry');
   startAdminInstallPromptCapture();
   if (!import.meta.env.DEV) {
     startAdminServiceWorker().then(() => startAdminServiceWorkerUpdateMonitor());

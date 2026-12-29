@@ -417,6 +417,7 @@ const ReadyRuntimeLoading = ({
           Estás sin conexión. Se conservará la versión instalada; no se iniciará una actualización.
         </p>
       )}
+      {error && <a href="/conoce-lanzo/recuperacion" target="_blank" rel="noopener">Abrir centro de recuperación</a>}
       {error && !isRecovering && (
         assetFailure ? (
           <>
@@ -463,6 +464,7 @@ const ReadyRuntimeLoading = ({
           </>
         )
       )}
+      {error && <a href="/conoce-lanzo/recuperacion" target="_blank" rel="noopener">Abrir centro de recuperación</a>}
       {error && !isRecovering && (
         <details className="app-boot-recovery__support">
           <summary>Detalles del problema y opciones de soporte</summary>
@@ -511,6 +513,16 @@ export default function PosApplicationBootstrap({
 }) {
   const recovery = useDatabaseRecoveryState();
   const [ReadyApplication, setReadyApplication] = useState(null);
+  useEffect(() => {
+    if (!ReadyApplication) return;
+    const onUsable = () => {
+      completeStartupRecovery();
+      window.lanzoBoot?.('ui');
+    };
+    window.addEventListener('lanzo-ui', onUsable, { once: true });
+    return () => window.removeEventListener('lanzo-ui', onUsable);
+  }, [ReadyApplication, completeStartupRecovery]);
+
   const readyRuntimeSafetyRef = useRef(null);
   const [readyRuntimeError, setReadyRuntimeError] = useState(null);
   const [isRecoveringRuntime, setIsRecoveringRuntime] = useState(false);
@@ -549,6 +561,7 @@ export default function PosApplicationBootstrap({
   useEffect(() => {
     let active = true;
 
+    window.lanzoBoot?.('database');
     startInitialDatabasePreparation({
       databaseRuntime,
       cleanupDevelopmentServiceWorkers
@@ -573,7 +586,7 @@ export default function PosApplicationBootstrap({
     activatePosReadyRuntime(loadReadyRuntime)
       .then((runtime) => {
         if (!active) return;
-        completeStartupRecovery();
+        window.lanzoBoot?.('runtime');
         readyRuntimeSafetyRef.current = runtime;
         setReadyApplication(() => runtime.ReadyApplication);
         setReadyRuntimeError(null);

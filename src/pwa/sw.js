@@ -16,7 +16,7 @@ import {
 } from './adminUpgradeBridge';
 import { PUBLIC_NAVIGATION_DENYLIST, isPublicNavigationPath, isPublicNavigationRequest } from './publicNavigationPolicy';
 
-const WORKER_BUILD_ID = import.meta.env.VITE_BUILD_COMMIT
+const WORKER_BUILD_ID = import.meta.env.VITE_BUILD_ID
   || import.meta.env.VITE_APP_VERSION
   || 'unknown';
 

@@ -11,7 +11,6 @@ let resolveActivation = null;
 let rejectActivation = null;
 let activationTimeout = null;
 let activationWorker = null;
-let controllerAtActivationStart = null;
 let skipWaitingSent = false;
 let currentController = null;
 let activatedUpdateObserved = false;
@@ -83,7 +82,7 @@ export function refreshAdminServiceWorkerBuild() {
 }
 
 function handleWorkerMessage(event) {
-  if (event.data?.type !== 'ADMIN_UPDATE_BLOCKED' || !activationPromise) return;
+  if ((event.source && event.source !== activationWorker) || event.data?.type !== 'ADMIN_UPDATE_BLOCKED' || !activationPromise) return;
   rejectCurrentActivation(Object.assign(new Error(
     'Cierra las otras pestañas o ventanas de LANZO POS para actualizar. Puedes seguir trabajando.'
   ), { code: 'ADMIN_UPDATE_OTHER_WINDOWS' }));
@@ -120,7 +119,6 @@ function resolveCurrentActivation(reloaded) {
   clearActivationTimer();
   activationPromise = null;
   activationWorker = null;
-  controllerAtActivationStart = null;
   resolveActivation = null;
   rejectActivation = null;
   resolve?.(reloaded);
@@ -131,7 +129,6 @@ function rejectCurrentActivation(error) {
   clearActivationTimer();
   activationPromise = null;
   activationWorker = null;
-  controllerAtActivationStart = null;
   resolveActivation = null;
   rejectActivation = null;
   skipWaitingSent = false;
@@ -164,6 +161,7 @@ function reloadNow() {
   }
   try { windowRef.sessionStorage?.setItem('lanzo:update-target', state.updateId || ''); } catch { /* optional receipt */ }
   publish({ reloadDeferred: false });
+  windowRef.lanzoBoot?.('reload', state.updateId);
   windowRef.location.reload();
   return true;
 }
@@ -220,6 +218,11 @@ function handleControllerChange() {
 
   if (!isUpdate) return;
 
+  if (activationPromise && currentController !== activationWorker) {
+    rejectCurrentActivation(new Error('Cambió el controlador. Comprueba la versión antes de continuar.'));
+    return;
+  }
+  if (activationPromise) windowRef.lanzoBoot?.('activated', state.updateId);
   activatedUpdateObserved = true;
   // Only the tab whose user requested the update may reload automatically.
   if (activationPromise) resolveCurrentActivation(requestSafeReload());
@@ -309,27 +312,10 @@ function activateNow() {
   }
 
   activationWorker = candidateWorker;
-  controllerAtActivationStart = controllerNow;
   activationPromise = new Promise((resolve, reject) => {
     resolveActivation = resolve;
     rejectActivation = reject;
     activationTimeout = windowRef.setTimeout(() => {
-      const controllerAfterTimeout = navigatorRef?.serviceWorker?.controller || null;
-      const activationCompleted = workerHasActivated(activationWorker)
-        || (
-          Boolean(controllerAtActivationStart)
-          && Boolean(controllerAfterTimeout)
-          && controllerAtActivationStart !== controllerAfterTimeout
-        );
-
-      if (activationCompleted) {
-        activatedUpdateObserved = true;
-        waitingWorker = null;
-        publish({ waiting: false, active: true, error: false });
-        resolveCurrentActivation(requestSafeReload());
-        return;
-      }
-
       rejectCurrentActivation(new Error('La activación del Service Worker agotó el tiempo de espera.'));
     }, ACTIVATION_TIMEOUT_MS);
   });
@@ -337,6 +323,7 @@ function activateNow() {
 
   if (!skipWaitingSent) {
     try {
+      windowRef.lanzoBoot?.('requested', state.updateId);
       skipWaitingSent = true;
       candidateWorker.postMessage({ type: 'SKIP_WAITING' });
     } catch (error) {
@@ -360,7 +347,6 @@ export function resetAdminServiceWorkerForTests() {
   rejectActivation = null;
   activationTimeout = null;
   activationWorker = null;
-  controllerAtActivationStart = null;
   skipWaitingSent = false;
   currentController = null;
   activatedUpdateObserved = false;

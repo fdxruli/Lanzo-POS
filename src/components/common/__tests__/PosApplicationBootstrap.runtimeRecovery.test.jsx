@@ -117,7 +117,7 @@ afterEach(() => {
 });
 
 describe('PosApplicationBootstrap ready runtime recovery', () => {
-  it('completes startup recovery only after the full administrative runtime loads', async () => {
+  it('keeps evidence when the mounted runtime has no usable controls', async () => {
     const ReadyApplication = () => <div data-testid="admin-app">ADMIN_APP</div>;
     const activate = vi.fn();
     const loadReadyRuntime = vi.fn().mockResolvedValue({
@@ -136,7 +136,7 @@ describe('PosApplicationBootstrap ready runtime recovery', () => {
     expect(await screen.findByTestId('admin-app')).toBeInTheDocument();
     expect(loadReadyRuntime).toHaveBeenCalledTimes(1);
     expect(activate).toHaveBeenCalledTimes(1);
-    expect(completeStartupRecovery).toHaveBeenCalledTimes(1);
+    expect(completeStartupRecovery).not.toHaveBeenCalled();
     expect(recoverStartup).not.toHaveBeenCalled();
   });
 

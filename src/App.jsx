@@ -239,6 +239,38 @@ function App() {
     performHealthCheck: (reason) => useAppStore.getState().performSystemHealthCheck(reason)
   }), []);
 
+  useEffect(() => {
+    if (!['ready', 'unauthenticated', 'admin_login_required', 'staff_login_required', 'license_access_required'].includes(appStatus)) return;
+    let frame;
+    const verify = () => {
+      if (document.hidden || useAppStore.getState().appStatus !== appStatus) return;
+      const root = document.getElementById('root');
+      const controls = root?.querySelectorAll('button:enabled,input:enabled,a[href]');
+      if (!root?.querySelector('[role=alert],#app-loader') && Array.from(controls || []).some(el =>
+        el.getClientRects().length && getComputedStyle(el).visibility === 'visible'
+      )) {
+        window.dispatchEvent(new Event('lanzo-ui'));
+        cleanup();
+      }
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(verify);
+    };
+    const observer = new MutationObserver(schedule);
+    const cleanup = () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', schedule);
+      clearTimeout(limit);
+    };
+    const limit = setTimeout(cleanup, 60000);
+    observer.observe(document.body, {childList:true, subtree:true});
+    document.addEventListener('visibilitychange', schedule);
+    schedule();
+    return cleanup;
+  }, [appStatus]);
+
   if (bootTimedOut && appStatus === 'loading') {
     return <AppBootRecovery initializeApp={initializeApp} />;
   }
@@ -383,7 +415,7 @@ function App() {
       );
 
     default:
-      return <div>Error al cargar la aplicación.</div>;
+      return <div role="alert">Error al cargar la aplicación. <a href="/conoce-lanzo/recuperacion" target="_blank" rel="noopener">Abrir centro de recuperación</a></div>;
   }
 }
 
