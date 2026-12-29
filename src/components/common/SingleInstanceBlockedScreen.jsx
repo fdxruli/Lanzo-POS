@@ -1,3 +1,4 @@
+import { recoverySurface } from '../../pwa/bootSurface';
 import { RefreshCw } from 'lucide-react';
 import './SingleInstanceBlockedScreen.css';
 
@@ -59,7 +60,7 @@ export default function SingleInstanceBlockedScreen({
           <button
             type="button"
             className="ui-button ui-button--primary single-instance-screen__action"
-            onClick={onRetry}
+            ref={recoverySurface} onClick={onRetry}
           >
             <RefreshCw size={18} strokeWidth={1.8} aria-hidden="true" />
             Reintentar acceso

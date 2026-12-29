@@ -1,3 +1,4 @@
+import { operationalSurface, recoverySurface } from '../../pwa/bootSurface';
 import { usePublishBotScreen } from '../../hooks/useBotScreenContext';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { UNSAFE_DataRouterContext } from 'react-router-dom';
@@ -179,7 +180,7 @@ function StateMessage({ error, onRetry }) {
       <strong>{error ? 'No se pudo cargar el portal' : 'Cargando portal online...'}</strong>
       <span>{error || 'Validando la licencia y la configuracion publicada.'}</span>
       {error && (
-        <button type="button" className="btn btn-secondary" onClick={onRetry}>
+        <button type="button" className="btn btn-secondary" ref={recoverySurface} onClick={onRetry}>
           <RefreshCw size={16} /> Reintentar
         </button>
       )}
@@ -1359,7 +1360,7 @@ export default function EcommercePortalSettings({ requestedSection = null }) {
   if (error) return <StateMessage error={error} onRetry={load} />;
 
   return (
-    <div className="ecom-admin-page">
+    <div ref={operationalSurface} className="ecom-admin-page">
       {dataRouterContext && (
         <PortalLeaveGuard
           informationDirty={hasUnsavedChanges}

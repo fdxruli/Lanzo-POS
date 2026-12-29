@@ -1,3 +1,4 @@
+import { operationalSurface, protectedSurface } from '../pwa/bootSurface';
 import useKitchenOrdersCloud from '../hooks/restaurant/useKitchenOrdersCloud';
 import CloudKitchenMonitorRest8Container from '../components/restaurant/CloudKitchenMonitorRest8Container';
 import LocalKitchenMonitor from '../components/restaurant/LocalKitchenMonitor';
@@ -21,7 +22,7 @@ export default function OrdersPage() {
 
   if (authority === 'cloud' && kitchenCloud.isCloudKdsEnabled) {
     return (
-      <div className="kds-container mode-cloud">
+      <div ref={kitchenCloud.isLoading ? undefined : operationalSurface} className="kds-container mode-cloud">
         <CloudKitchenMonitorRest8Container kitchenCloud={kitchenCloud} />
         <KitchenReview key={contextKey} />
       </div>
@@ -29,5 +30,5 @@ export default function OrdersPage() {
   }
 
   if (authority === 'local') return <><LocalKitchenMonitor key={contextKey} /><KitchenReview key={contextKey} /></>;
-  return <><p role="status">La autoridad de cocina no está disponible. Verifica la licencia y la conexión.</p><KitchenReview key={contextKey} /></>;
+  return <><p ref={protectedSurface} role="status">La autoridad de cocina no está disponible. Verifica la licencia y la conexión.</p><KitchenReview key={contextKey} /></>;
 }

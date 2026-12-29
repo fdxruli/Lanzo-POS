@@ -6,6 +6,13 @@ import {
   getAdminUpdateCheckState,
   startAdminServiceWorkerUpdateMonitor,
 } from '../adminServiceWorkerUpdateMonitor';
+import {
+  getAdminServiceWorkerState,
+  refreshAdminServiceWorkerBuild,
+  resetAdminServiceWorkerForTests,
+  startAdminServiceWorker,
+} from '../adminServiceWorker';
+import { MessageChannel } from 'node:worker_threads';
 
 class FakeEventTarget {
   constructor() {
@@ -55,7 +62,7 @@ function createHarness() {
 }
 
 describe('administrative Service Worker update monitor', () => {
-  afterEach(() => resetAdminServiceWorkerUpdateMonitorForTests());
+  afterEach(() => { resetAdminServiceWorkerUpdateMonitorForTests(); resetAdminServiceWorkerForTests(); });
 
   it('throttles route-triggered update checks to one request per minute', async () => {
     const harness = createHarness();
@@ -63,7 +70,7 @@ describe('administrative Service Worker update monitor', () => {
     await expect(requestAdminServiceWorkerUpdateCheck({
       ...harness,
       now: () => 60_000,
-    })).resolves.toMatchObject({ status: 'available' });
+    })).resolves.toMatchObject({ status: 'uncontrolled' });
 
     await expect(requestAdminServiceWorkerUpdateCheck({
       ...harness,
@@ -73,7 +80,7 @@ describe('administrative Service Worker update monitor', () => {
     await expect(requestAdminServiceWorkerUpdateCheck({
       ...harness,
       now: () => 121_000,
-    })).resolves.toMatchObject({ status: 'available' });
+    })).resolves.toMatchObject({ status: 'uncontrolled' });
 
     expect(harness.registration.update).toHaveBeenCalledTimes(2);
   });
@@ -84,7 +91,7 @@ describe('administrative Service Worker update monitor', () => {
 
     await expect(requestAdminServiceWorkerUpdateCheck({
       ...harness,
-    })).resolves.toEqual({ status: 'offline' });
+    })).resolves.toMatchObject({ status: 'offline', workerStatus: 'unknown', installationVerified: false });
 
     expect(harness.serviceWorker.getRegistration).not.toHaveBeenCalled();
   });
@@ -113,10 +120,13 @@ describe('administrative Service Worker update monitor', () => {
 describe('truthful deployment checks', () => {
   afterEach(() => { resetAdminServiceWorkerUpdateMonitorForTests(); vi.restoreAllMocks(); });
 
-  it('reports current only after network metadata and worker update both succeed', async () => {
+  it('does not call a matching document fully current while its Service Worker is uncontrolled', async () => {
     const harness = createHarness();
     const result = await requestAdminServiceWorkerUpdateCheck({ ...harness, runningBuildId: 'published' });
-    expect(result.status).toBe('current');
+    expect(result).toMatchObject({
+      status: 'uncontrolled', documentStatus: 'current', workerStatus: 'uncontrolled',
+      documentVerified: false, installationVerified: false,
+    });
     expect(harness.fetchTarget).toHaveBeenCalledWith(expect.stringContaining('/build-info.json?'), expect.objectContaining({ cache: 'no-store' }));
     expect(harness.registration.update).toHaveBeenCalledOnce();
   });
@@ -162,11 +172,187 @@ describe('truthful deployment checks', () => {
     await expect(requestAdminServiceWorkerUpdateCheck({ ...harness, timeoutMs: 15 })).resolves.toMatchObject({ status: 'error' });
     expect(installing.listeners.get('statechange')).toEqual([]);
     harness.registration.installing = null;
-    await expect(requestAdminServiceWorkerUpdateCheck({ ...harness, force: true })).resolves.toMatchObject({ status: 'available' });
+    await expect(requestAdminServiceWorkerUpdateCheck({ ...harness, force: true })).resolves.toMatchObject({ status: 'uncontrolled' });
   });
 
-  it('detects a web update even without Service Worker support', async () => {
+  it('preserves document-only web updates without claiming a PWA controller', async () => {
     const harness = createHarness();
-    await expect(requestAdminServiceWorkerUpdateCheck({ ...harness, navigatorTarget: { onLine: true } })).resolves.toMatchObject({ status: 'available' });
+    await expect(requestAdminServiceWorkerUpdateCheck({ ...harness, navigatorTarget: { onLine: true } })).resolves.toMatchObject({
+      status: 'available', documentStatus: 'outdated', workerStatus: 'unsupported', installationVerified: false,
+    });
   });
+});
+
+const CURRENT_BUILD = 'a'.repeat(40) + ':2026-12-29T05:00:00.000Z';
+
+function createWorkerIdentityHarness({
+  response = CURRENT_BUILD,
+  respond = true,
+  waiting = false,
+  active = true,
+  publishedBuild = CURRENT_BUILD,
+} = {}) {
+  const serviceWorker = new FakeEventTarget();
+  const controller = active ? {
+    state: 'activated',
+    postMessage: vi.fn((message, ports) => {
+      if (message.type === 'ADMIN_BUILD_INFO' && respond) ports[0].postMessage({ buildId: response });
+    }),
+  } : null;
+  const pending = waiting ? {
+    state: 'installed',
+    postMessage: vi.fn((message, ports) => {
+      if (message.type === 'ADMIN_BUILD_INFO') ports[0].postMessage({ buildId: response });
+    }),
+  } : null;
+  const registration = new FakeEventTarget();
+  registration.active = active ? controller : null;
+  registration.installing = null;
+  registration.waiting = pending;
+  registration.update = vi.fn().mockResolvedValue(undefined);
+  serviceWorker.controller = controller;
+  serviceWorker.register = vi.fn().mockResolvedValue(registration);
+  const windowTarget = new FakeEventTarget();
+  windowTarget.MessageChannel = MessageChannel;
+  windowTarget.setTimeout = setTimeout;
+  windowTarget.clearTimeout = clearTimeout;
+  windowTarget.location = { reload: vi.fn() };
+  const navigatorTarget = { serviceWorker, onLine: true };
+  const fetchTarget = vi.fn(async () => new Response(JSON.stringify({
+    app: 'lanzo-pos', buildId: publishedBuild, version: '4.0.0',
+    commit: publishedBuild.slice(0, 40), builtAt: publishedBuild.slice(41),
+  }), { headers: { 'content-type': 'application/json' } }));
+  return { controller, fetchTarget, navigatorTarget, registration, serviceWorker, windowTarget };
+}
+
+describe('worker identity and document verification', () => {
+  afterEach(() => {
+    resetAdminServiceWorkerUpdateMonitorForTests();
+    resetAdminServiceWorkerForTests();
+    vi.unstubAllGlobals();
+  });
+
+  async function check(harness, runningBuildId = CURRENT_BUILD) {
+    await startAdminServiceWorker(harness);
+    await refreshAdminServiceWorkerBuild({ runningBuildId });
+    return requestAdminServiceWorkerUpdateCheck({
+      ...harness, force: true, runningBuildId, timeoutMs: 7000,
+    });
+  }
+
+  it('reports full installation success only when document, publication, and controller match', async () => {
+    const harness = createWorkerIdentityHarness();
+    const result = await check(harness);
+    expect(result).toMatchObject({
+      status: 'current', documentStatus: 'current', workerStatus: 'current',
+      documentVerified: false, installationVerified: true,
+    });
+    expect(getAdminServiceWorkerState().controllerId).toBe(CURRENT_BUILD);
+  });
+
+  it.each(['no-response', 'invalid-response'])('keeps an uncertain controller out of current status and allows a later retry (%s)', async mode => {
+    const harness = createWorkerIdentityHarness({
+      response: mode === 'invalid-response' ? 'not-a-build-id' : null,
+      respond: mode !== 'no-response',
+    });
+    const result = await check(harness);
+    expect(result).toMatchObject({
+      status: 'unverified', documentStatus: 'current', workerStatus: 'unidentified',
+      documentVerified: false, installationVerified: false,
+    });
+    expect(result.status).not.toBe('available');
+    harness.controller.postMessage.mockImplementation((message, ports) => {
+      if (message.type === 'ADMIN_BUILD_INFO') ports[0].postMessage({ buildId: CURRENT_BUILD });
+    });
+    await expect(requestAdminServiceWorkerUpdateCheck({
+      ...harness, force: true, runningBuildId: CURRENT_BUILD,
+    })).resolves.toMatchObject({ status: 'current', workerStatus: 'current', installationVerified: true });
+  });
+
+  it('distinguishes a verified different controller while retaining the deferred update state', async () => {
+    const differentBuild = 'b'.repeat(40) + ':2026-12-29T05:00:00.000Z';
+    const harness = createWorkerIdentityHarness({ response: differentBuild });
+    const result = await check(harness);
+    expect(result).toMatchObject({ workerStatus: 'different', installationVerified: false });
+    expect(['pending', 'controller-different']).toContain(result.status);
+  });
+
+  it('confirms document B while preserving published C as the next available update', async () => {
+    const buildB = 'b'.repeat(40) + ':2026-12-29T05:00:00.000Z';
+    const buildC = 'c'.repeat(40) + ':2026-12-29T06:00:00.000Z';
+    const harness = createWorkerIdentityHarness({ response: buildB, publishedBuild: buildC });
+    const sessionStorage = { getItem: () => buildB, removeItem: vi.fn() };
+    vi.stubGlobal('window', { sessionStorage, lanzoVerifiedBuild: buildB });
+    const result = await check(harness, buildB);
+    expect(result).toMatchObject({
+      status: 'available', publishedBuild: { buildId: buildC },
+      documentStatus: 'outdated', workerStatus: 'current',
+      documentVerified: true, installationVerified: true,
+    });
+    expect(getAdminServiceWorkerState()).toMatchObject({
+      controllerId: buildB, publishedBuild: { buildId: buildC }, updateId: buildC,
+    });
+    expect(sessionStorage.removeItem).toHaveBeenCalledWith('lanzo:update-target');
+  });
+
+  it('distinguishes a first activation and a waiting worker from an updated installation', async () => {
+    const firstInstall = createWorkerIdentityHarness({ active: true });
+    firstInstall.serviceWorker.controller = null;
+    await startAdminServiceWorker(firstInstall);
+    await expect(requestAdminServiceWorkerUpdateCheck({
+      ...firstInstall, force: true, runningBuildId: CURRENT_BUILD,
+    })).resolves.toMatchObject({ status: 'activation-pending', workerStatus: 'activation-pending', installationVerified: false });
+
+    resetAdminServiceWorkerUpdateMonitorForTests();
+    resetAdminServiceWorkerForTests();
+    const waiting = createWorkerIdentityHarness({ response: 'c'.repeat(40) + ':2026-12-29T06:00:00.000Z', waiting: true });
+    await expect(check(waiting)).resolves.toMatchObject({ status: 'waiting', workerStatus: 'waiting', installationVerified: false });
+  });
+
+  it('clears document and completion receipts while a new check is uncertain', async () => {
+    const sessionStorage = { getItem: () => 'old-build', removeItem: vi.fn() };
+    vi.stubGlobal('window', { sessionStorage, lanzoVerifiedBuild: 'old-build' });
+    const harness = createWorkerIdentityHarness({ response: null, respond: false });
+    const result = await check(harness);
+    expect(result).toMatchObject({ status: 'unverified', documentVerified: false, installationVerified: false });
+    expect(getAdminUpdateCheckState()).toMatchObject({
+      status: 'unverified', documentVerified: false, installationVerified: false,
+      documentStatus: 'current', workerStatus: 'unidentified',
+    });
+    expect(sessionStorage.removeItem).not.toHaveBeenCalled();
+  });
+});
+
+it.each([false,true])('requires a receipt from the usable document (verified=%s)', async verified => {
+  const sessionStorage = { getItem: () => 'published', removeItem: vi.fn() };
+  vi.stubGlobal('window', { sessionStorage, lanzoVerifiedBuild: verified ? 'published' : null });
+  try {
+    await expect(requestAdminServiceWorkerUpdateCheck({
+      ...createHarness(), runningBuildId:'published', now:()=>Date.now()
+    })).resolves.toMatchObject({
+      status:'uncontrolled', documentStatus:'current', workerStatus:'uncontrolled',
+      documentVerified:verified, installationVerified:false,
+    });
+    expect(sessionStorage.removeItem).toHaveBeenCalledTimes(Number(verified));
+  } finally {
+    vi.unstubAllGlobals();
+    resetAdminServiceWorkerUpdateMonitorForTests();
+  }
+});
+
+it('confirms document B while keeping the newer publication available', async () => {
+  const sessionStorage = { getItem: () => 'B', removeItem: vi.fn() };
+  vi.stubGlobal('window', { sessionStorage, lanzoVerifiedBuild: 'B' });
+  try {
+    await expect(requestAdminServiceWorkerUpdateCheck({
+      ...createHarness(), runningBuildId:'B', now:()=>Date.now()
+    })).resolves.toMatchObject({
+      status:'uncontrolled', documentStatus:'outdated', workerStatus:'uncontrolled',
+      documentVerified:true, installationVerified:false, publishedBuild:{buildId:'published'},
+    });
+    expect(sessionStorage.removeItem).toHaveBeenCalledWith('lanzo:update-target');
+  } finally {
+    vi.unstubAllGlobals();
+    resetAdminServiceWorkerUpdateMonitorForTests();
+  }
 });

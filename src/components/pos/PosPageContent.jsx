@@ -1,3 +1,4 @@
+import { operationalSurface } from '../../pwa/bootSurface';
 import { isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
 // src/components/pos/PosPageContent.jsx
 import PropTypes from 'prop-types';
@@ -273,7 +274,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
         <>
             <ActiveOrderControls directRecoveryOnly={features.hasTables} />
 
-            <div className={`pos-page-layout${hasMobileFloatingBar ? ' pos-page-layout--with-floating-bar' : ''}`}>
+            <div ref={data.isLoadingInitialCatalog ? undefined : operationalSurface} className={`pos-page-layout${hasMobileFloatingBar ? ' pos-page-layout--with-floating-bar' : ''}`}>
                 <div className="pos-grid">
                     <ProductMenu
                         products={data.menuVisual}

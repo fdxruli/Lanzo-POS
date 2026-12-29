@@ -1,3 +1,4 @@
+import { authSurface } from '../../pwa/bootSurface';
 import { useEffect, useState } from 'react';
 import { ArrowRight, BadgeCheck, ShieldCheck, Users } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -90,7 +91,7 @@ export default function LicenseAccessChooser() {
           showBusiness
         />
 
-        <div className="access-choice-grid" role="group" aria-label="Perfiles disponibles">
+        <div ref={authSurface} className="access-choice-grid" role="group" aria-label="Perfiles disponibles">
           <button
             type="button"
             className="access-choice-card access-choice-card--admin"

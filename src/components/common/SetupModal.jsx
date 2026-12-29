@@ -1,3 +1,4 @@
+import { authSurface, protectedSurface } from '../../pwa/bootSurface';
 // src/components/common/SetupModal.jsx
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useAppStore } from '../../store/useAppStore';
@@ -323,7 +324,7 @@ export default function SetupModal() {
   };
 
   return (
-    <div id="business-setup-modal" className="modal fullscreen-modal">
+    <div ref={isBusy ? protectedSurface : authSurface} id="business-setup-modal" className="modal fullscreen-modal">
       <div className="modal-content setup-content">
         <div className="setup-header">
           <div className="setup-header-content">

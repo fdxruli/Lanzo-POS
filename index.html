@@ -65,11 +65,20 @@
     })();
   </script>
 
+<meta name="lanzo-build" content="__BUILD__">
 </head>
 
 <body>
   <div id="root"></div>
 
+  <aside hidden id="boot-help" role="alert" style="position:fixed;bottom:0;left:0;right:0;z-index:2147483646;padding:1rem 1rem calc(1rem + env(safe-area-inset-bottom));background:white;color:#132939;font:1rem/1.5 system-ui;max-height:65vh;overflow:auto">
+    <strong>Lanzo POS tarda en iniciar</strong>
+    <p>Conservamos tus datos. Si hay una operación pendiente, espera y verifica el resultado antes de repetirla.</p>
+    <small></small><br>
+    <a style="display:inline-block;color:#065b55;padding:1em" href="/" target="_blank" rel="noopener">Reintentar en otra ventana</a>
+    <a style="display:inline-block;color:#065b55;padding:1em" href="/conoce-lanzo/recuperacion" target="_blank" rel="noopener">Abrir centro de recuperación</a>
+  </aside>
+  <!--boot-watch-->
   <script type="module" src="/src/main.jsx"></script>
 </body>
 

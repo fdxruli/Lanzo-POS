@@ -117,7 +117,7 @@ afterEach(() => {
 });
 
 describe('PosApplicationBootstrap ready runtime recovery', () => {
-  it('completes startup recovery only after the full administrative runtime loads', async () => {
+  it('keeps evidence when the mounted runtime has no usable controls', async () => {
     const ReadyApplication = () => <div data-testid="admin-app">ADMIN_APP</div>;
     const activate = vi.fn();
     const loadReadyRuntime = vi.fn().mockResolvedValue({
@@ -136,7 +136,7 @@ describe('PosApplicationBootstrap ready runtime recovery', () => {
     expect(await screen.findByTestId('admin-app')).toBeInTheDocument();
     expect(loadReadyRuntime).toHaveBeenCalledTimes(1);
     expect(activate).toHaveBeenCalledTimes(1);
-    expect(completeStartupRecovery).toHaveBeenCalledTimes(1);
+    expect(completeStartupRecovery).not.toHaveBeenCalled();
     expect(recoverStartup).not.toHaveBeenCalled();
   });
 
@@ -175,4 +175,20 @@ describe('PosApplicationBootstrap ready runtime recovery', () => {
       name: /comprobando la recuperación de lanzo pos/i
     })).toBeInTheDocument();
   });
+});
+
+it.each([
+  ['staged', /actualización en espera/i],
+  ['preserved', /conservó la versión/i],
+  ['stale-context', /contexto de negocio cambió/i],
+  ['offline', /sin conexión/i],
+  ['already-attempted', /intento de recuperación ya/i],
+  ['operation-active', /operación en curso/i],
+])('shows %s and a single independent link', async (status, message) => {
+  renderReadyBootstrap({
+    loadReadyRuntime: vi.fn().mockRejectedValue(new TypeError('Failed to fetch dynamically imported module')),
+    recoverStartup: vi.fn().mockResolvedValue({status})
+  });
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  expect(screen.getAllByRole('link',{name:/abrir centro de recuperación/i})).toHaveLength(1);
 });

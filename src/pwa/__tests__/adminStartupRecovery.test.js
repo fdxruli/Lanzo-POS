@@ -140,7 +140,7 @@ describe('administrative startup version recovery', () => {
     expect(windowTarget.location.replace).not.toHaveBeenCalled();
   });
 
-  it('activates a confirmed waiting worker only for an explicit recovery', async () => {
+  it('stages a waiting worker without activation for an explicit recovery', async () => {
     const serviceWorker = new FakeEventTarget();
     const waitingWorker = {
       postMessage: vi.fn(() => serviceWorker.dispatch('controllerchange')),
@@ -164,12 +164,12 @@ describe('administrative startup version recovery', () => {
       probeConnectivity,
     });
 
-    expect(result).toMatchObject({ status: 'reloading', strategy: 'activate-waiting-worker' });
+    expect(result.status).toBe('staged');
     expect(registration.update).toHaveBeenCalledOnce();
-    expect(waitingWorker.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled();
     expect(cacheStorage.keys).not.toHaveBeenCalled();
     expect(probeConnectivity).not.toHaveBeenCalled();
-    expect(windowTarget.location.replace).toHaveBeenCalledOnce();
+    expect(windowTarget.location.replace).not.toHaveBeenCalled();
   });
 
   it('preserves the installed shell when an automatic recovery sees a sudden network failure', async () => {
@@ -208,7 +208,7 @@ describe('administrative startup version recovery', () => {
     expect(windowTarget.location.replace).not.toHaveBeenCalled();
   });
 
-  it('allows an explicit online retry to reset only the Lanzo worker and Lanzo caches', async () => {
+  it('allows an explicit online retry to preserve all caches', async () => {
     const serviceWorker = new FakeEventTarget();
     const registration = new FakeEventTarget();
     registration.scope = 'https://lanzo-pos.vercel.app/';
@@ -249,21 +249,21 @@ describe('administrative startup version recovery', () => {
     });
 
     expect(result).toMatchObject({
-      status: 'reloading',
-      strategy: 'reset-lanzo-shell',
+      status: 'preserved',
+      strategy: 'open-recovery-center',
     });
     expect(probeConnectivity).toHaveBeenCalledOnce();
     expect(registration.unregister).not.toHaveBeenCalled();
     expect(unrelatedRegistration.unregister).not.toHaveBeenCalled();
-    expect(cacheStorage.delete.mock.calls.map(([cacheName]) => cacheName)).toEqual([
-      'lanzo-admin-static-v1',
-      'lanzo-admin-media-v2',
-    ]);
-    expect(result.clearedCaches).toEqual(['lanzo-admin-static-v1', 'lanzo-admin-media-v2']);
-    expect(windowTarget.location.replace).toHaveBeenCalledOnce();
+    expect(cacheStorage.delete).not.toHaveBeenCalled();
+
+
+
+
+    expect(windowTarget.location.replace).not.toHaveBeenCalled();
   });
 
-  it('continues with a selective cache recovery if an explicit PWA update check fails', async () => {
+  it('preserves resources if an explicit PWA update check fails', async () => {
     const registration = {
       waiting: null,
       installing: null,
@@ -293,12 +293,12 @@ describe('administrative startup version recovery', () => {
 
     expect(registration.update).toHaveBeenCalledOnce();
     expect(probeConnectivity).toHaveBeenCalledOnce();
-    expect(cacheStorage.delete.mock.calls.map(([name]) => name)).toEqual([
-      'workbox-precache-v2-https://lanzo-pos.vercel.app/',
-      'lanzo-admin-static-v1',
-    ]);
-    expect(result.status).toBe('reloading');
-    expect(windowTarget.location.replace).toHaveBeenCalledOnce();
+    expect(cacheStorage.delete).not.toHaveBeenCalled();
+
+
+
+    expect(result.status).toBe('preserved');
+    expect(windowTarget.location.replace).not.toHaveBeenCalled();
   });
 
   it('blocks an explicit destructive reset when the real origin probe is offline', async () => {
@@ -427,10 +427,10 @@ describe('administrative startup version recovery', () => {
     expect(first).toBe(second);
     await Promise.resolve();
     resolveRegistration(null);
-    await expect(first).resolves.toMatchObject({ status: 'reloading' });
+    await expect(first).resolves.toMatchObject({ status: 'preserved' });
     expect(serviceWorker.getRegistration).toHaveBeenCalledOnce();
-    expect(cacheStorage.keys).toHaveBeenCalledOnce();
-    expect(windowTarget.location.replace).toHaveBeenCalledOnce();
+    expect(cacheStorage.keys).not.toHaveBeenCalled();
+    expect(windowTarget.location.replace).not.toHaveBeenCalled();
   });
 
   it('allows only one automatic recovery attempt per build without destructive reset', async () => {
@@ -488,12 +488,12 @@ describe('administrative startup version recovery', () => {
       probeConnectivity: onlineProbe,
     });
 
-    expect(first.status).toBe('reloading');
+    expect(first.status).toBe('preserved');
     expect(second).toEqual({ status: 'already-attempted' });
     expect(serviceWorker.getRegistration).toHaveBeenCalledOnce();
-    expect(cacheStorage.keys).toHaveBeenCalledOnce();
-    expect(cacheStorage.delete).toHaveBeenCalledOnce();
-    expect(windowTarget.location.replace).toHaveBeenCalledOnce();
+    expect(cacheStorage.keys).not.toHaveBeenCalled();
+    expect(cacheStorage.delete).not.toHaveBeenCalled();
+    expect(windowTarget.location.replace).not.toHaveBeenCalled();
   });
 
   it('still performs an explicit online recovery when reading sessionStorage throws', async () => {
@@ -513,9 +513,9 @@ describe('administrative startup version recovery', () => {
       probeConnectivity: onlineProbe,
     });
 
-    expect(result.status).toBe('reloading');
-    expect(cacheStorage.delete).toHaveBeenCalledWith('lanzo-admin-static-v1');
-    expect(windowTarget.location.replace).toHaveBeenCalledOnce();
+    expect(result.status).toBe('preserved');
+    expect(cacheStorage.delete).not.toHaveBeenCalled();
+    expect(windowTarget.location.replace).not.toHaveBeenCalled();
   });
 
   it('uses the recovery query as the one-shot guard when storage is unavailable', async () => {
@@ -534,7 +534,7 @@ describe('administrative startup version recovery', () => {
       cacheStorage,
       probeConnectivity: onlineProbe,
     });
-    windowTarget.location.href = first.url;
+    windowTarget.location.href += '?__lanzo_recovery=' + encodeURIComponent(import.meta.env.VITE_BUILD_ID || import.meta.env.VITE_APP_VERSION || 'unknown');
 
     const second = await recoverAdminStartup({
       error: chunkError,
@@ -543,8 +543,8 @@ describe('administrative startup version recovery', () => {
       cacheStorage,
     });
 
-    expect(first.status).toBe('reloading');
+    expect(first.status).toBe('preserved');
     expect(second).toEqual({ status: 'already-attempted' });
-    expect(windowTarget.location.replace).toHaveBeenCalledOnce();
+    expect(windowTarget.location.replace).not.toHaveBeenCalled();
   });
 });

@@ -16,7 +16,7 @@ import {
 } from './adminUpgradeBridge';
 import { PUBLIC_NAVIGATION_DENYLIST, isPublicNavigationPath, isPublicNavigationRequest } from './publicNavigationPolicy';
 
-const WORKER_BUILD_ID = import.meta.env.VITE_BUILD_COMMIT
+const WORKER_BUILD_ID = import.meta.env.VITE_BUILD_ID
   || import.meta.env.VITE_APP_VERSION
   || 'unknown';
 
@@ -109,6 +109,9 @@ self.addEventListener('message', (event) => {
     return;
   }
   if (event.data?.type !== 'SKIP_WAITING' || skipWaitingRequested) return;
+  if (event.source?.type !== 'window' || !event.source.url) return;
+  const source = new URL(event.source.url);
+  if (source.origin !== self.location.origin || isPublicNavigationPath(source.pathname)) return;
   event.waitUntil((async () => {
     // Workbox cleans superseded precache entries on activation. Do not replace
     // another administrative document's resources, even if it is suspended.

@@ -1,3 +1,4 @@
+import { operationalSurface } from '../pwa/bootSurface';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/DashboardPage.jsx
 import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
@@ -814,7 +815,7 @@ export default function DashboardPage() {
 
   return (
     <>
-      <main className="ui-page dashboard-page" aria-label="Dashboard">
+      <main ref={operationalSurface} className="ui-page dashboard-page" aria-label="Dashboard">
       <section className="ui-section dashboard-tabs-section" aria-label="Secciones del dashboard">
       <div className="tabs-container dashboard-tabs" id="sales-tabs">
         <button type="button" className={`tab-btn ${activeTab === 'stats' ? 'active' : ''}`} onClick={() => handleTabChange('stats')}>Estadisticas Clave</button>

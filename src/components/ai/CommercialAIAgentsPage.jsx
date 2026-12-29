@@ -1,3 +1,4 @@
+import { operationalSurface } from '../../pwa/bootSurface';
 import {
   AlertTriangle,
   BarChart3,
@@ -2659,7 +2660,7 @@ export default function CommercialAIAgentsPage() {
   ));
 
   return (
-    <main className="commercial-ai-page commercial-ai-pro-workspace" aria-labelledby="commercial-ai-title">
+    <main ref={operationalSurface} className="commercial-ai-page commercial-ai-pro-workspace" aria-labelledby="commercial-ai-title">
       <header className="commercial-ai-hero">
         <div className="commercial-ai-hero__icon" aria-hidden="true"><Sparkles size={24} /></div>
         <div className="commercial-ai-hero__identity"><p className="commercial-ai-eyebrow">Centro de agentes IA · Lía</p><h1 id="commercial-ai-title">Agentes IA comerciales</h1></div>

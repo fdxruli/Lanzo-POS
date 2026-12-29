@@ -3,6 +3,7 @@
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MessageChannel } from 'node:worker_threads';
 
 const oauthModule = vi.hoisted(() => ({ loads: 0 }));
 
@@ -58,9 +59,17 @@ describe('PosApplicationBootstrap cold administrative import', () => {
       status: 'BLOCKED', lastReceiptStatus: 'BLOCKED', dispatchAttemptCount: 1,
       firstDispatchAt: '2026-01-01T00:00:00Z', lastDispatchAt: '2026-01-01T00:00:00Z'
     };
-    const waiting = { postMessage: vi.fn() };
+    const targetBuildId = 'b'.repeat(40) + ':2026-12-29T06:00:00.000Z';
+    const waiting = {
+      state: 'installed',
+      postMessage: vi.fn((message, ports) => {
+        if (message.type === 'ADMIN_BUILD_INFO') ports?.[0]?.postMessage({ buildId: targetBuildId });
+      }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
     const worker = Object.assign(new EventTarget(), {
-      controller: {}, register: async () => Object.assign(new EventTarget(), { waiting })
+      controller: {}, register: async () => Object.assign(new EventTarget(), { waiting, active: {}, installing: null })
     });
     const reload = vi.fn();
     try {
@@ -72,14 +81,14 @@ describe('PosApplicationBootstrap cold administrative import', () => {
       vi.spyOn(actorRuntimeController, 'capture').mockImplementation(authority.capture);
       handoff.configureActorOperationalPersistence({ db: database, salesStore: 'sales' });
       await sw.startAdminServiceWorker({ navigatorTarget: { serviceWorker: worker },
-        windowTarget: { location: { reload }, setTimeout, clearTimeout } });
+        windowTarget: { location: { reload }, setTimeout, clearTimeout, MessageChannel } });
       await database.sales.put(sale);
       await database.financial_intents.put(intent);
       // The signed-in cashier cannot see the original review in the cart.
       expect(safety.getAdminParkedCheckouts()).toEqual([]);
       const blocked = async () => {
-        await expect(sw.activateAdminServiceWorkerUpdate()).rejects.toMatchObject({ code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
-        expect(waiting.postMessage).not.toHaveBeenCalled();
+        await expect(sw.activateAdminServiceWorkerUpdate(targetBuildId)).rejects.toMatchObject({ code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
+        expect(waiting.postMessage).not.toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
       };
       for (const change of [
         { requestHash: 'sha256:' + '0'.repeat(64) }, { originDeviceRef: 'different' }, { status: 'PREPARED' },
@@ -111,9 +120,10 @@ describe('PosApplicationBootstrap cold administrative import', () => {
         return get(key);
       });
       try { await blocked(); expect(writing).toBeDefined(); } finally { finish(); await writing; }
-      const activating = sw.activateAdminServiceWorkerUpdate();
+      const activating = sw.activateAdminServiceWorkerUpdate(targetBuildId);
       await vi.waitFor(() => expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
       await database.financial_intents.update('i', { recoveryLeaseId: 'partial' });
+      waiting.state = 'activated';
       worker.controller = waiting;
       worker.dispatchEvent(new Event('controllerchange'));
       await expect(activating).resolves.toBe(false);
@@ -121,7 +131,7 @@ describe('PosApplicationBootstrap cold administrative import', () => {
       expect(reload).not.toHaveBeenCalled();
       await database.financial_intents.put(intent);
       waiting.state = 'activated';
-      await expect(sw.activateAdminServiceWorkerUpdate()).resolves.toBe(true);
+      await expect(sw.activateAdminServiceWorkerUpdate(targetBuildId)).resolves.toBe(true);
       expect(reload).toHaveBeenCalledOnce();
       expect(await database.sales.toArray()).toEqual([sale]);
       expect(await database.financial_intents.toArray()).toEqual([intent]);

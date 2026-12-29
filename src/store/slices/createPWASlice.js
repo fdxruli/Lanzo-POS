@@ -96,8 +96,8 @@ export const createPWASlice = (set, get) => {
   setUpdateAvailable: (available, updateId = null) => {
     const current = get();
     if (available) {
-      const isNew = !current.updateAvailable || (updateId && current.updateId && current.updateId !== updateId);
-      set({ updateAvailable: true, updateId: updateId || current.updateId,
+      const isNew = !current.updateAvailable || (updateId && current.updateId !== updateId);
+      set({ updateAvailable: true, updateId,
         showUpdateModal: isNew || current.showUpdateModal });
       return;
     }
@@ -116,7 +116,7 @@ export const createPWASlice = (set, get) => {
   closeUpdateModal: () => set({ showUpdateModal: false }),
 
     runUpdate: async () => {
-      const { isUpdating } = get();
+      const { isUpdating, updateId } = get();
 
       if (!triggerUpdateRef || isUpdating) return;
 
@@ -153,7 +153,7 @@ export const createPWASlice = (set, get) => {
 
         // El coordinador volverá a comprobar los bloqueos críticos justo
         // antes de activar el Service Worker o recargar.
-        const reloaded = await triggerUpdateRef(true);
+        const reloaded = await triggerUpdateRef(updateId);
         if (reloaded === false) {
           set({ updateAvailable: true, showUpdateModal: true, isUpdating: false });
           return;

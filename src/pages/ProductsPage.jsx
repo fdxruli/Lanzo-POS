@@ -1,3 +1,4 @@
+import { operationalSurface } from '../pwa/bootSurface';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/ProductsPage.jsx
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
@@ -1534,7 +1535,7 @@ export default function ProductsPage() {
             </div>
             </section>
 
-            <section className={`ui-section products-workspace${activeTab === 'categories' ? ' products-workspace--categories' : ''}${activeTab === 'batches' ? ' products-workspace--batches' : ''}${activeTab === 'add-product' ? ' products-workspace--form' : ''}`}>
+            <section ref={isLoading || (liaProductReview && currentLiaReviewRecord.status !== 'found') ? undefined : operationalSurface} className={`ui-section products-workspace${activeTab === 'categories' ? ' products-workspace--categories' : ''}${activeTab === 'batches' ? ' products-workspace--batches' : ''}${activeTab === 'add-product' ? ' products-workspace--form' : ''}`}>
             {refreshNoticeVisible
                 && productRefreshNotice.phase === 'pending' && (
                 <div className="ui-alert ui-alert--info" role="status">
