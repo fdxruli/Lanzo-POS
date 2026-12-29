@@ -53,6 +53,21 @@ const confirmedSave = (overrides = {}, version = 3, status = 'draft') => ({
   policy: completePolicy(overrides)
 });
 
+const settingsHandle = ({
+  actorKey = 'staff:actor-a',
+  sessionId = 'session-a',
+  generation = 7,
+  permissions = ['settings_controls'],
+  tenant = { opaqueId: 'tenant-a', databaseName: 'tenant_a', generation: 3 }
+} = {}) => ({
+  actorKey,
+  sessionId,
+  generation,
+  permissions,
+  tenant,
+  assertCurrent: vi.fn()
+});
+
 const WalletPropsContext = createContext({});
 const WalletRoute = () => {
   const props = useContext(WalletPropsContext);
@@ -975,6 +990,122 @@ describe('PharmacyWalletSettings', () => {
     expect(screen.getByText('Versión 9')).toBeInTheDocument();
     expect(screen.queryByText('Versión 8')).not.toBeInTheDocument();
     expect(screen.queryByText(/Política guardada en la versión 8/)).not.toBeInTheDocument();
+  });
+
+  it('preserves a dirty draft when the capture callback refreshes with the same effective authority', async () => {
+    const user = userEvent.setup();
+    const handle = settingsHandle();
+    const captureSettingsAction = vi.fn(() => handle);
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'draft', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    const view = renderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction
+    });
+
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    expect(screen.getByText('Versión 7')).toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+
+    const refreshedHandle = settingsHandle();
+    const refreshedCapture = vi.fn(() => refreshedHandle);
+    view.rerenderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction: refreshedCapture
+    });
+
+    expect(screen.getByText('Versión 7')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(150);
+    expect(screen.getByText(/Hay cambios en el borrador que todavía no están guardados en Cloud/)).toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+    expect(handle.assertCurrent).toHaveBeenCalled();
+    expect(refreshedHandle.assertCurrent).toHaveBeenCalled();
+  });
+
+  it('keeps a pending save alive across same-authority revalidation and accepts its Cloud confirmation', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => settingsHandle());
+    let confirmSave;
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'draft', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    mocks.savePolicy.mockImplementation(() => new Promise((resolve) => { confirmSave = resolve; }));
+    const view = renderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction
+    });
+
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    await waitFor(() => expect(confirmSave).toBeTypeOf('function'));
+    expect(screen.getByRole('button', { name: 'Guardando…' })).toBeDisabled();
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+
+    const refreshedCapture = vi.fn(() => settingsHandle());
+    view.rerenderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction: refreshedCapture
+    });
+
+    expect(screen.getByRole('button', { name: 'Guardando…' })).toBeDisabled();
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(150);
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+
+    await act(async () => confirmSave(confirmedSave({ monthly_budget: 150 }, 8)));
+
+    expect(screen.getByText('Versión 8')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(150);
+    expect(screen.getByText(/Política guardada en la versión 8/)).toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).toBeNull();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates a pending save when effective actor authority changes even if the context key is reused', async () => {
+    const user = userEvent.setup();
+    let confirmOldSave;
+    mocks.getPolicy.mockResolvedValueOnce({
+      success: true, program_status: 'draft', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    }).mockResolvedValueOnce({
+      success: true, program_status: 'draft', policy_version: 10,
+      policy: completePolicy({ monthly_budget: 400 })
+    });
+    mocks.savePolicy.mockImplementationOnce(() => new Promise((resolve) => { confirmOldSave = resolve; }));
+    const firstCapture = vi.fn(() => settingsHandle());
+    const contextKey = 'tenant-a:license-a:stable-context';
+    const view = renderWallet({ licenseKey: 'license-a', contextKey, captureSettingsAction: firstCapture });
+
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    await waitFor(() => expect(confirmOldSave).toBeTypeOf('function'));
+
+    const newAuthority = settingsHandle({ actorKey: 'staff:actor-b', sessionId: 'session-b', generation: 8 });
+    view.rerenderWallet({
+      licenseKey: 'license-a', contextKey, captureSettingsAction: vi.fn(() => newAuthority)
+    });
+    expect(await screen.findByText('Versión 10')).toBeInTheDocument();
+    const newBudget = screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(newBudget);
+    await user.type(newBudget, '450');
+
+    await act(async () => confirmOldSave(confirmedSave({ monthly_budget: 150 }, 8)));
+
+    expect(screen.getByText('Versión 10')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(450);
+    expect(screen.getByText(/Hay cambios en el borrador que todavía no están guardados en Cloud/)).toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(2);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
   });
 
   it('ignores a successful save from the first A session after an A→B→A context cycle', async () => {

@@ -31,6 +31,35 @@ const STATE_LABELS = Object.freeze({
 const PAGE_SIZE = 25;
 const STORED_REFERENCE_PAGE_SIZE = 20;
 
+const mergeCatalogPageResults = (currentItems, nextItems, { reset = false } = {}) => {
+  const merged = reset ? [] : [...currentItems];
+  const indexById = new Map(merged.map((item, index) => [item.id, index]));
+  for (const item of nextItems) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    const existingIndex = indexById.get(item.id);
+    if (existingIndex === undefined) {
+      indexById.set(item.id, merged.length);
+      merged.push(item);
+      continue;
+    }
+
+    const previous = merged[existingIndex];
+    const evidenceConflict = previous.evidenceConflict === true
+      || previous.status !== item.status
+      || previous.selectable !== item.selectable;
+    // The later Cloud row supplies the visible details. A disagreement in
+    // status or selectability is retained as a conflict and fails closed.
+    merged[existingIndex] = evidenceConflict
+      ? { ...item, selectable: false, evidenceConflict: true }
+      : item;
+  }
+  return merged;
+};
+
+const isSelectableCatalogResult = (item) => item?.selectable === true
+  && item.status === 'active'
+  && item.evidenceConflict !== true;
+
 const normalizedQuery = (value) => String(value || '').normalize('NFD')
   .replace(/\p{M}/gu, '').replace(/\s+/gu, ' ').trim();
 
@@ -260,7 +289,7 @@ export default function LoyaltyExclusionManager({
         if (page?.verified !== true || !Array.isArray(page.items)) {
           throw Object.assign(new Error('LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE'), { code: 'LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE' });
         }
-        setResults(page.items);
+        setResults((current) => mergeCatalogPageResults(current, page.items, { reset: true }));
         setSearchState({
           status: 'ready', error: null, nextCursor: page.nextCursor,
           cursorReset: page.cursorReset === true, verified: page.verified === true
@@ -381,11 +410,7 @@ export default function LoyaltyExclusionManager({
       if (page?.verified !== true || !Array.isArray(page.items)) {
         throw Object.assign(new Error('LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE'), { code: 'LOYALTY_EXCLUSION_CATALOG_UNAVAILABLE' });
       }
-      setResults((current) => {
-        if (page.cursorReset) return page.items;
-        const known = new Set(current.map((item) => item.id));
-        return [...current, ...page.items.filter((item) => !known.has(item.id))];
-      });
+      setResults((current) => mergeCatalogPageResults(current, page.items, { reset: page.cursorReset === true }));
       setSearchState({ status: 'ready', error: null, nextCursor: page.nextCursor, cursorReset: page.cursorReset === true, verified: page.verified === true });
     } catch (error) {
       if (isAbort(error, controller.signal) || generation !== searchGenerationRef.current) return;
@@ -591,13 +616,19 @@ export default function LoyaltyExclusionManager({
             <ul className="loyalty-exclusion-manager__results" aria-label={`Resultados de ${TYPE_LABELS[entityType].toLowerCase()}`}>
               {results.map((item, index) => {
                 const alreadyAdded = (idsByType?.[entityType] || []).includes(item.id);
-                const canAdd = item.selectable === true && item.status === 'active' && !alreadyAdded
+                const selectable = isSelectableCatalogResult(item);
+                const atLimit = (idsByType?.[entityType]?.length || 0) >= LOYALTY_EXCLUSION_LIMIT;
+                const canAdd = selectable && !alreadyAdded
                   && (idsByType?.[entityType]?.length || 0) < LOYALTY_EXCLUSION_LIMIT;
                 return <li key={`${entityType}:${item.id}:${index}`} className="loyalty-exclusion-manager__result">
                   <div className="loyalty-exclusion-manager__result-copy">
                     <strong>{item.name}</strong>
-                    <span className={item.selectable ? 'loyalty-exclusion-manager__state is-selectable' : 'loyalty-exclusion-manager__state'}>
-                      {item.selectable ? 'Activo y elegible para una exclusión nueva' : `${STATE_LABELS[item.status] || 'Estado no confirmado'}; no seleccionable`}
+                    <span className={selectable ? 'loyalty-exclusion-manager__state is-selectable' : 'loyalty-exclusion-manager__state'}>
+                      {item.evidenceConflict === true
+                        ? `${STATE_LABELS[item.status] || 'Estado no confirmado'}; evidencia de páginas contradictoria, no seleccionable`
+                        : selectable
+                          ? 'Activo y elegible para una exclusión nueva'
+                          : `${STATE_LABELS[item.status] || 'Estado no confirmado'}; no seleccionable`}
                     </span>
                     {entityType === 'product' && <div className="loyalty-exclusion-manager__metadata">
                       {item.category?.name && <span>Categoría: {item.category.name}</span>}
@@ -620,7 +651,7 @@ export default function LoyaltyExclusionManager({
                       ? <span className="loyalty-exclusion-manager__already-added" role="status">Ya agregado</span>
                       : canAdd && !authorityLost && !readOnly && !saving
                         ? <button type="button" className="ui-button ui-button--primary" onClick={() => addItem(entityType, item)}>Agregar al borrador</button>
-                        : <span className="loyalty-exclusion-manager__cannot-add">{readOnly || saving ? 'Solo lectura' : item.selectable ? 'Límite 500 alcanzado' : 'No se puede añadir'}</span>}
+                        : <span className="loyalty-exclusion-manager__cannot-add">{readOnly || saving ? 'Solo lectura' : selectable && atLimit ? 'Límite 500 alcanzado' : 'No se puede añadir'}</span>}
                   </div>
                 </li>;
               })}

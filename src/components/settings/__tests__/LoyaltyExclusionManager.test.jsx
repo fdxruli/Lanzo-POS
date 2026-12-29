@@ -171,6 +171,84 @@ describe('LoyaltyExclusionManager', () => {
     expect(mocks.search).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: expect.objectContaining({ id: 'p-1' }), pageSize: 25 }));
   });
 
+  it('replaces an active duplicate with archived Cloud evidence from the next page without losing other rows', async () => {
+    const user = userEvent.setup();
+    const nextCursor = { sortName: 'p1', id: 'P1', scope: { entityType: 'product', query: '', categoryId: null, laboratoryId: null, status: null } };
+    mocks.search.mockImplementation(async ({ cursor }) => cursor
+      ? page('product', [
+        cloudItem('P1', 'Producto P1 archivado', { status: 'archived', selectable: false }),
+        cloudItem('P2', 'Producto P2 activo')
+      ])
+      : page('product', [cloudItem('P1', 'Producto P1 activo')], { hasMore: true, nextCursor }));
+    const onChangeSpy = vi.fn();
+    const initial = { product: ['legacy-preserved'], category: [], laboratory: [] };
+    render(<Harness initial={initial} onChangeSpy={onChangeSpy} />);
+    await user.click(screen.getByRole('button', { name: 'Administrar exclusiones' }));
+    const dialog = await screen.findByRole('dialog');
+    const list = within(dialog).getByRole('list', { name: 'Resultados de productos' });
+    const firstP1 = within(list).getByText('Producto P1 activo').closest('li');
+    expect(within(firstP1).getByRole('button', { name: 'Agregar al borrador' })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cargar más resultados' }));
+
+    await within(list).findByText('Producto P1 archivado');
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+    const archivedP1 = within(list).getByText('Producto P1 archivado').closest('li');
+    expect(within(archivedP1).getByText('Archivado en Cloud; evidencia de páginas contradictoria, no seleccionable')).toBeInTheDocument();
+    expect(within(archivedP1).queryByRole('button', { name: 'Agregar al borrador' })).not.toBeInTheDocument();
+    expect(within(list).getByText('Producto P2 activo')).toBeInTheDocument();
+    expect(within(within(list).getByText('Producto P2 activo').closest('li')).getByRole('button', { name: 'Agregar al borrador' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Conteo de exclusiones')).toHaveTextContent('Productos 1/500');
+    expect(onChangeSpy).not.toHaveBeenCalled();
+    expect(mocks.search).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: nextCursor }));
+  });
+
+  it('fails closed when duplicate Cloud rows disagree about selectability', async () => {
+    const user = userEvent.setup();
+    const nextCursor = { sortName: 'p1', id: 'P1', scope: { entityType: 'product', query: '', categoryId: null, laboratoryId: null, status: null } };
+    mocks.search.mockImplementation(async ({ cursor }) => cursor
+      ? page('product', [cloudItem('P1', 'Producto P1 con evidencia distinta', { selectable: false })])
+      : page('product', [cloudItem('P1', 'Producto P1 activo')], { hasMore: true, nextCursor }));
+    const onChangeSpy = vi.fn();
+    const initial = { product: ['legacy-preserved'], category: [], laboratory: [] };
+    render(<Harness initial={initial} onChangeSpy={onChangeSpy} />);
+    await user.click(screen.getByRole('button', { name: 'Administrar exclusiones' }));
+    const dialog = await screen.findByRole('dialog');
+    const list = within(dialog).getByRole('list', { name: 'Resultados de productos' });
+    expect(await within(list).findByText('Producto P1 activo')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Cargar más resultados' }));
+
+    await within(list).findByText('Producto P1 con evidencia distinta');
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1);
+    const conflictedP1 = within(list).getByText('Producto P1 con evidencia distinta').closest('li');
+    expect(within(conflictedP1).getByText('Activo en Cloud; evidencia de páginas contradictoria, no seleccionable')).toBeInTheDocument();
+    expect(within(conflictedP1).queryByRole('button', { name: 'Agregar al borrador' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Conteo de exclusiones')).toHaveTextContent('Productos 1/500');
+    expect(onChangeSpy).not.toHaveBeenCalled();
+    expect(mocks.search).toHaveBeenCalledTimes(2);
+  });
+
+  it('replaces accumulated pages when Cloud returns cursorReset for the active filters', async () => {
+    const user = userEvent.setup();
+    const nextCursor = { sortName: 'p1', id: 'P1', scope: { entityType: 'product', query: '', categoryId: null, laboratoryId: null, status: null } };
+    mocks.search.mockImplementation(async ({ cursor, status }) => cursor
+      ? page('product', [cloudItem('P3', 'Producto P3 reiniciado')], { cursorReset: true })
+      : page('product', [cloudItem('P1', 'Producto P1 previo')], { hasMore: true, nextCursor, filters: { categoryId: null, laboratoryId: null, status } }));
+    render(<Harness initial={{ product: ['legacy-preserved'], category: [], laboratory: [] }} />);
+    await user.click(screen.getByRole('button', { name: 'Administrar exclusiones' }));
+    const dialog = await screen.findByRole('dialog');
+    const list = within(dialog).getByRole('list', { name: 'Resultados de productos' });
+    expect(await within(list).findByText('Producto P1 previo')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Cargar más resultados' }));
+
+    expect(await within(list).findByText('Producto P3 reiniciado')).toBeInTheDocument();
+    expect(within(list).queryByText('Producto P1 previo')).not.toBeInTheDocument();
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(dialog).getByText(/cursor dejó de corresponder a este filtro/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Conteo de exclusiones')).toHaveTextContent('Productos 1/500');
+    expect(mocks.search).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: nextCursor, status: null }));
+  });
+
   it('does not query a one or two character search and distinguishes empty from unverifiable results', async () => {
     const user = userEvent.setup();
     mocks.search.mockResolvedValueOnce(page('product')).mockResolvedValueOnce(page('product'));
