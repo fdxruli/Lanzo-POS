@@ -177,10 +177,15 @@ beforeEach(() => {
       return true;
     }),
     saveOrderAsOpen: vi.fn().mockResolvedValue({ success: true }),
-    lockOrderForCheckout: vi.fn(async (orderId) => {
+    lockOrderForCheckout: vi.fn(async (orderId, { checkoutAttemptId } = {}) => {
       const current = mocks.activeState.activeOrders.get(orderId);
       if (!current || current.isLockedForCheckout) return { success: false, reason: 'already_locked' };
-      const locked = { ...current, isLockedForCheckout: true, lockedAt: '2026-12-01T12:01:00.000Z' };
+      const locked = {
+        ...current,
+        isLockedForCheckout: true,
+        checkoutAttemptId,
+        lockedAt: '2026-12-01T12:01:00.000Z'
+      };
       mocks.activeState.activeOrders.set(orderId, locked);
       mocks.sales.set(orderId, { ...locked });
       mocks.activeState.isCurrentOrderLocked = true;
@@ -189,13 +194,21 @@ beforeEach(() => {
     unlockOrder: vi.fn(async (orderId, { expectedAttemptId } = {}) => {
       const current = mocks.activeState.activeOrders.get(orderId);
       if (!current) return { success: false, reason: 'missing_order' };
-      if (expectedAttemptId && current.checkoutAttemptId && expectedAttemptId !== current.checkoutAttemptId) {
+      if (expectedAttemptId && expectedAttemptId !== current.checkoutAttemptId) {
         return { success: false, reason: 'stale_attempt' };
       }
-      const unlocked = { ...current, isLockedForCheckout: false, lockedAt: null };
+      if (current.checkoutFinancialIntentId || current.checkoutFinancialIdempotencyKey) {
+        return { success: false, reason: 'financial_attempt_linked' };
+      }
+      const unlocked = { ...current, isLockedForCheckout: false, checkoutAttemptId: null, lockedAt: null };
       mocks.activeState.activeOrders.set(orderId, unlocked);
       const durable = mocks.sales.get(orderId);
-      if (durable) mocks.sales.set(orderId, { ...durable, isLockedForCheckout: false, lockedAt: null });
+      if (durable) mocks.sales.set(orderId, {
+        ...durable,
+        isLockedForCheckout: false,
+        checkoutAttemptId: null,
+        lockedAt: null
+      });
       mocks.activeState.isCurrentOrderLocked = false;
       return { success: true };
     }),
