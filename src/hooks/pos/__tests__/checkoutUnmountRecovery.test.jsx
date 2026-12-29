@@ -38,8 +38,8 @@ import { runTrackedActorOperationWithHandle, getActorCheckoutOwnerships, registe
 
 const order = { id: 'order-a', items: [{ id: 'p', quantity: 1, price: 20 }], total: 20,
   isSaved: true, createdAt: '2026-08-30T00:00:00.000Z' };
-const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false } = {}) => {
-  const modal = { openModal: vi.fn(), closeModal: vi.fn() };
+const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false, initialActiveModal = null } = {}) => {
+  const modal = { activeModal: initialActiveModal, openModal: vi.fn(), closeModal: vi.fn() };
   return { modal, ...renderHook(() => usePosCheckout({
     pos: { activeOrderId: order.id, order: order.items, verifySessionIntegrity },
     posSearch: { menuVisual: [{ id: 'p', price: 20, cost: 8, stock: 10, trackStock: false,
@@ -94,6 +94,33 @@ it('automatically releases a restored checkout lock when no financial intent or 
   expect(await db.transaction_log.count()).toBe(0);
   expect(await db.inventory_events.count()).toBe(0);
   expect(await db.menu.get('p')).toMatchObject({ stock: 10 });
+  second.unmount();
+});
+
+it('defers passive recovery while a checkout modal is active and resumes after it closes', async () => {
+  const directOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.table('sales').put({ ...directOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
+    isCurrentOrderLocked: false });
+  const first = mount();
+  await act(async () => { expect(await first.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  first.unmount();
+
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, await db.table('sales').get(directOrder.id)]]),
+    currentOrderId: directOrder.id, isCurrentOrderLocked: true });
+  const second = mount(undefined, { initialActiveModal: 'payment' });
+  await act(async () => {
+    await expect(second.result.current.recoverInterruptedCheckouts({ reason: 'online-during-payment' }))
+      .resolves.toMatchObject({ scanned: 1, recoveredEditable: 0, skipped: 1 });
+  });
+  expect((await db.table('sales').get(directOrder.id)).isLockedForCheckout).toBe(true);
+
+  second.modal.activeModal = null;
+  second.rerender();
+  await waitFor(async () => expect((await db.table('sales').get(directOrder.id)).isLockedForCheckout).toBe(false));
+  expect((await db.table('sales').get(directOrder.id)).items[0]).toMatchObject(directOrder.items[0]);
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
   second.unmount();
 });
 

@@ -1540,6 +1540,14 @@ export function usePosCheckout({
                 && !order.ecommerceCloudAuthorityGeneration
             );
             const summary = { reason, scanned: candidates.length, recoveredEditable: 0, confirmed: 0, parked: 0, protected: 0, skipped: 0 };
+            // Do not reconcile an older locked order while the cashier is
+            // actively presenting or confirming another checkout. Recovery is
+            // retried when that presentation closes or its writer settles.
+            if (processInFlightRef.current
+                || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
+                summary.skipped = candidates.length;
+                return summary;
+            }
             for (const candidate of candidates) {
                 let result;
                 try {
@@ -1651,6 +1659,21 @@ export function usePosCheckout({
             writerWasActive = writerIsActive;
         });
     }, [recoverInterruptedCheckouts]);
+
+    const previousCheckoutModalRef = useRef(modal.activeModal);
+    useEffect(() => {
+        const previous = previousCheckoutModalRef.current;
+        previousCheckoutModalRef.current = modal.activeModal;
+        const checkoutModals = ['payment', 'quickCaja', 'prescription'];
+        if (checkoutModals.includes(previous) && !checkoutModals.includes(modal.activeModal)
+            && !processInFlightRef.current) {
+            queueMicrotask(() => {
+                if (!processInFlightRef.current) {
+                    void recoverInterruptedCheckouts({ reason: 'checkout-presentation-closed' }).catch(() => {});
+                }
+            });
+        }
+    }, [modal.activeModal, recoverInterruptedCheckouts]);
 
     const handleResumeEcommercePrepayment = useCallback(async ({
         expectedOrderId,
