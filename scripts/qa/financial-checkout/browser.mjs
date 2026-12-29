@@ -348,13 +348,17 @@ try {
     await cloudPage.waitForFunction(() => globalThis.financialQA || globalThis.financialQAError);
     assert.equal(await cloudPage.evaluate(() => globalThis.financialQAError), undefined);
     await cloudPage.evaluate(id => globalThis.financialQA.loadProtectedOrder(id), rejected.saleId);
-    await cloudPage.waitForFunction(async ({ saleId, intentId }) => {
-      const state = await globalThis.financialQA.cloudEvidence();
-      const order = state.activeOrders.find(candidate => candidate.id === saleId);
-      const intent = state.intents.find(candidate => candidate.id === intentId);
-      return order && !order.isLockedForCheckout && order.checkoutAttemptId === null && intent?.status === 'ABORTED';
+    cloudVisual.discountReleased = await cloudPage.evaluate(async ({ saleId, intentId }) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        const state = await globalThis.financialQA.cloudEvidence();
+        const order = state.activeOrders.find(candidate => candidate.id === saleId);
+        const intent = state.intents.find(candidate => candidate.id === intentId);
+        if (order?.isLockedForCheckout === false && order.checkoutAttemptId === null && intent?.status === 'ABORTED') return state;
+        await new Promise(resolveFrame => requestAnimationFrame(resolveFrame));
+      }
+      throw new Error('The rejected checkout did not converge to a released editable order');
     }, { saleId: rejected.saleId, intentId: rejected.id });
-    cloudVisual.discountReleased = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
     const releasedDiscountOrder = cloudVisual.discountReleased.activeOrders.find(order => order.id === rejected.saleId);
     assert.ok(releasedDiscountOrder, 'the rejected checkout order remains available after reload');
     assert.equal(releasedDiscountOrder.isLockedForCheckout, false);
