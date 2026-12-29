@@ -171,6 +171,9 @@ const friendlyError = (error, action = 'guardar') => {
   if (matches('LOYALTY_POLICY_VERSION_CONFLICT') || matches('VERSION_CONFLICT')) {
     return 'La configuración cambió en otra sesión. Recarga antes de guardar.';
   }
+  if (matches('LOYALTY_PROGRAM_CLOSED')) {
+    return 'Otro administrador cerró el programa. El borrador se conserva para revisión y ya no puede guardarse.';
+  }
   if (matches('LOYALTY_POLICY_NUMBER_INVALID')) return 'Revisa los campos numéricos: hay un valor que no coincide con el formato admitido.';
   if (matches('LOYALTY_POLICY_VALUE_OUT_OF_RANGE')) return 'La política contiene un porcentaje, importe o vigencia fuera de los límites permitidos.';
   if (matches('LOYALTY_POLICY_TIER_INVALID')) return 'Los tres márgenes deben ser estrictamente ascendentes y las tasas deben estar dentro de sus límites.';
@@ -512,11 +515,13 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
         handleAuthorityLost(requestContextKey, 'license');
         return;
       }
+      const programClosed = errorSignals(error).some((signal) => signal.includes('LOYALTY_PROGRAM_CLOSED'));
       setState((current) => current.contextKey !== requestContextKey ? current : ({
         ...current,
         saving: false,
         saved: false,
-        versionConflict: errorSignals(error).some((signal) => signal.includes('LOYALTY_POLICY_VERSION_CONFLICT') || signal.includes('VERSION_CONFLICT')),
+        status: programClosed ? 'closed' : current.status,
+        versionConflict: !programClosed && errorSignals(error).some((signal) => signal.includes('LOYALTY_POLICY_VERSION_CONFLICT') || signal.includes('VERSION_CONFLICT')),
         error: friendlyError(error, 'guardar')
       }));
     }

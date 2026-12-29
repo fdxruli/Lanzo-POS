@@ -642,6 +642,52 @@ describe('PharmacyWalletSettings', () => {
     expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves a pending draft and locks editing after another administrator closes the program', async () => {
+    const user = userEvent.setup();
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    mocks.getPolicy.mockResolvedValue({
+      success: true,
+      program_status: 'active',
+      policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100, excluded_product_ids: ['historical-product-id'] })
+    });
+    mocks.savePolicy.mockRejectedValue({
+      code: 'P0001',
+      message: 'LOYALTY_PROGRAM_CLOSED',
+      details: 'Sensitive PostgreSQL statement details',
+      hint: 'Internal database hint'
+    });
+
+    renderWallet({ licenseKey: 'license-1', captureSettingsAction });
+
+    const monthlyBudget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(monthlyBudget);
+    await user.type(monthlyBudget, '250');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Otro administrador cerró el programa. El borrador se conserva para revisión y ya no puede guardarse.'
+    );
+    expect(screen.getByText('Cerrado')).toBeInTheDocument();
+    expect(screen.getByText(/Hay cambios en el borrador/)).toBeInTheDocument();
+    expect(screen.getByText('Versión 7')).toBeInTheDocument();
+    expect(monthlyBudget).toHaveValue(250);
+    expect(monthlyBudget).toBeDisabled();
+    expect(screen.getByText('historical-product-id', { selector: 'code' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Guardar política' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Recargar política actual y descartar este borrador' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sensitive PostgreSQL statement details|Internal database hint/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Consultar catálogo' }));
+    const dialog = screen.getByRole('dialog', { name: 'Administrar exclusiones' });
+    expect(within(dialog).getByText(/El programa está cerrado/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Retirar ocurrencia/ })).not.toBeInTheDocument();
+
+    fireEvent.submit(screen.getByRole('button', { name: 'Guardar política' }).closest('form'));
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['LOYALTY_POLICY_NUMBER_INVALID', 'Revisa los campos numéricos'],
     ['LOYALTY_POLICY_VALUE_OUT_OF_RANGE', 'fuera de los límites permitidos'],
