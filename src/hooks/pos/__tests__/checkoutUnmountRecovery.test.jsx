@@ -851,44 +851,56 @@ it('does not requeue its own tagged recovery completion, but resumes after an ex
     return { directOrder, locked };
   };
 
-  const own = await seedLockedDraft();
-  const actor = actorRuntimeController.capture('pos');
-  let finishOwn;
-  const ownWriter = runTrackedActorOperationWithHandle(actor, 'financialIntent.recover',
-    () => new Promise(resolve => { finishOwn = resolve; }), null,
-    { activitySource: 'pos-checkout-recovery', intentId: 'intent-owned-by-hook' });
-  const ownHook = mount();
-  await act(async () => {
-    finishOwn({ outcome: 'receipt_processing' });
-    await ownWriter;
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-  expect((await db.sales.get(own.directOrder.id)).isLockedForCheckout).toBe(true);
-  expect(useActiveOrders.getState().activeOrders.get(own.directOrder.id).isLockedForCheckout).toBe(true);
-  await act(async () => {
-    await expect(ownHook.result.current.recoverInterruptedCheckouts({ reason: 'manual-after-own-recovery' }))
-      .resolves.toMatchObject({ recoveredEditable: 1, protected: 0 });
-  });
-  ownHook.unmount();
+  let ownHook;
+  let externalHook;
+  try {
+    const own = await seedLockedDraft();
+    const actor = actorRuntimeController.capture('pos');
+    let finishOwn;
+    const ownWriter = runTrackedActorOperationWithHandle(actor, 'financialIntent.recover',
+      () => new Promise(resolve => { finishOwn = resolve; }), null,
+      { activitySource: 'pos-checkout-recovery', intentId: 'intent-owned-by-hook' });
+    ownHook = mount();
+    await act(async () => {
+      finishOwn({ outcome: 'receipt_processing' });
+      await ownWriter;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((await db.sales.get(own.directOrder.id)).isLockedForCheckout).toBe(true);
+    expect(useActiveOrders.getState().activeOrders.get(own.directOrder.id).isLockedForCheckout).toBe(true);
+    await act(async () => {
+      await expect(ownHook.result.current.recoverInterruptedCheckouts({ reason: 'manual-after-own-recovery' }))
+        .resolves.toMatchObject({ recoveredEditable: 1, protected: 0 });
+    });
+    ownHook.unmount();
+    ownHook = null;
 
-  const external = await seedLockedDraft();
-  const externalActor = actorRuntimeController.capture('pos');
-  let finishExternal;
-  const externalWriter = runTrackedActorOperationWithHandle(externalActor, 'sales.processSale',
-    () => new Promise(resolve => { finishExternal = resolve; }));
-  const externalHook = mount();
-  await act(async () => {
-    finishExternal({ success: true });
-    await externalWriter;
-  });
-  await waitFor(async () => expect((await db.sales.get(external.directOrder.id)).isLockedForCheckout).toBe(false));
-  expect(useActiveOrders.getState().activeOrders.get(external.directOrder.id).checkoutAttemptId)
-    .toBe(external.locked.checkoutAttemptId);
-  expect(await db.intents.count()).toBe(0);
-  expect(await db.transaction_log.count()).toBe(0);
-  expect(await db.inventory_events.count()).toBe(0);
-  externalHook.unmount();
+    const external = await seedLockedDraft();
+    const externalActor = actorRuntimeController.capture('pos');
+    let finishExternal;
+    const externalWriter = runTrackedActorOperationWithHandle(externalActor, 'sales.processSale',
+      () => new Promise(resolve => { finishExternal = resolve; }));
+    externalHook = mount();
+    await act(async () => {
+      finishExternal({ success: true });
+      await externalWriter;
+    });
+    await waitFor(async () => {
+      expect(await db.sales.get(external.directOrder.id)).toMatchObject({
+        isLockedForCheckout: false, checkoutAttemptId: null
+      });
+      expect(useActiveOrders.getState().activeOrders.get(external.directOrder.id)).toMatchObject({
+        isLockedForCheckout: false, checkoutAttemptId: null
+      });
+    });
+    expect(await db.intents.count()).toBe(0);
+    expect(await db.transaction_log.count()).toBe(0);
+    expect(await db.inventory_events.count()).toBe(0);
+  } finally {
+    ownHook?.unmount();
+    externalHook?.unmount();
+  }
 });
 
 it('does not apply a durable-release UI token after the actor changes', async () => {
