@@ -177,15 +177,22 @@ it('defers a suspended recovery when another checkout opens and automatically re
   const secondAttempt = secondLocked.checkoutAttemptId;
   expect(secondAttempt).toBeTruthy();
 
+  resolveRead(firstLocked);
+
+  await act(async () => { await suspendedRecovery; });
+  expect((await db.table('sales').get(firstOrder.id)).isLockedForCheckout).toBe(true);
+  expect((await db.table('sales').get(secondOrder.id))).toMatchObject({
+    isLockedForCheckout: true,
+    checkoutAttemptId: secondAttempt
+  });
+  expect(hook.modal.activeModal).toBe('payment');
+
   await act(async () => {
     await hook.result.current.handlePaymentModalClose({ expectedOrderId: secondOrder.id,
       expectedCheckoutAttemptId: secondAttempt, modalName: 'payment' });
   });
   hook.modal.activeModal = null;
   hook.rerender();
-  resolveRead(firstLocked);
-
-  await act(async () => { await suspendedRecovery; });
   await waitFor(async () => expect((await db.table('sales').get(firstOrder.id)).isLockedForCheckout).toBe(false));
   expect(await db.table('sales').get(secondOrder.id)).toBeUndefined();
   expect((await db.table('sales').get(firstOrder.id)).items).toMatchObject(firstOrder.items);
