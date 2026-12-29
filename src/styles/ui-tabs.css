@@ -1,6 +1,7 @@
 /* src/styles/ui-tabs.css */
-/* Tabs compartidos para páginas administrativas. Scopeado para no afectar tabs del POS/ordenes. */
+/* Tabs compartidos para Caja y páginas administrativas; scopeados por página. */
 
+.caja-page .tabs-container,
 .products-page .tabs-container,
 .dashboard-page .tabs-container,
 .ecommerce-portal-page .tabs-container,
@@ -23,6 +24,7 @@
   -webkit-overflow-scrolling: touch;
 }
 
+.caja-page .tabs-container::-webkit-scrollbar,
 .products-page .tabs-container::-webkit-scrollbar,
 .dashboard-page .tabs-container::-webkit-scrollbar,
 .ecommerce-portal-page .tabs-container::-webkit-scrollbar,
@@ -31,6 +33,7 @@
   display: none;
 }
 
+.caja-page .tab-btn,
 .products-page .tab-btn,
 .dashboard-page .tab-btn,
 .ecommerce-portal-page .tab-btn,
@@ -58,6 +61,7 @@
     transform var(--ui-transition-fast);
 }
 
+.caja-page .tab-btn:hover,
 .products-page .tab-btn:hover,
 .dashboard-page .tab-btn:hover,
 .ecommerce-portal-page .tab-btn:hover,
@@ -67,6 +71,11 @@
   color: var(--ui-text-strong);
 }
 
+.caja-page .tab-btn.active,
+.caja-page .tab-btn.active:hover,
+.caja-page .tab-btn.active:focus,
+.caja-page .tab-btn.active:focus-visible,
+.caja-page .tab-btn.active:active,
 .products-page .tab-btn.active,
 .products-page .tab-btn.active:hover,
 .products-page .tab-btn.active:focus,
@@ -106,6 +115,7 @@
   transform: none;
 }
 
+.caja-page .tab-btn.active::after,
 .products-page .tab-btn.active::after,
 .dashboard-page .tab-btn.active::after,
 .ecommerce-portal-page .tab-btn.active::after,
@@ -123,6 +133,7 @@
   transform: translateX(-50%);
 }
 
+.caja-page .tab-btn:focus-visible,
 .products-page .tab-btn:focus-visible,
 .dashboard-page .tab-btn:focus-visible,
 .ecommerce-portal-page .tab-btn:focus-visible,
@@ -155,6 +166,7 @@
 }
 
 [data-theme="dark"] .products-page .tabs-container,
+[data-theme="dark"] .caja-page .tabs-container,
 [data-theme="dark"] .dashboard-page .tabs-container,
 [data-theme="dark"] .ecommerce-portal-page .tabs-container,
 [data-theme="dark"] .customers-page .tabs-container,
@@ -164,6 +176,7 @@
 }
 
 [data-theme="dark"] .products-page .tab-btn:hover,
+[data-theme="dark"] .caja-page .tab-btn:hover,
 [data-theme="dark"] .dashboard-page .tab-btn:hover,
 [data-theme="dark"] .ecommerce-portal-page .tab-btn:hover,
 [data-theme="dark"] .customers-page .tab-btn:hover,
@@ -171,6 +184,11 @@
   background: color-mix(in srgb, var(--ui-bg-muted) 82%, white 4%);
 }
 
+[data-theme="dark"] .caja-page .tab-btn.active,
+[data-theme="dark"] .caja-page .tab-btn.active:hover,
+[data-theme="dark"] .caja-page .tab-btn.active:focus,
+[data-theme="dark"] .caja-page .tab-btn.active:focus-visible,
+[data-theme="dark"] .caja-page .tab-btn.active:active,
 [data-theme="dark"] .products-page .tab-btn.active,
 [data-theme="dark"] .products-page .tab-btn.active:hover,
 [data-theme="dark"] .products-page .tab-btn.active:focus,
@@ -221,7 +239,59 @@
   color: color-mix(in srgb, var(--ui-color-danger) 70%, white 30%);
 }
 
+/* Indica el desbordamiento horizontal solo en la navegación de Caja. */
+.caja-page .caja-section-navigation {
+  position: relative;
+}
+
+.caja-page .caja-section-navigation[data-overflow-start="true"]::before,
+.caja-page .caja-section-navigation[data-overflow-end="true"]::after {
+  position: absolute;
+  z-index: 1;
+  top: 2px;
+  bottom: 2px;
+  width: 12px;
+  border-radius: var(--ui-radius-pill);
+  content: '';
+  pointer-events: none;
+}
+
+.caja-page .caja-section-navigation[data-overflow-start="true"]::before {
+  left: 2px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ui-bg-muted) 74%, var(--ui-bg-surface)),
+    transparent
+  );
+}
+
+.caja-page .caja-section-navigation[data-overflow-end="true"]::after {
+  right: 2px;
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--ui-bg-muted) 74%, var(--ui-bg-surface)),
+    transparent
+  );
+}
+
+[data-theme="dark"] .caja-page .caja-section-navigation[data-overflow-start="true"]::before {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ui-bg-muted) 64%, black 12%),
+    transparent
+  );
+}
+
+[data-theme="dark"] .caja-page .caja-section-navigation[data-overflow-end="true"]::after {
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--ui-bg-muted) 64%, black 12%),
+    transparent
+  );
+}
+
 @media (max-width: 520px) {
+  .caja-page .tabs-container,
   .products-page .tabs-container,
   .dashboard-page .tabs-container,
   .ecommerce-portal-page .tabs-container,
@@ -230,6 +300,7 @@
     padding: 3px;
   }
 
+  .caja-page .tab-btn,
   .products-page .tab-btn,
   .dashboard-page .tab-btn,
   .ecommerce-portal-page .tab-btn,

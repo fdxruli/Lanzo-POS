@@ -39,6 +39,17 @@ const HEALTH_LABELS = Object.freeze({
   BLOCKED: 'Bloqueada'
 });
 
+const HEALTH_TONES = Object.freeze({
+  HEALTHY: 'success',
+  PROJECTION_ATTENTION: 'warning',
+  RECEIPT_DISCREPANCY: 'danger',
+  PREPARED_NOT_DISPATCHED: 'info',
+  RECEIPT_PENDING: 'warning',
+  RECEIPT_PENDING_PROLONGED: 'warning',
+  CONFLICT: 'danger',
+  BLOCKED: 'danger'
+});
+
 const date = (value) => value ? new Date(value).toLocaleString() : 'Sin registro';
 const discrepancyLabel = (diagnostic) => (
   `${String(diagnostic?.operationType || '').startsWith('sale.') ? 'Venta' : 'Operación'} confirmada · requiere revisión`
@@ -504,7 +515,7 @@ const FinancialDiagnosticsPanel = ({
             <article key={diagnostic.intentId} className="financial-diagnostics__item">
               <div>
                 <strong>{diagnostic.operationLabel}</strong>
-                <p>{diagnostic.healthStatus === 'RECEIPT_DISCREPANCY'
+                <p className={`financial-diagnostics__item-status financial-diagnostics__item-status--${HEALTH_TONES[diagnostic.healthStatus] || 'info'}`}>{diagnostic.healthStatus === 'RECEIPT_DISCREPANCY'
                   ? discrepancyLabel(diagnostic)
                   : HEALTH_LABELS[diagnostic.healthStatus] || diagnostic.healthStatus}</p>
                 {operationalGuidance && <p className="financial-diagnostics__item-feedback" role="status">{operationalGuidance}</p>}

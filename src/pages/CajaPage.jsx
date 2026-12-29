@@ -92,10 +92,12 @@ const getCashPresentationRuntimeKey = (runtime) => JSON.stringify([
 
 const CajaPageShell = ({ status, statusTone = 'info', sectionLabel = 'Contenido de Caja', cashClosePresentation = null, children }) => (
   <main className="ui-page caja-page" aria-label="Caja">
-    <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
-      <h1 className="caja-page__title" tabIndex={-1}>Caja</h1>
-      <span className={`ui-badge ui-badge--${statusTone} caja-page__status`}>{status}</span>
-    </header>
+    <h1 className="caja-page__title" tabIndex={-1}>Caja</h1>
+    {status && (
+      <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
+        <span className={`ui-badge ui-badge--${statusTone} caja-page__status`}>{status}</span>
+      </header>
+    )}
     <section className="ui-section caja-grid" aria-label={sectionLabel}>
       {cashClosePresentation}
       {children}
@@ -2444,14 +2446,14 @@ export default function CajaPage() {
   if (estadoCaja === 'needs_opening') {
     const openingHeaderStatus = isCloudCashReadOnly
       ? { label: 'Solo consulta', tone: 'warning' }
-      : networkUnavailable || stateKnown === false
+      : networkUnavailable || stateKnown !== true
         ? { label: 'Verificación pendiente', tone: 'info' }
-        : { label: 'Requiere apertura', tone: 'warning' };
+        : null;
 
     return (
       <CajaPageShell
-        status={openingHeaderStatus.label}
-        statusTone={openingHeaderStatus.tone}
+        status={openingHeaderStatus?.label}
+        statusTone={openingHeaderStatus?.tone}
         sectionLabel="Gestión de Caja"
         cashClosePresentation={cashClosePresentation}
       >
