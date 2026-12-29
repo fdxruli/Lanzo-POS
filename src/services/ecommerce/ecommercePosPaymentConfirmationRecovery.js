@@ -82,7 +82,7 @@ export async function rollbackEcommercePaymentConfirmationBeforeDispatch({
           || row.ecommerceCloudTenantOpaqueId !== handle.tenant?.opaqueId
           || row.ecommerceCloudTenantDatabaseName !== handle.tenant?.databaseName)) return false;
 
-      const intents = await checkoutIntentsForOrder(financialIntents, orderId);
+      const intents = await checkoutIntentsForOrder(financialIntents, orderId, row, handle);
       if (intents.length > 0) return false;
       handle.assertCurrent('pos');
       if (await sales.update(orderId, patch) !== 1) return false;

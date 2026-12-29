@@ -22,7 +22,7 @@ const runtime = vi.hoisted(() => {
 });
 
 vi.mock('../../db/dexie', () => ({
-  STORES: { FINANCIAL_INTENTS: 'financial_intents', SALES: 'sales' },
+  STORES: { TRANSACTION_LOG: 'transaction_log', FINANCIAL_INTENTS: 'financial_intents', SALES: 'sales' },
   db: runtime.db
 }));
 
@@ -119,6 +119,7 @@ import {
   createFinancialIntent,
   createOrGetCustomerPaymentIntent,
   executeNewFinancialIntent,
+  executeFinancialIntent,
   executeNewCloudEcommerceFinancialIntent,
   executePreparedFinancialIntentForRecovery,
   executeBlockedFinancialIntentForRecovery,
@@ -213,7 +214,7 @@ beforeEach(async () => {
   const name = `lanzo-financial-concurrency-${crypto.randomUUID()}`;
   names.push(name);
   const database = new Dexie(name);
-  database.version(1).stores({ financial_intents: 'id, &idempotencyKey, operationType', sales: 'id, status' });
+  database.version(1).stores({ transaction_log: 'id', financial_intents: 'id, &idempotencyKey, operationType', sales: 'id, status' });
   await database.open();
   runtime.database = database;
   runtime.handle = makeHandle();
@@ -226,7 +227,7 @@ beforeEach(async () => {
   runtime.execute.mockResolvedValue({ success: true, sale: { id: 'cloud-sale-race-1' } });
 });
 
-const createLinkedUnsentCheckout = async (idempotencyKey = 'checkout-unsent-k') => {
+const createLinkedUnsentCheckout = async (idempotencyKey = 'sales.cloud_commit.inventory:checkout-order-a:device-a') => {
   const orderId = 'checkout-order-a';
   const attemptId = 'checkout-attempt-a';
   const intent = await createFinancialIntent({
@@ -341,7 +342,7 @@ describe('financial intent real Dexie fencing', () => {
     });
   });
 
-  it('permits a historical missing-channel direct checkout only with its exact durable binding', async () => {
+  it('requires explicit execution even with exact historical missing-channel binding', async () => {
     const request = saleRequest();
     delete request.sale.sales_channel;
     request.sale.local_sale_id = request.sale.id;
@@ -363,7 +364,9 @@ describe('financial intent real Dexie fencing', () => {
     await expect(recoverFinancialIntent(options)).resolves.toMatchObject({ outcome: 'checkout_dispatch_review_required' });
     expect(executeCalls()).toHaveLength(0);
     await sales.update(request.sale.id, { checkoutFinancialIdempotencyKey: intent.idempotencyKey });
-    await expect(recoverFinancialIntent(options)).resolves.toMatchObject({ outcome: 'first_dispatch' });
+    await expect(recoverFinancialIntent(options)).resolves.toMatchObject({ outcome: 'checkout_dispatch_review_required' });
+    expect(executeCalls()).toHaveLength(0);
+    await executeFinancialIntent({ ...options, intent });
     expect(executeCalls()).toHaveLength(1);
     expect(executeCalls()[0].args.p_request).toEqual(request);
     expect(await getFinancialIntent(intent.id)).toMatchObject({
@@ -496,8 +499,8 @@ describe('financial intent real Dexie fencing', () => {
       ? JSON.parse(readFileSync(process.env.LOY_FIN01_SQL_REJECTION, 'utf8'))
       : { code: 'P0001', message: 'CASHIER_CUSTOMER_UNAVAILABLE', details: 'LOY_CASHIER_CUSTOMER_PRE_EFFECT_ROLLBACK_V1' };
     runtime.execute.mockRejectedValueOnce(code === 'P0001' ? rejection : { ...rejection, code });
-    await expect(executePreparedFinancialIntentForRecovery({
-      intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle
+    await expect(executeFinancialIntent({
+      intent, licenseKey: 'fixture-license', actorHandle: runtime.handle
     })).rejects.toMatchObject({ code });
 
     const release = await releaseUnsentCheckoutFinancialIntent({
@@ -505,14 +508,14 @@ describe('financial intent real Dexie fencing', () => {
     });
     const storedOrder = await runtime.database.table('sales').get(orderId);
     const storedIntent = await getFinancialIntent(intent.id);
-    const activeIntents = await checkoutIntentsForOrder(runtime.database.table('financial_intents'), orderId);
+    const activeIntents = await checkoutIntentsForOrder(runtime.database.table('financial_intents'), orderId, storedOrder, runtime.handle);
     if (reason) {
       expect(release).toEqual({ outcome: 'released', reason });
       expect(storedOrder.isLockedForCheckout).toBe(false);
       expect(storedIntent).toMatchObject({ status: 'ABORTED', lastReceiptStatus: 'SERVER_ROLLBACK', idempotencyKey: intent.idempotencyKey });
       expect(activeIntents).toEqual([]);
     } else {
-      expect(release).toEqual({ outcome: 'pending' });
+      expect(release).toEqual({ outcome: 'pending', reason: 'execution_not_excluded' });
       expect(storedOrder.isLockedForCheckout).toBe(true);
       expect(activeIntents.map((row) => row.id)).toEqual([intent.id]);
     }
@@ -526,13 +529,13 @@ describe('financial intent real Dexie fencing', () => {
       message: 'LOYALTY_REDEMPTION_LIMIT_EXCEEDED',
       details: 'wrong-or-missing-detail'
     });
-    await expect(executePreparedFinancialIntentForRecovery({
-      intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle
+    await expect(executeFinancialIntent({
+      intent, licenseKey: 'fixture-license', actorHandle: runtime.handle
     })).rejects.toMatchObject({ code: 'P0001' });
 
     await expect(releaseUnsentCheckoutFinancialIntent({
       intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle
-    })).resolves.toEqual({ outcome: 'pending' });
+    })).resolves.toEqual({ outcome: 'pending', reason: 'execution_not_excluded' });
     expect(await runtime.database.table('sales').get(orderId)).toMatchObject({ isLockedForCheckout: true });
     expect(await getFinancialIntent(intent.id)).toMatchObject({ status: 'BLOCKED', dispatchAttemptCount: 1 });
     expect(runtime.rpcCalls.filter(({ name }) => name === 'pos_execute_financial_operation_v2')).toHaveLength(1);
@@ -554,7 +557,7 @@ describe('financial intent real Dexie fencing', () => {
       orderId,
       attemptId,
       actorHandle: runtime.handle
-    })).resolves.toEqual({ outcome: 'pending' });
+    })).resolves.toEqual({ outcome: 'pending', reason: 'execution_not_excluded' });
     expect(await runtime.database.table('sales').get(orderId)).toMatchObject({ isLockedForCheckout: true });
     expect(await getFinancialIntent(intent.id)).toMatchObject({
       status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
@@ -576,7 +579,7 @@ describe('financial intent real Dexie fencing', () => {
       orderId,
       attemptId,
       actorHandle: runtime.handle
-    })).resolves.toEqual({ outcome: 'pending' });
+    })).resolves.toEqual({ outcome: 'pending', reason: 'execution_not_excluded' });
     expect(await runtime.database.table('sales').get(orderId)).toMatchObject({ isLockedForCheckout: true });
     expect((await getFinancialIntent(intent.id)).status).toBe(FINANCIAL_INTENT_STATUS.PREPARED);
   });
@@ -585,7 +588,7 @@ describe('financial intent real Dexie fencing', () => {
     const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('checkout-race-k');
     const [release, dispatch] = await Promise.allSettled([
       releaseUnsentCheckoutFinancialIntent({ intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle }),
-      executePreparedFinancialIntentForRecovery({ intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle })
+      executeFinancialIntent({ intent, licenseKey: 'fixture-license', actorHandle: runtime.handle })
     ]);
     const durable = await getFinancialIntent(intent.id);
     const order = await runtime.database.table('sales').get(orderId);
@@ -747,7 +750,7 @@ describe('financial intent real Dexie fencing', () => {
     });
   });
 
-  it('keeps malformed-lease recovery behavior for direct non-ecommerce sales', async () => {
+  it('preserves malformed ownership on direct sale projection repair', async () => {
     const intent = await createCompletedProjectionRepair({
       idempotencyKey: 'automatic-direct-sale-malformed-lease-k',
       ecommerce: false,
@@ -757,18 +760,10 @@ describe('financial intent real Dexie fencing', () => {
     const project = vi.fn(async () => ({ wroteProjection: true }));
 
     await expect(recoverFinancialIntent({
-      intentId: intent.id,
-      licenseKey: 'fixture-license',
-      actorHandle: runtime.handle,
-      project
-    })).resolves.toMatchObject({ outcome: 'projection_applied' });
-
-    expect(project).toHaveBeenCalledOnce();
-    expect(await getFinancialIntent(intent.id)).toMatchObject({
-      projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
-      recoveryLeaseId: null,
-      recoveryLeaseUntil: null
-    });
+      intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle, project
+    })).resolves.toMatchObject({ outcome: 'lease_held' });
+    expect(project).not.toHaveBeenCalled();
+    expect(await getFinancialIntent(intent.id)).toEqual(intent);
   });
 
   it('fences the initial allocator against a duplicate before either can execute', async () => {
@@ -884,7 +879,7 @@ describe('Staff POS cloud boundary', () => {
   it('does not dispatch a PREPARED checkout from a replacement session', async () => {
     const row = await createFinancialIntent(options());
     const replacement = { ...runtime.handle, sessionId: 'replacement', generation: 2 };
-    await expect(recoverFinancialIntent({ intentId: row.id, licenseKey: 'fixture-license', actorHandle: replacement })).rejects.toThrow();
+    await expect(recoverFinancialIntent({ intentId: row.id, licenseKey: 'fixture-license', actorHandle: replacement })).resolves.toMatchObject({ outcome: 'checkout_dispatch_review_required' });
     expect(executeCalls()).toHaveLength(0);
   });
 
@@ -1198,7 +1193,7 @@ describe('protected Cloud ecommerce allocation', () => {
 it('R0 a real FIN01 dispatch conflict persists protected identity and cannot be cancelled as rollback', async () => {
   const {intent,orderId,attemptId}=await createLinkedUnsentCheckout('r0-conflict-k');
   runtime.execute.mockRejectedValueOnce({code:'P0001',message:'IDEMPOTENCY_CONFLICT',details:null});
-  await expect(executePreparedFinancialIntentForRecovery({intentId:intent.id,licenseKey:'fixture-license',actorHandle:runtime.handle}))
+  await expect(executeFinancialIntent({intent,licenseKey:'fixture-license',actorHandle:runtime.handle}))
     .rejects.toMatchObject({code:'P0001'});
   const persisted=await getFinancialIntent(intent.id);
   expect(persisted).toMatchObject({status:'CONFLICT',lastReceiptStatus:'CONFLICT',lastProtocolCode:'IDEMPOTENCY_CONFLICT',dispatchAttemptCount:1,
@@ -1214,7 +1209,7 @@ it('R0 a real FIN01 dispatch conflict persists protected identity and cannot be 
 it('R1 a commercially parked review cannot redispatch even under a new explicit recovery lease',async()=>{
   const {intent,orderId,attemptId}=await createLinkedUnsentCheckout('r1-blocked-no-redispatch');
   runtime.execute.mockRejectedValueOnce({code:'P0001',message:'Generic rejected cashier transaction',details:null});
-  await expect(executePreparedFinancialIntentForRecovery({intentId:intent.id,licenseKey:'fixture-license',actorHandle:runtime.handle})).rejects.toMatchObject({code:'P0001'});
+  await expect(executeFinancialIntent({intent,licenseKey:'fixture-license',actorHandle:runtime.handle})).rejects.toMatchObject({code:'P0001'});
   const blocked=await getFinancialIntent(intent.id);
   expect(blocked).toMatchObject({status:'BLOCKED',dispatchAttemptCount:1});
   await runtime.database.table('sales').update(orderId,{checkoutContinuityVersion:1,checkoutParkedAttemptId:attemptId,checkoutDirectReviewHashV1:blocked.requestHash});
@@ -1293,7 +1288,7 @@ it('R1.1 remains active past lease expiry and rejects a late receipt without red
   runtime.receipt.mockImplementation(() => { arrive(); return new Promise(resolve => { finish = resolve; }); });
   const recovery = recoverFinancialIntent({ intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle });
   await entered;
-  await runtime.database.table('financial_intents').update(intent.id, { recoveryLeaseUntil: '2020-01-01T00:00:00Z' });
+  await runtime.database.table('financial_intents').update(intent.id, { recoveryLeaseUntil: '2020-01-01T00:00:00.000Z' });
   try {
     expect(getPendingActorOperations()).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'financialIntent.recover' })]));
     expect(() => assertActorSessionCanClose({ tenant: runtime.handle.tenant, actorKey: runtime.handle.actorKey })).toThrow('ACTOR_HANDOFF_PENDING_OPERATIONS');
@@ -1399,4 +1394,122 @@ it.each([false, true])('retains protected BLOCKED evidence across reopen without
   expect(await refresh()).toHaveLength(1);
   await sales.put(order);
   expect(await refresh()).toHaveLength(0);
+});
+
+describe('S1 direct checkout integrity', () => {
+  it('S1 probe 1 never dispatches a bound PREPARED sale on passive NOT_FOUND', async () => {
+    const { intent } = await createLinkedUnsentCheckout();
+    const options = { intentId: intent.id, actorHandle: runtime.handle, licenseKey: 'fixture-license' };
+    await recoverFinancialIntent(options);
+    expect(executeCalls()).toHaveLength(0);
+    await expect(executePreparedFinancialIntentForRecovery(options)).rejects.toThrow('FINANCIAL_CHECKOUT_DISPATCH_REVIEW_REQUIRED');
+    expect(executeCalls()).toHaveLength(0);
+  });
+
+  it('S1 probe 2 preserves a confirmed operation on NOT_FOUND', async () => {
+    const intent = await createCompletedProjectionRepair({ ecommerce: false });
+    const { refreshFinancialIntentReceipt } = await import('../financialReceiptReconciliation');
+    await refreshFinancialIntentReceipt({ intentId: intent.id, licenseKey: 'fixture-license', actorHandle: runtime.handle });
+    expect(await getFinancialIntent(intent.id)).toMatchObject({
+      status: 'COMPLETED', responsePayload: intent.responsePayload, completedAt: intent.completedAt, projectionStatus: 'FAILED'
+    });
+    expect(executeCalls()).toHaveLength(0);
+  });
+
+  it('S1 case 13 retains the malformed lease and linked cart', async () => {
+    const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
+    await runtime.database.financial_intents.update(intent.id, { recoveryLeaseId: 'owner', recoveryLeaseUntil: 'malformed' });
+    const before = await getFinancialIntent(intent.id);
+    const result = await releaseUnsentCheckoutFinancialIntent({ intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle });
+    expect(result.outcome).toBe('pending');
+    expect(await getFinancialIntent(intent.id)).toEqual(before);
+    expect((await runtime.database.sales.get(orderId)).isLockedForCheckout).toBe(true);
+  });
+});
+
+describe('S1 receipt and authority fences', () => {
+  const refresh = async intent => (await import('../financialReceiptReconciliation')).refreshFinancialIntentReceipt({
+    intentId: intent.id, actorHandle: runtime.handle, licenseKey: 'fixture-license'
+  });
+
+  it.each(['PROCESSING', 'CONFLICT', 'malformed', 'different', 'same', 'timeout'])('preserves APPLIED on %s', async kind => {
+    const intent = await createCompletedProjectionRepair({ ecommerce: false });
+    await runtime.database.financial_intents.update(intent.id, { projectionStatus: 'APPLIED' });
+    if (kind === 'timeout') runtime.receipt.mockRejectedValueOnce(new Error('timeout'));
+    else runtime.receipt.mockResolvedValueOnce(['same', 'different'].includes(kind)
+      ? { status: 'COMPLETED', result: kind === 'same' ? intent.responsePayload : { success: true, sale: { id: 'other' } } }
+      : kind === 'malformed' ? {} : { status: kind });
+    const result = await refresh(intent);
+    const row = await getFinancialIntent(intent.id);
+    expect(row).toMatchObject({ status: 'COMPLETED', projectionStatus: 'APPLIED', responsePayload: intent.responsePayload,
+      completedAt: intent.completedAt, idempotencyKey: intent.idempotencyKey, requestHash: intent.requestHash });
+    if (kind === 'same') expect(result.outcome).toBe('receipt_completed');
+    if (kind === 'different') expect(row.receiptDiscrepancy).toBe('FINANCIAL_RECEIPT_MISMATCH');
+    expect(executeCalls()).toHaveLength(0);
+  });
+
+  it.each(['lease', 'actor', 'identity'])('rejects a late response after a change of %s', async kind => {
+    const intent = await createCompletedProjectionRepair({ ecommerce: false });
+    runtime.receipt.mockImplementationOnce(async () => {
+      expect((await refresh(intent)).outcome).toBe('lease_held');
+      if (kind === 'actor') runtime.handle.assertCurrent.mockImplementation(() => { throw new Error('revoked'); });
+      else await runtime.database.financial_intents.update(intent.id, kind === 'lease'
+        ? { recoveryLeaseId: 'replacement' } : { requestHash: 'changed' });
+      return { status: 'CONFLICT' };
+    });
+    await expect(refresh(intent)).rejects.toThrow(/LEASE_LOST|IDENTITY_CHANGED|revoked/);
+    const row = await runtime.database.financial_intents.get(intent.id);
+    expect(row.receiptDiscrepancy).toBeUndefined();
+    expect(row.responsePayload).toEqual(intent.responsePayload);
+    if (kind === 'lease') expect(row.recoveryLeaseId).toBe('replacement');
+    expect(runtime.receipt).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, false, NaN, Infinity, '123'])('rejects invalid claim clock %j', async currentTime => {
+    const { intent } = await createLinkedUnsentCheckout();
+    await expect(claimFinancialIntentRecovery({ intentId: intent.id, actorHandle: runtime.handle, currentTime }))
+      .rejects.toThrow('FINANCIAL_RECOVERY_LEASE_HELD');
+  });
+});
+
+it('S1 checks lease replacement after discovery before sending', async () => {
+  await expect(executeNewFinancialIntent({
+    operationType: SALE_OPERATION, request: saleRequest(), licenseKey: 'fixture-license',
+    idempotencyKey: 'delayed', cashSessionId: 'session-a', actorHandle: runtime.handle,
+    beforeFinancialDispatch: ({ intent }) => runtime.database.financial_intents.update(intent.id, {
+      recoveryLeaseId: 'replacement'
+    })
+  })).rejects.toThrow();
+  expect(executeCalls()).toHaveLength(0);
+  expect((await runtime.database.financial_intents.toArray())[0]).toMatchObject({
+    status: 'DISPATCHING', dispatchAttemptCount: 1, recoveryLeaseId: 'replacement'
+  });
+});
+
+it('S1 accepts a proven historical abort but blocks tampered evidence', async () => {
+  const { releaseCheckoutWithoutIntent } = await import('../checkoutAttemptRecovery');
+  const { intent, orderId, attemptId } = await createLinkedUnsentCheckout();
+  const order = await runtime.database.sales.get(orderId);
+  await releaseUnsentCheckoutFinancialIntent({ intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle });
+  const later = { ...order, checkoutAttemptId: 'later', checkoutFinancialIntentId: null, checkoutFinancialIdempotencyKey: null };
+  const release = () => releaseCheckoutWithoutIntent({ db: runtime.database, orderId, attemptId: 'later',
+    actorHandle: runtime.handle, stores: { SALES: 'sales', TRANSACTION_LOG: 'transaction_log', FINANCIAL_INTENTS: 'financial_intents' } });
+  await runtime.database.sales.put(later);
+  expect((await release()).outcome).toBe('released');
+  await runtime.database.sales.put(later);
+  await runtime.database.financial_intents.update(intent.id, { requestHash: 'sha256:' + '0'.repeat(64) });
+  expect((await release()).outcome).toBe('pending');
+  expect(await runtime.database.sales.get(orderId)).toEqual(later);
+});
+
+it.each([
+  ['checkout-order-a:stable-device', 'released'],
+  ['checkout-order-a:stable-device:attempt:checkout-attempt-a', 'released'],
+  ['checkout-order-a:stable-device:attempt:other', 'pending'],
+  ['other:stable-device', 'pending']
+])('S1 validates the device-qualified sale key %s', async (suffix, outcome) => {
+  const { intent, orderId, attemptId } = await createLinkedUnsentCheckout('sales.cloud_commit.inventory:' + suffix);
+  const result = await releaseUnsentCheckoutFinancialIntent({ intentId: intent.id, orderId, attemptId, actorHandle: runtime.handle });
+  expect(result.outcome).toBe(outcome);
+  expect(executeCalls()).toHaveLength(0);
 });

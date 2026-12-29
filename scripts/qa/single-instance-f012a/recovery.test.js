@@ -60,6 +60,12 @@ const options = () => ({
   idempotencyKey: 'f012a-stable-key', projectionRequired: false,
   timeouts: { DISPATCH_MS: 20, RECEIPT_MS: 200, PREFLIGHT_MS: 1000 }, leaseMs: 120000,
 });
+// The independent cash contract retains receipt-first execution. A passive
+// checkout observer must never turn an unsent sale into a cash register event.
+const cashOptions = () => ({
+  ...options(), operationType: 'cash.movement',
+  request: { cash_session_id: 'f012-cash', type: 'income', amount: '10', concept: 'fixture' }
+});
 const receipts = (receipt = { status: 'PROCESSING' }, execute = async () => ({ data: { success: true }, error: null })) => {
   fixture.rpc.mockImplementation(async name => {
     if (name === 'pos_get_cash_station_state') return { data: { cash_station: { id: 'f012-station' }, station_open_cash_session: { id: 'f012-cash' } }, error: null };
@@ -144,9 +150,19 @@ describe('F01-2A real ledger/recovery, Dexie fake-IDB, synthetic auth/actor/tran
     await fixture.database.table('financial_intents').update(intent.id, { status: 'PENDING_RECEIPT', dispatchAttemptCount: 1 });
     const e = observe(scope => recover(intent.id, scope)); expect((await e.result).outcome).toBe('receipt_not_found_no_resend'); await e.settled; expect(dispatchCount()).toBe(0);
   });
-  it('LIFE-19 PREPARED/0 retains the one legitimate first dispatch', async () => {
-    receipts({ status: 'NOT_FOUND' }); const intent = await createFinancialIntent(options()); const e = observe(scope => recover(intent.id, scope));
+  it('LIFE-19 cash movement PREPARED/0 retains the one legitimate first dispatch', async () => {
+    receipts({ status: 'NOT_FOUND' }); const intent = await createFinancialIntent(cashOptions()); const e = observe(scope => recover(intent.id, scope));
     expect((await e.result).outcome).toBe('first_dispatch'); await e.settled; expect(dispatchCount()).toBe(1); expect((await row()).status).toBe('COMPLETED');
+  });
+  it.each([true, false])('LIFE-19/30 passive sale retains PREPARED with observer=%s', async observed => {
+    receipts({ status: 'NOT_FOUND' });
+    const intent = await createFinancialIntent(options());
+    const execution = observed ? observe(scope => recover(intent.id, scope)) : null;
+    const result = await (execution ? execution.result : recover(intent.id));
+    if (execution) await execution.settled;
+    expect(result.outcome).toBe('checkout_dispatch_review_required');
+    expect(dispatchCount()).toBe(0);
+    expect(await row()).toMatchObject({ status: 'PREPARED', dispatchAttemptCount: 0, recoveryLeaseId: null });
   });
   it('LIFE-20 PREPARED with previous attempts requires receipt without dispatch', async () => {
     receipts({ status: 'NOT_FOUND' }); const intent = await createFinancialIntent(options());
@@ -178,15 +194,17 @@ describe('F01-2A real ledger/recovery, Dexie fake-IDB, synthetic auth/actor/tran
     expect((await e.result).outcome).toBe('receipt_not_found_no_resend'); await e.settled;
     expect(dispatchCount()).toBe(0); expect(immutable(await row())).toEqual(immutable(intent));
   });
-  it('LIFE-30 legacy financial consumer retains identical receipt-first behavior without observer', async () => {
-    receipts({ status: 'NOT_FOUND' }); const intent = await createFinancialIntent(options());
+  it('LIFE-30 cash movement legacy financial consumer retains identical receipt-first behavior without observer', async () => {
+    receipts({ status: 'NOT_FOUND' }); const intent = await createFinancialIntent(cashOptions());
     expect((await recoverFinancialIntent({ intentId: intent.id, licenseKey: 'f012-fixture', actorHandle: fixture.handle })).outcome).toBe('first_dispatch');
     expect(dispatchCount()).toBe(1); expect((await row()).status).toBe('COMPLETED');
   });
   it('CE-RECOVERY-04 candidate: real unchanged 35s timeout retains underlying dispatch without confirming it', async () => {
-    nativeGate = deferred(); let count = 0; receipts(() => ({ status: ++count === 1 ? 'NOT_FOUND' : 'PROCESSING' }), () => nativeGate.promise);
-    const intent = await createFinancialIntent(options()); const began = Date.now();
-    const e = observe(scope => recover(intent.id, scope, { leaseMs: 120000 }));
+    nativeGate = deferred();
+    receipts({ status: 'PROCESSING' }, () => nativeGate.promise);
+    const began = Date.now();
+    // Use an initial confirmation and the real default dispatch timeout.
+    const e = observe(scope => executeNewFinancialIntent({ ...options(), timeouts: null, executionScope: scope }));
     await expect(e.result).rejects.toMatchObject({ isFinancialOperationAmbiguous: true }); const elapsedMs = Date.now() - began;
     expect(elapsedMs).toBeGreaterThanOrEqual(35000); expect(e.getSnapshot()).toMatchObject({ closed: false, pendingTasks: 1 });
     expect(await row()).toMatchObject({ status: 'PENDING_RECEIPT', recoveryLeaseId: null, dispatchAttemptCount: 1 });

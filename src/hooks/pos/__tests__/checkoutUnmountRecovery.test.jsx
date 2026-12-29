@@ -290,3 +290,36 @@ it.each([
   expect(await db.sales.get(order.id)).toEqual(parked);
   expect(await db.intents.toArray()).toEqual([intent]);
 });
+
+it.each(['case22', 'orphan', 'alias', 'clean'])('R2 D01 modal cleanup %s', async kind => {
+  const draft = { ...order, isSaved: false, checkoutDraft: true };
+  useActiveOrders.setState({ activeOrders: new Map([[order.id, draft]]) });
+  await db.sales.put({ ...draft, status: 'open' });
+  const hook = mount();
+  await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const locked = await db.sales.get(order.id);
+  expect(locked.checkoutRecoveryVersion).toBe(1);
+  if (kind === 'case22') await db.transaction_log.add({ id: 'commit', saleId: order.id, type: 'SALE', status: 'COMPLETED' });
+  if (kind === 'orphan') await db.intents.add({ id: 'partial', requestPayload: { sale: { local_sale_id: order.id } } });
+  if (kind === 'alias') await db.intents.add({ id: 'alternate', operationType: 'sale.cashier', canonicalRequest: { sale: { localSaleId: order.id } } });
+  await act(async () => { await hook.result.current.handlePaymentModalClose(); });
+  const state = useActiveOrders.getState();
+  const current = state.activeOrders.get(state.currentOrderId);
+  if (kind === 'clean') {
+    expect(state.currentOrderId).not.toBe(order.id);
+    expect(await db.sales.get(order.id)).toBeUndefined();
+    await expect(salesRepository.executeSaleTransaction({
+      ...draft, status: 'closed', timestamp: new Date().toISOString(), paymentMethod: 'tarjeta',
+      localCheckoutAttemptId: locked.checkoutAttemptId, checkoutAttemptId: locked.checkoutAttemptId,
+      checkoutActorKey: locked.checkoutActorKey, localCommitBinding: { actorKey: locked.checkoutActorKey }
+    }, [])).rejects.toMatchObject({ details: { originalError: 'LOCAL_CHECKOUT_ATTEMPT_MISMATCH' } });
+  } else expect(state.currentOrderId).toBe(order.id);
+  expect(current.isLockedForCheckout).toBe(kind !== 'clean');
+  expect(current.items).toEqual(draft.items);
+  if (kind !== 'clean') expect(await db.sales.get(order.id)).toEqual(locked);
+  expect(await db.transaction_log.count()).toBe(kind === 'case22' ? 1 : 0);
+  expect(await db.inventory_events.count()).toBe(0);
+  expect((await db.menu.get('p')).stock).toBe(10);
+  hook.unmount();
+  forgetPrepaymentCheckout(order.id, locked.checkoutAttemptId);
+});

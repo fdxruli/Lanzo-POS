@@ -1,3 +1,14 @@
+export const CANONICAL_FINANCIAL_OPERATION_TYPES = Object.freeze([
+  'layaway.create', 'layaway.payment', 'layaway.cancel', 'customer.payment',
+  'cash.open', 'cash.movement', 'cash.adjust_initial_fund', 'cash.close', 'cash.admin_close', 'cash.identity_adopt',
+  'sale.cashier', 'sale.cashier_inventory', 'sale.credit', 'sale.split', 'sale.layaway_complete',
+  'customer.allocation_refund', 'sale.credit_cancel_refunded', 'sale.cancel'
+]);
+
+export const isCanonicalFinancialOperationType = (operationType) => (
+  typeof operationType === 'string' && CANONICAL_FINANCIAL_OPERATION_TYPES.includes(operationType)
+);
+
 const text = (value) => {
   if (value === null || value === undefined) return null;
   const result = String(value).trim();

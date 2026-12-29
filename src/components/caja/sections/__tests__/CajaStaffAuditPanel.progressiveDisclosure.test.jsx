@@ -340,7 +340,9 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
   });
 
   it('preserves the manual refresh and read-only review behavior', async () => {
-    const listCashSessionsForAudit = vi.fn().mockResolvedValue({ cashSessions: [staffSession] });
+    let resolveFirst;
+    const first = new Promise((resolve) => { resolveFirst = resolve; });
+    const listCashSessionsForAudit = vi.fn().mockReturnValueOnce(first).mockResolvedValue({ cashSessions: [staffSession] });
     const onReviewSession = vi.fn();
 
     const { unmount } = render(
@@ -351,6 +353,9 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
     );
 
     await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Actualizando' })).toBeDisabled();
+    await act(async () => resolveFirst({ cashSessions: [staffSession] }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Actualizar' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
     await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(2));
     unmount();

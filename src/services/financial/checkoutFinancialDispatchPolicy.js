@@ -1,10 +1,9 @@
-import { isCheckoutPendingReview, isCheckoutSaleIntent, ownsDurableCheckout } from './checkoutAttemptRecovery';
+import { checkoutDispatchSaleIds, isCheckoutPendingReview, isCheckoutSaleIntent, ownsDurableCheckout } from './checkoutAttemptRecovery';
 
 // Dispatch classification only. Never evidence of remote authority, a
 // rollback, or permission to close a financial attempt.
 const normalized = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
 const present = value => value !== null && value !== undefined && value !== false && value !== '';
-const identity = value => typeof value === 'string' && value.trim() ? value : null;
 const ecommerceId = value => normalized(value).startsWith('ecom-');
 const ecommerceKey = value => normalized(value).startsWith('ecommerce:');
 const hasEcommerceEvidence = value => Boolean(value && (
@@ -21,12 +20,6 @@ const hasEcommerceEvidence = value => Boolean(value && (
   || [value.id, value.local_sale_id, value.localSaleId].some(ecommerceId)
   || [value.idempotencyKey, value.idempotency_key, value.checkoutFinancialIdempotencyKey].some(ecommerceKey)
 ));
-
-export const checkoutDispatchSaleIds = intent => [...new Set([
-  intent?.requestPayload?.sale?.local_sale_id, intent?.requestPayload?.sale?.localSaleId,
-  intent?.requestPayload?.sale?.id, intent?.canonicalRequest?.sale?.local_sale_id,
-  intent?.canonicalRequest?.sale?.id
-].map(identity).filter(Boolean))];
 
 const evidence = record => hasEcommerceEvidence(record) || hasEcommerceEvidence(record?.metadata);
 

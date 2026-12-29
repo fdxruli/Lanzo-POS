@@ -38,7 +38,7 @@ const isEcommerceProjectionRepair = intent => isProjectionRepair(intent)
   && isCheckoutSaleIntent(intent)
   && Boolean(intent.requestPayload?.sale?.metadata?.ecommerceConversionKey);
 
-const persistReceipt = async ({ intentId, actorHandle, receipt, status, code = null, recoveryLeaseId }) => (
+const persistReceipt = async ({ intent, intentId, actorHandle, receipt, status, code = null, recoveryLeaseId }) => (
   updateFinancialIntentForRecovery(intentId, {
     status,
     lastReceiptStatus: receiptStatus(receipt) || status,
@@ -46,7 +46,7 @@ const persistReceipt = async ({ intentId, actorHandle, receipt, status, code = n
     ...(status === FINANCIAL_INTENT_STATUS.COMPLETED
       ? { responsePayload: completedPayload(receipt), completedAt: new Date().toISOString() }
       : {})
-  }, actorHandle, { recoveryLeaseId })
+  }, actorHandle, { recoveryLeaseId, expectedIntent: intent, expectedStatus: intent.status })
 );
 
 const recoverProjectionOnly = async ({ intent, actorHandle, project = applyFinancialProjection, recoveryLeaseId }) => {
@@ -60,7 +60,7 @@ const recoverProjectionOnly = async ({ intent, actorHandle, project = applyFinan
 
 /**
  * Receipt-first state machine for exactly one durable intent. Background
- * recovery only executes the existing PREPARED + zero-attempt edge; the
+ * recovery cannot execute direct checkout sales. The
  * BLOCKED redispatch edge is available only to an explicit sale retry.
  */
 const recoverFinancialIntentInternal = async ({
@@ -113,7 +113,7 @@ const recoverFinancialIntentInternal = async ({
     throw error;
   }
 
-  const persist = (receipt, status, code = null) => persistReceipt({ intentId, actorHandle, receipt, status, code, recoveryLeaseId: claim.recoveryLeaseId });
+  const persist = (receipt, status, code = null) => persistReceipt({ intent, intentId, actorHandle, receipt, status, code, recoveryLeaseId: claim.recoveryLeaseId });
   try {
     intent = await getFinancialIntent(intentId);
     assertAuthority();
@@ -129,7 +129,7 @@ const recoverFinancialIntentInternal = async ({
       await updateFinancialIntentForRecovery(intentId, {
         status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
         lastRecoveryCode: 'FINANCIAL_RECOVERY_INCONSISTENT_PREPARED_STATE'
-      }, actorHandle, { recoveryLeaseId: claim.recoveryLeaseId, expectedStatus: FINANCIAL_INTENT_STATUS.PREPARED });
+      }, actorHandle, { expectedIntent: intent, recoveryLeaseId: claim.recoveryLeaseId, expectedStatus: FINANCIAL_INTENT_STATUS.PREPARED });
       return { intentId, outcome: 'inconsistent_prepared_receipt_required' };
     }
 
@@ -140,7 +140,7 @@ const recoverFinancialIntentInternal = async ({
       // An unavailable receipt never authorizes a dispatch.
       await updateFinancialIntentForRecovery(intentId, {
         lastRecoveryCode: error?.code || 'FINANCIAL_RECOVERY_RECEIPT_PENDING'
-      }, actorHandle, { recoveryLeaseId: claim.recoveryLeaseId });
+      }, actorHandle, { expectedIntent: intent, recoveryLeaseId: claim.recoveryLeaseId });
       return { intentId, outcome: 'receipt_unavailable', error };
     }
 
@@ -158,6 +158,9 @@ const recoverFinancialIntentInternal = async ({
         return { intentId, outcome: 'receipt_conflict' };
       case FINANCIAL_RECEIPT_CLASSIFICATION.NOT_FOUND:
         if (intent.status === FINANCIAL_INTENT_STATUS.PREPARED && Number(intent.dispatchAttemptCount || 0) === 0) {
+          if (isCheckoutSaleIntent(intent) && !cloudAuthority && !explicitRetry) {
+            return { intentId, outcome: 'checkout_dispatch_review_required' };
+          }
           if (intent.operationType === 'layaway.payment' && !allowLayawayPaymentDispatch) {
             return { intentId, outcome: 'awaiting_payment_confirmation' };
           }
@@ -169,7 +172,8 @@ const recoverFinancialIntentInternal = async ({
           }
           const execution = await dispatchWithCheckoutReviewGuard(() =>
             executePreparedFinancialIntentForRecovery({
-              intentId, licenseKey, actorHandle, recoveryLeaseId: claim.recoveryLeaseId, executionScope, cloudAuthority
+              intentId, licenseKey, actorHandle, recoveryLeaseId: claim.recoveryLeaseId, executionScope, cloudAuthority,
+              retryCandidate: explicitRetry ? candidateIntent : null
             }));
           if (!execution) return { intentId, outcome: 'checkout_dispatch_review_required' };
           const completed = await getFinancialIntent(intentId);
@@ -182,6 +186,7 @@ const recoverFinancialIntentInternal = async ({
             licenseKey,
             actorHandle,
             recoveryLeaseId: claim.recoveryLeaseId,
+            retryCandidate: candidateIntent,
             executionScope
           }));
           if (!execution) return { intentId, outcome: 'checkout_dispatch_review_required' };
@@ -195,12 +200,12 @@ const recoverFinancialIntentInternal = async ({
           status: FINANCIAL_INTENT_STATUS.PENDING_RECEIPT,
           lastReceiptStatus: 'NOT_FOUND',
           lastRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_NOT_FOUND_AFTER_ATTEMPT'
-        }, actorHandle, { recoveryLeaseId: claim.recoveryLeaseId, expectedStatus: intent.status });
+        }, actorHandle, { expectedIntent: intent, recoveryLeaseId: claim.recoveryLeaseId, expectedStatus: intent.status });
         return { intentId, outcome: 'receipt_not_found_no_resend' };
       default:
         await updateFinancialIntentForRecovery(intentId, {
           lastRecoveryCode: 'FINANCIAL_RECOVERY_RECEIPT_PENDING'
-        }, actorHandle, { recoveryLeaseId: claim.recoveryLeaseId });
+        }, actorHandle, { expectedIntent: intent, recoveryLeaseId: claim.recoveryLeaseId });
         return { intentId, outcome: 'receipt_unrecognized' };
     }
   } finally {
@@ -215,7 +220,10 @@ const recoverFinancialIntentInternal = async ({
 };
 
 export const recoverFinancialIntent = (options = {}) => runTrackedActorOperationWithHandle(
-  options.actorHandle, 'financialIntent.recover', () => recoverFinancialIntentInternal(options)
+  options.actorHandle, 'financialIntent.recover', () => {
+    if (options.explicitRetry) throw new Error('FINANCIAL_RECOVERY_EXPLICIT_RETRY_UNSUPPORTED');
+    return recoverFinancialIntentInternal(options);
+  }
 );
 
 const explicitRetryFailure = ({ intent, result }) => {
@@ -256,7 +264,7 @@ export const retryExistingFinancialIntentExplicitly = async ({
   }
   assertFinancialIntentRetryEquivalence(initial, candidateIntent, actorHandle);
 
-  const result = await recoverFinancialIntent({
+  const result = await runTrackedActorOperationWithHandle(actorHandle, 'financialIntent.recover', () => recoverFinancialIntentInternal({
     intentId,
     licenseKey,
     actorHandle,
@@ -265,7 +273,7 @@ export const retryExistingFinancialIntentExplicitly = async ({
     explicitRetry: true,
     candidateIntent,
     executionScope
-  });
+  }));
   const intent = await getFinancialIntent(intentId);
   if (intent?.status === FINANCIAL_INTENT_STATUS.COMPLETED && intent.responsePayload) {
     return { ...result, intentId, intent, response: intent.responsePayload };
