@@ -626,8 +626,11 @@ describe('ECOM.PUBLIC.SOCIAL.PREVIEW prebuilt deployment architecture', () => {
     ]);
     const adminConfig = JSON.parse(adminConfigSource);
     expect(adminConfig.rewrites).not.toContainEqual({ source: '/(.*)', destination: '/index.html' });
+    expect(adminConfig.rewrites[0]).toEqual({
+      source: '/conoce-lanzo/recuperacion', destination: '/recovery.html',
+    });
     expect(adminConfig.rewrites).toContainEqual({
-      source: '/((?!assets/|build-info\\.json$|sw\\.js$|workbox-[^/]+\\.js$|manifest\\.webmanifest$|registerSW\\.js$|pwa-192x192\\.png$|pwa-512x512\\.png$|logIcon\\.svg$).*)',
+      source: '/((?!assets/|recovery\\.html$|conoce-lanzo/recuperacion/?$|build-info\\.json$|sw\\.js$|workbox-[^/]+\\.js$|manifest\\.webmanifest$|registerSW\\.js$|pwa-192x192\\.png$|pwa-512x512\\.png$|logIcon\\.svg$).*)',
       destination: '/index.html',
     });
     expect(outputAudit).toContain('adminPwaPresent');
