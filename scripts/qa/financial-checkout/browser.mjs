@@ -348,11 +348,19 @@ try {
     await cloudPage.waitForFunction(() => globalThis.financialQA || globalThis.financialQAError);
     assert.equal(await cloudPage.evaluate(() => globalThis.financialQAError), undefined);
     await cloudPage.evaluate(id => globalThis.financialQA.loadProtectedOrder(id), rejected.saleId);
-    await cloudPage.getByText('Total protegido').waitFor();
-    assert.match(await cloudPage.getByText('Total protegido').textContent(), /90/);
-    await cloudPage.getByRole('button', { name: 'Verificar estado del cobro' }).click();
-    await cloudPage.getByLabel('Resultado QA').filter({ hasText: /^CHECKOUT_RECOVERED_DISCOUNT_REJECTED$/ }).waitFor();
+    await cloudPage.waitForFunction(async ({ saleId, intentId }) => {
+      const state = await globalThis.financialQA.cloudEvidence();
+      const order = state.activeOrders.find(candidate => candidate.id === saleId);
+      const intent = state.intents.find(candidate => candidate.id === intentId);
+      return order && !order.isLockedForCheckout && order.checkoutAttemptId === null && intent?.status === 'ABORTED';
+    }, { saleId: rejected.saleId, intentId: rejected.id });
     cloudVisual.discountReleased = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    const releasedDiscountOrder = cloudVisual.discountReleased.activeOrders.find(order => order.id === rejected.saleId);
+    assert.ok(releasedDiscountOrder, 'the rejected checkout order remains available after reload');
+    assert.equal(releasedDiscountOrder.isLockedForCheckout, false);
+    assert.equal(releasedDiscountOrder.checkoutAttemptId, null);
+    assert.equal(releasedDiscountOrder.total, 90);
+    assert.equal(releasedDiscountOrder.saleDiscount?.amount, 10);
     assert.equal(cloudVisual.discountReleased.intents.find(intent => intent.id === rejected.id).status, 'ABORTED');
     assert.equal(cloudVisual.discountReleased.transport.dispatches.length, 0);
     assert.equal(cloudVisual.discountReleased.sales.length, 2);
