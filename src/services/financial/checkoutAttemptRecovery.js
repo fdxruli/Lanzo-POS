@@ -8,6 +8,7 @@ export { classifyCheckoutLease, isCheckoutSaleIntent };
 // Checkout recovery coordinates the existing local order and FIN01 stores.
 export const CHECKOUT_RECOVERY_VERSION = 1;
 export const CHECKOUT_PROJECTION_APPLIED_EVENT = 'lanzo:checkout-projection-applied';
+export const CHECKOUT_RECOVERY_RESULT_EVENT = 'lanzo:checkout-recovery-result';
 const present = value => typeof value === 'string' && value.trim().length > 0;
 const defined = value => value !== null && value !== undefined;
 const samePresent = (value, ...references) => present(value) && references.every(reference => reference === value);

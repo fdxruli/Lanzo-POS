@@ -38,10 +38,10 @@ import { runTrackedActorOperationWithHandle, getActorCheckoutOwnerships, registe
 
 const order = { id: 'order-a', items: [{ id: 'p', quantity: 1, price: 20 }], total: 20,
   isSaved: true, createdAt: '2026-08-30T00:00:00.000Z' };
-const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false, initialActiveModal = null } = {}) => {
+const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false, initialActiveModal = null, activeOrderId = order.id } = {}) => {
   const modal = { activeModal: initialActiveModal, openModal: vi.fn(), closeModal: vi.fn() };
   return { modal, ...renderHook(() => usePosCheckout({
-    pos: { activeOrderId: order.id, order: order.items, verifySessionIntegrity },
+    pos: { activeOrderId, order: order.items, verifySessionIntegrity },
     posSearch: { menuVisual: [{ id: 'p', price: 20, cost: 8, stock: 10, trackStock: false,
       ...(hasLabFields ? { requiresPrescription: true } : {}) }], refreshOutOfStock: vi.fn() }, modal,
     mobileCart: { closeCart: vi.fn() }, prescription: { setTempPrescriptionData: vi.fn(), setPrescriptionItems: vi.fn() },
@@ -124,6 +124,78 @@ it('defers passive recovery while a checkout modal is active and resumes after i
   second.unmount();
 });
 
+it('defers a suspended recovery when another checkout opens and automatically resumes after it closes', async () => {
+  const firstOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.table('sales').put({ ...firstOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[firstOrder.id, firstOrder]]), currentOrderId: firstOrder.id, isCurrentOrderLocked: false });
+  const first = mount();
+  await act(async () => { expect(await first.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  first.unmount();
+
+  const secondOrder = { ...order, id: 'order-b', isSaved: false, checkoutDraft: true };
+  await db.table('sales').put({ ...secondOrder, status: 'open' });
+  const firstLocked = await db.table('sales').get(firstOrder.id);
+  useActiveOrders.setState({ activeOrders: new Map([[firstOrder.id, firstLocked], [secondOrder.id, secondOrder]]),
+    currentOrderId: secondOrder.id, isCurrentOrderLocked: false });
+  const hook = mount(undefined, { activeOrderId: secondOrder.id });
+
+  let resolveRead;
+  let delayedReadPending = true;
+  const originalTable = db.table.bind(db);
+  vi.spyOn(db, 'table').mockImplementation(name => {
+    const table = originalTable(name);
+    if (name !== 'sales') return table;
+    return new Proxy(table, {
+      get(target, property) {
+        if (property === 'get') return id => {
+          if (id === firstOrder.id && delayedReadPending) {
+            delayedReadPending = false;
+            return new Promise(resolve => { resolveRead = resolve; });
+          }
+          return target.get(id);
+        };
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+  });
+  let suspendedRecovery;
+  await act(async () => {
+    suspendedRecovery = hook.result.current.recoverInterruptedCheckouts({ reason: 'active-checkout-race' });
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(resolveRead).toBeTypeOf('function'));
+
+  await act(async () => {
+    expect(await hook.result.current.handleInitiateCheckout({ expectedOrderId: secondOrder.id }))
+      .toMatchObject({ success: true });
+  });
+  hook.modal.activeModal = 'payment';
+  hook.rerender();
+  const secondLocked = await db.table('sales').get(secondOrder.id);
+  expect(secondLocked).toMatchObject({ isLockedForCheckout: true });
+  const secondAttempt = secondLocked.checkoutAttemptId;
+  expect(secondAttempt).toBeTruthy();
+
+  await act(async () => {
+    await hook.result.current.handlePaymentModalClose({ expectedOrderId: secondOrder.id,
+      expectedCheckoutAttemptId: secondAttempt, modalName: 'payment' });
+  });
+  hook.modal.activeModal = null;
+  hook.rerender();
+  resolveRead(firstLocked);
+
+  await act(async () => { await suspendedRecovery; });
+  await waitFor(async () => expect((await db.table('sales').get(firstOrder.id)).isLockedForCheckout).toBe(false));
+  expect(await db.table('sales').get(secondOrder.id)).toBeUndefined();
+  expect((await db.table('sales').get(firstOrder.id)).items).toMatchObject(firstOrder.items);
+  expect((await db.table('sales').get(secondOrder.id))?.items || secondOrder.items).toMatchObject(secondOrder.items);
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  hook.unmount();
+});
+
 it('does not return a previous actor recovery result to the new authority context', async () => {
   const directOrder = { ...order, isSaved: false, checkoutDraft: true };
   await db.table('sales').put({ ...directOrder, status: 'open' });
@@ -158,7 +230,7 @@ it('does not return a previous actor recovery result to the new authority contex
   hook.unmount();
 });
 
-it('converges after durable release succeeds but the in-memory order reload fails', async () => {
+it('reconciles an already durable release into the latest in-memory cart without reloading or dispatching', async () => {
   const directOrder = { ...order, isSaved: false, checkoutDraft: true };
   await db.table('sales').put({ ...directOrder, status: 'open' });
   useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
@@ -166,8 +238,9 @@ it('converges after durable release succeeds but the in-memory order reload fail
   const hook = mount();
   await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
   const durableBefore = await db.table('sales').get(order.id);
-  const loadOrdersFromDB = useActiveOrders.getState().loadOrdersFromDB;
-  useActiveOrders.setState({ loadOrdersFromDB: async () => { throw new Error('SYNTHETIC_RELOAD_INTERRUPTION'); } });
+  const originalLoadOrders = useActiveOrders.getState().loadOrdersFromDB;
+  const failLoadOrders = vi.fn(async () => { throw new Error('SYNTHETIC_RELOAD_INTERRUPTION'); });
+  useActiveOrders.setState({ loadOrdersFromDB: failLoadOrders });
 
   await act(async () => {
     await expect(hook.result.current.recoverInterruptedCheckouts({ reason: 'release-commit-before-ui' }))
@@ -179,15 +252,75 @@ it('converges after durable release succeeds but the in-memory order reload fail
   expect(durableBefore.checkoutAttemptId).toBeTruthy();
   expect(useActiveOrders.getState().activeOrders.get(order.id).isLockedForCheckout).toBe(true);
 
-  hook.unmount();
-  useActiveOrders.setState({ loadOrdersFromDB, activeOrders: new Map(), currentOrderId: null, isCurrentOrderLocked: false });
-  await useActiveOrders.getState().loadOrdersFromDB();
+  const latest = useActiveOrders.getState().activeOrders.get(order.id);
+  useActiveOrders.setState({ activeOrders: new Map([[order.id, { ...latest, items: [{ id: 'p', quantity: 2, price: 20, batch: 'LOT-NEW' }],
+    customer: { id: 'customer-latest' }, discount: { type: 'amount', value: 3 }, total: 37 }]]),
+    currentOrderId: order.id, isCurrentOrderLocked: true });
+  await act(async () => {
+    const summary = await hook.result.current.recoverInterruptedCheckouts({ reason: 'retry-release-projection' });
+    await expect(Promise.resolve(summary))
+      .resolves.toMatchObject({ scanned: 1, recoveredEditable: 1, protected: 0 });
+  });
   expect(useActiveOrders.getState().activeOrders.get(order.id)).toMatchObject({
-    status: 'open', isLockedForCheckout: false, items: directOrder.items, total: directOrder.total
+    isLockedForCheckout: false, items: [{ id: 'p', quantity: 2, price: 20, batch: 'LOT-NEW' }],
+    total: 37, customer: { id: 'customer-latest' }, discount: { type: 'amount', value: 3 }
+  });
+  expect(failLoadOrders).toHaveBeenCalledTimes(1);
+
+  const newAttemptId = 'later-financial-attempt';
+  const currentActor = actorRuntimeController.capture('pos');
+  const releasedDurable = await db.table('sales').get(order.id);
+  const newAttempt = checkoutAttemptFields(releasedDurable, newAttemptId, currentActor, new Date().toISOString());
+  await db.table('sales').update(order.id, { ...newAttempt, isLockedForCheckout: true,
+    checkoutFinancialIntentId: 'intent-from-later-attempt', checkoutFinancialIdempotencyKey: 'later-key' });
+  const currentOrder = useActiveOrders.getState().activeOrders.get(order.id);
+  useActiveOrders.setState({ activeOrders: new Map([[order.id, { ...currentOrder, ...newAttempt, isLockedForCheckout: true,
+    checkoutFinancialIntentId: 'intent-from-later-attempt', checkoutFinancialIdempotencyKey: 'later-key' }]]),
+    currentOrderId: order.id, isCurrentOrderLocked: true });
+  await act(async () => {
+    await expect(hook.result.current.recoverInterruptedCheckouts({ reason: 'later-attempt-must-stay-protected' }))
+      .resolves.toMatchObject({ scanned: 1, recoveredEditable: 0, protected: 1 });
+  });
+  expect((await db.table('sales').get(order.id)).checkoutAttemptId).toBe(newAttemptId);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toMatchObject({
+    checkoutAttemptId: newAttemptId, isLockedForCheckout: true,
+    checkoutFinancialIntentId: 'intent-from-later-attempt'
   });
   expect(await db.intents.count()).toBe(0);
   expect(await db.transaction_log.count()).toBe(0);
   expect(await db.inventory_events.count()).toBe(0);
+  useActiveOrders.setState({ loadOrdersFromDB: originalLoadOrders });
+  hook.unmount();
+});
+
+it('does not apply a durable-release UI token after the actor changes', async () => {
+  const directOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.table('sales').put({ ...directOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
+    isCurrentOrderLocked: false });
+  const hook = mount();
+  await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const originalLoadOrders = useActiveOrders.getState().loadOrdersFromDB;
+  const failLoadOrders = vi.fn(async () => { throw new Error('SYNTHETIC_RELOAD_INTERRUPTION'); });
+  useActiveOrders.setState({ loadOrdersFromDB: failLoadOrders });
+  await act(async () => {
+    await expect(hook.result.current.recoverInterruptedCheckouts({ reason: 'release-before-context-switch' }))
+      .resolves.toMatchObject({ scanned: 1, protected: 1 });
+  });
+  const releaseAttemptId = useActiveOrders.getState().activeOrders.get(order.id).checkoutAttemptId;
+
+  grantTestActor({ actorId: 'staff-b', permissions: ['pos'] });
+  await act(async () => {
+    await expect(hook.result.current.recoverInterruptedCheckouts({ reason: 'release-after-context-switch' }))
+      .resolves.toMatchObject({ scanned: 0, recoveredEditable: 0 });
+  });
+  expect((await db.table('sales').get(order.id)).isLockedForCheckout).toBe(false);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toMatchObject({
+    checkoutAttemptId: releaseAttemptId, isLockedForCheckout: true
+  });
+  expect(failLoadOrders).toHaveBeenCalledTimes(1);
+  useActiveOrders.setState({ loadOrdersFromDB: originalLoadOrders });
+  hook.unmount();
 });
 
 it('recovers only cancellation of the same prepayment attempt after POS unmount', async () => {

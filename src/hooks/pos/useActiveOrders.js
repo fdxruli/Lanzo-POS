@@ -2096,6 +2096,47 @@ export const useActiveOrders = create(
       }
     },
 
+    // Reconcile only the in-memory lock after the same actor has already
+    // committed a no-intent durable release. Cart contents always come from
+    // the latest Zustand object; this cannot create or replace an attempt.
+    reconcileReleasedCheckoutInMemory: async ({ orderId, attemptId, actorHandle }) => {
+      if (!orderId || !attemptId || !actorHandle) return { success: false, code: 'CHECKOUT_RELEASE_IDENTITY_REQUIRED' };
+      actorHandle.assertCurrent('pos');
+      const sameActiveAttempt = order => isDirectCheckoutDraft(order)
+        && order?.checkoutRecoveryVersion === 1 && order.isLockedForCheckout === true
+        && order.checkoutAttemptId === attemptId && order.checkoutActorKey === actorHandle.actorKey
+        && order.checkoutDeviceRef === actorHandle.deviceRef
+        && order.checkoutTenantOpaqueId === actorHandle.tenant?.opaqueId
+        && order.checkoutTenantDatabaseName === actorHandle.tenant?.databaseName;
+      const before = get();
+      const current = before.activeOrders.get(orderId);
+      if (!sameActiveAttempt(current)) {
+        return { success: false, code: 'CHECKOUT_RELEASE_ATTEMPT_CHANGED' };
+      }
+      const durable = await db.table(STORES.SALES).get(orderId);
+      actorHandle.assertCurrent('pos');
+      const released = durable?.status === SALE_STATUS.OPEN
+        && durable.isLockedForCheckout === false
+        && (durable.checkoutAttemptId === null || durable.checkoutAttemptId === undefined)
+        && (durable.checkoutFinancialIntentId === null || durable.checkoutFinancialIntentId === undefined)
+        && (durable.checkoutFinancialIdempotencyKey === null || durable.checkoutFinancialIdempotencyKey === undefined)
+        && (durable.checkoutParkedAttemptId === null || durable.checkoutParkedAttemptId === undefined)
+        && (durable.checkoutRecoveryVersion === null || durable.checkoutRecoveryVersion === undefined)
+        && (durable.checkoutContinuityVersion === null || durable.checkoutContinuityVersion === undefined);
+      if (!released || get().activeOrders.get(orderId) !== current) {
+        return { success: false, code: 'CHECKOUT_RELEASE_DURABLE_MISMATCH' };
+      }
+      const latest = get();
+      const latestOrder = latest.activeOrders.get(orderId);
+      if (!sameActiveAttempt(latestOrder)) {
+        return { success: false, code: 'CHECKOUT_RELEASE_ATTEMPT_CHANGED' };
+      }
+      const activeOrders = new Map(latest.activeOrders);
+      activeOrders.set(orderId, { ...latestOrder, ...clearedCheckoutAttempt });
+      set({ activeOrders, isCurrentOrderLocked: latest.currentOrderId === orderId ? false : latest.isCurrentOrderLocked });
+      return { success: true, orderId, attemptId };
+    },
+
     /**
      * Obtiene la orden actual lista para edición
      */

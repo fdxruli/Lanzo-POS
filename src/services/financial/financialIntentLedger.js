@@ -2246,48 +2246,61 @@ export const markFinancialIntentProjectionFailed = async ({ intentId, errorCode 
 export const listUnresolvedFinancialIntents = async () => db.table(STORES.FINANCIAL_INTENTS).where('status').anyOf(PREPARED, DISPATCHING, PENDING_RECEIPT, BLOCKED).toArray();
 export const getFinancialIntent = async (intentId) => db.table(STORES.FINANCIAL_INTENTS).get(intentId);
 
-export const listFinancialIntentsForRecovery = async ({ actorHandle = null, limit = 25 } = {}) => {
+export const listFinancialIntentsForRecovery = async ({ actorHandle = null, limit = 25, afterIntentId = null } = {}) => {
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent();
   const table = db.table(STORES.FINANCIAL_INTENTS);
   const maximum = Math.min(Math.max(Number(limit) || 25, 1), 50);
-  const candidates = [];
-  const timestamp = value => {
-    const parsed = Date.parse(value || '');
-    return Number.isFinite(parsed) ? parsed : 0;
+  const primaryCandidates = [];
+  const wrappedCandidates = [];
+  const cursor = afterIntentId === null || afterIntentId === undefined ? null : String(afterIntentId);
+  const authorityMismatchCodes = new Set([
+    'FINANCIAL_RECOVERY_ORIGIN_MISMATCH',
+    DEVICE_UNRESOLVED,
+    DEVICE_MISMATCH
+  ]);
+  const isProjectionRepair = row => row?.status === COMPLETED
+    && [FINANCIAL_PROJECTION_STATUS.PENDING, FINANCIAL_PROJECTION_STATUS.FAILED].includes(row.projectionStatus);
+  const insertBounded = (items, row) => {
+    if (items.length < maximum) items.push(row);
   };
-  const compare = (left, right) => timestamp(left.lastRecoveryAt) - timestamp(right.lastRecoveryAt)
-    || timestamp(left.createdAt) - timestamp(right.createdAt)
-    || String(left.id).localeCompare(String(right.id));
 
-  // A full actor-scoped cursor gives later intents a turn even when older
-  // receipts remain unresolved. Keep only the bounded work set in memory and
-  // read it from one Dexie snapshot; no visual page limit is used here.
+  // Authority is checked before a candidate consumes the work quota. The
+  // stable primary-key cursor rotates bounded batches so leases and failures
+  // before claim cannot monopolize every coordinator pass. A legacy null
+  // device is accepted only for the existing passive projection-repair case.
   await db.transaction('r', table, async () => {
     let visited = 0;
     await table.where('originActorKey').equals(handle.actorKey).each(row => {
       if ((visited++ % 64) === 0) handle.assertCurrent();
       const eligible = [PREPARED, DISPATCHING, PENDING_RECEIPT, COMPLETED].includes(row.status)
-        && (row.status !== COMPLETED || [
-          FINANCIAL_PROJECTION_STATUS.PENDING,
-          FINANCIAL_PROJECTION_STATUS.FAILED
-        ].includes(row.projectionStatus));
+        && (row.status !== COMPLETED || isProjectionRepair(row));
       if (!eligible) return;
-
-      let low = 0;
-      let high = candidates.length;
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        if (compare(candidates[middle], row) <= 0) low = middle + 1;
-        else high = middle;
+      try {
+        assertFinancialIntentRecoveryAuthority(row, handle, {
+          allowLegacyNullDevice: isProjectionRepair(row)
+        });
+      } catch (error) {
+        // Context changes are never candidate-level failures. Malformed or
+        // incompatible durable origins are safely left for their authority.
+        handle.assertCurrent();
+        if (authorityMismatchCodes.has(String(error?.code || error?.message || ''))) return;
+        throw error;
       }
-      if (low < maximum) candidates.splice(low, 0, row);
-      if (candidates.length > maximum) candidates.pop();
+      const target = cursor === null || String(row.id) > cursor ? primaryCandidates : wrappedCandidates;
+      insertBounded(target, row);
     });
     handle.assertCurrent();
   });
   handle.assertCurrent();
-  return candidates;
+  const selected = primaryCandidates.length >= maximum || cursor === null
+    ? primaryCandidates
+    : [...primaryCandidates, ...wrappedCandidates.slice(0, maximum - primaryCandidates.length)];
+  const nextCursor = primaryCandidates.length
+    ? primaryCandidates.at(-1)?.id
+    : selected.at(-1)?.id;
+  Object.defineProperty(selected, 'nextCursor', { value: nextCursor || null, enumerable: false });
+  return selected;
 };
 
 export const financialIntentLedgerInternals = Object.freeze({ canonicalFinancialRequestV1, assertNoSecretPayload, secureKey, resolveStation, hasCapturedOrigin });

@@ -1,4 +1,4 @@
-import { CHECKOUT_PROJECTION_APPLIED_EVENT, isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
+import { CHECKOUT_RECOVERY_RESULT_EVENT, isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
 // src/components/pos/PosPageContent.jsx
 import PropTypes from 'prop-types';
 import ProductMenu from './ProductMenu';
@@ -33,6 +33,15 @@ const getPosActorContextIdentity = () => {
     const state = actorRuntimeController.getState();
     return [state.status, state.actorKey, state.sessionId, state.generation, state.deviceRef,
         state.tenant?.opaqueId, state.tenant?.databaseName, state.tenant?.generation].join('|');
+};
+const checkoutNoticeKey = notice => [notice.contextIdentity, notice.orderId, notice.checkoutAttemptId].join('|');
+const mergeCheckoutRecoveryNotice = (current, notice) => {
+    if (!notice?.contextIdentity || !notice.orderId || !notice.checkoutAttemptId) return current;
+    const key = checkoutNoticeKey(notice);
+    const prior = current.find(item => checkoutNoticeKey(item) === key);
+    if (prior?.state === 'confirmed' && notice.state !== 'confirmed') return current;
+    const retained = current.filter(item => checkoutNoticeKey(item) !== key);
+    return [...retained, notice];
 };
 
 const ActiveOrderControls = ({ directRecoveryOnly }) => {
@@ -125,7 +134,9 @@ const PosPageContent = ({ data, ui, actions, features }) => {
             : null
     ));
     const [isInitializing, setIsInitializing] = useState(true);
-    const [checkoutRecoveryNotice, setCheckoutRecoveryNotice] = useState(null);
+    const [checkoutRecoveryNotices, setCheckoutRecoveryNotices] = useState([]);
+    const [checkoutRecoveryCheckingContext, setCheckoutRecoveryCheckingContext] = useState(null);
+    const [checkoutRecoveryError, setCheckoutRecoveryError] = useState(null);
     const recoverInterruptedCheckoutsRef = useRef(actions.recoverInterruptedCheckouts);
     recoverInterruptedCheckoutsRef.current = actions.recoverInterruptedCheckouts;
     const isEcommerceDraft = currentOrder?.origin === 'ecommerce';
@@ -263,38 +274,26 @@ const PosPageContent = ({ data, ui, actions, features }) => {
             }
 
             if (!isCurrent() || typeof recoverInterruptedCheckoutsRef.current !== 'function') return;
-            setCheckoutRecoveryNotice({ contextIdentity, state: 'checking', text: 'Verificando pedidos interrumpidos…' });
+            setCheckoutRecoveryCheckingContext(contextIdentity);
             try {
                 const summary = await recoverInterruptedCheckoutsRef.current({ reason: 'pos-restore' });
-                if (!isCurrent() || !summary || summary.scanned === 0) {
-                    if (isCurrent()) setCheckoutRecoveryNotice(null);
-                    return;
+                if (!isCurrent() || !summary) return;
+                for (const result of summary.results || []) {
+                    if (result.contextIdentity !== contextIdentity) continue;
+                    setCheckoutRecoveryNotices(current => mergeCheckoutRecoveryNotice(current, result));
                 }
-                const currentOrders = useActiveOrders.getState().activeOrders;
-                const hasParkedReview = Array.from(currentOrders.values()).some(order =>
-                    order.checkoutRecoveryVersion === 1 && order.isLockedForCheckout
-                    && order.checkoutParkedAttemptId === order.checkoutAttemptId);
-                if (summary.recoveredEditable > 0) {
-                    setCheckoutRecoveryNotice({ contextIdentity, state: 'recovered', text: 'Se recuperó el borrador sin cobrar. Revisa el pedido y confirma cualquier nuevo cobro manualmente.' });
-                } else if (summary.confirmed > 0) {
-                    setCheckoutRecoveryNotice({ contextIdentity, state: 'confirmed', text: 'La venta quedó confirmada y se actualizó el pedido.' });
-                } else if (summary.parked > 0 || hasParkedReview) {
-                    setCheckoutRecoveryNotice({ contextIdentity, state: 'protected', text: 'Hay una venta protegida para revisión. No repitas el cobro; puedes continuar con otra venta independiente.' });
-                } else if (summary.protected > 0) {
-                    setCheckoutRecoveryNotice({ contextIdentity, state: 'protected', text: 'No se pudo acreditar el resultado de un cobro. El pedido sigue protegido; no repitas el cobro.' });
-                } else {
-                    setCheckoutRecoveryNotice(null);
-                }
+                setCheckoutRecoveryError(null);
             } catch (error) {
                 if (!isCurrent()) return;
                 const code = String(error?.code || '');
-                setCheckoutRecoveryNotice({
+                setCheckoutRecoveryError({
                     contextIdentity,
-                    state: 'protected',
                     text: code.startsWith('ACTOR_')
                         ? 'Cambió la sesión durante la verificación. La revisión permanece protegida.'
                         : 'No se pudo completar la verificación. La revisión permanece protegida; puedes volver a intentarlo.'
                 });
+            } finally {
+                if (isCurrent()) setCheckoutRecoveryCheckingContext(null);
             }
         };
 
@@ -305,18 +304,15 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     useEffect(() => {
         if (typeof window === 'undefined') return undefined;
         const contextIdentity = actorContextIdentity;
-        const onCheckoutProjectionApplied = event => {
+        const onCheckoutRecoveryResult = event => {
             if (getPosActorContextIdentity() !== contextIdentity) return;
-            const { orderId, intentId } = event?.detail || {};
-            if (!orderId || !intentId) return;
-            setCheckoutRecoveryNotice({
-                contextIdentity,
-                state: 'confirmed',
-                text: 'La venta quedó confirmada y su pedido se actualizó. Puedes continuar.'
-            });
+            const detail = event?.detail || {};
+            if (detail.contextIdentity !== contextIdentity || !detail.orderId || !detail.checkoutAttemptId) return;
+            if (detail.state === 'confirmed' && detail.viewConverged !== true) return;
+            setCheckoutRecoveryNotices(current => mergeCheckoutRecoveryNotice(current, detail));
         };
-        window.addEventListener(CHECKOUT_PROJECTION_APPLIED_EVENT, onCheckoutProjectionApplied);
-        return () => window.removeEventListener(CHECKOUT_PROJECTION_APPLIED_EVENT, onCheckoutProjectionApplied);
+        window.addEventListener(CHECKOUT_RECOVERY_RESULT_EVENT, onCheckoutRecoveryResult);
+        return () => window.removeEventListener(CHECKOUT_RECOVERY_RESULT_EVENT, onCheckoutRecoveryResult);
     }, [actorContextIdentity]);
 
     if (isInitializing) {
@@ -338,12 +334,21 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     return (
         <>
             <ActiveOrderControls directRecoveryOnly={features.hasTables} />
-            {checkoutRecoveryNotice?.contextIdentity === actorContextIdentity && (
-                <div role="status" aria-live="polite" data-checkout-recovery-state={checkoutRecoveryNotice.state}
-                    style={{ padding: '8px 16px', color: checkoutRecoveryNotice.state === 'protected' ? '#7a4b00' : '#315b35' }}>
-                    {checkoutRecoveryNotice.text}
+            {checkoutRecoveryCheckingContext === actorContextIdentity && checkoutRecoveryNotices.every(notice => notice.contextIdentity !== actorContextIdentity)
+                && <div role="status" aria-live="polite" data-checkout-recovery-state="checking" style={{ padding: '8px 16px', color: '#7a4b00' }}>Verificando pedidos interrumpidos…</div>}
+            {checkoutRecoveryError?.contextIdentity === actorContextIdentity && (
+                <div role="status" aria-live="polite" data-checkout-recovery-state="protected" style={{ padding: '8px 16px', color: '#7a4b00' }}>
+                    {checkoutRecoveryError.text}
                 </div>
             )}
+            {checkoutRecoveryNotices.filter(notice => notice.contextIdentity === actorContextIdentity).map(notice => (
+                <div key={checkoutNoticeKey(notice)} role="status" aria-live="polite"
+                    data-checkout-recovery-state={notice.state} data-checkout-order-id={notice.orderId}
+                    data-checkout-attempt-id={notice.checkoutAttemptId}
+                    style={{ padding: '8px 16px', color: notice.state === 'protected' ? '#7a4b00' : '#315b35' }}>
+                    {notice.message}
+                </div>
+            ))}
 
             <div className={`pos-page-layout${hasMobileFloatingBar ? ' pos-page-layout--with-floating-bar' : ''}`}>
                 <div className="pos-grid">
