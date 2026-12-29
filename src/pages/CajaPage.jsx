@@ -111,7 +111,8 @@ const OpenCashMovementViews = ({
   readClosedMovements,
   historyPreferenceScope,
   businessName,
-  businessTimezone
+  businessTimezone,
+  isSectionActive
 }) => {
   const [activeView, setActiveView] = useState('current');
   const [historyRequested, setHistoryRequested] = useState(false);
@@ -147,6 +148,7 @@ const OpenCashMovementViews = ({
         <div hidden={activeView !== 'closed'}>
           <CajaHistoryList
             movementMode
+            isActive={isSectionActive && activeView === 'closed'}
             readClosedMovements={readClosedMovements}
             isCloudCash={isCloudCash}
             isReadOnly={isReadOnly}
@@ -2772,6 +2774,7 @@ export default function CajaPage() {
               historyPreferenceScope={cashHistoryPreferenceScope}
               businessName={businessName}
               businessTimezone={businessTimezone}
+              isSectionActive={activeCajaSection === 'movimientos'}
             />
           )}
         </div>

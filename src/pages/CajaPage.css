@@ -1112,7 +1112,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .caja-grid #caja-movements-container,
+  .caja-grid .caja-movements-container,
   .caja-grid #caja-history-container {
     grid-column: span 1;
   }
@@ -1138,7 +1138,7 @@
     grid-area: actions;
   }
 
-  .caja-grid #caja-movements-container {
+  .caja-grid .caja-movements-container {
     grid-area: movements;
   }
 
@@ -1186,7 +1186,7 @@
 
   .caja-grid .status-card,
   .caja-grid .actions-card,
-  .caja-grid #caja-movements-container,
+  .caja-grid .caja-movements-container,
   .caja-grid #caja-history-container {
     align-self: start;
   }

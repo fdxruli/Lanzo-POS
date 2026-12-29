@@ -257,16 +257,148 @@ describe('CajaPage closed movement integration', () => {
     expect(screen.getByText('Entrada histórica de Beto')).not.toBeVisible();
   });
 
+  it('keeps movement ids unique across current and historical instances', async () => {
+    const closedTurn = session('closed-for-ids', '2026-12-21T11:00:00.000Z', 'Ana');
+    fx.readClosedMovements.mockImplementation((id) => id
+      ? { movements: [{ id: 'closed-id-row', tipo: 'entrada', monto: '10', concepto: 'Movimiento cerrado' }], historyCoverage: { complete: true } }
+      : { sessions: [closedTurn], historyCoverage: { complete: true } });
+    const view = renderPage();
+    openMovements();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    expect(await screen.findByText('Movimiento cerrado')).toBeVisible();
+
+    const sections = [...view.container.querySelectorAll('section[aria-labelledby]')]
+      .filter((section) => /Movimientos del turno/.test(section.querySelector('h3.section-title')?.textContent || ''));
+    expect(sections).toHaveLength(2);
+    const ids = [...view.container.querySelectorAll('[id]')].map((element) => element.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('labels each mounted movement region with its own heading', async () => {
+    const closedTurn = session('closed-for-labels', '2026-12-21T11:00:00.000Z', 'Ana');
+    fx.readClosedMovements.mockImplementation((id) => id
+      ? { movements: [{ id: 'closed-label-row', tipo: 'entrada', monto: '10', concepto: 'Movimiento cerrado para etiquetas' }], historyCoverage: { complete: true } }
+      : { sessions: [closedTurn], historyCoverage: { complete: true } });
+    const view = renderPage();
+    openMovements();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    expect(await screen.findByText('Movimiento cerrado para etiquetas')).toBeVisible();
+
+    const sections = [...view.container.querySelectorAll('section[aria-labelledby]')]
+      .filter((section) => /Movimientos del turno/.test(section.querySelector('h3.section-title')?.textContent || ''));
+    expect(sections).toHaveLength(2);
+    for (const section of sections) {
+      const labelId = section.getAttribute('aria-labelledby');
+      const label = section.querySelector('h3.section-title');
+      expect(labelId).toBeTruthy();
+      expect(label?.id).toBe(labelId);
+      expect(section.contains(document.getElementById(labelId))).toBe(true);
+      expect(section.querySelector('.movements-list')?.id).toBeTruthy();
+    }
+    expect(sections.map((section) => section.querySelector('h3')?.textContent)).toEqual([
+      'Movimientos del turno',
+      'Movimientos del turno cerrado'
+    ]);
+  });
+
+  it('revalidates local turns and selected movements on return while preserving selection and filters', async () => {
+    const closedNewest = session('closed-newest', '2026-12-22T11:00:00.000Z', 'Ana');
+    const closedOlder = session('closed-older', '2026-12-21T11:00:00.000Z', 'Beto');
+    let projectionVersion = 1;
+    const readIds = [];
+    fx.readClosedMovements.mockImplementation((id) => {
+      readIds.push(id || null);
+      if (id) {
+        const concept = id === 'closed-older'
+          ? projectionVersion === 1 ? 'Beto histórico anterior' : 'Beto histórico actualizado'
+          : 'Ana histórico';
+        return { movements: [
+          { id: `cash-${id}`, tipo: 'salida', monto: '25', concepto: concept },
+          { id: `other-${id}`, tipo: 'entrada', monto: '8', concepto: 'Entrada fuera del filtro' }
+        ], historyCoverage: { complete: true, omittedCount: 0 } };
+      }
+      return { sessions: [closedNewest, closedOlder], historyCoverage: { complete: true, omittedCount: 0 } };
+    });
+
+    renderPage();
+    openMovements();
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    expect(await screen.findByText('Ana histórico')).toBeVisible();
+
+    const selector = screen.getByRole('combobox', { name: 'Turno cerrado' });
+    fireEvent.change(selector, { target: { value: 'closed-older' } });
+    expect(await screen.findByText('Beto histórico anterior')).toBeVisible();
+    const typeFilter = screen.getByRole('combobox', { name: 'Filtrar por tipo de movimiento' });
+    fireEvent.change(typeFilter, { target: { value: 'salida' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar movimientos por concepto' }), {
+      target: { value: 'Beto' }
+    });
+    expect(screen.getByText('Beto histórico anterior')).toBeVisible();
+    expect(screen.queryByText('Entrada fuera del filtro')).not.toBeInTheDocument();
+
+    projectionVersion = 2;
+    fireEvent.click(screen.getByRole('button', { name: 'Turno actual' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    expect(await screen.findByText('Beto histórico actualizado')).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Turno cerrado' })).toHaveValue('closed-older');
+    expect(screen.getByRole('combobox', { name: 'Filtrar por tipo de movimiento' })).toHaveValue('salida');
+    expect(screen.getByRole('textbox', { name: 'Buscar movimientos por concepto' })).toHaveValue('Beto');
+    expect(screen.queryByText('Beto histórico anterior')).not.toBeInTheDocument();
+    expect(screen.queryByText('Entrada fuera del filtro')).not.toBeInTheDocument();
+    expect(readIds.filter((id) => id === null)).toHaveLength(2);
+    expect(readIds.filter((id) => id === 'closed-older')).toHaveLength(2);
+  });
+
+  it('revalidates a selected Cloud snapshot once and hides the old snapshot while refreshing', async () => {
+    const closedTurn = session('cloud-turn', '2026-12-22T11:00:00.000Z', 'Ana');
+    let resolveRefresh;
+    const cloudMovements = fx.readCashHistory
+      .mockResolvedValueOnce({ success: true, cashSessions: [{
+        ...closedTurn,
+        historyMovements: [{ id: 'cloud-v1', tipo: 'entrada', monto: '20', concepto: 'Cloud verificado anterior' }],
+        historyCoverage: { complete: true, omittedCount: 0 }
+      }], historyCoverage: { complete: true, omittedCount: 0 } })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
+    fx.readClosedMovements.mockReturnValue({ sessions: [closedTurn], historyCoverage: { complete: true, omittedCount: 0 } });
+    fx.hook = makeState({ isCloudCash: true });
+
+    renderPage();
+    openMovements();
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Consultar historial Cloud' })).toBeVisible(), { timeout: 1000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(screen.getByText('Cloud verificado anterior')).toBeVisible(), { timeout: 1000 });
+    expect(cloudMovements).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turno actual' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    await waitFor(() => expect(cloudMovements).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    expect(screen.getByText('Consultando movimientos Cloud…')).toBeVisible();
+    expect(screen.queryByText('Cloud verificado anterior')).not.toBeVisible();
+
+    resolveRefresh({ success: true, cashSessions: [{
+      ...closedTurn,
+      historyMovements: [{ id: 'cloud-v2', tipo: 'entrada', monto: '22', concepto: 'Cloud verificado actualizado' }],
+      historyCoverage: { complete: true, omittedCount: 0 }
+    }], historyCoverage: { complete: true, omittedCount: 0 } });
+    expect(await screen.findByText('Cloud verificado actualizado')).toBeVisible();
+    expect(screen.queryByText('Cloud verificado anterior')).not.toBeInTheDocument();
+    expect(cloudMovements).toHaveBeenCalledTimes(2);
+  });
+
   it('resets the historical pane when the actor, business, station or authority context changes', async () => {
     const adminTurn = session('admin-turn', '2026-12-20T11:00:00.000Z', 'Administradora');
+    let resolveAdminMovement;
     fx.readClosedMovements.mockImplementation((id) => id
-      ? { movements: [{ id: `movement-${id}`, tipo: 'entrada', monto: '20', concepto: `Histórico ${id}` }], historyCoverage: { complete: true, omittedCount: 0 } }
+      ? new Promise((resolve) => { resolveAdminMovement = resolve; })
       : { sessions: [adminTurn], historyCoverage: { complete: true, omittedCount: 0 } });
 
     const view = renderPage();
     openMovements();
     fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
-    expect(await screen.findByText('Histórico admin-turn')).toBeVisible();
+    await waitFor(() => expect(resolveAdminMovement).toBeTypeOf('function'));
 
     const staffTurn = {
       ...session('staff-turn', '2026-12-22T11:00:00.000Z', 'Personal'),
@@ -299,6 +431,9 @@ describe('CajaPage closed movement integration', () => {
     expect(screen.queryByText('Histórico staff-turn')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
     expect(await screen.findByText('Histórico staff-turn')).toBeVisible();
+    await act(async () => {
+      resolveAdminMovement([{ id: 'old-admin-row', tipo: 'entrada', monto: '20', concepto: 'Histórico admin-turn' }]);
+    });
     expect(screen.queryByText('Histórico admin-turn')).not.toBeInTheDocument();
   });
 
