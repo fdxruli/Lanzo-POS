@@ -28,6 +28,8 @@ const areActorOperationsIdle = () => {
 
 const describeRecoveryResult = (status) => {
   const messages = {
+    staged: 'Hay una actualización en espera. Cuando termines tus operaciones, cierra todas las ventanas de Lanzo y vuelve a abrir la aplicación.',
+    preserved: 'Se conservó la versión instalada. Abre /conoce-lanzo/recuperacion en este navegador para verificar los archivos.',
     'stale-context': 'La sesión o el contexto de negocio cambió. Vuelve a abrir la sección desde el contexto actual.',
     'operation-active': 'Hay una operación en curso. La actualización no se iniciará hasta que termine.',
     offline: 'Estás sin conexión. La versión instalada se conserva; vuelve a intentarlo cuando tengas conexión.',

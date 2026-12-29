@@ -18,7 +18,7 @@ const context = await chromium.launchPersistentContext('', {
   viewport: { width: 320, height: 680 },
 });
 const report = page => page.evaluate(() => JSON.parse(document.querySelector('#report').value));
-const login = page => page.getByText('Acceder con licencia', { exact: true }).waitFor({ timeout: 60000 });
+const login = page => page.getByText('Crear mi licencia gratuita', { exact: true }).waitFor({ timeout: 60000 });
 async function damage(page) {
   await page.evaluate(async () => {
     const path = document.querySelector('script[type=module]').src;
@@ -31,7 +31,7 @@ async function diagnose(page) {
   await page.waitForFunction(() => document.querySelector('#report')?.value);
   assert.equal(await page.locator('script[src]').count(), 0);
   const info = await report(page);
-  console.log(info);
+  console.log('Controller', info.controller, 'action', info.action);
   assert.equal(info.history.length, 0);
   assert(!JSON.stringify(info).includes('SECRET'));
   assert.equal(info.published, b);
@@ -69,6 +69,9 @@ try {
   }
   await page.waitForFunction(async()=>!!(await navigator.serviceWorker.getRegistration('/')).waiting);
   await page.close();
+  // Simulate a user closing all windows and reopening after a short pause.
+  // The assertions below independently verify both document and controller.
+  await new Promise(resolve => setTimeout(resolve, 4000));
   page = await context.newPage();
   await page.goto(origin);
   await login(page);

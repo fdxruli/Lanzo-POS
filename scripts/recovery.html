@@ -155,7 +155,7 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
       offline:'Vuelve a conectarte para comprobar la versión publicada. Puedes reintentar el inicio local.',
       version:'No se pudo confirmar la versión publicada. Revisa la conexión y vuelve a abrir el centro.',
       worker:'No encontramos una instalación compatible. Reintenta el inicio o copia el informe para soporte.',
-      waiting:'Hay una versión en espera. Cuando termines tus operaciones, cierra todas las ventanas de Lanzo, incluida esta, y vuelve a abrir el POS.',
+      waiting:'Hay una versión en espera. Cuando termines tus operaciones, cierra todas las ventanas de Lanzo, incluida esta. Espera unos segundos y vuelve a abrir el POS.',
       network:'No se pudieron verificar los archivos publicados. Revisa tu conexión y vuelve a intentarlo.',
       update:'Puedes buscar y preparar la nueva versión sin interrumpir otras ventanas.',
       cache:'Faltan archivos locales o no se pudieron leer. Puedes verificar y reponer los archivos de inicio.',
@@ -198,7 +198,11 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
     busy=true;
     el('repair').disabled=el('refresh').disabled=true;
     try {
-      if (!fix) el('repair').disabled=!(await diagnose());
+      if (!fix) {
+        const available=await diagnose();
+        el('repair').disabled=!available || !navigator.locks?.request;
+        if (available && el('repair').disabled) say('Este navegador no permite coordinar una reparación segura. Reintenta el inicio o copia el informe.');
+      }
       else {
         history.push('started');
         data.restored=0;

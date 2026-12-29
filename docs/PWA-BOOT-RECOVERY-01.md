@@ -5,7 +5,7 @@
 1. Con Internet, abre **Chrome normal en el mismo perfil y origen de la instalación**. Usa [Recuperar aplicación](https://lanzo-pos.vercel.app/conoce-lanzo/recuperacion). En otros dominios conserva el origen exacto y añade `/conoce-lanzo/recuperacion`. Incógnito tiene otro almacenamiento.
 2. Abre Diagnóstico para soporte y copia el informe antes de intervenir. Si falla el portapapeles, mantén pulsado el texto y selecciona Copiar. No envíes capturas de datos del negocio.
 3. Si se ofrece Reparar aplicación, pulsa una vez con conexión estable y revisa de nuevo. Si hay actualización en espera, termina primero las operaciones, confirma cobros pendientes y espera a que acaben escrituras, sincronizaciones y respaldos. Si hay dudas, conserva las ventanas y consulta a soporte.
-4. Cuando sea seguro, cierra todas las ventanas del origen, incluida la instalada y el propio centro. Abre el POS nuevamente. El navegador puede activar entonces la actualización sin forzar el cierre de otra sesión.
+4. Cuando sea seguro, cierra todas las ventanas del origen, incluida la instalada y el propio centro. Espera unos segundos para que termine la activación. Abre el POS nuevamente. El navegador puede activar entonces la actualización sin forzar el cierre de otra sesión.
 5. Comprueba la pantalla de acceso, la identidad del negocio y del operador, la caja y los pendientes antes de vender. Nunca repitas un cobro de resultado incierto. Si persiste el fallo, conserva la instalación y comparte con soporte el segundo informe. No borres datos ni restablezcas la licencia.
 
 ## Incidente y alcance

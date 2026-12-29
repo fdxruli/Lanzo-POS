@@ -150,7 +150,9 @@ async function verifiedTransition(transition) {
 }
 
 function requestSafeReload() {
-  return verifyPersistence ? verifiedTransition(reloadNow) : reloadNow();
+  const expected = navigatorRef?.serviceWorker?.controller;
+  const reloadIfCurrent = () => expected === navigatorRef?.serviceWorker?.controller && reloadNow();
+  return verifyPersistence ? verifiedTransition(reloadIfCurrent) : reloadIfCurrent();
 }
 
 function reloadNow() {
@@ -193,6 +195,7 @@ function watchInstallingWorker(worker) {
       publish({ installing: false, waiting: false, active: true, error: false });
     } else if (worker.state === 'redundant') {
       if (waitingWorker === worker) waitingWorker = null;
+      if (activationWorker === worker) rejectCurrentActivation(new Error('La versión en espera dejó de estar disponible.'));
       publish({ installing: false, waiting: Boolean(registration?.waiting), error: true });
     }
   };

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { writeRecovery } from './scripts/build-recovery.mjs';
 import { transformWithEsbuild } from 'vite';
 import { adminStringPool } from './scripts/admin-string-pool.mjs';
 import { defineConfig } from 'vite';
@@ -122,16 +122,10 @@ const buildInfoPlugin = () => ({
     const { code } = await transformWithEsbuild(readFileSync('scripts/boot-watch.js', 'utf8'), 'watch.js', { minify: true });
     return html.replace('__BUILD__', buildInfo.buildId).replace('<!--boot-watch-->', () => `<script>${code}</script>`);
   },
-  generateBundle(_, bundle) {
-    const critical = {};
-    for (const [name, output] of Object.entries(bundle)) {
-      if (!/^assets\/(index|vendor_react|vendor_icons|databaseRuntime|PosApplicationBootstrap|App)-[\w-]+\.(js|css)$/.test(name)) continue;
-      const data = output.type === 'chunk' ? output.code : output.source;
-      critical['/' + name] = createHash('sha256').update(data).digest('hex');
-    }
-    const recovery = readFileSync('scripts/recovery.html', 'utf8')
-      .replace('__RESOURCES__', JSON.stringify(critical)).replace('__BUILD__', buildInfo.buildId);
-    this.emitFile({ type: 'asset', fileName: 'recovery.html', source: recovery });
+  writeBundle({ dir }) {
+    writeRecovery(dir);
+  },
+  generateBundle() {
     this.emitFile({ type: 'asset', fileName: 'build-info.json', source: JSON.stringify(buildInfo) });
   },
 });
