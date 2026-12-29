@@ -658,6 +658,7 @@ export function usePosCheckout({
     const automaticRecoveryPendingRef = useRef(false);
     const activeCheckoutRecoveryIntentCountsRef = useRef(new Map());
     const checkoutInteractionGenerationRef = useRef(0);
+    const recoverInterruptedCheckoutsRef = useRef(null);
     const recoveryMutationPromiseRef = useRef(null);
     const durableReleasedAttemptsRef = useRef(new Map());
     const activeModalRef = useRef(modal.activeModal);
@@ -776,7 +777,7 @@ export function usePosCheckout({
         };
     }, [pos.activeOrderId]);
 
-    const checkoutActionOwnerContextIsCurrent = useCallback(context => {
+    const checkoutActionOwnerContextIsCurrent = useCallback((context, { allowClearedSnapshot = false } = {}) => {
         if (!context) return true;
         try {
             context.actorHandle.assertCurrent('pos');
@@ -788,8 +789,12 @@ export function usePosCheckout({
         const selectedOrderId = state.currentOrderId || pos.activeOrderId || null;
         if (!context.orderId) return selectedOrderId === null && !context.presentationSnapshot;
         if (selectedOrderId !== context.orderId) return false;
-        if (context.presentationSnapshot && (checkoutSnapshotRef.current !== context.presentationSnapshot
-            || (context.presentationOwner && !samePresentationOwner(checkoutSnapshotRef.current?.presentationOwner, context.presentationOwner)))) return false;
+        if (context.presentationSnapshot && checkoutSnapshotRef.current !== context.presentationSnapshot) {
+            if (!allowClearedSnapshot || checkoutSnapshotRef.current) return false;
+        }
+        if (context.presentationSnapshot && checkoutSnapshotRef.current
+            && context.presentationOwner
+            && !samePresentationOwner(checkoutSnapshotRef.current.presentationOwner, context.presentationOwner)) return false;
         return true;
     }, [pos.activeOrderId]);
 
@@ -813,21 +818,36 @@ export function usePosCheckout({
         } catch (error) {
             return handlePosActorAuthorityError(error, 'checkout') || { success: false, code: 'CHECKOUT_ACTION_OBSOLETE' };
         }
+        const obsoleteResult = result => {
+            if (context.presentationOwner) {
+                setCheckoutPresentation(current => samePresentationOwner(current, context.presentationOwner) ? null : current);
+            }
+            return result?.code === 'CHECKOUT_ACTION_OBSOLETE'
+                ? result : buildObsoleteCheckoutActionResult(context);
+        };
         checkoutInteractionGenerationRef.current += 1;
         context.interactionGeneration = checkoutInteractionGenerationRef.current;
         const pendingMutation = recoveryMutationPromiseRef.current;
         if (pendingMutation) await pendingMutation;
         if (!checkoutActivityContextIsCurrent(context)) {
-            return buildObsoleteCheckoutActionResult(context);
+            return obsoleteResult();
         }
-        return runPosCheckoutOperation(action, ...args, context);
+        const result = await runPosCheckoutOperation(action, ...args, context);
+        return result?.code === 'CHECKOUT_ACTION_OBSOLETE' ? obsoleteResult(result) : result;
     }, [captureCheckoutActivityContext, checkoutActivityContextIsCurrent]);
 
-    useEffect(() => useActiveOrders.subscribe((state, previous) => {
-        if (state.currentOrderId !== previous.currentOrderId) {
-            checkoutInteractionGenerationRef.current += 1;
-        }
-    }), []);
+    useEffect(() => {
+        if (typeof useActiveOrders.subscribe !== 'function') return undefined;
+        return useActiveOrders.subscribe((state, previous) => {
+            if (state.currentOrderId !== previous.currentOrderId) {
+                checkoutInteractionGenerationRef.current += 1;
+                queueMicrotask(() => {
+                    const recovery = recoverInterruptedCheckoutsRef.current?.({ reason: 'checkout-target-changed' });
+                    recovery?.catch(() => {});
+                });
+            }
+        });
+    }, []);
 
     const setCheckoutAttemptOwnerInMemory = useCallback((orderId, checkoutAttemptId) => {
         const state = useActiveOrders.getState();
@@ -1861,7 +1881,7 @@ export function usePosCheckout({
             const activeRun = automaticRecoveryPromiseRef.current;
             if (automaticRecoveryContextRef.current === contextKey) {
                 if (['checkout-presentation-closed', 'checkout-writer-finished', 'connectivity-restored',
-                    'bounded-storage-retry', 'bounded-passive-retry'].includes(reason)) {
+                    'checkout-target-changed', 'bounded-storage-retry', 'bounded-passive-retry'].includes(reason)) {
                     automaticRecoveryPendingRef.current = true;
                 }
                 return activeRun;
@@ -2057,6 +2077,8 @@ export function usePosCheckout({
         }
     }, [reconcileDurablyReleasedCheckout, verifyLockedCheckout]);
 
+    recoverInterruptedCheckoutsRef.current = recoverInterruptedCheckouts;
+
     useEffect(() => () => {
         for (const timer of automaticRecoveryTimersRef.current.values()) clearTimeout(timer);
         automaticRecoveryTimersRef.current.clear();
@@ -2226,12 +2248,15 @@ export function usePosCheckout({
             return buildObsoleteCheckoutActionResult(actionContext);
         }
         const verifyForAction = async (targetOrderId, durable) => {
+            const ownerContextCurrent = () => checkoutActionOwnerContextIsCurrent(actionContext, {
+                allowClearedSnapshot: true
+            });
             try {
                 const verified = await verifyLockedCheckout(targetOrderId, durable);
-                return checkoutActivityContextIsCurrent(actionContext)
+                return ownerContextCurrent()
                     ? verified : buildObsoleteCheckoutActionResult(actionContext);
             } catch (error) {
-                if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
+                if (!ownerContextCurrent()) return buildObsoleteCheckoutActionResult(actionContext);
                 throw error;
             }
         };
@@ -3403,6 +3428,8 @@ export function usePosCheckout({
                 } else {
                     clearOwnedPresentation(owner);
                 }
+            } else if (matchesExpectedOwner && owner) {
+                clearOwnedPresentation(owner);
             }
         }
     }, [canPresentPrepayment, captureCheckoutActivityContext, checkoutActivityContextIsCurrent,
