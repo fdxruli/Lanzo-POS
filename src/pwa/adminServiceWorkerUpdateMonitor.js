@@ -111,7 +111,8 @@ export function requestAdminServiceWorkerUpdateCheck({
     let completed = false;
     try {
       const storage = globalThis.window?.sessionStorage;
-      completed = status === 'current' && storage?.getItem('lanzo:update-target') === runningBuildId;
+      completed = status === 'current' && globalThis.window?.lanzoVerifiedBuild === runningBuildId
+        && storage?.getItem('lanzo:update-target') === runningBuildId;
       if (completed) storage.removeItem('lanzo:update-target');
     } catch { /* Receipt is optional, build comparison remains authoritative. */ }
     return { status, publishedBuild: build, checkedAt, completed };

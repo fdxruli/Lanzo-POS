@@ -9,7 +9,7 @@
   let timer, last, failed, confirmed;
   function record(stage, target) {
     try {
-      if (target) sessionStorage.setItem('lanzo.target', JSON.stringify([target, attempt]));
+      if (stage === 'reload' && target) sessionStorage.setItem('lanzo.target', JSON.stringify([target, attempt]));
       const key = ['requested', 'activated', 'reload'].includes(stage) ? slot + '.update' : slot;
       localStorage.setItem(key, JSON.stringify({v:1, attempt, build, stage, target}));
     } catch { /* Storage is optional. */ }
@@ -31,10 +31,13 @@
   window.lanzoBoot = (stage, target) => {
     record(stage, target);
     if (stage === 'ui') {
+      removeEventListener('error', fault, true);
+      removeEventListener('unhandledrejection', fault);
       confirmed = true;
       try {
         const [expected, from] = JSON.parse(sessionStorage.getItem('lanzo.target') || '[]');
         if (expected === build && from < attempt && attempt - from < 3600000) {
+          window.lanzoVerifiedBuild = build;
           record('verified', expected);
           sessionStorage.removeItem('lanzo.target');
         }

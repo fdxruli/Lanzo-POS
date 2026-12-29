@@ -60,7 +60,8 @@ export async function startSwitchableStaticServer(initialRoot) {
     try {
       const requestedUrl = new URL(request.url || '/', 'http://127.0.0.1');
       const pathname = decodeURIComponent(requestedUrl.pathname);
-      const relativePath = pathname.replace(/^\/+/, '');
+      const relativePath = /^\/conoce-lanzo\/recuperacion\/?$/.test(pathname)
+        ? 'recovery.html' : pathname.replace(/^\/+/, '');
       let candidate = path.resolve(activeRoot, relativePath || 'index.html');
       const rootWithSeparator = `${activeRoot}${path.sep}`;
       if (candidate !== activeRoot && !candidate.startsWith(rootWithSeparator)) {
@@ -137,6 +138,7 @@ export async function startSwitchableStaticServer(initialRoot) {
 
 async function findBrowser() {
   const candidates = [
+    '/usr/bin/chromium',
     path.join(process.env['ProgramFiles(x86)'] || '', 'Google/Chrome/Application/chrome.exe'),
     path.join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe'),
     path.join(process.env.LOCALAPPDATA || '', 'Google/Chrome/Application/chrome.exe'),
