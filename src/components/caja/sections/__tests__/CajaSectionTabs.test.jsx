@@ -52,4 +52,25 @@ describe('CajaSectionTabs', () => {
     expect(onChange).toHaveBeenLastCalledWith('historial');
     expect(screen.getByRole('tab', { name: 'Historial' })).toHaveFocus();
   });
+
+  it('keeps focus outside the tablist when activeSection changes externally', () => {
+    const sections = [
+      { id: 'turno', label: 'Turno' },
+      { id: 'negocio', label: 'Negocio' }
+    ];
+    const renderTabs = (activeSection) => (
+      <>
+        <button type="button">Control externo</button>
+        <CajaSectionTabs sections={sections} activeSection={activeSection} onChange={vi.fn()} />
+      </>
+    );
+    const { rerender } = render(renderTabs('turno'));
+    const externalControl = screen.getByRole('button', { name: 'Control externo' });
+    externalControl.focus();
+
+    rerender(renderTabs('negocio'));
+
+    expect(screen.getByRole('tab', { name: 'Negocio' })).toHaveAttribute('aria-selected', 'true');
+    expect(externalControl).toHaveFocus();
+  });
 });

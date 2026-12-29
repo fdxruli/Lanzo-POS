@@ -239,6 +239,57 @@
   color: color-mix(in srgb, var(--ui-color-danger) 70%, white 30%);
 }
 
+/* Indica el desbordamiento horizontal solo en la navegación de Caja. */
+.caja-page .caja-section-navigation {
+  position: relative;
+}
+
+.caja-page .caja-section-navigation[data-overflow-start="true"]::before,
+.caja-page .caja-section-navigation[data-overflow-end="true"]::after {
+  position: absolute;
+  z-index: 1;
+  top: 2px;
+  bottom: 2px;
+  width: 12px;
+  border-radius: var(--ui-radius-pill);
+  content: '';
+  pointer-events: none;
+}
+
+.caja-page .caja-section-navigation[data-overflow-start="true"]::before {
+  left: 2px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ui-bg-muted) 74%, var(--ui-bg-surface)),
+    transparent
+  );
+}
+
+.caja-page .caja-section-navigation[data-overflow-end="true"]::after {
+  right: 2px;
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--ui-bg-muted) 74%, var(--ui-bg-surface)),
+    transparent
+  );
+}
+
+[data-theme="dark"] .caja-page .caja-section-navigation[data-overflow-start="true"]::before {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ui-bg-muted) 64%, black 12%),
+    transparent
+  );
+}
+
+[data-theme="dark"] .caja-page .caja-section-navigation[data-overflow-end="true"]::after {
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--ui-bg-muted) 64%, black 12%),
+    transparent
+  );
+}
+
 @media (max-width: 520px) {
   .caja-page .tabs-container,
   .products-page .tabs-container,
