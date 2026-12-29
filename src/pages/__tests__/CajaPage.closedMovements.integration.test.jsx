@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -170,6 +170,25 @@ const makeState = (overrides = {}) => {
 
 const renderPage = () => render(<MemoryRouter initialEntries={['/caja']}><CajaPage /></MemoryRouter>);
 const openMovements = () => fireEvent.click(screen.getByRole('tab', { name: 'Movimientos' }));
+const deferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+};
+const cloudSession = (id, closedAt, responsible, movements = [], historyCoverage = { complete: true, omittedCount: 0 }) => ({
+  ...session(id, closedAt, responsible),
+  historyMovements: movements,
+  historyCoverage
+});
+const cloudResponse = (cashSessions, historyCoverage = { complete: true, omittedCount: 0 }) => ({
+  success: true,
+  cashSessions,
+  historyCoverage
+});
 
 beforeEach(() => {
   cleanup();
@@ -385,7 +404,238 @@ describe('CajaPage closed movement integration', () => {
     }], historyCoverage: { complete: true, omittedCount: 0 } });
     expect(await screen.findByText('Cloud verificado actualizado')).toBeVisible();
     expect(screen.queryByText('Cloud verificado anterior')).not.toBeInTheDocument();
+    expect(screen.getByText('Consulta Cloud completa y vigente al momento de la lectura.')).toBeVisible();
     expect(cloudMovements).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['A se resuelve antes que B', 'a-first'],
+    ['B se resuelve antes que A', 'b-first']
+  ])('invalida la consulta Cloud anterior y protege la lectura actual cuando %s', async (_label, order) => {
+    const requestA = deferred();
+    const requestB = deferred();
+    const staleTurn = cloudSession('stale-cloud-turn', '2026-12-23T11:00:00.000Z', 'Ana', [
+      { id: 'stale-cloud-row', tipo: 'entrada', monto: '20', concepto: 'Respuesta Cloud obsoleta A' }
+    ]);
+    const currentTurn = cloudSession('current-cloud-turn', '2026-12-24T11:00:00.000Z', 'Beto', [
+      { id: 'current-cloud-row', tipo: 'entrada', monto: '22', concepto: 'Respuesta Cloud vigente B' }
+    ]);
+    fx.readCashHistory
+      .mockImplementationOnce(() => requestA.promise)
+      .mockImplementationOnce(() => requestB.promise);
+    fx.readClosedMovements.mockReturnValue({ sessions: [session('local-turn', '2026-12-22T11:00:00.000Z', 'Local')], historyCoverage: { complete: true, omittedCount: 0 } });
+    fx.hook = makeState({ isCloudCash: true });
+
+    renderPage();
+    openMovements();
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(fx.readCashHistory).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turno actual' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(fx.readCashHistory).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Consultando movimientos Cloud…')).toBeVisible();
+
+    if (order === 'a-first') {
+      await act(async () => {
+        requestA.resolve(cloudResponse([staleTurn]));
+        await requestA.promise;
+      });
+      expect(screen.getByText('Consultando movimientos Cloud…')).toBeVisible();
+      expect(screen.queryByText('Respuesta Cloud obsoleta A')).not.toBeInTheDocument();
+      await act(async () => {
+        requestB.resolve(cloudResponse([currentTurn]));
+        await requestB.promise;
+      });
+    } else {
+      await act(async () => {
+        requestB.resolve(cloudResponse([currentTurn]));
+        await requestB.promise;
+      });
+      expect(await screen.findByText('Respuesta Cloud vigente B')).toBeVisible();
+      await act(async () => {
+        requestA.resolve(cloudResponse([staleTurn]));
+        await requestA.promise;
+      });
+    }
+
+    expect(await screen.findByText('Respuesta Cloud vigente B')).toBeVisible();
+    expect(screen.queryByText('Respuesta Cloud obsoleta A')).not.toBeInTheDocument();
+    expect(screen.getByText('Consulta Cloud completa y vigente al momento de la lectura.')).toBeVisible();
+    expect(fx.readCashHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('downgrades an old empty Cloud snapshot to unverified when its revalidation fails', async () => {
+    const requestB = deferred();
+    const emptyTurn = cloudSession('empty-cloud-turn', '2026-12-24T11:00:00.000Z', 'Ana');
+    fx.readCashHistory
+      .mockResolvedValueOnce(cloudResponse([emptyTurn]))
+      .mockImplementationOnce(() => requestB.promise);
+    fx.readClosedMovements.mockReturnValue({ sessions: [emptyTurn], historyCoverage: { complete: true, omittedCount: 0 } });
+    fx.hook = makeState({ isCloudCash: true });
+
+    renderPage();
+    openMovements();
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByText('Consulta Cloud completa y vigente al momento de la lectura.')).toBeVisible();
+    const historyRegion = screen.getByRole('region', { name: 'Movimientos del turno cerrado' });
+    expect(within(historyRegion).getByText('No hay movimientos registrados.')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turno actual' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(fx.readCashHistory).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      requestB.reject(new Error('Cloud indisponible para la actualización'));
+      await requestB.promise.catch(() => {});
+    });
+
+    expect(within(historyRegion).getByText('No se pudo confirmar si este turno tiene movimientos. La consulta es parcial.')).toBeVisible();
+    expect(screen.getByText(/La lectura Cloud anterior quedó sin revalidar/)).toBeVisible();
+    expect(within(historyRegion).queryByText('No hay movimientos registrados.')).not.toBeInTheDocument();
+  });
+
+  it('ignores a stale Cloud error and completion without clearing the newer request lock', async () => {
+    const requestA = deferred();
+    const requestB = deferred();
+    const currentTurn = cloudSession('cloud-after-stale-error', '2026-12-25T11:00:00.000Z', 'Beto', [
+      { id: 'after-error-row', tipo: 'entrada', monto: '22', concepto: 'Cloud vigente después del error' }
+    ]);
+    fx.readCashHistory
+      .mockImplementationOnce(() => requestA.promise)
+      .mockImplementationOnce(() => requestB.promise);
+    fx.readClosedMovements.mockReturnValue({ sessions: [session('local-error-turn', '2026-12-22T11:00:00.000Z', 'Local')], historyCoverage: { complete: true, omittedCount: 0 } });
+    fx.hook = makeState({ isCloudCash: true });
+
+    renderPage();
+    openMovements();
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(fx.readCashHistory).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turno actual' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(fx.readCashHistory).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      requestA.reject(new Error('Error perteneciente a la lectura invalidada A'));
+      await requestA.promise.catch(() => {});
+    });
+    expect(screen.getByText('Consultando movimientos Cloud…')).toBeVisible();
+    expect(screen.queryByText(/Error perteneciente a la lectura invalidada A/)).not.toBeInTheDocument();
+    expect(fx.readCashHistory).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      requestB.resolve(cloudResponse([currentTurn]));
+      await requestB.promise;
+    });
+    expect(await screen.findByText('Cloud vigente después del error')).toBeVisible();
+    expect(fx.readCashHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('deduplicates each Cloud activation and preserves selected turn and filters across repeated refreshes', async () => {
+    const newest = cloudSession('cloud-newest', '2026-12-25T11:00:00.000Z', 'Ana', [
+      { id: 'newest-row', tipo: 'entrada', monto: '12', concepto: 'Entrada de Ana' }
+    ]);
+    const older = cloudSession('cloud-older', '2026-12-24T11:00:00.000Z', 'Beto', [
+      { id: 'older-out-v1', tipo: 'salida', monto: '25', concepto: 'Beto histórico anterior' },
+      { id: 'older-in-v1', tipo: 'entrada', monto: '8', concepto: 'Beto fuera del filtro' }
+    ]);
+    const olderUpdated = cloudSession('cloud-older', '2026-12-24T11:00:00.000Z', 'Beto', [
+      { id: 'older-out-v2', tipo: 'salida', monto: '27', concepto: 'Beto histórico actualizado' },
+      { id: 'older-in-v2', tipo: 'entrada', monto: '9', concepto: 'Beto fuera del filtro actualizado' }
+    ]);
+    const olderUpdatedAgain = cloudSession('cloud-older', '2026-12-24T11:00:00.000Z', 'Beto', [
+      { id: 'older-out-v3', tipo: 'salida', monto: '29', concepto: 'Beto histórico del segundo ciclo' }
+    ]);
+    fx.readCashHistory
+      .mockResolvedValueOnce(cloudResponse([newest, older]))
+      .mockResolvedValueOnce(cloudResponse([newest, olderUpdated]))
+      .mockResolvedValueOnce(cloudResponse([newest, olderUpdatedAgain]));
+    fx.readClosedMovements.mockReturnValue({ sessions: [newest, older], historyCoverage: { complete: true, omittedCount: 0 } });
+    fx.hook = makeState({ isCloudCash: true });
+
+    renderPage();
+    openMovements();
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar historial Cloud' }));
+    expect(await screen.findByText('Entrada de Ana')).toBeVisible();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Turno cerrado' }), { target: { value: 'cloud-older' } });
+    expect(await screen.findByText('Beto histórico anterior')).toBeVisible();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filtrar por tipo de movimiento' }), { target: { value: 'salida' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar movimientos por concepto' }), { target: { value: 'Beto' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turno actual' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    expect(await screen.findByText('Beto histórico actualizado')).toBeVisible();
+    expect(fx.readCashHistory).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('combobox', { name: 'Turno cerrado' })).toHaveValue('cloud-older');
+    expect(screen.getByRole('combobox', { name: 'Filtrar por tipo de movimiento' })).toHaveValue('salida');
+    expect(screen.getByRole('textbox', { name: 'Buscar movimientos por concepto' })).toHaveValue('Beto');
+    expect(screen.queryByText('Beto fuera del filtro actualizado')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turno actual' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    expect(await screen.findByText('Beto histórico del segundo ciclo')).toBeVisible();
+    expect(fx.readCashHistory).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('combobox', { name: 'Turno cerrado' })).toHaveValue('cloud-older');
+    expect(screen.getByRole('combobox', { name: 'Filtrar por tipo de movimiento' })).toHaveValue('salida');
+    expect(screen.getByRole('textbox', { name: 'Buscar movimientos por concepto' })).toHaveValue('Beto');
+  });
+
+  it('does not expose a pending Cloud response after actor, business, station and authority change', async () => {
+    const requestA = deferred();
+    const adminTurn = session('admin-cloud-turn', '2026-12-24T11:00:00.000Z', 'Administradora');
+    fx.readCashHistory.mockImplementationOnce(() => requestA.promise);
+    fx.readClosedMovements.mockImplementation((id) => id
+      ? { movements: [{ id: 'staff-current-row', tipo: 'entrada', monto: '18', concepto: 'Movimiento del nuevo contexto' }], historyCoverage: { complete: true } }
+      : { sessions: [adminTurn], historyCoverage: { complete: true } });
+    fx.hook = makeState({ isCloudCash: true });
+
+    const view = renderPage();
+    openMovements();
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar historial Cloud' }));
+    await waitFor(() => expect(fx.readCashHistory).toHaveBeenCalledTimes(1));
+
+    fx.runtime = {
+      generation: 2, status: 'granted', sessionId: 'session-staff-b', actorType: 'staff', actorKey: 'staff:b',
+      tenant: { opaqueId: 'business-b', databaseName: 'business_b', generation: 2 }
+    };
+    fx.hook = makeState({
+      actorKey: 'staff:b',
+      cashActor: { actorKey: 'staff:b', isStaff: true, responsibleName: 'Personal' },
+      cashHistoryPreferenceScope: 'business-b|staff:b',
+      aperturaPendiente: { cashStationId: 'station-b', localStationKey: 'local:station-b' },
+      isCloudCash: false,
+      financialCode: null
+    });
+    const staffTurn = session('staff-local-turn', '2026-12-26T11:00:00.000Z', 'Personal');
+    fx.readClosedMovements.mockImplementation((id) => id
+      ? { movements: [{ id: 'staff-current-row', tipo: 'entrada', monto: '18', concepto: 'Movimiento del nuevo contexto' }], historyCoverage: { complete: true } }
+      : { sessions: [staffTurn], historyCoverage: { complete: true, omittedCount: 0 } });
+    await act(async () => {
+      view.rerender(<MemoryRouter initialEntries={['/caja']}><CajaPage /></MemoryRouter>);
+      fx.runtimeListeners.forEach((listener) => listener(fx.runtime));
+    });
+
+    openMovements();
+    fireEvent.click(screen.getByRole('button', { name: 'Turnos cerrados' }));
+    expect(await screen.findByText('Movimiento del nuevo contexto')).toBeVisible();
+    await act(async () => {
+      requestA.resolve(cloudResponse([cloudSession('admin-cloud-turn', '2026-12-24T11:00:00.000Z', 'Administradora', [
+        { id: 'old-context-row', tipo: 'entrada', monto: '99', concepto: 'Respuesta del contexto anterior' }
+      ])]));
+      await requestA.promise;
+    });
+    expect(screen.getByText('Movimiento del nuevo contexto')).toBeVisible();
+    expect(screen.queryByText('Respuesta del contexto anterior')).not.toBeInTheDocument();
+    expect(screen.queryByText('Movimiento del contexto anterior')).not.toBeInTheDocument();
+    expect(fx.readCashHistory).toHaveBeenCalledTimes(1);
   });
 
   it('resets the historical pane when the actor, business, station or authority context changes', async () => {

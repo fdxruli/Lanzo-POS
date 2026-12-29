@@ -240,6 +240,19 @@ const CajaHistoryList = ({
     && activeRequestScopeHashRef.current === preferenceScopeHash
     && isCloudCash
     && !isReadOnly;
+  const cloudCoverageNeedsVerification = movementMode && scopedCloudHistory !== null
+    && (cloudNeedsVerification || cloudUnavailable || isLoadingCurrentCloudHistory);
+  const effectiveCloudCoverage = useMemo(() => {
+    if (!cloudCoverageNeedsVerification) return cloudCoverage;
+    const verificationMessage = cloudUnavailable
+      ? 'No se pudo confirmar la cobertura Cloud actual; los datos conservados pertenecen a una lectura anterior.'
+      : 'La cobertura de la lectura Cloud conservada aún requiere verificación.';
+    return {
+      ...(cloudCoverage || {}),
+      complete: false,
+      message: [cloudCoverage?.message, verificationMessage].filter(Boolean).join(' ')
+    };
+  }, [cloudCoverage, cloudCoverageNeedsVerification, cloudUnavailable]);
   const historial = useMemo(() => scopedCloudHistory ?? localHistory ?? [], [localHistory, scopedCloudHistory]);
   const currentReceiptSource = scopedCloudHistory !== null ? 'history_cloud' : 'history_local';
   const selectedReceiptSession = selectedReceipt?.scopeHash === preferenceScopeHash
@@ -248,10 +261,10 @@ const CajaHistoryList = ({
     : null;
   const selectedReceiptCoverage = useMemo(() => selectedReceiptSession
     ? mergeHistoryCoverage(
-      currentReceiptSource === 'history_cloud' ? cloudCoverage : null,
+      currentReceiptSource === 'history_cloud' ? effectiveCloudCoverage : null,
       selectedReceiptSession.historyCoverage
     )
-    : null, [cloudCoverage, currentReceiptSource, selectedReceiptSession]);
+    : null, [currentReceiptSource, effectiveCloudCoverage, selectedReceiptSession]);
   const selectedReceiptInput = useMemo(() => selectedReceiptSession
     ? ({
       session: selectedReceiptSession,
@@ -379,12 +392,24 @@ const CajaHistoryList = ({
     }
   }, [isCloudCash, isReadOnly, loadCloudHistory, preferenceScopeHash, readCashHistory]);
 
+  useEffect(() => () => {
+    requestSequenceRef.current += 1;
+    loadingCloudRef.current = false;
+    activeRequestScopeHashRef.current = null;
+  }, []);
+
   useLayoutEffect(() => {
     const wasActive = wasActiveRef.current;
     wasActiveRef.current = isActive;
     if (!movementMode || !isCloudCash || isReadOnly || !readCashHistory || !preferCloud) return;
     if (!isActive) {
       setCloudNeedsVerification(true);
+      if (loadingCloudRef.current) {
+        requestSequenceRef.current += 1;
+        loadingCloudRef.current = false;
+        activeRequestScopeHashRef.current = null;
+        setLoadingCloud(false);
+      }
       return;
     }
     if (!wasActive && !loadingCloudRef.current) {
@@ -624,12 +649,12 @@ const CajaHistoryList = ({
       cloud={isShowingCloud}
       isActive={isActive}
       read={readClosedMovements}
-      historyCoverage={isShowingCloud ? cloudCoverage : coverage}
+      historyCoverage={isShowingCloud ? effectiveCloudCoverage : coverage}
       businessTimezone={businessTimezone}
       isCloudCash={isCloudCash}
     />;
     const cloudSessions = isShowingCloud
-      ? { sessions: scopedCloudHistory, historyCoverage: cloudCoverage }
+      ? { sessions: scopedCloudHistory, historyCoverage: effectiveCloudCoverage }
       : undefined;
     const localIsActive = isActive && !isShowingCloud && (!preferCloud || cloudUnavailable);
     return <>
