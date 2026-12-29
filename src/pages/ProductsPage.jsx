@@ -1,3 +1,4 @@
+import { operationalSurface } from '../pwa/bootSurface';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/ProductsPage.jsx
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
@@ -1433,7 +1434,7 @@ export default function ProductsPage() {
 
     return (
         <>
-            <main className="ui-page products-page" aria-label="Productos">
+            <main ref={operationalSurface} className="ui-page products-page" aria-label="Productos">
 
             {liaProductReview && <section className="lia-product-review" aria-labelledby="lia-product-review-title">
                 <div className="lia-product-review__heading">

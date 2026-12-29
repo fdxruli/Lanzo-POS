@@ -1,3 +1,4 @@
+import { operationalSurface } from '../pwa/bootSurface';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -385,7 +386,7 @@ export default function AboutPage() {
   };
 
   return (
-    <main className={`about-redesign${aboutLicenseState === ABOUT_LICENSE_STATE.LOCAL_ACTIVE ? ' about-redesign--local' : ''}`} aria-labelledby="about-title">
+    <main ref={operationalSurface} className={`about-redesign${aboutLicenseState === ABOUT_LICENSE_STATE.LOCAL_ACTIVE ? ' about-redesign--local' : ''}`} aria-labelledby="about-title">
       <header className="about-redesign__header">
         <div>
           <p className="about-redesign__eyebrow">{licensePresentation.eyebrow}</p>

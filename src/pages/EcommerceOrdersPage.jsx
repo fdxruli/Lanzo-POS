@@ -1,3 +1,4 @@
+import { operationalSurface } from '../pwa/bootSurface';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -1880,7 +1881,7 @@ export default function EcommerceOrdersPage() {
   };
 
   return (
-    <main className="ecommerce-orders-page">
+    <main ref={loading ? undefined : operationalSurface} className="ecommerce-orders-page">
       <OrdersInbox
         loading={loading}
         refreshing={refreshing}

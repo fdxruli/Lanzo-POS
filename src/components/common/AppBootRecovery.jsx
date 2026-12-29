@@ -1,3 +1,4 @@
+import { recoverySurface } from '../../pwa/bootSurface';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, Check, Copy, Mail, RefreshCw } from 'lucide-react';
 import { APP_VERSION_LABEL } from '../../config/appVersion';
@@ -192,7 +193,7 @@ export default function AppBootRecovery({ initializeApp }) {
         <p>La aplicación tardó demasiado en prepararse. Primero intenta recuperar el inicio; no es necesario borrar datos ni reinstalar Lanzo.</p>
 
         <div className="app-boot-recovery__primary">
-          <button type="button" className="ui-button ui-button--primary" onClick={retry}
+          <button type="button" className="ui-button ui-button--primary" ref={recoverySurface} onClick={retry}
             disabled={!canRestart} aria-describedby={!canRestart ? 'app-boot-recovery-disabled' : undefined}>
             <RefreshCw size={18} aria-hidden="true" />
             {retryBusy ? 'Reintentando inicio…' : 'Reintentar inicio'}

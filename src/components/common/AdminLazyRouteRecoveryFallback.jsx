@@ -1,3 +1,5 @@
+import { describeRecoveryResult } from '../../pwa/recoveryResult';
+import StartupRecoveryLink from './StartupRecoveryLink';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRightCircle, Mail, RefreshCw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -26,25 +28,12 @@ const areActorOperationsIdle = () => {
   }
 };
 
-const describeRecoveryResult = (status) => {
-  const messages = {
-    staged: 'Hay una actualización en espera. Cuando termines tus operaciones, cierra todas las ventanas de Lanzo y vuelve a abrir la aplicación.',
-    preserved: 'Se conservó la versión instalada. Abre /conoce-lanzo/recuperacion en este navegador para verificar los archivos.',
-    'stale-context': 'La sesión o el contexto de negocio cambió. Vuelve a abrir la sección desde el contexto actual.',
-    'operation-active': 'Hay una operación en curso. La actualización no se iniciará hasta que termine.',
-    offline: 'Estás sin conexión. La versión instalada se conserva; vuelve a intentarlo cuando tengas conexión.',
-    'already-attempted': 'Este intento de recuperación ya se utilizó. Solicita ayuda antes de volver a intentarlo.',
-    unavailable: 'No se pudo iniciar la recuperación de esta sección.',
-    'not-recoverable': 'Este error no corresponde a una actualización de archivos.'
-  };
-  return messages[status] || 'No se pudo confirmar la recuperación. Contacta a soporte antes de intentarlo de nuevo.';
-};
-
 export default function AdminLazyRouteRecoveryFallback({
   error,
   isContextCurrent,
   initialRecoveryStatus = 'action_required',
   initiallyOffline = false,
+  initialResult,
   initiallyStale = false
 }) {
   const navigate = useNavigate();
@@ -64,7 +53,7 @@ export default function AdminLazyRouteRecoveryFallback({
       ? describeRecoveryResult('stale-context')
       : initiallyOffline
         ? describeRecoveryResult('offline')
-        : ''
+        : initialResult ? describeRecoveryResult(initialResult) : ''
   );
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState('');
@@ -115,10 +104,10 @@ export default function AdminLazyRouteRecoveryFallback({
         isContextCurrent
       });
       if (result?.status === 'reloading') return;
-      const status = result?.status || 'unavailable';
+      const status = isContextCurrent() ? result?.status || 'unavailable' : 'stale-context';
       const nextRecoveryStatus = ['stale-context', 'offline', 'operation-active'].includes(status)
         ? 'blocked'
-        : 'failed';
+        : status === 'staged' ? 'action_required' : status === 'preserved' ? 'preserved' : 'failed';
       setRecoveryStatus(nextRecoveryStatus);
       setRecoveryNotice(describeRecoveryResult(status));
       headingRef.current?.focus({ preventScroll: true });
@@ -208,7 +197,7 @@ export default function AdminLazyRouteRecoveryFallback({
       onCopy={handleCopy}
       copied={copied}
       copyError={copyError}
-      recoveryNotice={recoveryNotice}
+      recoveryNotice={<>{recoveryNotice} <StartupRecoveryLink /></>}
       contactNote="Se abrirá tu aplicación de correo. Revisa el mensaje y envíalo cuando estés listo."
       titleRef={headingRef}
     />

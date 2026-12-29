@@ -11,6 +11,13 @@ let resolveActivation = null;
 let rejectActivation = null;
 let activationTimeout = null;
 let activationWorker = null;
+let intent = null;
+let transitionPromise = null;
+let deferred = null;
+let identities = new WeakMap();
+let lookup = 0;
+const identity = worker => identities.get(worker) || null;
+const transitionFor = worker => Object.freeze({ worker, target: identity(worker) });
 let skipWaitingSent = false;
 let currentController = null;
 let activatedUpdateObserved = false;
@@ -31,23 +38,33 @@ let state = {
 };
 
 const publish = (patch) => {
-  state = { ...state, ...patch };
+  const waiting = registration?.waiting;
+  const controller = navigatorRef?.serviceWorker?.controller;
+  const published = (patch.publishedBuild ?? state.publishedBuild)?.buildId;
+  const controllerId = identity(controller);
+  const available = published && published !== (patch.runningBuildId || state.runningBuildId || APP_BUILD_ID) ? published : null;
+  // A publication is never evidence about a particular ServiceWorker object.
+  const updateId = intent ? intent.target : deferred?.worker === controller && deferred
+    ? deferred.target : waiting ? identity(waiting)
+      : controllerId && controllerId !== APP_BUILD_ID ? controllerId : available;
+  state = { ...state, ...patch, waitingId: identity(waiting), controllerId, updateId };
   listeners.forEach((listener) => listener({ ...state }));
 };
 
 export const getAdminServiceWorkerState = () => ({ ...state });
 
 // A differing deployment remains pending until this document actually runs it.
-export function setAdminPublishedBuild(build, runningBuildId) {
-  const differs = build.buildId !== runningBuildId;
-  publish({ publishedBuild: build, updateId: differs ? build.buildId : null });
+export function setAdminPublishedBuild(build, runningBuildId = APP_BUILD_ID) {
+  publish({ publishedBuild: build, runningBuildId });
 }
 
 export function reloadAdminWebUpdate() {
-  return verifyPersistence ? verifiedTransition(reloadWebNow) : reloadWebNow();
+  const target = state.publishedBuild?.buildId || null;
+  const reload = () => reloadWebNow(target);
+  return verifyPersistence ? verifiedTransition(reload) : reload();
 }
 
-function reloadWebNow() {
+function reloadWebNow(target) {
   if (navigatorRef?.serviceWorker?.controller) {
     return Promise.reject(new Error('Actualización pendiente de completar. Vuelve a buscar actualizaciones.'));
   }
@@ -57,21 +74,33 @@ function reloadWebNow() {
   if (!canReloadNow()) {
     return Promise.reject(new Error(getReloadBlockReason()));
   }
-  return Promise.resolve(reloadNow());
+  return Promise.resolve(reloadNow(target));
 }
 
 export function refreshAdminServiceWorkerBuild() {
-  const worker = registration?.waiting || navigatorRef?.serviceWorker?.controller;
+  const sequence = ++lookup;
+  const waiting = registration?.waiting;
+  const worker = waiting || navigatorRef?.serviceWorker?.controller;
   if (!worker || !windowRef?.MessageChannel) return Promise.resolve(null);
   return new Promise(resolve => {
     const channel = new windowRef.MessageChannel();
+    let settled = false;
     const finish = buildId => {
+      if (settled) return;
+      settled = true;
       windowRef.clearTimeout(timer);
       channel.port1.close();
       channel.port2.close();
-      if (buildId && buildId !== APP_BUILD_ID) {
-        publish({ updateId: buildId, reloadDeferred: !registration?.waiting || state.reloadDeferred });
-      }
+      if (sequence !== lookup || worker.state === 'redundant' ||
+          (waiting ? registration?.waiting !== worker :
+            registration?.waiting || navigatorRef?.serviceWorker?.controller !== worker)) return resolve(null);
+      if (typeof buildId !== 'string' || !/^[a-f0-9]{40}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(buildId)) return resolve(null);
+      if (identity(worker) && identity(worker) !== buildId) return resolve(null);
+      identities.set(worker, buildId);
+      if (!waiting && buildId !== APP_BUILD_ID) {
+        if (deferred?.worker !== worker || !deferred.target) deferred = transitionFor(worker);
+        publish({ reloadDeferred: true });
+      } else publish({});
       resolve(buildId);
     };
     const timer = windowRef.setTimeout(() => finish(null), 1500);
@@ -138,32 +167,38 @@ function rejectCurrentActivation(error) {
 // Keep the synchronous guard as the last check after every async read.
 async function verifiedTransition(transition) {
   const verify = verifyPersistence;
+  let timer;
   try {
-    if (await verify() !== true || verify !== verifyPersistence) throw new Error();
+    const verified = await Promise.race([verify(), new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), ACTIVATION_TIMEOUT_MS);
+    })]);
+    if (verified !== true || verify !== verifyPersistence) throw new Error();
   } catch {
     publish({ reloadDeferred: true });
     const reason = getReloadBlockReason()
       || 'No se pudo verificar el estado de los cobros. Conserva los pedidos protegidos e intenta actualizar más tarde.';
     throw Object.assign(new Error(reason), { code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
+  } finally {
+    clearTimeout(timer);
   }
   return transition();
 }
 
-function requestSafeReload() {
-  const expected = navigatorRef?.serviceWorker?.controller;
-  const reloadIfCurrent = () => expected === navigatorRef?.serviceWorker?.controller && reloadNow();
+function requestSafeReload(ticket) {
+  const reloadIfCurrent = () => ticket.worker === navigatorRef?.serviceWorker?.controller && reloadNow(ticket.target);
   return verifyPersistence ? verifiedTransition(reloadIfCurrent) : reloadIfCurrent();
 }
 
-function reloadNow() {
+function reloadNow(target) {
   if (!windowRef?.location?.reload) return false;
   if (!canReloadNow()) {
     publish({ reloadDeferred: true });
     return false;
   }
-  try { windowRef.sessionStorage?.setItem('lanzo:update-target', state.updateId || ''); } catch { /* optional receipt */ }
+  try { windowRef.sessionStorage?.setItem('lanzo:update-target', target || ''); } catch { /* optional receipt */ }
+  deferred = null;
   publish({ reloadDeferred: false });
-  windowRef.lanzoBoot?.('reload', state.updateId);
+  windowRef.lanzoBoot?.('reload', target);
   windowRef.location.reload();
   return true;
 }
@@ -180,6 +215,7 @@ function watchInstallingWorker(worker) {
   publish({ installing: true });
 
   const handleStateChange = () => {
+    if (['activated', 'redundant'].includes(worker.state)) worker.removeEventListener?.('statechange', handleStateChange);
     if (worker.state === 'installed') {
       const isUpdate = Boolean(navigatorRef.serviceWorker.controller)
         || Boolean(registration.active && registration.active !== worker);
@@ -210,6 +246,10 @@ function handleControllerChange() {
   const isUpdate = previousController !== currentController
     && (Boolean(previousController) || skipWaitingSent || Boolean(waitingWorker));
 
+  if (isUpdate) {
+    ++lookup;
+    deferred = currentController ? (activationWorker === currentController ? intent : transitionFor(currentController)) : null;
+  }
   waitingWorker = null;
   publish({
     installing: false,
@@ -225,10 +265,10 @@ function handleControllerChange() {
     rejectCurrentActivation(new Error('Cambió el controlador. Comprueba la versión antes de continuar.'));
     return;
   }
-  if (activationPromise) windowRef.lanzoBoot?.('activated', state.updateId);
+  if (activationPromise) windowRef.lanzoBoot?.('activated', intent.target);
   activatedUpdateObserved = true;
   // Only the tab whose user requested the update may reload automatically.
-  if (activationPromise) resolveCurrentActivation(requestSafeReload());
+  if (activationPromise) resolveCurrentActivation(requestSafeReload(intent));
   else publish({ reloadDeferred: true });
 }
 
@@ -280,7 +320,26 @@ export function startAdminServiceWorker({
 }
 
 export function activateAdminServiceWorkerUpdate() {
-  return verifyPersistence ? verifiedTransition(activateNow) : activateNow();
+  if (transitionPromise) return transitionPromise;
+  const controller = navigatorRef?.serviceWorker?.controller;
+  const waiting = registration?.waiting || null;
+  const ticket = deferred && deferred.worker === controller ? deferred : transitionFor(waiting || controller);
+  intent = ticket;
+  const begin = () => {
+    if (ticket !== intent || controller !== navigatorRef?.serviceWorker?.controller ||
+        (ticket !== deferred && waiting !== (registration?.waiting || null))) {
+      throw new Error('Cambió la versión disponible. Vuelve a comprobarla.');
+    }
+    return activateNow();
+  };
+  const result = verifyPersistence ? verifiedTransition(begin) : begin();
+  transitionPromise = result.finally(() => {
+    if (intent !== ticket) return;
+    intent = null;
+    transitionPromise = null;
+    publish({});
+  });
+  return transitionPromise;
 }
 
 function activateNow() {
@@ -292,6 +351,7 @@ function activateNow() {
     ));
   }
 
+  if (intent === deferred) return Promise.resolve(requestSafeReload(deferred));
   const registeredWaitingWorker = registration?.waiting || null;
   if (registeredWaitingWorker) waitingWorker = registeredWaitingWorker;
 
@@ -306,15 +366,22 @@ function activateNow() {
     );
 
   if (!candidateWorker || candidateWorker.state === 'activated') {
-    if (activationAlreadyCompleted) {
+    if (candidateWorker && controllerNow !== candidateWorker) {
+      return Promise.reject(new Error('Espera a que la nueva versión controle esta ventana.'));
+    }
+    if (controllerNow && activationAlreadyCompleted) {
       waitingWorker = null;
       publish({ waiting: false, active: true, error: false });
-      return Promise.resolve(requestSafeReload());
+      return Promise.resolve(requestSafeReload(transitionFor(controllerNow)));
     }
     return Promise.reject(new Error('No hay un Service Worker en espera.'));
   }
 
+  if (candidateWorker !== registeredWaitingWorker || candidateWorker.state === 'redundant') {
+    return Promise.reject(new Error('La versión en espera ya no está disponible.'));
+  }
   activationWorker = candidateWorker;
+  skipWaitingSent = false;
   activationPromise = new Promise((resolve, reject) => {
     resolveActivation = resolve;
     rejectActivation = reject;
@@ -326,7 +393,7 @@ function activateNow() {
 
   if (!skipWaitingSent) {
     try {
-      windowRef.lanzoBoot?.('requested', state.updateId);
+      windowRef.lanzoBoot?.('requested', intent.target);
       skipWaitingSent = true;
       candidateWorker.postMessage({ type: 'SKIP_WAITING' });
     } catch (error) {
@@ -342,6 +409,9 @@ export function resetAdminServiceWorkerForTests() {
   navigatorRef?.serviceWorker?.removeEventListener?.('controllerchange', handleControllerChange);
   navigatorRef?.serviceWorker?.removeEventListener?.('message', handleWorkerMessage);
   listeners.clear();
+  ++lookup;
+  identities = new WeakMap();
+  intent = deferred = transitionPromise = null;
   registration = null;
   startPromise = null;
   waitingWorker = null;

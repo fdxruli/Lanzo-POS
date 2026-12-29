@@ -86,7 +86,7 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
       try {
         const {v,attempt,stage,build,target} = JSON.parse(localStorage.getItem('lanzo.boot.'+i+suffix));
         if (v===1 && Number.isSafeInteger(attempt) && attempt<=Date.now() && Date.now()-attempt<86400000 &&
-            valid(build) && ['document','entry','database','runtime','ui','verified','error','fallback','requested','activated','reload'].includes(stage)) {
+            valid(build) && ['document','entry','database','runtime','shell','pending','protected','auth','recovery','operational','ui','verified','error','fallback','requested','activated','reload'].includes(stage)) {
           events.push({attempt,stage,build,target:valid(target)});
         }
       } catch { /* Absent or restricted. */ }
@@ -128,13 +128,20 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
       caches:async()=>(await caches.keys()).filter(technical).slice(0,12),
       published,
       document:documentInfo,
-      controller:()=>identify(navigator.serviceWorker.controller),
+
       registration:async()=>{
-        const reg = await navigator.serviceWorker.getRegistration('/');
-        if (!scope(reg)) return false;
-        return Promise.all(['active','waiting','installing'].map(async key=>{
-          const w=reg[key];
-          return {key,state:w?.state||null,build:await identify(w)};
+        const sw=navigator.serviceWorker;
+        const reg=await sw.getRegistration('/');
+        if (!reg || reg.scope!==location.origin+'/' ||
+            [reg.active,reg.waiting,reg.installing].some(w=>w && w.scriptURL!==workerURL)) return false;
+        const controller=sw.controller;
+        const workers=[reg.active,reg.waiting,reg.installing];
+        const [id,active,waiting,installing]=await Promise.all([controller,...workers].map(identify));
+        data.controller=id;
+        data.consistent=sw.controller===controller && workers[0]===controller &&
+          reg.active===workers[0] && reg.waiting===workers[1] && reg.installing===workers[2];
+        return ['active','waiting','installing'].map((key,i)=>({
+          key,state:workers[i]?.state||null,build:[active,waiting,installing][i]
         }));
       },
       resources:async()=>Promise.all(Object.keys(assets).map(async path=>{
@@ -146,15 +153,25 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
     await Promise.all(Object.entries(checks).map(async ([key,fn])=>data[key]=await probe(fn)));
     const problem = !navigator.onLine ? 'offline' : data.published!==build || data.document?.build!==build || !data.document.entryKnown ? 'version' :
       !Array.isArray(data.registration) ? 'worker' :
+      data.registration[2].state ? 'installing' :
       data.registration[1].state ? 'waiting' :
+      data.controller===null ? 'uncontrolled' :
+      !data.consistent ? 'conflict' :
+      !valid(data.controller) || !valid(data.registration[0].build) ? 'unidentified' :
+      data.registration[0].build!==data.controller || data.registration[0].state!=='activated' ? 'conflict' :
       !Array.isArray(data.resources) || data.resources.some(r=>r.remote!==true) ? 'network' :
       data.controller!==build ? 'update' :
       data.resources.some(r=>r.local!==true) ? 'cache' : 'unknown';
     data.action=problem;
+    el('repair').textContent=problem==='update'?'Buscar actualización':'Reparar aplicación';
     say({
       offline:'Vuelve a conectarte para comprobar la versión publicada. Puedes reintentar el inicio local.',
       version:'No se pudo confirmar la versión publicada. Revisa la conexión y vuelve a abrir el centro.',
       worker:'No encontramos una instalación compatible. Reintenta el inicio o copia el informe para soporte.',
+      installing:'Se está instalando una versión. Espera y revisa de nuevo.',
+      uncontrolled:'Esta página no está controlada por la instalación. Vuelve a abrir el centro.',
+      conflict:'La instalación cambió o hay información contradictoria. Espera y revisa de nuevo antes de reparar.',
+      unidentified:'No pudimos identificar la versión instalada. Conservamos los archivos. Si persiste, copia el informe para soporte.',
       waiting:'Hay una versión en espera. Cuando termines tus operaciones, cierra todas las ventanas de Lanzo, incluida esta. Espera unos segundos y vuelve a abrir el POS.',
       network:'No se pudieron verificar los archivos publicados. Revisa tu conexión y vuelve a intentarlo.',
       update:'Puedes buscar y preparar la nueva versión sin interrumpir otras ventanas.',
@@ -170,7 +187,9 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
     const active=reg?.active;
     const stable=()=>navigator.onLine && scope(reg) && active===sw.controller && active===reg.active && !reg.installing && !reg.waiting;
     if (!stable() || await published()!==build || (await documentInfo())?.build!==build || !stable()) throw Error();
-    if (await identify(active)!==build) {
+    const id=await identify(active);
+    if (!valid(id) || id!==data.controller || active.state!=='activated' || !stable()) throw Error();
+    if (id!==build) {
       if (!stable()) throw Error();
       say('Buscando una actualización. Mantén esta ventana abierta…');
       await limited(()=>reg.update(),15000);

@@ -1,3 +1,4 @@
+import { protectedSurface, recoverySurface } from '../../pwa/bootSurface';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, Check, Copy, Database, Mail, RefreshCw, RotateCw } from 'lucide-react';
 import {
@@ -395,7 +396,7 @@ export default function DatabaseRecoveryGate({
 
   return (
     <main
-      className="app-boot-recovery"
+      ref={recovery.status === DATABASE_RECOVERY_STATUS.MIGRATING ? protectedSurface : undefined} className="app-boot-recovery"
       role={isChecking ? 'status' : 'alert'}
       aria-live={isChecking ? 'polite' : 'assertive'}
     >
@@ -428,7 +429,7 @@ export default function DatabaseRecoveryGate({
             <button
               type="button"
               className="ui-button ui-button--primary"
-              onClick={retry}
+              ref={recoverySurface} onClick={retry}
               disabled={operationActive}
               aria-describedby={operationActive ? 'database-recovery-disabled-reason' : undefined}
             >
@@ -440,7 +441,7 @@ export default function DatabaseRecoveryGate({
             <button
               type="button"
               className={`ui-button ${isDatabaseOperationFailed ? 'ui-button--primary' : 'ui-button--secondary'}`}
-              onClick={isDatabaseOperationFailed ? restartAfterOperationFailure : reloadPage}
+              ref={recoverySurface} onClick={isDatabaseOperationFailed ? restartAfterOperationFailure : reloadPage}
               disabled={isRestarting}
             >
               <RotateCw size={18} aria-hidden="true" />

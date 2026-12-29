@@ -1,3 +1,4 @@
+import { protectedSurface } from '../../pwa/bootSurface';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle, FileText, Loader2, Shield } from 'lucide-react';
 import { acceptLegalTerms, fetchAcceptedLegalDocument, fetchLegalPolicyPreview, fetchLegalPolicyState, fetchLegalTerms, isLegalPolicyPreviewEnabled } from '../../services/supabase';
@@ -457,7 +458,7 @@ export default function TermsAndConditionsModal({
       }}
     >
       <div className={`ui-modal__content ui-modal__content--md terms-modal-content${hasDocumentIndex ? ' terms-modal-content--with-index' : ''}`}>
-        <div className="ui-modal__header terms-header">
+        <div ref={protectedSurface} className="ui-modal__header terms-header">
           <div className="terms-title-group">
             <span className="terms-title-icon" aria-hidden="true">
               <Shield size={20} />

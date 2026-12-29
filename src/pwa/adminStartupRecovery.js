@@ -168,6 +168,17 @@ function waitForWaitingWorker(registration, windowTarget, timeoutMs) {
   });
 }
 
+async function bounded(request, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([request, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function performAdminStartupRecovery({
   error,
   force = false,
@@ -243,9 +254,9 @@ async function performAdminStartupRecovery({
 
   if (serviceWorker?.getRegistration) {
     try {
-      registration = await serviceWorker.getRegistration('/');
+      registration = await bounded(serviceWorker.getRegistration('/'), timeoutMs);
     } catch {
-      registration = null;
+      return { status: 'unavailable' };
     }
     if (!contextIsCurrent()) return staleContext();
     if (!operationsAreSafe()) return operationActive();
@@ -254,8 +265,9 @@ async function performAdminStartupRecovery({
   if (registration) {
     const waitingPromise = waitForWaitingWorker(registration, windowTarget, timeoutMs);
     try {
-      await registration.update?.();
-    } catch {
+      await bounded(registration.update?.(), timeoutMs);
+    } catch (failure) {
+      if (failure?.message === 'timeout') return { status: 'timeout' };
       // A failed update check may simply mean the network disappeared.
     }
     if (!contextIsCurrent()) return staleContext();
@@ -264,7 +276,7 @@ async function performAdminStartupRecovery({
     const waitingWorker = registration.waiting || await waitingPromise;
     if (!contextIsCurrent()) return staleContext();
     if (!operationsAreSafe()) return operationActive();
-    if (waitingWorker) {
+    if (waitingWorker && registration.waiting === waitingWorker && waitingWorker.state !== 'redundant') {
       if (!contextIsCurrent()) return staleContext();
       if (!operationsAreSafe()) return operationActive();
       // Only the guarded UpdatePrompt may interrupt this document.
@@ -272,10 +284,9 @@ async function performAdminStartupRecovery({
     }
   }
 
-  const connectivity = await probeConnectivity({
-    navigatorTarget,
-    windowTarget,
-  });
+  const connectivity = await bounded(probeConnectivity({ navigatorTarget, windowTarget }), timeoutMs)
+    .catch(() => ({ status: 'timeout' }));
+  if (connectivity?.status === 'timeout') return { status: 'timeout' };
   if (!contextIsCurrent()) return staleContext();
   if (!operationsAreSafe()) return operationActive();
 

@@ -176,3 +176,19 @@ describe('PosApplicationBootstrap ready runtime recovery', () => {
     })).toBeInTheDocument();
   });
 });
+
+it.each([
+  ['staged', /actualización en espera/i],
+  ['preserved', /conservó la versión/i],
+  ['stale-context', /contexto de negocio cambió/i],
+  ['offline', /sin conexión/i],
+  ['already-attempted', /intento de recuperación ya/i],
+  ['operation-active', /operación en curso/i],
+])('shows %s and a single independent link', async (status, message) => {
+  renderReadyBootstrap({
+    loadReadyRuntime: vi.fn().mockRejectedValue(new TypeError('Failed to fetch dynamically imported module')),
+    recoverStartup: vi.fn().mockResolvedValue({status})
+  });
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  expect(screen.getAllByRole('link',{name:/abrir centro de recuperación/i})).toHaveLength(1);
+});

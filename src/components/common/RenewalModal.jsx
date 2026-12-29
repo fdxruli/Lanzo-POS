@@ -1,3 +1,4 @@
+import { protectedSurface } from '../../pwa/bootSurface';
 import { useMemo, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { useNavigate } from 'react-router-dom';
@@ -134,7 +135,7 @@ export default function RenewalModal() {
   );
 
   return (
-    <div className="renewal-overlay" role="dialog" aria-modal="true" aria-labelledby="renewal-title">
+    <div ref={protectedSurface} className="renewal-overlay" role="dialog" aria-modal="true" aria-labelledby="renewal-title">
       <div className="renewal-card" aria-busy={isLoading}>
         <div className="renewal-header">
           <div className="status-icon-container" aria-hidden="true">

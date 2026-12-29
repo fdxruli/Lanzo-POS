@@ -1,3 +1,4 @@
+import { operationalSurface } from '../pwa/bootSurface';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/CustomersPage.jsx
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
@@ -1291,7 +1292,7 @@ export default function CustomersPage() {
   return (
     <>
       <main ref={customersMainRef} tabIndex={-1} className="ui-page customers-page" aria-label="Clientes">
-        <section className="ui-section customers-tabs-section" aria-label="Secciones de clientes">
+        <section ref={loading && !customers.length ? undefined : operationalSurface} className="ui-section customers-tabs-section" aria-label="Secciones de clientes">
           <div className="tabs-container customers-tabs" role="tablist" aria-label="Navegación de clientes" aria-orientation="horizontal">
             {visibleCustomerTabs.map(({ key, label, proFeature }, index) => (
               <button

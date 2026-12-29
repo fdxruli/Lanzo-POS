@@ -38,11 +38,11 @@ async function renderPublicStore() {
   );
 }
 
-function renderStartupRecoveryScreen({ mode, onRetry }) {
+function renderStartupRecoveryScreen({ mode, onRetry, result }) {
   if (!startupRecoveryRoot) startupRecoveryRoot = ReactDOM.createRoot(rootElement);
   startupRecoveryRoot.render(
     <React.StrictMode>
-      <AdminStartupRecoveryScreen mode={mode} onRetry={onRetry} />
+      <AdminStartupRecoveryScreen mode={mode} onRetry={onRetry} result={result} />
     </React.StrictMode>
   );
 }
@@ -77,7 +77,7 @@ async function handlePosStartupFailure(error) {
     try {
       const recovery = await recoverAdminStartup({ error, force: true, isContextCurrent });
       if (recovery?.status === 'reloading') return;
-      renderStartupRecoveryScreen({ mode: 'updateError', onRetry: retryRecovery });
+      renderStartupRecoveryScreen({ mode: 'updateError', result: recovery?.status, onRetry: retryRecovery });
     } catch (recoveryError) {
       console.error('No se pudo recuperar la versión instalada de Lanzo POS.', recoveryError);
       renderStartupRecoveryScreen({ mode: 'updateError', onRetry: retryRecovery });
@@ -92,7 +92,8 @@ async function handlePosStartupFailure(error) {
   renderStartupRecoveryScreen({ mode: 'recovering' });
   try {
     const recovery = await recoverAdminStartup({ error, isContextCurrent });
-    if (recovery.status === 'reloading') return;
+    if (recovery?.status === 'reloading') return;
+    return renderStartupRecoveryScreen({ mode: 'updateError', result: recovery?.status, onRetry: retryRecovery });
   } catch (recoveryError) {
     console.error('Falló la recuperación automática de Lanzo POS.', recoveryError);
   }

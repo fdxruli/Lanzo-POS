@@ -1,3 +1,4 @@
+import { authSurface, protectedSurface } from '../../pwa/bootSurface';
 import { useState, useEffect, useRef } from 'react';
 import {
   BarChart3,
@@ -278,11 +279,11 @@ export default function WelcomeModal() {
             </div>
           )}
 
-          <div className="welcome-actions">
+          <div ref={isLoading || !isOnline ? protectedSurface : undefined} className="welcome-actions">
             <div className="free-license-action">
               <button
                 type="button"
-                className="btn-start-trial"
+                ref={authSurface} className="btn-start-trial"
                 onClick={handleTrialClick}
                 disabled={isLoading || !isOnline}
               >
@@ -295,7 +296,7 @@ export default function WelcomeModal() {
             <div className="license-entry">
               <button
                 type="button"
-                className="license-entry-toggle"
+                ref={authSurface} className="license-entry-toggle"
                 aria-expanded={isLicenseFormVisible}
                 aria-controls="welcome-license-panel"
                 onClick={() => setIsLicenseExpanded((expanded) => !expanded)}

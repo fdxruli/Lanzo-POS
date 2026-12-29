@@ -1,3 +1,4 @@
+import { protectedSurface } from '../pwa/bootSurface';
 import { ArrowLeft, Home } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import NotFoundBarcode from '../components/common/NotFoundBarcode';
@@ -23,7 +24,7 @@ function NotFoundPage() {
   };
 
   return (
-    <main className="not-found-page">
+    <main ref={protectedSurface} className="not-found-page">
       <section className="not-found-page__layout" aria-labelledby="not-found-title">
         <div
           className="not-found-page__visual"

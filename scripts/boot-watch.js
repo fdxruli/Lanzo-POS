@@ -1,4 +1,4 @@
-// Inlined by Vite before any administrative module executes.
+// Runs before the entry module. React owns the lifetime of each surface ref.
 (() => {
   if (/^\/(?:api|auth|tienda|conoce-lanzo|__qa|[^/]+\/producto)(?:\/|$)/i.test(location.pathname)) return;
   const root = document.getElementById('root');
@@ -6,57 +6,160 @@
   const build = document.querySelector('meta[name=lanzo-build]').content;
   const attempt = Date.now();
   const slot = 'lanzo.boot.' + Math.floor(Math.random() * 12);
-  let timer, last, failed, confirmed;
+  const surfaces = new Map();
+  let timer, frame, scope, available, confirmed, last, receipt, onUsable;
+  const targetKey = 'lanzo.target';
+  const expectedKey = 'lanzo:update-target';
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(targetKey) || 'null');
+    sessionStorage.removeItem(targetKey);
+    if (saved?.v === 2 && saved.target === build && typeof saved.source === 'string' &&
+        saved.source !== build && Number.isSafeInteger(saved.at) &&
+        saved.at <= attempt && attempt - saved.at < 3600000 &&
+        sessionStorage.getItem(expectedKey) === build) receipt = saved;
+    else sessionStorage.removeItem(expectedKey);
+  } catch { /* The receipt is optional, the watchdog is not. */ }
+
   function record(stage, target) {
     try {
-      if (stage === 'reload' && target) sessionStorage.setItem('lanzo.target', JSON.stringify([target, attempt]));
-      const key = ['requested', 'activated', 'reload'].includes(stage) ? slot + '.update' : slot;
-      localStorage.setItem(key, JSON.stringify({v:1, attempt, build, stage, target}));
-    } catch { /* Storage is optional. */ }
+      const key = ['requested','activated','reload'].includes(stage) ? slot + '.update' : slot;
+      localStorage.setItem(key, JSON.stringify({v:1,attempt,build,stage,target}));
+    } catch { /* Storage may be restricted. */ }
   }
-  function check() {
-    if (document.hidden) return;
-    const visible = root.innerText.trim() && root.getClientRects().length;
-    if (visible && (confirmed || !root.querySelector('#app-loader,.app-boot-recovery') ||
-        root.querySelector('button,a,input'))) return;
-    rescue.hidden = false;
-    rescue.querySelector('small').textContent = (navigator.onLine ? 'Centro disponible con internet' : 'Sin conexión. Reconecta para abrir el centro.') + ' · ' + last;
-    record('fallback');
-  }
-  function arm() {
-    clearTimeout(timer);
-    rescue.hidden = true;
-    if (!document.hidden) timer = setTimeout(check, failed ? 1200 : 25000);
-  }
-  window.lanzoBoot = (stage, target) => {
-    record(stage, target);
-    if (stage === 'ui') {
-      removeEventListener('error', fault, true);
-      removeEventListener('unhandledrejection', fault);
-      confirmed = true;
-      try {
-        const [expected, from] = JSON.parse(sessionStorage.getItem('lanzo.target') || '[]');
-        if (expected === build && from < attempt && attempt - from < 3600000) {
-          window.lanzoVerifiedBuild = build;
-          record('verified', expected);
-          sessionStorage.removeItem('lanzo.target');
-        }
-      } catch { /* No verifiable target. */ }
+  function visible(node) {
+    if (!root.contains(node) || node.matches(':disabled') ||
+        node.closest('[hidden],[inert],[aria-hidden=true],[aria-disabled=true]')) return false;
+    const rect = node.getBoundingClientRect();
+    if (!rect.width || !rect.height || getComputedStyle(node).visibility !== 'visible') return false;
+    for (let el=node;el;el=el.parentElement) {
+      if (+getComputedStyle(el).opacity === 0) return false;
     }
+    return node.childNodes.length > 0 || node.matches('input');
+  }
+  function deadline(delay = 25000) {
+    if (timer || document.hidden || available || !rescue.hidden) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (document.hidden || available) return;
+      rescue.hidden = false;
+      rescue.querySelector('small').textContent = (navigator.onLine ? 'Centro disponible con internet' : 'Sin conexión. Reconecta para abrir el centro.') + ' · ' + last;
+      record('fallback');
+    }, delay);
+  }
+  function inspect() {
+    frame = null;
+    if (document.hidden) return;
+    let next;
+    for (const [node, kind] of surfaces) {
+      if (!visible(node)) continue;
+      if (kind === 'protected' || kind === 'recovery') {
+        next = kind;
+        break;
+      }
+      const accepted = scope?.(kind);
+      if (accepted === 'protected') next = 'protected';
+      else if (accepted === true) next = kind;
+    }
+    if (!next) {
+      if (available) record('pending');
+      available = null;
+      deadline();
+      return;
+    }
+    clearTimeout(timer);
+    timer = null;
+    rescue.hidden = true;
+    if (available !== next) record(next);
+    available = next;
+    if (confirmed || !onUsable || !['auth','operational'].includes(next)) return;
+    onUsable();
+    confirmed = true;
+    record('ui');
+    try {
+      if (receipt && sessionStorage.getItem(expectedKey) === build) {
+        window.lanzoVerifiedBuild = build;
+        record('verified', build);
+      }
+    } catch { /* No verifiable target. */ }
+    window.dispatchEvent(new CustomEvent('lanzo-ui', {detail:next}));
+  }
+  // Mutations can request a visibility check but cannot extend the deadline.
+  function schedule() {
+    if (!frame && !document.hidden) frame = requestAnimationFrame(inspect);
+  }
+  const observer = new MutationObserver(schedule);
+  const resize = typeof ResizeObserver === 'function' && new ResizeObserver(schedule);
+  function observe() {
+    observer.disconnect();
+    resize?.disconnect();
+    for (const node of surfaces.keys()) {
+      resize?.observe(node);
+      for (let el=node;el;el=el.parentElement) {
+        observer.observe(el, {childList:true,attributeFilter:['style','class','hidden','inert','disabled','aria-disabled','aria-hidden']});
+      }
+    }
+    schedule();
+  }
+  window.lanzoSurface = (node, kind) => {
+    surfaces.set(node, kind);
+    observe();
+    return () => {
+      surfaces.delete(node);
+      observe();
+    };
+  };
+  window.lanzoWhenUsable = callback => {
+    onUsable = callback;
+    schedule();
+    return () => { if (onUsable === callback) onUsable = null; };
+  };
+  window.lanzoScope = check => {
+    scope = check;
+    schedule();
+    return () => {
+      if (scope === check) scope = null;
+      schedule();
+    };
+  };
+  window.lanzoBoot = (stage, target) => {
+    if (stage === 'reload') {
+      try {
+        sessionStorage.removeItem(targetKey);
+        if (target && target !== build) {
+          sessionStorage.setItem(targetKey, JSON.stringify({v:2,target,source:build,at:Date.now()}));
+        }
+      } catch { /* Do not infer completion. */ }
+    }
+    if (last !== stage || stage === 'requested') record(stage,target);
     last = stage;
-    arm();
+    deadline();
   };
   function fault(event) {
-    if (!confirmed && (event.target === window || event.target.tagName === 'SCRIPT')) {
-      failed = true;
+    if (!available && last !== 'error' && (event.target === window || event.target?.tagName === 'SCRIPT')) {
+      clearTimeout(timer);
+      timer = null;
+      deadline(1200);
       window.lanzoBoot('error');
     }
   }
-  addEventListener('error', fault, true);
-  addEventListener('unhandledrejection', fault);
-  document.addEventListener('visibilitychange', arm);
-  addEventListener('pageshow', arm);
-  // Watch only direct root replacement after mount. Avoid observing POS activity.
-  new MutationObserver(arm).observe(root, {childList:true});
+  function resume() {
+    if (document.hidden) {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      frame = timer = null;
+    } else {
+      schedule();
+      deadline();
+    }
+  }
+  addEventListener('error',fault,true);
+  addEventListener('unhandledrejection',fault);
+  document.addEventListener('visibilitychange',resume);
+  addEventListener('pageshow',resume);
+  for (const event of ['transitionend','animationend']) {
+    root.addEventListener(event,e=>{
+      for (const node of surfaces.keys()) if (e.target.contains(node)) schedule();
+    });
+  }
   window.lanzoBoot('document');
 })();

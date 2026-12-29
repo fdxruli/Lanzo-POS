@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { requestAdminServiceWorkerUpdateCheck, resetAdminServiceWorkerUpdateMonitorForTests } from '../adminServiceWorkerUpdateMonitor';
+import { refreshAdminServiceWorkerBuild } from '../adminServiceWorker';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   activateAdminServiceWorkerUpdate,
@@ -183,7 +185,9 @@ describe('administrative Service Worker coordinator', () => {
     waiting.state = 'activated';
     harness.registration.waiting = null;
     harness.registration.active = waiting;
-
+    await expect(activateAdminServiceWorkerUpdate()).rejects.toThrow(/controle esta ventana/);
+    expect(harness.windowTarget.location.reload).not.toHaveBeenCalled();
+    harness.serviceWorker.controller = waiting;
     await expect(activateAdminServiceWorkerUpdate()).resolves.toBe(true);
     expect(waiting.postMessage).not.toHaveBeenCalled();
     expect(harness.windowTarget.location.reload).toHaveBeenCalledOnce();
@@ -283,4 +287,70 @@ it.each(['timeout','unrelated controller'])('does not authorize reload on %s', a
   } finally {
     resetAdminServiceWorkerForTests();
   }
+});
+
+describe('worker and publication identity', () => {
+  const B = 'a'.repeat(40)+':2026-12-29T05:00:00.000Z';
+  const C = B.replace('05:', '06:');
+  async function setup() {
+    const harness = createHarness({ controlled:true });
+    const { registration, windowTarget, serviceWorker } = harness;
+    const events = [];
+    windowTarget.lanzoBoot = (...args) => events.push(args);
+    windowTarget.sessionStorage = {setItem:vi.fn(), removeItem:vi.fn()};
+    windowTarget.MessageChannel = MessageChannel;
+    vi.stubGlobal('window', windowTarget);
+    const waiting = { state:'installed', postMessage({type}, ports) {
+      if (type==='ADMIN_BUILD_INFO') ports[0].postMessage({buildId:B});
+    }};
+    registration.waiting = waiting;
+    await startAdminServiceWorker(harness);
+    await refreshAdminServiceWorkerBuild();
+    const publishC = () => requestAdminServiceWorkerUpdateCheck({
+      ...harness, force:true, runningBuildId:'A',
+      fetchTarget: async () => Response.json({app:'lanzo-pos',buildId:C,commit:'a'.repeat(40),builtAt:C.slice(41),version:'4.0.0'})
+    });
+    const activate = () => {
+      registration.waiting = null;
+      serviceWorker.controller = registration.active = waiting;
+      waiting.state = 'activated';
+      serviceWorker.dispatch('controllerchange');
+    };
+    return {...harness,events,publishC,activate,waiting};
+  }
+  afterEach(() => {
+    resetAdminServiceWorkerForTests();
+    resetAdminServiceWorkerUpdateMonitorForTests();
+    vi.unstubAllGlobals();
+  });
+  it.each([true,false])('keeps B across publication C and reload (defer=%s)', async defer => {
+    const h = await setup();
+    let safe = true;
+    setAdminServiceWorkerReloadGuard(()=>safe);
+    const result = activateAdminServiceWorkerUpdate();
+    await h.publishC();
+    safe = !defer;
+    h.activate();
+    expect(await result).toBe(!defer);
+    if (defer) {
+      safe=true;
+      await h.publishC();
+      await activateAdminServiceWorkerUpdate();
+    }
+    expect(h.events).toEqual([['requested',B],['activated',B],['reload',B]]);
+    expect(h.windowTarget.sessionStorage.setItem).toHaveBeenCalledWith('lanzo:update-target',B);
+    expect(getAdminServiceWorkerState().publishedBuild.buildId).toBe(C);
+    expect(h.windowTarget.location.reload).toHaveBeenCalledOnce();
+  });
+  it('ignores a late answer from a replaced worker', async()=>{
+    const h=await setup();
+    let port;
+    h.waiting.postMessage=(_,ports)=>{port=ports[0]};
+    const stale=refreshAdminServiceWorkerBuild();
+    h.registration.waiting={postMessage:(_,ports)=>ports[0].postMessage({buildId:C})};
+    await refreshAdminServiceWorkerBuild();
+    port.postMessage({buildId:B});
+    await stale;
+    expect(getAdminServiceWorkerState().updateId).toBe(C);
+  });
 });
