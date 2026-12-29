@@ -2,7 +2,9 @@
 import 'fake-indexeddb/auto';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
+import { grantTestActor, tenantState } from '../../../services/auth/__tests__/actorAccessTestHarness';
+
+const recoveryHarness = vi.hoisted(() => ({ calls: [], implementation: null, mode: null, projection: null }));
 
 vi.mock('../../../services/db/dexie', async () => {
   const { default: Dexie } = await import('dexie');
@@ -23,6 +25,24 @@ vi.mock('../../../services/utils', () => ({ generateID: prefix => prefix + '_' +
 vi.mock('../../../services/sync/syncConstants', async importOriginal => ({ ...await importOriginal(),
   isCloudSalesCashierEnabled: () => false, isCloudSalesCreditEnabled: () => false,
   isRestaurantOrdersCloudEnabled: () => false }));
+vi.mock('../../../services/cash/cashActor', async importOriginal => {
+  const original = await importOriginal();
+  return { ...original, getCashMode: (...args) => recoveryHarness.mode || original.getCashMode(...args) };
+});
+vi.mock('../../../services/financial/financialProjectionRegistry', async importOriginal => {
+  const original = await importOriginal();
+  return { ...original, applyFinancialProjection: (...args) => recoveryHarness.projection
+    ? recoveryHarness.projection(...args) : original.applyFinancialProjection(...args) };
+});
+vi.mock('../../../services/financial/financialIntentRecoveryCoordinator', async importOriginal => {
+  const original = await importOriginal();
+  return { ...original, recoverFinancialIntentCoordinated: options => {
+    recoveryHarness.calls.push(options);
+    return recoveryHarness.implementation
+      ? recoveryHarness.implementation(options)
+      : Promise.resolve({ outcome: 'receipt_processing' });
+  } };
+});
 
 import { webcrypto } from 'node:crypto';
 import { countCommercialOrders, checkoutAttemptFields } from '../../../services/financial/checkoutAttemptRecovery';
@@ -38,15 +58,45 @@ import { runTrackedActorOperationWithHandle, getActorCheckoutOwnerships, registe
 
 const order = { id: 'order-a', items: [{ id: 'p', quantity: 1, price: 20 }], total: 20,
   isSaved: true, createdAt: '2026-08-30T00:00:00.000Z' };
-const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false, initialActiveModal = null, activeOrderId = order.id } = {}) => {
+const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false, initialActiveModal = null,
+  activeOrderId = order.id, abrirCaja, asegurarCajaAbierta } = {}) => {
   const modal = { activeModal: initialActiveModal, openModal: vi.fn(), closeModal: vi.fn() };
   return { modal, ...renderHook(() => usePosCheckout({
-    pos: { activeOrderId, order: order.items, verifySessionIntegrity },
+    pos: { activeOrderId, order: order.items, verifySessionIntegrity, abrirCaja, asegurarCajaAbierta },
     posSearch: { menuVisual: [{ id: 'p', price: 20, cost: 8, stock: 10, trackStock: false,
       ...(hasLabFields ? { requiresPrescription: true } : {}) }], refreshOutOfStock: vi.fn() }, modal,
     mobileCart: { closeCart: vi.fn() }, prescription: { setTempPrescriptionData: vi.fn(), setPrescriptionItems: vi.fn() },
     features: { hasLabFields }, fetchActiveTablesCount: vi.fn()
   })) };
+};
+const suspendNextSalesRead = orderId => {
+  let releaseRead;
+  let markReadStarted;
+  let suspended = false;
+  const started = new Promise(resolve => { markReadStarted = resolve; });
+  const originalTable = db.table.bind(db);
+  const tableSpy = vi.spyOn(db, 'table').mockImplementation(name => {
+    const table = originalTable(name);
+    if (name !== 'sales') return table;
+    return new Proxy(table, {
+      get(target, property) {
+        if (property === 'get') return id => {
+          if (id === orderId && !suspended) {
+            suspended = true;
+            return new Promise(resolve => { releaseRead = resolve; markReadStarted(); });
+          }
+          return target.get(id);
+        };
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+  });
+  return {
+    started,
+    release: value => releaseRead(value),
+    restore: () => tableSpy.mockRestore()
+  };
 };
 beforeEach(async () => {
   await db.intents.clear();
@@ -64,7 +114,15 @@ beforeEach(async () => {
   registerActorOperationalActiveOrders({ useActiveOrders, db,
     STORES });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  recoveryHarness.calls = [];
+  recoveryHarness.implementation = null;
+  recoveryHarness.mode = null;
+  recoveryHarness.projection = null;
+});
 afterAll(async () => { await db.delete(); });
 
 it('automatically releases a restored checkout lock when no financial intent or execution evidence exists', async () => {
@@ -318,6 +376,260 @@ it('does not return a previous actor recovery result to the new authority contex
   hook.unmount();
 });
 
+it('discards a checkout action when the selected target changes B→C during a Dexie read', async () => {
+  const orderB = { ...order, id: 'order-b', status: 'open', isSaved: false, checkoutDraft: true };
+  const orderC = { ...order, id: 'order-c', status: 'open', isSaved: false, checkoutDraft: true };
+  await db.sales.bulkPut([orderB, orderC]);
+  useActiveOrders.setState({ activeOrders: new Map([[orderB.id, orderB], [orderC.id, orderC]]),
+    currentOrderId: orderB.id, isCurrentOrderLocked: false });
+  const hook = mount(undefined, { activeOrderId: orderB.id });
+  const suspended = suspendNextSalesRead(orderB.id);
+  let action;
+  await act(async () => {
+    action = hook.result.current.handleInitiateCheckout({ expectedOrderId: orderB.id });
+    await suspended.started;
+  });
+  await act(async () => {
+    useActiveOrders.setState({ currentOrderId: orderC.id });
+    suspended.release(orderB);
+    await expect(action).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+  });
+  expect((await db.sales.get(orderB.id))?.isLockedForCheckout).not.toBe(true);
+  expect(hook.modal.openModal).not.toHaveBeenCalled();
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  suspended.restore();
+  hook.unmount();
+});
+
+it('rejects actor and tenant changes while the captured checkout target is waiting on Dexie', async () => {
+  for (const change of ['actor', 'tenant']) {
+    await db.sales.update(order.id, { isLockedForCheckout: false, checkoutAttemptId: null,
+      checkoutActorKey: undefined, checkoutActorGeneration: undefined, checkoutRecoveryVersion: undefined });
+    useActiveOrders.setState({ activeOrders: new Map([[order.id, { ...order, isLockedForCheckout: false }]]),
+      currentOrderId: order.id, isCurrentOrderLocked: false });
+    const hook = mount();
+    const durableBeforeWait = await db.sales.get(order.id);
+    const suspended = suspendNextSalesRead(order.id);
+    let action;
+    await act(async () => {
+      action = hook.result.current.handleInitiateCheckout();
+      await suspended.started;
+    });
+    const originalTenant = tenantState.current;
+    if (change === 'actor') grantTestActor({ actorId: 'staff-b', permissions: ['pos'] });
+    else tenantState.current = { opaqueId: 'tenant-b', databaseName: 'LanzoDB_t_tenant-b', generation: 2 };
+    await act(async () => {
+      suspended.release(durableBeforeWait);
+      await expect(action).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+    });
+    expect((await db.sales.get(order.id)).isLockedForCheckout).toBe(false);
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+    expect(await db.intents.count()).toBe(0);
+    suspended.restore();
+    hook.unmount();
+    tenantState.current = originalTenant;
+    grantTestActor({ actorId: 'staff-a', permissions: ['pos'] });
+  }
+});
+
+it('rejects an A→B→A checkout selection race without creating a lock or modal', async () => {
+  const hook = mount();
+  const suspended = suspendNextSalesRead(order.id);
+  let action;
+  await act(async () => {
+    action = hook.result.current.handleInitiateCheckout();
+    await suspended.started;
+  });
+  await act(async () => {
+    useActiveOrders.setState({ currentOrderId: 'order-b' });
+    useActiveOrders.setState({ currentOrderId: order.id });
+    suspended.release(order);
+    await expect(action).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+  });
+  expect((await db.sales.get(order.id))?.isLockedForCheckout).not.toBe(true);
+  expect(hook.modal.openModal).not.toHaveBeenCalled();
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  suspended.restore();
+  hook.unmount();
+});
+
+it('keeps one owner when two rapid checkout actions race the first Dexie read', async () => {
+  const durableBeforeWait = await db.sales.get(order.id);
+  const hook = mount();
+  const suspended = suspendNextSalesRead(order.id);
+  let firstAction;
+  await act(async () => {
+    firstAction = hook.result.current.handleInitiateCheckout();
+    await suspended.started;
+  });
+  let secondResult;
+  await act(async () => { secondResult = await hook.result.current.handleInitiateCheckout(); });
+  expect(secondResult).toMatchObject({ success: true });
+  await act(async () => {
+    suspended.release(durableBeforeWait);
+    await expect(firstAction).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+  });
+  const current = await db.sales.get(order.id);
+  expect(current).toMatchObject({ isLockedForCheckout: true });
+  expect(current.checkoutAttemptId).toBeTruthy();
+  expect(hook.modal.openModal).toHaveBeenCalledTimes(1);
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  suspended.restore();
+  hook.unmount();
+});
+
+it('stops a payment preflight after an A→B→A selection race before FIN01 dispatch', async () => {
+  let resolveIntegrity;
+  const verifyIntegrity = vi.fn(() => new Promise(resolve => { resolveIntegrity = resolve; }));
+  const hook = mount(verifyIntegrity);
+  await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const locked = await db.sales.get(order.id);
+  hook.modal.activeModal = 'payment';
+  hook.rerender();
+  const owner = hook.result.current.getPaymentModalOwner();
+  let submission;
+  await act(async () => {
+    submission = hook.result.current.handleProcessOrder({ paymentMethod: 'tarjeta', amountPaid: 20 }, false, null, owner);
+    await waitFor(() => expect(verifyIntegrity).toHaveBeenCalledTimes(1));
+  });
+  await act(async () => {
+    useActiveOrders.setState({ currentOrderId: 'order-b' });
+    useActiveOrders.setState({ currentOrderId: order.id });
+    resolveIntegrity(true);
+    await expect(submission).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+  });
+  expect((await db.sales.get(order.id)).checkoutAttemptId).toBe(locked.checkoutAttemptId);
+  expect((await db.sales.get(order.id)).isLockedForCheckout).toBe(true);
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  expect(hook.modal.openModal).toHaveBeenCalledTimes(1);
+  hook.unmount();
+});
+
+it('does not advance QuickCaja to payment after its opening resolves in another context', async () => {
+  let resolveOpening;
+  const openCash = vi.fn(() => new Promise(resolve => { resolveOpening = resolve; }));
+  const hook = mount(undefined, { abrirCaja: openCash });
+  await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const locked = await db.sales.get(order.id);
+  hook.modal.activeModal = 'quickCaja';
+  hook.rerender();
+  const owner = hook.result.current.getCheckoutModalOwner();
+  let opening;
+  await act(async () => {
+    opening = hook.result.current.handleQuickCajaSubmit({ openingAmount: 0 }, owner);
+    await waitFor(() => expect(openCash).toHaveBeenCalledTimes(1));
+  });
+  await act(async () => {
+    useActiveOrders.setState({ currentOrderId: 'order-b' });
+    resolveOpening(true);
+    await expect(opening).resolves.toMatchObject({ success: false, ignored: true, cashOpened: true,
+      code: 'CHECKOUT_ACTION_OBSOLETE' });
+  });
+  expect(hook.modal.openModal).toHaveBeenCalledTimes(1);
+  expect((await db.sales.get(order.id)).checkoutAttemptId).toBe(locked.checkoutAttemptId);
+  expect((await db.sales.get(order.id)).isLockedForCheckout).toBe(true);
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  hook.unmount();
+});
+
+it('defers automatic financial projection while Payment B is active and resumes it once after close', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  const actor = actorRuntimeController.capture('pos');
+  const firstDraft = { ...order, isSaved: false, checkoutDraft: true, status: 'open' };
+  await db.sales.put(firstDraft);
+  useActiveOrders.setState({ activeOrders: new Map([[order.id, firstDraft]]), currentOrderId: order.id,
+    isCurrentOrderLocked: false });
+  const ownerHook = mount();
+  await act(async () => { expect(await ownerHook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const lockedA = await db.sales.get(order.id);
+  ownerHook.unmount();
+
+  const requestPayload = { sale: { local_sale_id: order.id }, items: [], payments: [] };
+  const binding = { operationType: 'sale.cashier', cashSessionId: 'cash-a', cashStationId: 'station-a' };
+  const evidence = await financialRequestHashV1({ ...binding, request: requestPayload, actorKey: actor.actorKey });
+  const dispatchAt = new Date().toISOString();
+  const intent = {
+    ...binding, ...evidence, id: 'intent-projection-a', idempotencyKey: 'key-projection-a', ledgerVersion: 1,
+    requestContractVersion: 1, requestPayload, status: 'PENDING_RECEIPT', lastReceiptStatus: 'PROCESSING',
+    dispatchAttemptCount: 1, recoveryAttemptCount: 0, firstDispatchAt: dispatchAt, lastDispatchAt: dispatchAt,
+    projectionStatus: 'PENDING', originActorKey: actor.actorKey, originActorType: actor.actorType,
+    originActorId: actor.actorId, originActorSessionId: actor.sessionId, originActorGeneration: actor.generation,
+    originTenantOpaqueId: actor.tenant.opaqueId, originTenantDatabaseName: actor.tenant.databaseName,
+    originTenantGeneration: actor.tenant.generation, originDeviceRef: actor.deviceRef
+  };
+  await db.sales.update(order.id, { checkoutFinancialIntentId: intent.id,
+    checkoutFinancialIdempotencyKey: intent.idempotencyKey, checkoutDirectReviewHashV1: intent.requestHash });
+  await db.intents.put(intent);
+
+  const secondDraft = { ...order, id: 'order-b', isSaved: false, checkoutDraft: true, status: 'open' };
+  await db.sales.put(secondDraft);
+  useActiveOrders.setState({ activeOrders: new Map([[order.id, lockedA], [secondDraft.id, secondDraft]]),
+    currentOrderId: secondDraft.id, isCurrentOrderLocked: false });
+
+  recoveryHarness.calls = [];
+  recoveryHarness.mode = { cloudEnabled: true, licenseKey: 'test-license' };
+  let resolveFirstRecovery;
+  const project = vi.fn(async ({ intent: current }) => {
+    await db.intents.update(current.id, { projectionStatus: 'APPLIED', projectionErrorCode: null });
+    return { success: true, intentId: current.id };
+  });
+  recoveryHarness.projection = project;
+  recoveryHarness.implementation = options => {
+    if (recoveryHarness.calls.length === 1) return new Promise(resolve => { resolveFirstRecovery = resolve; });
+    return (async () => {
+      const current = await db.intents.get(options.intentId);
+      await options.project({ intent: current, actorHandle: options.actorHandle });
+      return { outcome: 'projection_applied' };
+    })();
+  };
+  const coordinated = recoveryHarness.calls;
+
+  const hook = mount();
+  let firstRecovery;
+  await act(async () => {
+    firstRecovery = hook.result.current.recoverInterruptedCheckouts({ reason: 'projection-test' });
+    await waitFor(() => expect(coordinated).toHaveLength(1));
+  });
+  const receipt = { sale: { id: 'remote-sale-a', folio: 'F-REMOTE-A' } };
+  await db.intents.update(intent.id, { status: 'COMPLETED', lastReceiptStatus: 'COMPLETED',
+    responsePayload: receipt, projectionStatus: 'PENDING' });
+  await act(async () => {
+    expect(await hook.result.current.handleInitiateCheckout({ expectedOrderId: secondDraft.id }))
+      .toMatchObject({ success: true });
+  });
+  hook.modal.activeModal = 'payment';
+  hook.rerender();
+  const firstAttempt = await db.intents.get(intent.id);
+  await expect(coordinated[0].project({ intent: firstAttempt, actorHandle: coordinated[0].actorHandle }))
+    .rejects.toMatchObject({ code: 'CHECKOUT_RECOVERY_DEFERRED' });
+  expect(project).not.toHaveBeenCalled();
+  resolveFirstRecovery({ outcome: 'receipt_confirmed' });
+  await act(async () => { await firstRecovery; });
+  await waitFor(async () => expect((await db.intents.get(intent.id)).responsePayload).toEqual(receipt));
+  expect((await db.intents.get(intent.id)).projectionStatus).toBe('PENDING');
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+
+  const paymentOwner = hook.result.current.getPaymentModalOwner();
+  await act(async () => { expect(await hook.result.current.handlePaymentModalClose(paymentOwner)).toMatchObject({ success: true, closed: true }); });
+  hook.modal.activeModal = null;
+  hook.rerender();
+  await waitFor(() => expect(project).toHaveBeenCalledTimes(1));
+  expect((await db.intents.get(intent.id)).responsePayload).toEqual(receipt);
+  expect((await db.intents.get(intent.id)).projectionStatus).toBe('APPLIED');
+  expect(coordinated).toHaveLength(2);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  hook.unmount();
+});
+
 it('reconciles an already durable release into the latest in-memory cart without reloading or dispatching', async () => {
   const directOrder = { ...order, isSaved: false, checkoutDraft: true };
   await db.table('sales').put({ ...directOrder, status: 'open' });
@@ -379,6 +691,135 @@ it('reconciles an already durable release into the latest in-memory cart without
   expect(await db.inventory_events.count()).toBe(0);
   useActiveOrders.setState({ loadOrdersFromDB: originalLoadOrders });
   hook.unmount();
+});
+
+it('automatically retries a durable release whose first local projection failed', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const directOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.sales.put({ ...directOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
+    isCurrentOrderLocked: false });
+  const hook = mount();
+  await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const originalLoad = useActiveOrders.getState().loadOrdersFromDB;
+  let loadCalls = 0;
+  useActiveOrders.setState({ loadOrdersFromDB: async (...args) => {
+    loadCalls += 1;
+    if (loadCalls === 1) throw new Error('SYNTHETIC_PROJECTION_FAILURE');
+    return originalLoad(...args);
+  } });
+
+  await act(async () => {
+    await expect(hook.result.current.recoverInterruptedCheckouts({ reason: 'durable-release-projection-failure' }))
+      .resolves.toMatchObject({ scanned: 1, protected: 1, recoveredEditable: 0 });
+  });
+  const durableReleased = await db.sales.get(directOrder.id);
+  expect(durableReleased).toMatchObject({ isLockedForCheckout: false, checkoutAttemptId: null });
+  expect(useActiveOrders.getState().activeOrders.get(directOrder.id).isLockedForCheckout).toBe(true);
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  vi.useRealTimers();
+  await waitFor(() => expect(useActiveOrders.getState().activeOrders.get(directOrder.id).isLockedForCheckout).toBe(false));
+  expect((await db.sales.get(directOrder.id)).isLockedForCheckout).toBe(false);
+  expect(useActiveOrders.getState().activeOrders.get(directOrder.id)).toMatchObject({
+    items: directOrder.items, total: directOrder.total, checkoutAttemptId: null
+  });
+  expect(loadCalls).toBe(1);
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  expect(await db.menu.get('p')).toMatchObject({ stock: 10 });
+  useActiveOrders.setState({ loadOrdersFromDB: originalLoad });
+  hook.unmount();
+});
+
+it('manual checkout verification reconciles a durable release without FIN01 or a new attempt', async () => {
+  const directOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.sales.put({ ...directOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
+    isCurrentOrderLocked: false });
+  const hook = mount();
+  await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const originalLoad = useActiveOrders.getState().loadOrdersFromDB;
+  useActiveOrders.setState({ loadOrdersFromDB: async () => { throw new Error('SYNTHETIC_PROJECTION_FAILURE'); } });
+  await act(async () => {
+    await expect(hook.result.current.recoverInterruptedCheckouts({ reason: 'manual-release-projection-failure' }))
+      .resolves.toMatchObject({ scanned: 1, protected: 1, recoveredEditable: 0 });
+  });
+  const released = await db.sales.get(directOrder.id);
+  expect(released).toMatchObject({ isLockedForCheckout: false, checkoutAttemptId: null });
+  expect(useActiveOrders.getState().activeOrders.get(directOrder.id).isLockedForCheckout).toBe(true);
+
+  await act(async () => {
+    await expect(hook.result.current.handleInitiateCheckout({ expectedOrderId: directOrder.id }))
+      .resolves.toMatchObject({ success: true, code: 'CHECKOUT_RECOVERED_UNSENT', viewConverged: true });
+  });
+  expect(useActiveOrders.getState().activeOrders.get(directOrder.id)).toMatchObject({
+    isLockedForCheckout: false, checkoutAttemptId: null, items: directOrder.items, total: directOrder.total
+  });
+  expect(await db.sales.count()).toBe(1);
+  expect((await db.sales.get(directOrder.id)).items[0]).toMatchObject(directOrder.items[0]);
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  useActiveOrders.setState({ loadOrdersFromDB: originalLoad });
+  hook.unmount();
+});
+
+it('does not requeue its own tagged recovery completion, but resumes after an external checkout writer', async () => {
+  const seedLockedDraft = async () => {
+    const directOrder = { ...order, isSaved: false, checkoutDraft: true, status: 'open' };
+    await db.sales.put(directOrder);
+    useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
+      isCurrentOrderLocked: false });
+    const ownerHook = mount();
+    await act(async () => { expect(await ownerHook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+    const locked = await db.sales.get(directOrder.id);
+    ownerHook.unmount();
+    useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, locked]]), currentOrderId: directOrder.id,
+      isCurrentOrderLocked: true });
+    return { directOrder, locked };
+  };
+
+  const own = await seedLockedDraft();
+  const actor = actorRuntimeController.capture('pos');
+  let finishOwn;
+  const ownWriter = runTrackedActorOperationWithHandle(actor, 'financialIntent.recover',
+    () => new Promise(resolve => { finishOwn = resolve; }), null,
+    { activitySource: 'pos-checkout-recovery', intentId: 'intent-owned-by-hook' });
+  const ownHook = mount();
+  await act(async () => {
+    finishOwn({ outcome: 'receipt_processing' });
+    await ownWriter;
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect((await db.sales.get(own.directOrder.id)).isLockedForCheckout).toBe(true);
+  expect(useActiveOrders.getState().activeOrders.get(own.directOrder.id).isLockedForCheckout).toBe(true);
+  await act(async () => {
+    await expect(ownHook.result.current.recoverInterruptedCheckouts({ reason: 'manual-after-own-recovery' }))
+      .resolves.toMatchObject({ recoveredEditable: 1, protected: 0 });
+  });
+  ownHook.unmount();
+
+  const external = await seedLockedDraft();
+  const externalActor = actorRuntimeController.capture('pos');
+  let finishExternal;
+  const externalWriter = runTrackedActorOperationWithHandle(externalActor, 'sales.processSale',
+    () => new Promise(resolve => { finishExternal = resolve; }));
+  const externalHook = mount();
+  await act(async () => {
+    finishExternal({ success: true });
+    await externalWriter;
+  });
+  await waitFor(async () => expect((await db.sales.get(external.directOrder.id)).isLockedForCheckout).toBe(false));
+  expect(useActiveOrders.getState().activeOrders.get(external.directOrder.id).checkoutAttemptId)
+    .toBe(external.locked.checkoutAttemptId);
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  externalHook.unmount();
 });
 
 it('does not apply a durable-release UI token after the actor changes', async () => {

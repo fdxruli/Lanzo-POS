@@ -22,8 +22,12 @@ export async function prepareEcommercePaymentCashSession({
   checkoutIntegrityOptions,
   hasOpenCashSession,
   buildCashNeedsOpeningError,
-  getStaleSnapshotResult
+  getStaleSnapshotResult,
+  actionContext,
+  isActionCurrent = () => true,
+  buildObsoleteResult = getStaleSnapshotResult
 }) {
+  if (!isActionCurrent()) return buildObsoleteResult();
   const snapshot = getSnapshot();
   if (expectedOwner && !ownsCheckoutSnapshot({
     snapshot,
@@ -31,7 +35,8 @@ export async function prepareEcommercePaymentCashSession({
     expectedCheckoutAttemptId: expectedOwner.expectedCheckoutAttemptId
   })) return buildStaleCheckoutAttemptResult();
 
-  const initialSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+  const initialSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+  if (!isActionCurrent()) return buildObsoleteResult();
   if (initialSnapshotError) return initialSnapshotError;
 
   let isSessionValid = false;
@@ -41,6 +46,7 @@ export async function prepareEcommercePaymentCashSession({
     const authorityResult = handlePosActorAuthorityError(error, 'checkout');
     if (authorityResult) return authorityResult;
   }
+  if (!isActionCurrent()) return buildObsoleteResult();
   if (!isSessionValid) {
     const integrityFailure = useAppStore.getState().lastIntegrityFailure;
     const message = integrityFailure?.message || 'No se pudo validar la sesión para completar la venta.';
@@ -48,7 +54,8 @@ export async function prepareEcommercePaymentCashSession({
     return { success: false, code: integrityFailure?.code || 'SESSION_INVALID', message };
   }
 
-  const afterSessionSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+  const afterSessionSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+  if (!isActionCurrent()) return buildObsoleteResult();
   if (afterSessionSnapshotError) return afterSessionSnapshotError;
 
   const licenseDetails = useAppStore.getState().licenseDetails;
@@ -88,8 +95,10 @@ export async function prepareEcommercePaymentCashSession({
     const cashSession = await asegurarCajaAbierta?.({
       requireExplicitOpening: snapshot.origin === 'ecommerce'
     });
+    if (!isActionCurrent()) return buildObsoleteResult();
     if (!hasOpenCashSession(cashSession)) throw buildCashNeedsOpeningError();
-    const finalSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+    const finalSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+    if (!isActionCurrent()) return buildObsoleteResult();
     if (finalSnapshotError) return finalSnapshotError;
     return { success: true, required: true, cashSession };
   } catch (cashError) {
@@ -98,7 +107,9 @@ export async function prepareEcommercePaymentCashSession({
 
     if (cashError?.code === 'CAJA_NEEDS_OPENING') {
       if (!await canPresentPrepayment(snapshot)) return getStaleSnapshotResult();
-      const beforeQuickCajaSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+      if (!isActionCurrent()) return buildObsoleteResult();
+      const beforeQuickCajaSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+      if (!isActionCurrent()) return buildObsoleteResult();
       if (beforeQuickCajaSnapshotError) return beforeQuickCajaSnapshotError;
 
       const closeResult = closeModalIfOwned('payment', snapshot);

@@ -223,7 +223,7 @@ export const recoverFinancialIntent = (options = {}) => runTrackedActorOperation
   options.actorHandle, 'financialIntent.recover', () => {
     if (options.explicitRetry) throw new Error('FINANCIAL_RECOVERY_EXPLICIT_RETRY_UNSUPPORTED');
     return recoverFinancialIntentInternal(options);
-  }
+  }, null, { activitySource: options.activitySource || 'external', intentId: options.intentId }
 );
 
 const explicitRetryFailure = ({ intent, result }) => {

@@ -95,6 +95,7 @@ export const recoverCurrentFinancialIntents = async ({ reason = 'manual', limit 
       try {
         result = await recoverFinancialIntentCoordinated({
           intentId: intent.id, licenseKey: mode.licenseKey, actorHandle: handle,
+          activitySource: 'financial-recovery-coordinator',
           // Only carry original route ownership through the existing project
           // injection point. No ledger/lease/receipt or other projection change.
           ...(executionScope ? { project: args => applyFinancialProjection(
