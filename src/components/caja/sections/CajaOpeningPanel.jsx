@@ -67,7 +67,6 @@ export default function CajaOpeningPanel({ aperturaPendiente, onOpen, cashActor 
       <div className="caja-opening-heading">
         <span className="caja-opening-icon" aria-hidden="true"><ClipboardCheck size={24} /></span>
         <div>
-          <p className="section-eyebrow">Apertura requerida</p>
           <h2 id="cash-opening-title">Confirma el inicio del turno</h2>
         </div>
       </div>

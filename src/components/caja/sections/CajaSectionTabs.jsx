@@ -34,7 +34,7 @@ const CajaSectionTabs = ({ sections = [], activeSection, onChange }) => {
 
   return (
     <nav className="caja-section-navigation" aria-label="Secciones de Caja">
-      <div className="caja-section-tabs" role="tablist" aria-label="Secciones de Caja">
+      <div className="tabs-container caja-section-tabs" role="tablist" aria-label="Secciones de Caja">
         {sections.map((section, index) => {
           const isActive = activeSection === section.id;
           return (
@@ -47,7 +47,7 @@ const CajaSectionTabs = ({ sections = [], activeSection, onChange }) => {
               aria-selected={isActive}
               aria-controls={panelId(section.id)}
               tabIndex={isActive ? 0 : -1}
-              className={`caja-section-tab${isActive ? ' is-active' : ''}`}
+              className={`tab-btn caja-section-tab${isActive ? ' active' : ''}`}
               onClick={() => onChange(section.id)}
               onKeyDown={(event) => handleKeyDown(event, index)}
             >
