@@ -1410,19 +1410,22 @@ export function usePosCheckout({
     const verifyLockedCheckout = useCallback(async (orderId, durableOrder, { automatic = false, recoveryGeneration = null } = {}) => {
         const notify = (...args) => { if (!automatic) showMessageModal(...args); };
         const actorHandle = actorRuntimeController.capture('pos');
+        const admissionGeneration = recoveryGeneration ?? checkoutInteractionGenerationRef.current;
         const assertPassiveCurrent = () => {
             actorHandle.assertCurrent('pos');
-            if (automatic && recoveryGeneration !== null
-                && (recoveryGeneration !== checkoutInteractionGenerationRef.current
-                    || processInFlightRef.current
-                    || hasIncompatibleCheckoutWriter(actorHandle, verificationId)
-                    || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current))) {
+            if (admissionGeneration !== checkoutInteractionGenerationRef.current
+                || processInFlightRef.current
+                || hasIncompatibleCheckoutWriter(actorHandle, verificationId)
+                || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
                 throw deferredRecoveryError();
             }
         };
-        const performRecoveryMutation = async mutate => automatic
-            ? runRecoveryMutation(actorHandle, recoveryGeneration, mutate, verificationId)
-            : { admitted: true, value: await mutate() };
+        // Explicit verification and passive startup recovery share the same
+        // admission fence. A presentation that begins during a read must not
+        // let an older manual verification release or park another order.
+        const performRecoveryMutation = mutate => runRecoveryMutation(
+            actorHandle, admissionGeneration, mutate, verificationId
+        );
         let resultIntentId = durableOrder?.checkoutFinancialIntentId || null;
         let verificationId = null;
         if (hasCheckoutWriter(actorHandle) || processInFlightRef.current) {

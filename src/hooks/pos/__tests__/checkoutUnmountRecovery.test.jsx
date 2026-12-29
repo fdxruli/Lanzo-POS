@@ -203,6 +203,87 @@ it('defers a suspended recovery when another checkout opens and automatically re
   hook.unmount();
 });
 
+it('defers manual checkout verification when another payment presentation opens during its Dexie read', async () => {
+  const firstOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.table('sales').put({ ...firstOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[firstOrder.id, firstOrder]]), currentOrderId: firstOrder.id,
+    isCurrentOrderLocked: false });
+  const first = mount();
+  await act(async () => {
+    expect(await first.result.current.handleInitiateCheckout()).toMatchObject({ success: true });
+  });
+  const firstLocked = await db.table('sales').get(firstOrder.id);
+  first.unmount();
+  forgetPrepaymentCheckout(firstOrder.id, firstLocked.checkoutAttemptId);
+
+  const secondOrder = { ...order, id: 'order-manual-b', isSaved: false, checkoutDraft: true };
+  await db.table('sales').put({ ...secondOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[firstOrder.id, firstLocked], [secondOrder.id, secondOrder]]),
+    currentOrderId: firstOrder.id, isCurrentOrderLocked: true });
+  const secondAttempt = 'attempt-manual-b';
+  expect(await useActiveOrders.getState().lockOrderForCheckout(secondOrder.id, {
+    checkoutAttemptId: secondAttempt
+  })).toMatchObject({ success: true });
+  const hook = mount();
+
+  let resolveRead;
+  let delayedReadPending = true;
+  const originalTable = db.table.bind(db);
+  vi.spyOn(db, 'table').mockImplementation(name => {
+    const table = originalTable(name);
+    if (name !== 'sales') return table;
+    return new Proxy(table, {
+      get(target, property) {
+        if (property === 'get') return id => {
+          if (id === firstOrder.id && delayedReadPending) {
+            delayedReadPending = false;
+            return new Promise(resolve => { resolveRead = resolve; });
+          }
+          return target.get(id);
+        };
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+  });
+
+  let manualVerification;
+  await act(async () => {
+    manualVerification = hook.result.current.handleInitiateCheckout({ expectedOrderId: firstOrder.id });
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(resolveRead).toBeTypeOf('function'));
+
+  useActiveOrders.setState({ currentOrderId: secondOrder.id, isCurrentOrderLocked: true });
+  hook.modal.activeModal = 'payment';
+  hook.rerender();
+  const secondLocked = await db.table('sales').get(secondOrder.id);
+  expect(secondLocked).toMatchObject({ isLockedForCheckout: true, checkoutAttemptId: secondAttempt });
+
+  resolveRead(firstLocked);
+  await act(async () => { await manualVerification; });
+  expect((await db.table('sales').get(firstOrder.id)).isLockedForCheckout).toBe(true);
+  expect((await db.table('sales').get(secondOrder.id))).toMatchObject({
+    isLockedForCheckout: true,
+    checkoutAttemptId: secondAttempt
+  });
+  expect(hook.modal.activeModal).toBe('payment');
+
+  await act(async () => {
+    await useActiveOrders.getState().unlockOrder(secondOrder.id, { expectedAttemptId: secondAttempt });
+  });
+  useActiveOrders.setState({ currentOrderId: firstOrder.id, isCurrentOrderLocked: true });
+  hook.modal.activeModal = null;
+  hook.rerender();
+  await waitFor(async () => expect((await db.table('sales').get(firstOrder.id)).isLockedForCheckout).toBe(false));
+  expect((await db.table('sales').get(firstOrder.id)).items).toMatchObject(firstOrder.items);
+  expect(await db.table('sales').get(secondOrder.id)).toBeUndefined();
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  hook.unmount();
+});
+
 it('does not return a previous actor recovery result to the new authority context', async () => {
   const directOrder = { ...order, isSaved: false, checkoutDraft: true };
   await db.table('sales').put({ ...directOrder, status: 'open' });
