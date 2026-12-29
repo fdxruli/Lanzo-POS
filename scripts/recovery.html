@@ -72,6 +72,14 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
     const info = await r.json();
     return info.app === 'lanzo-pos' ? valid(info.buildId) : null;
   }
+  async function documentInfo() {
+    const r=await request('/index.html?lanzo_verify=1');
+    if (!r.ok || !r.headers.get('content-type')?.includes('text/html')) return null;
+    const html=await r.text();
+    const id=valid(html.match(/<meta name="lanzo-build" content="([^"]+)"/)?.[1]);
+    const entry=html.match(/<script type="module"[^>]* src="([^"]+)"/)?.[1];
+    return {build:id,entryKnown:Object.hasOwn(assets,entry)};
+  }
   function evidence() {
     const events = [];
     for (let i=0;i<12;i++) for (const suffix of ['', '.update']) {
@@ -119,6 +127,7 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
       quota:async()=>{const {usage,quota}=await navigator.storage.estimate();return [usage,quota].map(n=>Math.round(n/1048576))},
       caches:async()=>(await caches.keys()).filter(technical).slice(0,12),
       published,
+      document:documentInfo,
       controller:()=>identify(navigator.serviceWorker.controller),
       registration:async()=>{
         const reg = await navigator.serviceWorker.getRegistration('/');
@@ -135,7 +144,7 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
       }))
     };
     await Promise.all(Object.entries(checks).map(async ([key,fn])=>data[key]=await probe(fn)));
-    const problem = !navigator.onLine ? 'offline' : data.published!==build ? 'version' :
+    const problem = !navigator.onLine ? 'offline' : data.published!==build || data.document?.build!==build || !data.document.entryKnown ? 'version' :
       !Array.isArray(data.registration) ? 'worker' :
       data.registration[1].state ? 'waiting' :
       !Array.isArray(data.resources) || data.resources.some(r=>r.remote!==true) ? 'network' :
@@ -160,7 +169,7 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
     const reg=await limited(()=>sw.getRegistration('/'));
     const active=reg?.active;
     const stable=()=>navigator.onLine && scope(reg) && active===sw.controller && active===reg.active && !reg.installing && !reg.waiting;
-    if (!stable() || await published()!==build || !stable()) throw Error();
+    if (!stable() || await published()!==build || (await documentInfo())?.build!==build || !stable()) throw Error();
     if (await identify(active)!==build) {
       if (!stable()) throw Error();
       say('Buscando una actualización. Mantén esta ventana abierta…');
@@ -179,6 +188,7 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
       if (!mime(response,path) || await digest(response.clone())!==hash || await published()!==build || !stable()) throw Error();
       // Atomic replacement of this immutable resource only. No cache eviction.
       await limited(()=>cache.put(path,response));
+      if (await limited(async()=>digest(await cache.match(path)))!==hash) throw Error();
       data.restored++;
     }
     return 'checked';

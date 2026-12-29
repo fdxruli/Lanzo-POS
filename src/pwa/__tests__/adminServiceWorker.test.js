@@ -260,3 +260,27 @@ it('permits retry after the worker refuses activation because other windows are 
   await expect(retry).resolves.toBe(true);
   resetAdminServiceWorkerForTests();
 });
+
+it.each(['timeout','unrelated controller'])('does not authorize reload on %s', async mode => {
+  const harness = createHarness({ controlled: true });
+  const waiting = { state: 'installed', postMessage: vi.fn() };
+  harness.registration.waiting = waiting;
+  setAdminServiceWorkerReloadGuard(() => true);
+  try {
+    await startAdminServiceWorker(harness);
+    const activation = activateAdminServiceWorkerUpdate();
+    harness.serviceWorker.controller = { scriptURL: '/sw.js' };
+    if (mode === 'timeout') {
+      waiting.state = 'activated';
+      harness.windowTarget.setTimeout.mock.calls.at(-1)[0]();
+    } else {
+      harness.serviceWorker.dispatch('controllerchange');
+    }
+    await expect(activation).rejects.toThrow();
+    harness.serviceWorker.controller = waiting;
+    harness.serviceWorker.dispatch('controllerchange');
+    expect(harness.windowTarget.location.reload).not.toHaveBeenCalled();
+  } finally {
+    resetAdminServiceWorkerForTests();
+  }
+});

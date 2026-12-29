@@ -170,3 +170,17 @@ describe('truthful deployment checks', () => {
     await expect(requestAdminServiceWorkerUpdateCheck({ ...harness, navigatorTarget: { onLine: true } })).resolves.toMatchObject({ status: 'available' });
   });
 });
+
+it.each([false,true])('requires a receipt from the usable document (verified=%s)', async verified => {
+  const sessionStorage = { getItem: () => 'published', removeItem: vi.fn() };
+  vi.stubGlobal('window', { sessionStorage, lanzoVerifiedBuild: verified ? 'published' : null });
+  try {
+    await expect(requestAdminServiceWorkerUpdateCheck({
+      ...createHarness(), runningBuildId:'published', now:()=>Date.now()
+    })).resolves.toMatchObject({ status:'current', completed:verified });
+    expect(sessionStorage.removeItem).toHaveBeenCalledTimes(Number(verified));
+  } finally {
+    vi.unstubAllGlobals();
+    resetAdminServiceWorkerUpdateMonitorForTests();
+  }
+});
