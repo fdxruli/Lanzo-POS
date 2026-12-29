@@ -140,7 +140,9 @@ describe('administrative Service Worker coordinator', () => {
     writing = false;
     const activation = activateAdminServiceWorkerUpdate(BUILD_B);
     await vi.waitFor(() => expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
+    waiting.state = 'activated';
     harness.serviceWorker.controller = waiting;
+    harness.registration.active = waiting;
     harness.serviceWorker.dispatch('controllerchange');
     await expect(activation).rejects.toMatchObject({ code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
     expect(harness.windowTarget.location.reload).not.toHaveBeenCalled();
@@ -160,6 +162,7 @@ describe('administrative Service Worker coordinator', () => {
     await vi.waitFor(() => expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
     expect(waiting.postMessage.mock.calls.filter(([message]) => message.type === 'SKIP_WAITING')).toHaveLength(1);
 
+    waiting.state = 'activated';
     harness.serviceWorker.controller = waiting;
     harness.registration.waiting = null;
     harness.registration.active = harness.serviceWorker.controller;
@@ -311,7 +314,9 @@ it('permits retry after the worker refuses activation because other windows are 
   const retry = activateAdminServiceWorkerUpdate(BUILD_B);
   await vi.waitFor(() => expect(waiting.postMessage.mock.calls.filter(([message]) => message.type === 'SKIP_WAITING')).toHaveLength(2));
   expect(waiting.postMessage.mock.calls.filter(([message]) => message.type === 'SKIP_WAITING')).toHaveLength(2);
+  waiting.state = 'activated';
   harness.serviceWorker.controller = waiting;
+  harness.registration.active = waiting;
   harness.serviceWorker.dispatch('controllerchange');
   await expect(retry).resolves.toBe(true);
   resetAdminServiceWorkerForTests();
@@ -334,7 +339,9 @@ it.each(['timeout','unrelated controller'])('does not authorize reload on %s', a
       harness.serviceWorker.dispatch('controllerchange');
     }
     await expect(activation).rejects.toThrow();
+    waiting.state = 'activated';
     harness.serviceWorker.controller = waiting;
+    harness.registration.active = waiting;
     harness.serviceWorker.dispatch('controllerchange');
     expect(harness.windowTarget.location.reload).not.toHaveBeenCalled();
   } finally {
@@ -427,7 +434,7 @@ describe('worker and publication identity', () => {
     h.serviceWorker.dispatch('controllerchange');
     second.resolve(true);
     await expect(pending).rejects.toThrow(/Cambió el controlador|identidad/i);
-    expect(h.events).toEqual([['requested', B], ['activated', B]]);
+    expect(h.events).toEqual([['requested', B]]);
     expect(h.windowTarget.location.reload).not.toHaveBeenCalled();
     expect(h.windowTarget.sessionStorage.setItem).not.toHaveBeenCalled();
   });
@@ -485,7 +492,7 @@ describe('worker and publication identity', () => {
     let port;
     h.waiting.postMessage=(_,ports)=>{port=ports[0]};
     const stale=refreshAdminServiceWorkerBuild();
-    h.registration.waiting={postMessage:(_,ports)=>ports[0].postMessage({buildId:C})};
+    h.registration.waiting={state:'installed',postMessage:(_,ports)=>ports[0].postMessage({buildId:C})};
     await refreshAdminServiceWorkerBuild();
     port.postMessage({buildId:B});
     await stale;
@@ -571,4 +578,157 @@ it('does not reload a document after the publication changes during persistence 
   await expect(pending).rejects.toThrow(/publicación cambió durante la comprobación/i);
   expect(harness.windowTarget.location.reload).not.toHaveBeenCalled();
   expect(getAdminServiceWorkerState().reloadDeferred).toBe(false);
+});
+
+describe('fresh authorization evidence for the exact worker object', () => {
+  async function deferBuildBWithWaitingC() {
+    const h = createHarness({ controlled: true });
+    const workerB = makeWorker(BUILD_B, 'installed');
+    h.registration.waiting = workerB;
+    h.windowTarget.lanzoBoot = vi.fn();
+    h.windowTarget.sessionStorage = { setItem: vi.fn(), removeItem: vi.fn() };
+    await startAdminServiceWorker(h);
+    await refreshAdminServiceWorkerBuild();
+    let safe = true;
+    setAdminServiceWorkerReloadGuard(() => safe);
+    const firstActivation = activateAdminServiceWorkerUpdate(BUILD_B);
+    await vi.waitFor(() => expect(workerB.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
+    safe = false;
+    h.registration.waiting = null;
+    h.serviceWorker.controller = h.registration.active = workerB;
+    workerB.state = 'activated';
+    h.serviceWorker.dispatch('controllerchange');
+    await expect(firstActivation).resolves.toBe(false);
+
+    const workerC = makeWorker(BUILD_C, 'installed');
+    h.registration.waiting = workerC;
+    safe = true;
+    return { ...h, workerB, workerC };
+  }
+
+  it.each(['matching', 'contradictory', 'timeout'])(
+    'rechecks deferred B itself when C is waiting and B responds %s', async response => {
+      const h = await deferBuildBWithWaitingC();
+      const workerBQueries = [];
+      const workerCQueries = [];
+      let responseMode = response;
+      const skipsBefore = h.workerB.postMessage.mock.calls.filter(([message]) => message.type === 'SKIP_WAITING').length;
+      h.workerB.postMessage = vi.fn((message, ports) => {
+        if (message.type !== 'ADMIN_BUILD_INFO') return;
+        workerBQueries.push(ports?.[0]);
+        if (responseMode === 'matching') ports?.[0]?.postMessage({ buildId: BUILD_B });
+        if (responseMode === 'contradictory') ports?.[0]?.postMessage({ buildId: BUILD_C });
+      });
+      h.workerC.postMessage = vi.fn((message, ports) => {
+        if (message.type === 'ADMIN_BUILD_INFO') {
+          workerCQueries.push(ports?.[0]);
+          ports?.[0]?.postMessage({ buildId: BUILD_C });
+        }
+      });
+
+      const retry = activateAdminServiceWorkerUpdate(BUILD_B);
+      const retryOutcome = retry.then(value => ({ value }), error => ({ error }));
+      // The coordinator must address B directly. A publication or C's identity
+      // cannot stand in for current evidence from the deferred controller.
+      await vi.waitFor(() => expect(workerBQueries).toHaveLength(1));
+      expect(workerBQueries).toHaveLength(1);
+      expect(workerCQueries).toHaveLength(0);
+      if (response === 'timeout') h.windowTarget.setTimeout.mock.calls.at(-1)[0]();
+
+      const outcome = await retryOutcome;
+      if (response === 'matching') expect(outcome).toEqual({ value: true });
+      else expect(outcome.error?.message).toMatch(/identidad|confirmar|tiempo/i);
+
+      let expectedReloads = response === 'matching' ? 1 : 0;
+      if (response === 'timeout') {
+        responseMode = 'matching';
+        const laterRetry = activateAdminServiceWorkerUpdate(BUILD_B);
+        const laterRetryOutcome = laterRetry.then(value => ({ value }), error => ({ error }));
+        await vi.waitFor(() => expect(workerBQueries).toHaveLength(2));
+        expect(await laterRetryOutcome).toEqual({ value: true });
+        expectedReloads = 1;
+      }
+
+      expect(skipsBefore).toBe(1);
+      expect(h.workerB.postMessage.mock.calls.filter(([message]) => message.type === 'SKIP_WAITING')).toHaveLength(0);
+      expect(workerCQueries).toHaveLength(0);
+      expect(h.windowTarget.location.reload).toHaveBeenCalledTimes(expectedReloads);
+      expect(h.windowTarget.lanzoBoot.mock.calls).toEqual([
+        ['requested', BUILD_B], ['activated', BUILD_B],
+        ...(expectedReloads ? [['reload', BUILD_B]] : []),
+      ]);
+    },
+  );
+
+  it('does not reuse B identity when a concurrent discovery overlaps post-persistence verification', async () => {
+    const h = createHarness({ controlled: true });
+    const workerB = makeWorker(BUILD_B, 'installed');
+    h.registration.waiting = workerB;
+    h.windowTarget.lanzoBoot = vi.fn();
+    h.windowTarget.sessionStorage = { setItem: vi.fn(), removeItem: vi.fn() };
+    await startAdminServiceWorker(h);
+    await refreshAdminServiceWorkerBuild();
+    const verification = Promise.withResolvers();
+    const verify = vi.fn(() => verification.promise);
+    setAdminServiceWorkerReloadGuard(() => true, verify);
+    const activation = activateAdminServiceWorkerUpdate(BUILD_B);
+    const activationOutcome = activation.then(value => ({ value }), error => ({ error }));
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledOnce());
+
+    const buildInfoPorts = [];
+    const workerMessages = [];
+    workerB.postMessage = vi.fn((message, ports) => {
+      workerMessages.push(message.type);
+      if (message.type === 'ADMIN_BUILD_INFO') buildInfoPorts.push(ports?.[0]);
+    });
+
+    verification.resolve(true);
+    await vi.waitFor(() => expect(buildInfoPorts).toHaveLength(1));
+    const discovery = refreshAdminServiceWorkerBuild();
+    await new Promise(resolve => setImmediate(resolve));
+    const concurrentQueriesBeforeTargetReply = buildInfoPorts.length;
+    buildInfoPorts[0].postMessage({ buildId: BUILD_C });
+
+    // R1.3 must reject on the target-specific contradictory answer. The older
+    // coordinator discards that answer after discovery starts, then reuses B's
+    // cached identity and sends SKIP_WAITING.
+    await new Promise(resolve => setImmediate(resolve));
+    const unauthorizedSkipCount = workerMessages.filter(type => type === 'SKIP_WAITING').length;
+
+    await vi.waitFor(() => expect(buildInfoPorts).toHaveLength(2));
+    buildInfoPorts[1].postMessage({ buildId: BUILD_B });
+    await discovery;
+
+    expect(concurrentQueriesBeforeTargetReply).toBe(1);
+    expect(unauthorizedSkipCount).toBe(0);
+    expect(workerMessages).not.toContain('SKIP_WAITING');
+    expect(h.windowTarget.location.reload).not.toHaveBeenCalled();
+    const outcome = await activationOutcome;
+    expect(outcome.error?.message).toMatch(/identidad|confirmar|versión/i);
+  });
+
+  it('rechecks the waiting role after B responds and before sending SKIP_WAITING', async () => {
+    const h = createHarness({ controlled: true });
+    const workerB = makeWorker(BUILD_B, 'installed');
+    const workerC = makeWorker(BUILD_C, 'installed');
+    const boot = [];
+    h.windowTarget.lanzoBoot = (...event) => boot.push(event);
+    h.registration.waiting = workerB;
+    await startAdminServiceWorker(h);
+    await refreshAdminServiceWorkerBuild();
+    setAdminServiceWorkerReloadGuard(() => true);
+
+    workerB.postMessage = vi.fn((message, ports) => {
+      if (message.type === 'ADMIN_BUILD_INFO') {
+        h.registration.waiting = workerC;
+        ports?.[0]?.postMessage({ buildId: BUILD_B });
+      }
+    });
+
+    await expect(activateAdminServiceWorkerUpdate(BUILD_B)).rejects.toThrow(/en espera|cambió/i);
+    expect(workerB.postMessage.mock.calls.map(([message]) => message.type)).toEqual(['ADMIN_BUILD_INFO']);
+    expect(workerC.postMessage).not.toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+    expect(boot).toEqual([]);
+    expect(h.windowTarget.location.reload).not.toHaveBeenCalled();
+  });
 });

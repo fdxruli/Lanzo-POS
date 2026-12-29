@@ -531,6 +531,12 @@ const boot = async () => {
       const { loadPosReadyRuntime } = await import('../../../../src/components/common/PosApplicationBootstrap');
       const runtime = await loadPosReadyRuntime();
       runtime.activate();
+      // A protected financial operation must stop the update flow before we
+      // look for a waiting worker. A missing/unidentified update target is a
+      // separate condition and must not mask the operational guard in QA.
+      if (getAdminUpdateDraftBlockReason()) {
+        return { blocked: true, code: 'ADMIN_UPDATE_OPERATION_ACTIVE' };
+      }
       const target = await verifiedAdminUpdateTarget();
       if (!target) return { blocked: true, code: 'ADMIN_UPDATE_IDENTITY_UNVERIFIED' };
       try { await activateAdminServiceWorkerUpdate(target); return { blocked: false }; }

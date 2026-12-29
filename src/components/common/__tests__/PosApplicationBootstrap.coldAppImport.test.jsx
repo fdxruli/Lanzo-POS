@@ -123,6 +123,7 @@ describe('PosApplicationBootstrap cold administrative import', () => {
       const activating = sw.activateAdminServiceWorkerUpdate(targetBuildId);
       await vi.waitFor(() => expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
       await database.financial_intents.update('i', { recoveryLeaseId: 'partial' });
+      waiting.state = 'activated';
       worker.controller = waiting;
       worker.dispatchEvent(new Event('controllerchange'));
       await expect(activating).resolves.toBe(false);

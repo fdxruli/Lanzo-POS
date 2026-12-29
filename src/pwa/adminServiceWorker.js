@@ -2,6 +2,7 @@ import { APP_BUILD_ID } from '../config/appVersion';
 const ACTIVATION_TIMEOUT_MS = 20_000;
 
 const listeners = new Set();
+const BUILD_ID_PATTERN = /^[a-f0-9]{40}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
 let registration = null;
 let startPromise = null;
@@ -15,7 +16,7 @@ let intent = null;
 let transitionPromise = null;
 let deferred = null;
 let identities = new WeakMap();
-let lookup = 0;
+let workerBuildInfoQueues = new WeakMap();
 const identity = worker => identities.get(worker) || null;
 const transitionFor = (worker, target = identity(worker)) => Object.freeze({
   worker,
@@ -25,6 +26,8 @@ const transitionFor = (worker, target = identity(worker)) => Object.freeze({
 let skipWaitingSent = false;
 let currentController = null;
 let activatedUpdateObserved = false;
+let requestedTransitions = new WeakSet();
+let activatedReceipts = new WeakSet();
 let reloadGuard = null;
 let verifyPersistence = null;
 let navigatorRef = null;
@@ -69,16 +72,18 @@ export function reloadAdminWebUpdate(expectedBuildId) {
     return Promise.reject(new Error('La publicación cambió o su identidad no está verificada. Vuelve a comprobarla.'));
   }
   const reload = () => {
-    if (state.publishedBuild?.buildId !== target) {
+    const current = () => state.publishedBuild?.buildId === target
+      && !navigatorRef?.serviceWorker?.controller;
+    if (!current()) {
       return Promise.reject(new Error('La publicación cambió durante la comprobación. Vuelve a comprobar antes de recargar.'));
     }
-    return reloadWebNow(target);
+    return reloadWebNow(target, current);
   };
   return verifyPersistence ? verifiedTransition(reload) : reload();
 }
 
-function reloadWebNow(target) {
-  if (navigatorRef?.serviceWorker?.controller) {
+function reloadWebNow(target, isCurrent) {
+  if (!isCurrent?.() || navigatorRef?.serviceWorker?.controller) {
     return Promise.reject(new Error('Actualización pendiente de completar. Vuelve a buscar actualizaciones.'));
   }
   if (navigatorRef?.onLine === false) {
@@ -87,52 +92,106 @@ function reloadWebNow(target) {
   if (!canReloadNow()) {
     return Promise.reject(new Error(getReloadBlockReason()));
   }
-  return Promise.resolve(reloadNow(target));
+  return Promise.resolve(reloadNow(target, isCurrent));
 }
 
-export function refreshAdminServiceWorkerBuild({ runningBuildId = APP_BUILD_ID } = {}) {
-  const sequence = ++lookup;
-  const waiting = registration?.waiting;
-  const worker = waiting || navigatorRef?.serviceWorker?.controller;
-  if (!worker || !windowRef?.MessageChannel) return Promise.resolve(null);
+function sendWorkerBuildInfo(worker) {
+  if (!worker || worker.state === 'redundant' || !windowRef?.MessageChannel) {
+    return Promise.resolve(null);
+  }
   return new Promise(resolve => {
-    const channel = new windowRef.MessageChannel();
+    let channel;
+    try {
+      channel = new windowRef.MessageChannel();
+    } catch {
+      resolve(null);
+      return;
+    }
     let settled = false;
+    let timer;
     const finish = buildId => {
       if (settled) return;
       settled = true;
-      windowRef.clearTimeout(timer);
-      channel.port1.close();
-      channel.port2.close();
-      if (sequence !== lookup || worker.state === 'redundant' ||
-          (waiting ? registration?.waiting !== worker :
-            registration?.waiting || navigatorRef?.serviceWorker?.controller !== worker)) return resolve(null);
-      if (typeof buildId !== 'string' || !/^[a-f0-9]{40}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(buildId)) {
-        identities.delete(worker);
-        publish({});
-        return resolve(null);
-      }
-      if (identity(worker) && identity(worker) !== buildId) {
-        identities.delete(worker);
-        publish({});
-        return resolve(null);
-      }
-      identities.set(worker, buildId);
-      if (!waiting && buildId !== runningBuildId) {
-        if (deferred?.worker !== worker || !deferred.target) deferred = transitionFor(worker);
-        publish({ reloadDeferred: true });
-      } else if (!waiting && deferred?.worker === worker &&
-          (deferred.target === buildId || (!deferred.target && buildId === runningBuildId))) {
-        deferred = null;
-        publish({ reloadDeferred: false });
-      } else publish({});
-      resolve(buildId);
+      if (timer !== undefined) windowRef.clearTimeout(timer);
+      try { channel.port1.close(); } catch { /* optional MessagePort cleanup */ }
+      try { channel.port2.close(); } catch { /* optional MessagePort cleanup */ }
+      resolve(typeof buildId === 'string' && BUILD_ID_PATTERN.test(buildId)
+        ? Object.freeze({ worker, buildId }) : null);
     };
-    const timer = windowRef.setTimeout(() => finish(null), 1500);
-    channel.port1.onmessage = event => finish(event.data?.buildId || null);
-    try { worker.postMessage({ type: 'ADMIN_BUILD_INFO' }, [channel.port2]); }
-    catch { finish(null); }
+    try {
+      timer = windowRef.setTimeout(() => finish(null), 1500);
+      channel.port1.onmessage = event => finish(event.data?.buildId || null);
+      worker.postMessage({ type: 'ADMIN_BUILD_INFO' }, [channel.port2]);
+    } catch {
+      finish(null);
+    }
   });
+}
+
+// Serialize all identification requests to an exact ServiceWorker object. A
+// discovery request can neither invalidate nor satisfy a later authorization
+// request; each queued caller gets its own response and never reads identity()
+// as a fallback for an unavailable response.
+function queryWorkerBuildInfo(worker, consumeEvidence = null) {
+  if (!worker) return Promise.resolve(null);
+  const previous = workerBuildInfoQueues.get(worker) || Promise.resolve();
+  const operation = previous.catch(() => undefined).then(async () => {
+    const evidence = await sendWorkerBuildInfo(worker);
+    // Keep a returned activation Promise outside the serialized query lease.
+    // The callback's synchronous part performs the authorized effect while
+    // discovery remains queued; awaiting controllerchange here would deadlock
+    // the subsequent, exact-controller identity check.
+    return {
+      value: typeof consumeEvidence === 'function' ? consumeEvidence(evidence) : evidence,
+    };
+  });
+  const tail = operation.then(() => undefined, () => undefined);
+  workerBuildInfoQueues.set(worker, tail);
+  void tail.then(() => {
+    if (workerBuildInfoQueues.get(worker) === tail) workerBuildInfoQueues.delete(worker);
+  });
+  return operation.then(result => result.value);
+}
+
+function isCurrentDiscoveryWorker(worker, role) {
+  if (!worker || worker.state === 'redundant') return false;
+  if (role === 'waiting') return registration?.waiting === worker && worker.state === 'installed';
+  return !registration?.waiting && navigatorRef?.serviceWorker?.controller === worker;
+}
+
+function forgetWorkerIdentity(worker) {
+  if (!worker) return;
+  identities.delete(worker);
+  publish({});
+}
+
+export async function refreshAdminServiceWorkerBuild({ runningBuildId = APP_BUILD_ID } = {}) {
+  const waiting = registration?.waiting || null;
+  const controller = navigatorRef?.serviceWorker?.controller || null;
+  const worker = waiting || controller;
+  if (!worker) return null;
+  const role = waiting ? 'waiting' : 'controller';
+  const evidence = await queryWorkerBuildInfo(worker);
+  if (!isCurrentDiscoveryWorker(worker, role)) return null;
+  if (!evidence || evidence.worker !== worker) {
+    forgetWorkerIdentity(worker);
+    return null;
+  }
+  if (identity(worker) && identity(worker) !== evidence.buildId) {
+    forgetWorkerIdentity(worker);
+    return null;
+  }
+
+  identities.set(worker, evidence.buildId);
+  if (role === 'controller' && evidence.buildId !== runningBuildId) {
+    if (deferred?.worker !== worker || !deferred.target) deferred = transitionFor(worker, evidence.buildId);
+    publish({ reloadDeferred: true });
+  } else if (role === 'controller' && deferred?.worker === worker &&
+      (deferred.target === evidence.buildId || (!deferred.target && evidence.buildId === runningBuildId))) {
+    deferred = null;
+    publish({ reloadDeferred: false });
+  } else publish({});
+  return evidence.buildId;
 }
 
 function handleWorkerMessage(event) {
@@ -161,6 +220,25 @@ const getReloadBlockReason = () => {
   }
 };
 const canReloadNow = () => getReloadBlockReason() === null;
+
+function isCurrentControllerTicket(ticket) {
+  return Boolean(ticket?.target)
+    && (ticket === intent || ticket === deferred)
+    && ticket.worker?.state === 'activated'
+    && ticket.worker === navigatorRef?.serviceWorker?.controller;
+}
+
+function isCurrentWaitingTicket(ticket) {
+  return Boolean(ticket?.target)
+    && ticket === intent
+    && ticket.worker?.state === 'installed'
+    && registration?.waiting === ticket.worker
+    && navigatorRef?.serviceWorker?.controller === ticket.controller;
+}
+
+function evidenceMatches(evidence, worker, target) {
+  return evidence?.worker === worker && evidence.buildId === target;
+}
 
 function checkActivationWorker() {
   if (activationWorker?.state === 'redundant') {
@@ -217,31 +295,68 @@ async function verifiedTransition(transition, { deferReloadOnFailure = false } =
 }
 
 function requestSafeReload(ticket) {
-  const reloadIfCurrent = async () => {
-    await refreshAdminServiceWorkerBuild();
-    if ((ticket !== intent && ticket !== deferred) || !ticket?.target
-      || ticket.worker?.state === 'redundant' || ticket.worker !== navigatorRef?.serviceWorker?.controller
-      || identity(ticket.worker) !== ticket.target) {
-      throw new Error('El controlador cambió o no se pudo verificar. Comprueba la actualización de nuevo.');
+  const reloadIfCurrent = () => queryWorkerBuildInfo(ticket?.worker, evidence => {
+    const current = () => isCurrentControllerTicket(ticket)
+      && evidenceMatches(evidence, ticket.worker, ticket.target);
+    if (!isCurrentControllerTicket(ticket)) {
+      throw new Error('El controlador cambió. Comprueba la actualización de nuevo.');
     }
-    return reloadNow(ticket.target);
-  };
+    if (!evidenceMatches(evidence, ticket.worker, ticket.target)) {
+      forgetWorkerIdentity(ticket.worker);
+      throw new Error('No se pudo confirmar la identidad del controlador. La recarga quedó pendiente.');
+    }
+    identities.set(ticket.worker, evidence.buildId);
+    publish({});
+    if (!current()) throw new Error('El controlador cambió. Comprueba la actualización de nuevo.');
+    if (requestedTransitions.has(ticket) && !activatedReceipts.has(ticket)) {
+      try { windowRef.lanzoBoot?.('activated', ticket.target); } catch { /* telemetry cannot block recovery */ }
+      activatedReceipts.add(ticket);
+    }
+    return reloadNow(ticket.target, current);
+  });
   return verifyPersistence
     ? verifiedTransition(reloadIfCurrent, { deferReloadOnFailure: true })
     : reloadIfCurrent();
 }
 
-function reloadNow(target) {
+function reloadNow(target, isCurrent = () => true) {
+  const clearTargetReceipt = () => {
+    try { windowRef.sessionStorage?.removeItem?.('lanzo:update-target'); } catch { /* optional receipt cleanup */ }
+  };
   if (!windowRef?.location?.reload || typeof target !== 'string' || !target) return false;
+  if (!isCurrent()) throw new Error('La transición cambió antes de recargar. Comprueba la actualización de nuevo.');
+  if (!canReloadNow()) {
+    publish({ reloadDeferred: true });
+    return false;
+  }
+  if (!isCurrent()) throw new Error('La transición cambió antes de recargar. Comprueba la actualización de nuevo.');
   if (!canReloadNow()) {
     publish({ reloadDeferred: true });
     return false;
   }
   try { windowRef.sessionStorage?.setItem('lanzo:update-target', target || ''); } catch { /* optional receipt */ }
+  if (!isCurrent()) {
+    clearTargetReceipt();
+    throw new Error('La transición cambió antes de recargar. Comprueba la actualización de nuevo.');
+  }
+  if (!canReloadNow()) {
+    clearTargetReceipt();
+    publish({ reloadDeferred: true });
+    return false;
+  }
+  if (!isCurrent()) {
+    clearTargetReceipt();
+    throw new Error('La transición cambió antes de recargar. Comprueba la actualización de nuevo.');
+  }
+  try {
+    windowRef.location.reload();
+  } catch (error) {
+    clearTargetReceipt();
+    throw error;
+  }
   deferred = null;
   publish({ reloadDeferred: false });
-  windowRef.lanzoBoot?.('reload', target);
-  windowRef.location.reload();
+  try { windowRef.lanzoBoot?.('reload', target); } catch { /* telemetry cannot block the requested reload */ }
   return true;
 }
 
@@ -289,7 +404,6 @@ function handleControllerChange() {
     && (Boolean(previousController) || skipWaitingSent || Boolean(waitingWorker));
 
   if (isUpdate) {
-    ++lookup;
     deferred = currentController ? (activationWorker === currentController ? intent : transitionFor(currentController)) : null;
   }
   waitingWorker = null;
@@ -303,12 +417,10 @@ function handleControllerChange() {
 
   if (!isUpdate) return;
 
-  if (activationPromise && (currentController !== activationWorker || !intent?.target
-      || identity(currentController) !== intent.target)) {
-    rejectCurrentActivation(new Error('Cambió el controlador o su identidad no coincide. Comprueba la versión antes de continuar.'));
+  if (activationPromise && (currentController !== activationWorker || !intent?.target)) {
+    rejectCurrentActivation(new Error('Cambió el controlador. Comprueba la versión antes de continuar.'));
     return;
   }
-  if (activationPromise) windowRef.lanzoBoot?.('activated', intent.target);
   activatedUpdateObserved = true;
   // Only the tab whose user requested the update may reload automatically.
   if (activationPromise) {
@@ -369,7 +481,7 @@ export function startAdminServiceWorker({
 }
 
 export function activateAdminServiceWorkerUpdate(expectedBuildId) {
-  if (typeof expectedBuildId !== 'string' || !/^[a-f0-9]{40}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(expectedBuildId)) {
+  if (typeof expectedBuildId !== 'string' || !BUILD_ID_PATTERN.test(expectedBuildId)) {
     return Promise.reject(new Error('No se puede activar una versión sin identidad verificada. Vuelve a comprobarla.'));
   }
   if (transitionPromise) {
@@ -388,38 +500,41 @@ export function activateAdminServiceWorkerUpdate(expectedBuildId) {
   }
   intent = ticket;
 
-  const validateTicket = async () => {
-    const assertStillSelected = () => {
-      if (intent !== ticket || ticket.target !== expectedBuildId || ticket.worker !== candidate
-        || candidate.state === 'redundant') {
-        throw new Error('La versión cambió o dejó de estar disponible. Vuelve a comprobarla.');
+  const assertTicketCurrent = () => {
+    if (intent !== ticket || ticket.target !== expectedBuildId || ticket.worker !== candidate
+      || candidate.state === 'redundant') {
+      throw new Error('La versión cambió o dejó de estar disponible. Vuelve a comprobarla.');
+    }
+    if (isDeferred) {
+      if (deferred !== ticket || !isCurrentControllerTicket(ticket)) {
+        throw new Error('El controlador cambió. Vuelve a comprobar la versión.');
       }
-      if (isDeferred) {
-        if (deferred !== ticket || navigatorRef?.serviceWorker?.controller !== candidate) {
-          throw new Error('El controlador cambió. Vuelve a comprobar la versión.');
-        }
-      } else if (registration?.waiting !== candidate
-        || navigatorRef?.serviceWorker?.controller !== ticket.controller) {
-        throw new Error('La versión en espera o el controlador cambiaron. Vuelve a comprobarla.');
-      }
-    };
-    assertStillSelected();
-    await refreshAdminServiceWorkerBuild();
-    assertStillSelected();
-    if (identity(candidate) !== expectedBuildId) {
-      throw new Error('No se pudo confirmar la identidad de esta versión. Vuelve a comprobarla.');
+    } else if (!isCurrentWaitingTicket(ticket)) {
+      throw new Error('La versión en espera o el controlador cambiaron. Vuelve a comprobarla.');
     }
   };
 
-  const run = async () => {
-    await validateTicket();
-    if (verifyPersistence) {
-      return verifiedTransition(async () => {
-        await validateTicket();
-        return activateNow(ticket, isDeferred);
-      });
+  const activateWithFreshEvidence = () => queryWorkerBuildInfo(candidate, evidence => {
+    assertTicketCurrent();
+    if (!evidenceMatches(evidence, candidate, expectedBuildId)) {
+      forgetWorkerIdentity(candidate);
+      throw new Error('No se pudo confirmar la identidad de esta versión. Vuelve a comprobarla.');
     }
-    return activateNow(ticket, isDeferred);
+    identities.set(candidate, evidence.buildId);
+    publish({});
+    assertTicketCurrent();
+    if (!canReloadNow()) {
+      throw Object.assign(new Error(getReloadBlockReason()), { code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
+    }
+    return activateNow(ticket, evidence);
+  });
+
+  const run = async () => {
+    assertTicketCurrent();
+    if (isDeferred) return requestSafeReload(ticket);
+    return verifyPersistence
+      ? verifiedTransition(activateWithFreshEvidence)
+      : activateWithFreshEvidence();
   };
   transitionPromise = run().finally(() => {
     if (intent !== ticket) return;
@@ -430,17 +545,11 @@ export function activateAdminServiceWorkerUpdate(expectedBuildId) {
   return transitionPromise;
 }
 
-function activateNow(ticket, isDeferred = false) {
+function activateNow(ticket, evidence) {
   if (activationPromise) return activationPromise;
   const candidateWorker = ticket?.worker;
-  if (!ticket?.target || ticket !== intent || identity(candidateWorker) !== ticket.target) {
+  if (!ticket?.target || ticket !== intent || !evidenceMatches(evidence, candidateWorker, ticket.target)) {
     return Promise.reject(new Error('La identidad de la versión no está verificada. Vuelve a comprobarla.'));
-  }
-  if (isDeferred) {
-    if (candidateWorker !== navigatorRef?.serviceWorker?.controller || deferred !== ticket) {
-      return Promise.reject(new Error('El controlador cambió. Vuelve a comprobar la versión.'));
-    }
-    return Promise.resolve(requestSafeReload(ticket));
   }
   if (!canReloadNow()) {
     return Promise.reject(Object.assign(
@@ -453,8 +562,7 @@ function activateNow(ticket, isDeferred = false) {
   if (registeredWaitingWorker) waitingWorker = registeredWaitingWorker;
 
   if (registeredWaitingWorker !== candidateWorker || candidateWorker.state !== 'installed'
-    || navigatorRef?.serviceWorker?.controller !== ticket.controller
-    || identity(candidateWorker) !== ticket.target || !canReloadNow()) {
+    || navigatorRef?.serviceWorker?.controller !== ticket.controller || !canReloadNow()) {
     return Promise.reject(new Error('La versión en espera cambió o dejó de ser segura. Vuelve a comprobarla.'));
   }
   const controllerNow = navigatorRef?.serviceWorker?.controller || null;
@@ -483,16 +591,16 @@ function activateNow(ticket, isDeferred = false) {
 
   if (!skipWaitingSent) {
     try {
-      if (ticket !== intent || registration?.waiting !== candidateWorker
-        || navigatorRef?.serviceWorker?.controller !== ticket.controller
-        || candidateWorker.state !== 'installed' || identity(candidateWorker) !== ticket.target
+      if (!isCurrentWaitingTicket(ticket) || !evidenceMatches(evidence, candidateWorker, ticket.target)
         || !canReloadNow()) {
         throw new Error('La versión cambió antes de activarse. Vuelve a comprobarla.');
       }
-      windowRef.lanzoBoot?.('requested', ticket.target);
+      requestedTransitions.add(ticket);
       skipWaitingSent = true;
       candidateWorker.postMessage({ type: 'SKIP_WAITING' });
+      try { windowRef.lanzoBoot?.('requested', ticket.target); } catch { /* telemetry cannot block activation */ }
     } catch (error) {
+      requestedTransitions.delete(ticket);
       rejectCurrentActivation(error);
     }
   }
@@ -505,8 +613,10 @@ export function resetAdminServiceWorkerForTests() {
   navigatorRef?.serviceWorker?.removeEventListener?.('controllerchange', handleControllerChange);
   navigatorRef?.serviceWorker?.removeEventListener?.('message', handleWorkerMessage);
   listeners.clear();
-  ++lookup;
   identities = new WeakMap();
+  workerBuildInfoQueues = new WeakMap();
+  requestedTransitions = new WeakSet();
+  activatedReceipts = new WeakSet();
   intent = deferred = transitionPromise = null;
   registration = null;
   startPromise = null;
