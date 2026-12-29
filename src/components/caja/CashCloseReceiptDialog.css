@@ -53,12 +53,20 @@
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
+  padding: 0;
   place-items: center;
   border: 1px solid var(--ui-border, #dbe2ea);
   border-radius: 11px;
   background: #fff;
   color: #17212f;
   cursor: pointer;
+}
+
+.cash-close-receipt-dialog__close svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  max-width: none;
 }
 
 .cash-close-receipt-dialog__close:hover,
