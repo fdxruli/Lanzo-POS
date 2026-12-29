@@ -732,3 +732,191 @@ describe('fresh authorization evidence for the exact worker object', () => {
     expect(h.windowTarget.location.reload).not.toHaveBeenCalled();
   });
 });
+
+describe('activation attempt ownership across timeout and delayed controller proof', () => {
+  async function startDelayedControllerProof({ expireAttempt = true } = {}) {
+    const h = createHarness({ controlled: true });
+    const workerB = makeWorker(BUILD_B, 'installed');
+    const proofPorts = [];
+    const boot = [];
+    h.windowTarget.lanzoBoot = (...event) => boot.push(event);
+    h.windowTarget.sessionStorage = { setItem: vi.fn(), removeItem: vi.fn() };
+    workerB.postMessage = vi.fn((message, ports) => {
+      if (message.type !== 'ADMIN_BUILD_INFO') return;
+      if (workerB.state === 'activated') proofPorts.push(ports?.[0]);
+      else ports?.[0]?.postMessage({ buildId: BUILD_B });
+    });
+    h.registration.waiting = workerB;
+    await startAdminServiceWorker(h);
+    await refreshAdminServiceWorkerBuild();
+    setAdminServiceWorkerReloadGuard(() => true);
+
+    const activation = activateAdminServiceWorkerUpdate(BUILD_B);
+    const outcome = activation.then(value => ({ value }), error => ({ error }));
+    await vi.waitFor(() => expect(workerB.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
+    h.registration.waiting = null;
+    h.registration.active = workerB;
+    h.serviceWorker.controller = workerB;
+    workerB.state = 'activated';
+    h.serviceWorker.dispatch('controllerchange');
+    await vi.waitFor(() => expect(proofPorts).toHaveLength(1));
+
+    const timeout = h.windowTarget.setTimeout.mock.calls.find(([, delay]) => delay === 20_000)?.[0];
+    expect(timeout).toBeTypeOf('function');
+    if (expireAttempt) {
+      timeout();
+      expect((await outcome).error?.message).toMatch(/tiempo/i);
+    }
+    return { ...h, workerB, proofPorts, boot, activation, outcome, timeout };
+  }
+
+  it('drops a late valid B proof after timeout, then permits one explicit retry', async () => {
+    const h = await startDelayedControllerProof();
+    h.proofPorts[0].postMessage({ buildId: BUILD_B });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.windowTarget.location.reload).not.toHaveBeenCalled();
+    expect(h.boot).toEqual([['requested', BUILD_B]]);
+
+    const retry = activateAdminServiceWorkerUpdate(BUILD_B);
+    const retryOutcome = retry.then(value => ({ value }), error => ({ error }));
+    await vi.waitFor(() => expect(h.proofPorts).toHaveLength(2));
+    h.proofPorts[1].postMessage({ buildId: BUILD_B });
+    expect(await retryOutcome).toEqual({ value: true });
+    expect(h.windowTarget.location.reload).toHaveBeenCalledOnce();
+    expect(h.boot).toEqual([
+      ['requested', BUILD_B], ['activated', BUILD_B], ['reload', BUILD_B],
+    ]);
+  });
+
+  it('does not double reload when the explicit retry overlaps the old controller proof', async () => {
+    const h = await startDelayedControllerProof();
+    const retry = activateAdminServiceWorkerUpdate(BUILD_B);
+    const retryOutcome = retry.then(value => ({ value }), error => ({ error }));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.proofPorts).toHaveLength(1);
+
+    h.proofPorts[0].postMessage({ buildId: BUILD_B });
+    await vi.waitFor(() => expect(h.proofPorts).toHaveLength(2));
+    h.proofPorts[1].postMessage({ buildId: BUILD_B });
+    expect(await retryOutcome).toEqual({ value: true });
+    expect(h.windowTarget.location.reload).toHaveBeenCalledOnce();
+    expect(h.boot).toEqual([
+      ['requested', BUILD_B], ['activated', BUILD_B], ['reload', BUILD_B],
+    ]);
+  });
+
+  it('does not let an expired timeout callback reject a newer worker activation', async () => {
+    const h = createHarness({ controlled: true });
+    const workerB = makeWorker(BUILD_B, 'installed');
+    const workerC = makeWorker(BUILD_C, 'installed');
+    h.registration.waiting = workerB;
+    await startAdminServiceWorker(h);
+    await refreshAdminServiceWorkerBuild();
+    setAdminServiceWorkerReloadGuard(() => true);
+
+    const first = activateAdminServiceWorkerUpdate(BUILD_B);
+    const firstOutcome = first.then(value => ({ value }), error => ({ error }));
+    await vi.waitFor(() => expect(workerB.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
+    const oldTimeout = h.windowTarget.setTimeout.mock.calls.find(([, delay]) => delay === 20_000)?.[0];
+    oldTimeout();
+    expect((await firstOutcome).error?.message).toMatch(/tiempo/i);
+
+    h.registration.waiting = workerC;
+    const second = activateAdminServiceWorkerUpdate(BUILD_C);
+    const secondOutcome = second.then(value => ({ value }), error => ({ error }));
+    let secondSettled = false;
+    secondOutcome.then(() => { secondSettled = true; });
+    await vi.waitFor(() => expect(workerC.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
+    oldTimeout();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(secondSettled).toBe(false);
+
+    h.registration.waiting = null;
+    h.registration.active = workerC;
+    h.serviceWorker.controller = workerC;
+    workerC.state = 'activated';
+    h.serviceWorker.dispatch('controllerchange');
+    expect(await secondOutcome).toEqual({ value: true });
+    expect(h.windowTarget.location.reload).toHaveBeenCalledOnce();
+  });
+
+  it('invalidates the late B proof when another controller wins the transition', async () => {
+    const h = await startDelayedControllerProof({ expireAttempt: false });
+    const otherController = makeWorker(BUILD_C, 'activated');
+    h.registration.active = otherController;
+    h.serviceWorker.controller = otherController;
+    h.serviceWorker.dispatch('controllerchange');
+    await expect(h.activation).rejects.toThrow(/controlador/i);
+    h.proofPorts[0].postMessage({ buildId: BUILD_B });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.windowTarget.location.reload).not.toHaveBeenCalled();
+    expect(h.boot).toEqual([['requested', BUILD_B]]);
+  });
+
+  it('does not activate after persistence verification times out and resolves late', async () => {
+    const h = createHarness({ controlled: true });
+    const workerB = makeWorker(BUILD_B, 'installed');
+    const verification = Promise.withResolvers();
+    const boot = [];
+    h.windowTarget.lanzoBoot = (...event) => boot.push(event);
+    h.registration.waiting = workerB;
+    await startAdminServiceWorker(h);
+    await refreshAdminServiceWorkerBuild();
+    setAdminServiceWorkerReloadGuard(() => true, () => verification.promise);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const activation = activateAdminServiceWorkerUpdate(BUILD_B);
+      const outcome = activation.then(value => ({ value }), error => ({ error }));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await outcome).toMatchObject({
+        error: { code: 'ADMIN_UPDATE_OPERATION_ACTIVE' },
+      });
+      verification.resolve(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(workerB.postMessage).not.toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+      expect(h.windowTarget.location.reload).not.toHaveBeenCalled();
+      expect(boot).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects a real 20-second timeout before a late controller proof can reload', async () => {
+    const h = createHarness({ controlled: true });
+    const workerB = makeWorker(BUILD_B, 'installed');
+    const proofPorts = [];
+    const boot = [];
+    h.windowTarget.setTimeout = globalThis.setTimeout.bind(globalThis);
+    h.windowTarget.clearTimeout = globalThis.clearTimeout.bind(globalThis);
+    h.windowTarget.lanzoBoot = (...event) => boot.push(event);
+    workerB.postMessage = vi.fn((message, ports) => {
+      if (message.type !== 'ADMIN_BUILD_INFO') return;
+      if (workerB.state === 'activated') proofPorts.push(ports?.[0]);
+      else ports?.[0]?.postMessage({ buildId: BUILD_B });
+    });
+    h.registration.waiting = workerB;
+    await startAdminServiceWorker(h);
+    await refreshAdminServiceWorkerBuild();
+    setAdminServiceWorkerReloadGuard(() => true);
+    const startedAt = Date.now();
+    const activation = activateAdminServiceWorkerUpdate(BUILD_B);
+    const outcome = activation.then(value => ({ value }), error => ({ error }));
+    await vi.waitFor(() => expect(workerB.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }));
+
+    const remaining = Math.max(0, 19_300 - (Date.now() - startedAt));
+    await new Promise(resolve => setTimeout(resolve, remaining));
+    h.registration.waiting = null;
+    h.registration.active = workerB;
+    h.serviceWorker.controller = workerB;
+    workerB.state = 'activated';
+    h.serviceWorker.dispatch('controllerchange');
+    await vi.waitFor(() => expect(proofPorts).toHaveLength(1));
+    await new Promise(resolve => setTimeout(resolve, 800));
+    expect((await outcome).error?.message).toMatch(/tiempo/i);
+    proofPorts[0].postMessage({ buildId: BUILD_B });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.windowTarget.location.reload).not.toHaveBeenCalled();
+    expect(boot).toEqual([['requested', BUILD_B]]);
+  }, 30_000);
+});

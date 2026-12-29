@@ -7,11 +7,9 @@ const BUILD_ID_PATTERN = /^[a-f0-9]{40}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
 let registration = null;
 let startPromise = null;
 let waitingWorker = null;
-let activationPromise = null;
-let resolveActivation = null;
-let rejectActivation = null;
-let activationTimeout = null;
-let activationWorker = null;
+let activationAttempt = null;
+let updateAttempt = null;
+let updateAttemptSequence = 0;
 let intent = null;
 let transitionPromise = null;
 let deferred = null;
@@ -195,8 +193,10 @@ export async function refreshAdminServiceWorkerBuild({ runningBuildId = APP_BUIL
 }
 
 function handleWorkerMessage(event) {
-  if ((event.source && event.source !== activationWorker) || event.data?.type !== 'ADMIN_UPDATE_BLOCKED' || !activationPromise) return;
-  rejectCurrentActivation(Object.assign(new Error(
+  const attempt = activationAttempt;
+  if ((event.source && event.source !== attempt?.worker) || event.data?.type !== 'ADMIN_UPDATE_BLOCKED'
+      || !isCurrentActivationAttempt(attempt)) return;
+  rejectCurrentActivation(attempt, Object.assign(new Error(
     'Cierra las otras pestañas o ventanas de LANZO POS para actualizar. Puedes seguir trabajando.'
   ), { code: 'ADMIN_UPDATE_OTHER_WINDOWS' }));
 }
@@ -240,38 +240,62 @@ function evidenceMatches(evidence, worker, target) {
   return evidence?.worker === worker && evidence.buildId === target;
 }
 
-function checkActivationWorker() {
-  if (activationWorker?.state === 'redundant') {
-    rejectCurrentActivation(new Error('La versión en espera dejó de estar disponible.'));
+function isCurrentUpdateAttempt(attempt, ticket = attempt?.ticket) {
+  return Boolean(attempt?.active && updateAttempt === attempt && attempt.ticket === ticket);
+}
+
+function isCurrentActivationAttempt(attempt) {
+  return Boolean(attempt?.active && activationAttempt === attempt
+    && attempt.owner?.activation === attempt
+    && isCurrentUpdateAttempt(attempt.owner, attempt.ticket));
+}
+
+function clearActivationResources(attempt) {
+  if (!attempt || !windowRef) return;
+  if (attempt.stateListener) attempt.worker?.removeEventListener?.('statechange', attempt.stateListener);
+  if (attempt.timer !== null && attempt.timer !== undefined) windowRef.clearTimeout(attempt.timer);
+  attempt.timer = null;
+}
+
+function finishUpdateAttempt(attempt) {
+  if (!attempt) return;
+  attempt.active = false;
+  if (attempt.activation?.active) {
+    attempt.activation.active = false;
+    clearActivationResources(attempt.activation);
+    if (activationAttempt === attempt.activation) activationAttempt = null;
   }
+  if (updateAttempt !== attempt) return;
+  updateAttempt = null;
+  if (intent === attempt.ticket) intent = null;
+  if (transitionPromise === attempt.promise) transitionPromise = null;
+  publish({});
 }
 
-function clearActivationTimer() {
-  activationWorker?.removeEventListener?.('statechange', checkActivationWorker);
-  if (activationTimeout === null || activationTimeout === undefined || !windowRef) return;
-  windowRef.clearTimeout(activationTimeout);
-  activationTimeout = null;
+function settleActivationAttempt(attempt, outcome, value) {
+  if (!isCurrentActivationAttempt(attempt)) return false;
+  attempt.active = false;
+  clearActivationResources(attempt);
+  if (activationAttempt === attempt) activationAttempt = null;
+  if (outcome === 'reject') skipWaitingSent = false;
+  finishUpdateAttempt(attempt.owner);
+  if (outcome === 'resolve') attempt.resolve?.(value);
+  else attempt.reject?.(value);
+  return true;
 }
 
-function resolveCurrentActivation(reloaded) {
-  const resolve = resolveActivation;
-  clearActivationTimer();
-  activationPromise = null;
-  activationWorker = null;
-  resolveActivation = null;
-  rejectActivation = null;
-  resolve?.(reloaded);
+function resolveCurrentActivation(attempt, reloaded) {
+  return settleActivationAttempt(attempt, 'resolve', reloaded);
 }
 
-function rejectCurrentActivation(error) {
-  const reject = rejectActivation;
-  clearActivationTimer();
-  activationPromise = null;
-  activationWorker = null;
-  resolveActivation = null;
-  rejectActivation = null;
-  skipWaitingSent = false;
-  reject?.(error);
+function rejectCurrentActivation(attempt, error) {
+  return settleActivationAttempt(attempt, 'reject', error);
+}
+
+function checkActivationWorker(attempt) {
+  if (isCurrentActivationAttempt(attempt) && attempt.worker?.state === 'redundant') {
+    rejectCurrentActivation(attempt, new Error('La versión en espera dejó de estar disponible.'));
+  }
 }
 
 // Keep the synchronous guard as the last check after every async read.
@@ -294,10 +318,20 @@ async function verifiedTransition(transition, { deferReloadOnFailure = false } =
   return transition();
 }
 
-function requestSafeReload(ticket) {
-  const reloadIfCurrent = () => queryWorkerBuildInfo(ticket?.worker, evidence => {
-    const current = () => isCurrentControllerTicket(ticket)
+function requestSafeReload(ticket, owner, activation = null) {
+  const isOwnerCurrent = () => isCurrentUpdateAttempt(owner, ticket)
+    && (!activation || (activation.owner === owner && isCurrentActivationAttempt(activation)));
+  const assertOwnerCurrent = () => {
+    if (!isOwnerCurrent()) {
+      throw new Error('El intento de actualización venció. Comprueba de nuevo antes de recargar.');
+    }
+  };
+  const reloadIfCurrent = () => {
+    assertOwnerCurrent();
+    return queryWorkerBuildInfo(ticket?.worker, evidence => {
+    const current = () => isOwnerCurrent() && isCurrentControllerTicket(ticket)
       && evidenceMatches(evidence, ticket.worker, ticket.target);
+    assertOwnerCurrent();
     if (!isCurrentControllerTicket(ticket)) {
       throw new Error('El controlador cambió. Comprueba la actualización de nuevo.');
     }
@@ -313,7 +347,8 @@ function requestSafeReload(ticket) {
       activatedReceipts.add(ticket);
     }
     return reloadNow(ticket.target, current);
-  });
+    });
+  };
   return verifyPersistence
     ? verifiedTransition(reloadIfCurrent, { deferReloadOnFailure: true })
     : reloadIfCurrent();
@@ -388,7 +423,9 @@ function watchInstallingWorker(worker) {
       publish({ installing: false, waiting: false, active: true, error: false });
     } else if (worker.state === 'redundant') {
       if (waitingWorker === worker) waitingWorker = null;
-      if (activationWorker === worker) rejectCurrentActivation(new Error('La versión en espera dejó de estar disponible.'));
+      if (activationAttempt?.worker === worker) {
+        rejectCurrentActivation(activationAttempt, new Error('La versión en espera dejó de estar disponible.'));
+      }
       publish({ installing: false, waiting: Boolean(registration?.waiting), error: true });
     }
   };
@@ -400,11 +437,14 @@ function watchInstallingWorker(worker) {
 function handleControllerChange() {
   const previousController = currentController;
   currentController = navigatorRef?.serviceWorker?.controller || null;
+  const activeAttempt = isCurrentActivationAttempt(activationAttempt) ? activationAttempt : null;
   const isUpdate = previousController !== currentController
     && (Boolean(previousController) || skipWaitingSent || Boolean(waitingWorker));
 
   if (isUpdate) {
-    deferred = currentController ? (activationWorker === currentController ? intent : transitionFor(currentController)) : null;
+    deferred = currentController
+      ? (activeAttempt?.worker === currentController ? activeAttempt.ticket : transitionFor(currentController))
+      : null;
   }
   waitingWorker = null;
   publish({
@@ -417,17 +457,19 @@ function handleControllerChange() {
 
   if (!isUpdate) return;
 
-  if (activationPromise && (currentController !== activationWorker || !intent?.target)) {
-    rejectCurrentActivation(new Error('Cambió el controlador. Comprueba la versión antes de continuar.'));
+  if (activeAttempt && (currentController !== activeAttempt.worker || intent !== activeAttempt.ticket
+      || !activeAttempt.ticket?.target)) {
+    rejectCurrentActivation(activeAttempt, new Error('Cambió el controlador. Comprueba la versión antes de continuar.'));
     return;
   }
   activatedUpdateObserved = true;
   // Only the tab whose user requested the update may reload automatically.
-  if (activationPromise) {
-    const ticket = intent;
-    Promise.resolve(requestSafeReload(ticket)).then(
-      resolveCurrentActivation,
-      rejectCurrentActivation,
+  if (activeAttempt) {
+    const ticket = activeAttempt.ticket;
+    const owner = activeAttempt.owner;
+    Promise.resolve(requestSafeReload(ticket, owner, activeAttempt)).then(
+      reloaded => resolveCurrentActivation(activeAttempt, reloaded),
+      error => rejectCurrentActivation(activeAttempt, error),
     );
   }
   else publish({ reloadDeferred: true });
@@ -485,7 +527,7 @@ export function activateAdminServiceWorkerUpdate(expectedBuildId) {
     return Promise.reject(new Error('No se puede activar una versión sin identidad verificada. Vuelve a comprobarla.'));
   }
   if (transitionPromise) {
-    return intent?.target === expectedBuildId
+    return updateAttempt?.ticket?.target === expectedBuildId
       ? transitionPromise
       : Promise.reject(new Error('La versión disponible cambió. Vuelve a comprobarla.'));
   }
@@ -498,12 +540,21 @@ export function activateAdminServiceWorkerUpdate(expectedBuildId) {
   if (ticket.target !== expectedBuildId) {
     return Promise.reject(new Error('La versión disponible cambió. Vuelve a comprobarla.'));
   }
+  const owner = {
+    id: ++updateAttemptSequence,
+    ticket,
+    active: true,
+    activation: null,
+    promise: null,
+  };
+  updateAttempt = owner;
   intent = ticket;
 
   const assertTicketCurrent = () => {
-    if (intent !== ticket || ticket.target !== expectedBuildId || ticket.worker !== candidate
+    if (!isCurrentUpdateAttempt(owner, ticket) || intent !== ticket
+      || ticket.target !== expectedBuildId || ticket.worker !== candidate
       || candidate.state === 'redundant') {
-      throw new Error('La versión cambió o dejó de estar disponible. Vuelve a comprobarla.');
+      throw new Error('El intento venció o la versión dejó de estar disponible. Vuelve a comprobarla.');
     }
     if (isDeferred) {
       if (deferred !== ticket || !isCurrentControllerTicket(ticket)) {
@@ -526,29 +577,30 @@ export function activateAdminServiceWorkerUpdate(expectedBuildId) {
     if (!canReloadNow()) {
       throw Object.assign(new Error(getReloadBlockReason()), { code: 'ADMIN_UPDATE_OPERATION_ACTIVE' });
     }
-    return activateNow(ticket, evidence);
+    return activateNow(ticket, evidence, owner);
   });
 
   const run = async () => {
     assertTicketCurrent();
-    if (isDeferred) return requestSafeReload(ticket);
+    if (isDeferred) return requestSafeReload(ticket, owner);
     return verifyPersistence
       ? verifiedTransition(activateWithFreshEvidence)
       : activateWithFreshEvidence();
   };
-  transitionPromise = run().finally(() => {
-    if (intent !== ticket) return;
-    intent = null;
-    transitionPromise = null;
-    publish({});
-  });
+  transitionPromise = run().finally(() => finishUpdateAttempt(owner));
+  owner.promise = transitionPromise;
   return transitionPromise;
 }
 
-function activateNow(ticket, evidence) {
-  if (activationPromise) return activationPromise;
+function activateNow(ticket, evidence, owner) {
+  if (activationAttempt) {
+    return activationAttempt.owner === owner
+      ? activationAttempt.promise
+      : Promise.reject(new Error('Ya hay otro intento de activación en curso.'));
+  }
   const candidateWorker = ticket?.worker;
-  if (!ticket?.target || ticket !== intent || !evidenceMatches(evidence, candidateWorker, ticket.target)) {
+  if (!isCurrentUpdateAttempt(owner, ticket) || !ticket?.target || ticket !== intent
+      || !evidenceMatches(evidence, candidateWorker, ticket.target)) {
     return Promise.reject(new Error('La identidad de la versión no está verificada. Vuelve a comprobarla.'));
   }
   if (!canReloadNow()) {
@@ -577,21 +629,34 @@ function activateNow(ticket, evidence) {
   if (candidateWorker.state === 'activated' || activationAlreadyCompleted) {
     return Promise.reject(new Error('La activación cambió de estado. Comprueba de nuevo antes de continuar.'));
   }
-  activationWorker = candidateWorker;
   skipWaitingSent = false;
-  activationPromise = new Promise((resolve, reject) => {
-    resolveActivation = resolve;
-    rejectActivation = reject;
-    activationTimeout = windowRef.setTimeout(() => {
-      rejectCurrentActivation(new Error('La activación del Service Worker agotó el tiempo de espera.'));
-    }, ACTIVATION_TIMEOUT_MS);
+  const attempt = {
+    owner,
+    ticket,
+    worker: candidateWorker,
+    active: true,
+    timer: null,
+    stateListener: null,
+    promise: null,
+    resolve: null,
+    reject: null,
+  };
+  attempt.promise = new Promise((resolve, reject) => {
+    attempt.resolve = resolve;
+    attempt.reject = reject;
   });
-  activationWorker.addEventListener?.('statechange', checkActivationWorker);
-  const pendingActivation = activationPromise;
+  owner.activation = attempt;
+  activationAttempt = attempt;
+  attempt.timer = windowRef.setTimeout(() => {
+    rejectCurrentActivation(attempt, new Error('La activación del Service Worker agotó el tiempo de espera.'));
+  }, ACTIVATION_TIMEOUT_MS);
+  attempt.stateListener = () => checkActivationWorker(attempt);
+  candidateWorker.addEventListener?.('statechange', attempt.stateListener);
 
   if (!skipWaitingSent) {
     try {
-      if (!isCurrentWaitingTicket(ticket) || !evidenceMatches(evidence, candidateWorker, ticket.target)
+      if (!isCurrentActivationAttempt(attempt) || !isCurrentWaitingTicket(ticket)
+        || !evidenceMatches(evidence, candidateWorker, ticket.target)
         || !canReloadNow()) {
         throw new Error('La versión cambió antes de activarse. Vuelve a comprobarla.');
       }
@@ -601,15 +666,18 @@ function activateNow(ticket, evidence) {
       try { windowRef.lanzoBoot?.('requested', ticket.target); } catch { /* telemetry cannot block activation */ }
     } catch (error) {
       requestedTransitions.delete(ticket);
-      rejectCurrentActivation(error);
+      rejectCurrentActivation(attempt, error);
     }
   }
 
-  return pendingActivation;
+  return attempt.promise;
 }
 
 export function resetAdminServiceWorkerForTests() {
-  clearActivationTimer();
+  if (activationAttempt) {
+    activationAttempt.active = false;
+    clearActivationResources(activationAttempt);
+  }
   navigatorRef?.serviceWorker?.removeEventListener?.('controllerchange', handleControllerChange);
   navigatorRef?.serviceWorker?.removeEventListener?.('message', handleWorkerMessage);
   listeners.clear();
@@ -617,15 +685,11 @@ export function resetAdminServiceWorkerForTests() {
   workerBuildInfoQueues = new WeakMap();
   requestedTransitions = new WeakSet();
   activatedReceipts = new WeakSet();
-  intent = deferred = transitionPromise = null;
+  intent = deferred = transitionPromise = updateAttempt = activationAttempt = null;
+  updateAttemptSequence = 0;
   registration = null;
   startPromise = null;
   waitingWorker = null;
-  activationPromise = null;
-  resolveActivation = null;
-  rejectActivation = null;
-  activationTimeout = null;
-  activationWorker = null;
   skipWaitingSent = false;
   currentController = null;
   activatedUpdateObserved = false;
