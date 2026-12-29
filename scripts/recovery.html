@@ -4,40 +4,140 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Recuperar aplicación · Lanzo POS</title>
 <style>
-:root{color-scheme:light dark;--bg:#eef5f4;--paper:#fff;--ink:#153433;--accent:#01665b}
-@media(prefers-color-scheme:dark){:root{--bg:#0d1d22;--paper:#172d32;--ink:#ebfaf9;--accent:#75ead0}}
-body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.55 system-ui;padding:max(1rem,env(safe-area-inset-top)) max(.75rem,env(safe-area-inset-right)) max(2rem,env(safe-area-inset-bottom)) max(.75rem,env(safe-area-inset-left))}
-main{max-width:34rem;margin:4vh auto;overflow-wrap:anywhere}
-header,summary{color:var(--accent);font-weight:700}
-header{letter-spacing:.12em}
-h1{font-size:clamp(1.55rem,5vw,2.2rem);line-height:1.15}
-section,details{padding:clamp(1rem,4vw,1.6rem);border-radius:1.25rem;background:var(--paper);margin:1rem 0}
-h2{font-size:1.2rem;margin:0}
-button,a,textarea{display:block;width:100%;box-sizing:border-box;color:var(--accent);background:transparent;border:1px solid;border-radius:.8rem;padding:.8rem;margin-top:.8rem;text-align:center;font:inherit;font-weight:650;cursor:pointer;text-decoration:none}
-#repair{background:var(--accent);color:var(--paper)}
-button:disabled{opacity:.6;cursor:wait}
-summary{cursor:pointer;padding:.65rem 0}
-textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;color:inherit}
-:focus-visible{outline:3px solid #d57819;outline-offset:3px}
+:root{color-scheme:dark;--line:#29433f;--mint:#79efbf;--dim:#b1c7c3;--panel:#122622;--pad:clamp(1.15rem,2.5vw,2rem)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#091916;color:#f5fff9;font:1rem/1.45 system-ui;overflow-wrap:anywhere;padding:env(safe-area-inset-top) env(safe-area-inset-right) max(2rem,env(safe-area-inset-bottom)) env(safe-area-inset-left)}
+header{border-bottom:1px solid var(--line)}
+main,header div{width:min(91%,calc(100% - 8vw),77rem);margin:auto}
+header div,.bar,button,a,.protect,#badge,dt{display:flex;align-items:center;gap:.65rem}
+header div{min-height:72px;font-size:1.1rem;font-weight:750}
+header span{margin-left:.6rem;padding-left:1.2rem;border-left:1px solid var(--line);color:var(--dim);font-size:.95rem;font-weight:400}
+#network,#badge{font-size:.82rem;font-weight:650;border-radius:2rem;padding:.35rem .78rem;background:#16372d;color:var(--mint)}
+#network{margin-left:auto;text-align:center}
+#network:before{content:"● ";font-size:.75rem}
+.bar{justify-content:space-between;margin:2rem 0}
+h1,h2,p,dl,ol,dd{margin:0}
+h1,h2{line-height:1.2;letter-spacing:-.025em}
+h1{font-size:clamp(1.65rem,3.2vw,2.5rem)}
+h2{font-size:1.22rem}
+.grid,aside{display:grid;gap:1.25rem;align-content:start}
+.grid{grid-template-columns:minmax(0,29fr) minmax(22rem,17fr);gap:1.5rem;align-items:start}
+article,section,button,a{background:var(--panel);border:1px solid var(--line);border-radius:1.25rem}
+section{padding:1.4rem}
+.hero{border-radius:1.2rem 1.2rem 0 0;background:linear-gradient(105deg,#123e36,#106550);padding:1.55rem var(--pad) 2rem;display:grid;grid-template-columns:1fr 32%;align-items:center;position:relative}
+#badge{color:#ffdf99;background:#314534;width:fit-content;gap:.4rem}
+#title{font-size:clamp(1.5rem,2.65vw,2.15rem);margin:1rem 0 .7rem}
+#intro{color:#d4f5e8;font-size:1.05rem;max-width:37ch}
+#art{max-width:12rem;position:absolute;right:4%;width:28%}
+#symbol{stroke:#073d30;stroke-width:14;stroke-linecap:round;stroke-linejoin:round;fill:none}
+[data-tone=caution] .hero{background:linear-gradient(110deg,#193b35,#375448)}
+[data-tone=neutral] #badge{background:#14342c;color:var(--mint)}
+ol{list-style:none;padding:1.65rem var(--pad);counter-reset:steps}
+li{position:relative;padding-left:2.9rem;counter-increment:steps;color:var(--dim);font-size:.94rem}
+li+li{margin-top:2rem}
+li:before{content:counter(steps);position:absolute;left:0;top:0;width:2rem;line-height:2rem;border-radius:50%;text-align:center;color:var(--mint);background:#194538;font-weight:700}
+li:not(:last-child):after{content:"";position:absolute;left:1rem;top:2.2rem;bottom:-1.8rem;border-left:1px solid #366157}
+strong{display:block;color:#f5fff9;font-size:1.14rem;margin-bottom:.2rem}
+.protect{border-top:1px solid var(--line);padding:1.45rem 0;color:var(--mint);margin:0 var(--pad);font-weight:550}
+svg{flex:none}
+dl{margin-top:.65rem}
+dl div{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.92rem 0;font-size:.92rem}
+dl div+div{border-top:1px solid var(--line)}
+dt,section p{color:var(--dim)}
+dd{text-align:right;font-weight:600;font-size:.88rem;max-width:55%}
+dt svg{color:var(--mint);width:1.15rem;height:1.15rem}
+section p{font-size:.9rem;margin-top:.6rem}
+button,a,summary{font:600 .94rem/1.35 system-ui;cursor:pointer;min-height:44px;color:var(--mint);text-align:center}
+button,a{padding:.75rem 1rem;justify-content:center;text-decoration:none;border-radius:.8rem}
+button:hover,a:hover{border-color:var(--mint)}
+button:disabled{cursor:wait;opacity:.7}
+[hidden]{display:none}
+#refresh{color:inherit}
+#refresh svg{color:var(--mint)}
+#actions:has(:not([hidden])){margin-bottom:1.4rem}
+#actions{display:grid;gap:.7rem;margin:0 var(--pad)}
+#retry{order:-1}
+#actions:not(.primary) #retry{order:1}
+#repair,.primary #retry,#copy{background:var(--mint);color:#093528;font-weight:700}
+.primary #repair,body:has(#actions :not([hidden])) #copy{background:transparent;color:var(--mint);border-color:#518375}
+#copy{width:100%;margin-top:1rem}
+summary{padding:.8rem 0}
+textarea{width:100%;height:17rem;background:#091916;padding:.7rem;font:1rem/1.5 monospace;border-radius:.6rem}
+:focus-visible{outline:3px solid #ffdf99;outline-offset:3px}
+#message:not(:empty){margin:1rem var(--pad);color:#ffdf99}
+#result:empty{margin:0}
+@media(min-width:1200px){main,header div{width:min(88.125%,77rem)}}
+@media(max-width:940px){.grid{grid-template-columns:1fr}main,header div{max-width:43rem}}
+@media(max-width:610px){
+ header span,#refresh span{display:none}
+ header div{min-height:64px;font-size:1rem}
+ #network{font-size:.75rem}
+ #refresh{padding:.6rem;flex:none;width:44px}
+ .bar{margin:1.25rem 0}
+ h1{font-size:clamp(1.35rem,6.85vw,1.75rem)}
+ .hero{display:block;padding-block:1.3rem}
+ #art{width:21%;max-width:4.6rem;top:.45rem;right:3%}
+ #badge{max-width:76%}
+ #intro,li,dl div{font-size:.885rem}
+ #title{margin-top:1.45rem;font-size:1.48rem}
+ strong{font-size:1rem}
+ li+li{margin-top:1.3rem}
+ li:not(:last-child):after{bottom:-1.1rem}
+ .protect{font-size:.85rem;padding:1rem 0}
+ section{padding:var(--pad)}
+}
+@media(max-width:355px){header div{font-size:.86rem;gap:.4rem}#network{font-size:.7rem;padding:.35rem .5rem}#art{display:none}#badge{max-width:100%}}
 </style>
+<header><div>
+<svg width="30" height="30" aria-hidden="true"><path d="M0 0H10V20H30L24 30H0ZM14 0H24V16H14Z" fill="#79efbf"/></svg>
+LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red sin verificar</b>
+</div></header>
 <main>
-<header>LANZO POS</header>
-<h1>Recuperar aplicación</h1>
-<p>Esta herramienta conserva tus ventas y datos locales. Si quedó un cobro pendiente, verifica su resultado antes de repetirlo.</p>
-<section>
-<h2 id="network">Estado de la instalación</h2>
-<p role="status" id="message">Revisando archivos y almacenamiento… Si no avanza, vuelve a abrir esta página con conexión.</p>
-<button id="repair" disabled>Reparar aplicación</button>
-<a href="/">Reintentar inicio</a>
-<button id="refresh">Revisar de nuevo</button>
+<div class="bar"><h1>Recuperar aplicación</h1>
+<button id="refresh" aria-label="Revisar de nuevo" disabled><svg width="22" height="22" aria-hidden="true"><path d="M20 10A8.4 8.4 0 1 0 19 17M20 4V10H14" fill="none" stroke="currentColor" stroke-width="2"/></svg><span>Revisar de nuevo</span></button></div>
+<div class="grid">
+<article>
+<div class="hero">
+<div>
+<div id="badge"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6V12L16 14"/></svg><span id="label">Revisión</span></div>
+<h2 id="title" aria-live="polite">Comprobando el inicio</h2>
+<p id="intro">Si la revisión no avanza, vuelve a abrir esta página con conexión. Verifica cualquier cobro dudoso antes de repetirlo.</p>
+</div>
+<svg id="art" aria-hidden="true" viewBox="-100 -100 200 200">
+<defs><linearGradient id="tile" x2=".6" y2="1"><stop stop-color="#d6ffe7"/><stop offset="1" stop-color="#50efad"/></linearGradient></defs>
+<circle r="81" fill="none" stroke="#99ffcf" opacity=".17" stroke-dasharray="3 6"/>
+<circle r="91" fill="none" stroke="#99ffcf" opacity=".17" stroke-dasharray="3 6"/>
+<rect transform="translate(0 42) scale(1 .53) rotate(45)" x="-57" y="-57" width="114" height="114" rx="15" fill="#147860" stroke="#94ffd9" stroke-width="2"/>
+<rect transform="translate(0 23) scale(1 .53) rotate(45)" x="-57" y="-57" width="114" height="114" rx="15" fill="#22ae81" stroke="#94ffd9" stroke-width="2"/>
+<rect transform="translate(0 4) scale(1 .53) rotate(45)" x="-57" y="-57" width="114" height="114" rx="15" fill="url(#tile)" stroke="#94ffd9" stroke-width="2"/>
+<path transform="translate(-78 -47)" d="M0 -8L2 -2L8 0L2 2L0 8L-2 2L-8 0L-2 -2Z" fill="#b8ffde"/>
+<path transform="translate(63 -61)" d="M0 -8L2 -2L8 0L2 2L0 8L-2 2L-8 0L-2 -2Z" fill="#b8ffde"/>
+<path transform="translate(87 25)" d="M0 -8L2 -2L8 0L2 2L0 8L-2 2L-8 0L-2 -2Z" fill="#b8ffde"/>
+<path transform="translate(-69 65)" d="M0 -8L2 -2L8 0L2 2L0 8L-2 2L-8 0L-2 -2Z" fill="#b8ffde"/>
+<path id="symbol" d="M0 4V-55M-23 -32L0 -55L23 -32"/>
+</svg>
+</div>
+<ol id="steps" role="list"></ol>
+<div id="actions"><button hidden disabled id="repair">Reparar aplicación</button></div>
+<p role="status" id="message"></p>
+<p class="protect"><svg width="22" height="24" aria-hidden="true"><path d="M11 2L20 6V11Q20 18 11 22Q2 18 2 11V6ZM7 11L10 14L16 8" fill="none" stroke="currentColor" stroke-width="2"/></svg>No borres los datos ni desinstales Lanzo.</p>
+</article>
+<aside>
+<section><h2 id="state">Estado de la aplicación</h2><dl id="facts"></dl>
+<details id="extra" hidden><summary>Ver más comprobaciones</summary><dl id="checks"></dl>
+<p>Presencia y tipo de archivo local. Las respuestas HEAD bajo el controlador no acreditan integridad. El almacenamiento no confirma ventas ni sincronización.</p></details>
 </section>
-<details id="support">
-<summary>Diagnóstico para soporte</summary>
-<p>Solo información técnica. No se comprueba el contenido de tus bases de datos. Comparte el informe solo con soporte.</p>
-<textarea readonly aria-label="Informe técnico" id="report"></textarea>
-<button id="copy">Copiar diagnóstico</button>
+<section><h2>Diagnóstico para soporte</h2>
+<p>Comparte el informe solo con soporte.</p>
+<button id="copy" disabled><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="7" y="7" width="11" height="11" rx="2"/><path d="M4 13H2V2H13V4"/></svg>Copiar diagnóstico</button>
 <p role="status" id="result"></p>
+<details id="support"><summary>Ver informe completo</summary>
+<textarea readonly aria-label="Informe técnico" id="report"></textarea>
 </details>
+<div id="return"><a id="retry" href="/">Reintentar inicio →</a></div>
+</section>
+</aside>
+</div>
 </main>
 <script>
 (() => {
@@ -50,15 +150,22 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
   const history = [];
   let busy = false, data;
   const display = () => el('report').value = JSON.stringify(data, null, 2);
-  const network = () => el('network').textContent = navigator.onLine ? 'Con conexión aparente' : 'Sin conexión';
-  network();
-  addEventListener('online', network);
-  addEventListener('offline', network);
+  const network = () => {
+    el('network').textContent = navigator.onLine ? 'Con conexión aparente' : 'Sin conexión';
+    if (data && !busy) {
+      allowed=false;
+      controls();
+      guide(['Cambio de red','Revisa de nuevo','La conexión cambió desde el último diagnóstico.',[review,retry]],'caution');
+      el('state').textContent='Estado antes del cambio';
+      say('');
+    }
+  };
+
   async function limited(fn, ms = 3500) {
     let timer;
     try {
       return await Promise.race([Promise.resolve().then(fn), new Promise((_, reject) => {
-        timer = setTimeout(reject, ms);
+        timer = setTimeout(()=>reject(timeout), ms);
       })]);
     } finally { clearTimeout(timer); }
   }
@@ -115,11 +222,96 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
   const mime = (r,path) => r?.status===200 && (path.endsWith('.js') ?
     /^(text|application)\/(javascript|ecmascript)(;|$)/i : /^text\/css(;|$)/i).test(r.headers.get('content-type'));
   const precache = 'workbox-precache-v2-'+location.origin+'/';
+  const retry = ['Reintenta el inicio','Abre el POS. Si el problema continúa, comparte el diagnóstico con soporte.'];
+  const review = ['Revisa de nuevo','Espera unos segundos y pulsa el botón de revisión junto al título.'];
+  const finish = ['Termina tus operaciones','Si un cobro quedó en duda, verifica su resultado antes de repetirlo.'];
+  const closeSteps = [finish,
+    ['Cuando sea seguro, cierra todo','Cierra la app instalada y todas las pestañas de Lanzo, incluida esta página.'],
+    ['Vuelve a abrir el POS','Espera unos segundos y abre Lanzo desde el ícono de tu dispositivo.']];
+  const views = {
+    waiting:['Pendiente de activar','Actualización lista','La versión ya está descargada. No necesitas reparar la aplicación.',closeSteps],
+    uncertain:['Pendiente de activar','Versión en espera','No pudimos confirmar qué versión está en espera. Si tienes dudas, consulta a soporte antes de cerrar.',closeSteps],
+    installing:['En curso','Instalando una versión','Mantén la conexión y espera a que termine la descarga.',[review]],
+    update:['Versión distinta','Busca la actualización','La búsqueda solicita una revisión. La instalación y la activación son pasos posteriores.',[finish,['Busca la nueva versión','Pulsa Buscar actualización y mantén abierta esta página.'],review]],
+    cache:['Archivos de inicio','Revisa los archivos locales','Faltan archivos de inicio o no pudimos leerlos con el tipo esperado.',[finish,['Repara con conexión','Se verificarán los archivos y solo se repondrán los que lo necesiten.']]],
+    unknown:['Revisión básica','Prueba a abrir el POS','Las comprobaciones básicas no identificaron la causa del problema.',[retry,['Si el fallo persiste','También puedes verificar los archivos de inicio y reparar solo los necesarios.']]],
+    offline:['Sin conexión','Intenta abrir sin red','El navegador indica que estás sin conexión. El centro puede requerir Internet para volver a abrirse.',[['Prueba el inicio local','Reintenta el inicio si ya usabas Lanzo en este dispositivo.'],['Recupera la conexión','Cuando tengas red, revisa de nuevo.']]],
+    network:['Respuesta incompleta','Revisa tu conexión','El navegador indica conexión, pero no pudimos confirmar los archivos publicados.',[review,retry]],
+    version:['Versión sin confirmar','Vuelve a abrir el centro','No pudimos confirmar que la publicación y el documento de inicio correspondan a esta versión.',[['Comprueba la conexión','Abre de nuevo el centro desde el navegador habitual.'],retry]],
+    worker:['Instalación no localizada','Prueba el inicio habitual','No encontramos una instalación compatible en este navegador.',[retry]],
+    uncontrolled:['Sin controlador','Usa tu perfil habitual','La instalación no controla esta página.',[['Abre de nuevo el centro','Usa el navegador, perfil y dirección donde utilizas Lanzo.'],retry]],
+    conflict:['Cambio detectado','Espera un momento','La instalación cambió o los datos de versión se contradicen. Evita reparar mientras tanto.',[review,retry]],
+    unidentified:['Versión sin confirmar','Conserva los archivos','No pudimos identificar la versión que controla esta página.',[review,retry]]
+  };
+  function guide([label,title,intro,steps],tone='neutral',arrow=false) {
+    document.body.dataset.tone=tone;
+    el('label').textContent=label;
+    el('title').textContent=title;
+    el('intro').textContent=intro;
+    el('symbol').setAttribute('d',arrow?'M0 4V-55M-23 -32L0 -55L23 -32':
+      tone==='caution'?'M0 -54V-22M0 0V1':'M-8 -12a22 22 0 1 1 1 -1L14 8');
+    el('steps').replaceChildren(...steps.map(([heading,text])=>{
+      const li=document.createElement('li'), strong=document.createElement('strong');
+      strong.textContent=heading;
+      li.append(strong,text);
+      return li;
+    }));
+  }
+  function row(parent,name,value,path='M3 5H21V19H3ZM7 10H17M7 14H13') {
+    const div=document.createElement('div'), dt=document.createElement('dt'), dd=document.createElement('dd');
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    const line=document.createElementNS(svg.namespaceURI,'path');
+    svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('aria-hidden','true');
+    line.setAttribute('d',path);
+    line.setAttribute('stroke','currentColor');
+    line.setAttribute('stroke-width','1.8');
+    line.setAttribute('fill','none');
+    svg.append(line);
+    dt.append(svg,name);
+    dd.textContent=value;
+    div.append(dt,dd);
+    el(parent).append(div);
+  }
+  function facts() {
+    el('facts').replaceChildren();
+    el('checks').replaceChildren();
+    el('extra').hidden=false;
+    const reg=Array.isArray(data.registration)?data.registration:null;
+    const ids=[data.center,data.controller,data.published,data.document?.build,...(reg||[]).map(w=>w.build)].filter(valid);
+    const short=id=>{
+      if (!valid(id)) return 'Sin confirmar';
+      const prefix=id.slice(0,12);
+      if (ids.some(other=>other!==id && other.startsWith(prefix))) {
+        return ids.some(other=>other.startsWith(prefix) && other.slice(0,40)!==id.slice(0,40))?id:prefix+' · '+id.slice(41);
+      }
+      return prefix;
+    };
+    const count=key=>{
+      if (!Array.isArray(data.resources)) return unavailable;
+      const n=data.resources.filter(r=>r[key]===true).length;
+      return n+' de '+Object.keys(assets).length+(data.resources.some(r=>r[key]===unavailable)?' · parcial':'');
+    };
+    row('facts','Archivos locales',count('local'),'M5 2H14L19 7V22H5ZM14 2V8H19M8 13H16M8 17H14');
+    row('facts','Almacenamiento',[data.local,data.session,data.idb,data.caches].every(v=>v===true||Array.isArray(v))?'Accesible':'Sin confirmar','M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12');
+    row('facts','Controlador',data.controller===null?'Ninguno':short(data.controller));
+    const clock='M12 2a10 10 0 1 0 .01 0M12 6V12L16 15';
+    row('facts','En espera',reg&&!reg[1].state?'Ninguna':short(reg?.[1].build),clock);
+    if (reg?.[2].state) row('facts','Instalando',short(reg[2].build),clock);
+    if (data.action==='unknown' && data.recent[0]?.stage==='operational' && data.recent[0].build===build)
+      row('facts','Último arranque registrado','Interfaz operativa',clock);
+    row('checks','Registro activo',short(reg?.[0].build));
+    row('checks','Documento',short(data.document?.build));
+    row('checks','Publicación',short(data.published));
+    row('checks','Centro',short(data.center));
+    row('checks','Respuestas HEAD',count('remote'));
+  }
   async function diagnose() {
     say('Revisando archivos y almacenamiento…');
     data = {v:1, at:new Date().toISOString(), platform:/Android/.test(navigator.userAgent)?'Android':'otro',
       installed:matchMedia('(display-mode: standalone)').matches, online:navigator.onLine,
       center:valid(build), recent:evidence(), history, limits:'Sin inspección comercial. Red observada bajo el controlador.'};
+    const snapshot=data;
     const checks = {
       local:()=>{localStorage.getItem('lanzo.boot.0');return true},
       session:()=>{sessionStorage.getItem('lanzo.target');return true},
@@ -137,8 +329,9 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
         const controller=sw.controller;
         const workers=[reg.active,reg.waiting,reg.installing];
         const [id,active,waiting,installing]=await Promise.all([controller,...workers].map(identify));
-        data.controller=id;
-        data.consistent=sw.controller===controller && workers[0]===controller &&
+        if (snapshot.registration===unavailable) return false;
+        snapshot.controller=id;
+        snapshot.consistent=sw.controller===controller && workers[0]===controller &&
           reg.active===workers[0] && reg.waiting===workers[1] && reg.installing===workers[2];
         return ['active','waiting','installing'].map((key,i)=>({
           key,state:workers[i]?.state||null,build:[active,waiting,installing][i]
@@ -163,25 +356,10 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
       data.controller!==build ? 'update' :
       data.resources.some(r=>r.local!==true) ? 'cache' : 'unknown';
     data.action=problem;
-    el('repair').textContent=problem==='update'?'Buscar actualización':'Reparar aplicación';
-    say({
-      offline:'Vuelve a conectarte para comprobar la versión publicada. Puedes reintentar el inicio local.',
-      version:'No se pudo confirmar la versión publicada. Revisa la conexión y vuelve a abrir el centro.',
-      worker:'No encontramos una instalación compatible. Reintenta el inicio o copia el informe para soporte.',
-      installing:'Se está instalando una versión. Espera y revisa de nuevo.',
-      uncontrolled:'Esta página no está controlada por la instalación. Vuelve a abrir el centro.',
-      conflict:'La instalación cambió o hay información contradictoria. Espera y revisa de nuevo antes de reparar.',
-      unidentified:'No pudimos identificar la versión instalada. Conservamos los archivos. Si persiste, copia el informe para soporte.',
-      waiting:'Hay una versión en espera. Cuando termines tus operaciones, cierra todas las ventanas de Lanzo, incluida esta. Espera unos segundos y vuelve a abrir el POS.',
-      network:'No se pudieron verificar los archivos publicados. Revisa tu conexión y vuelve a intentarlo.',
-      update:'Puedes buscar y preparar la nueva versión sin interrumpir otras ventanas.',
-      cache:'Faltan archivos locales o no se pudieron leer. Puedes verificar y reponer los archivos de inicio.',
-      unknown:'Las comprobaciones básicas no detectaron una causa. Reintenta el inicio o verifica los archivos con Reparar aplicación.'
-    }[problem]);
     return ['update','cache','unknown'].includes(problem);
   }
   async function repair(lock) {
-    if (!lock) throw Error();
+    if (!lock) throw occupied;
     const sw=navigator.serviceWorker;
     const reg=await limited(()=>sw.getRegistration('/'));
     const active=reg?.active;
@@ -204,53 +382,118 @@ textarea{text-align:left;font: .87rem/1.5 monospace;height:16rem;cursor:text;col
       if (mime(old,path) && await limited(()=>digest(old))===hash) continue;
       say('Descargando y verificando un archivo de inicio…');
       const response=await request(path+'?lanzo_verify=1');
-      if (!mime(response,path) || await digest(response.clone())!==hash || await published()!==build || !stable()) throw Error();
+      if (!mime(response,path) || await limited(()=>digest(response.clone()))!==hash || await published()!==build || !stable()) throw Error();
       // Atomic replacement of this immutable resource only. No cache eviction.
       await limited(()=>cache.put(path,response));
-      if (await limited(async()=>digest(await cache.match(path)))!==hash) throw Error();
+      const stored=await limited(()=>cache.match(path));
+      if (!mime(stored,path) || await limited(()=>digest(stored))!==hash || !stable()) throw Error();
       data.restored++;
     }
+    if (!stable()) throw Error();
     return 'checked';
   }
+  let allowed=false, copying=false;
+  function controls() {
+    el('refresh').disabled=busy;
+    el('repair').disabled=busy || !allowed;
+    el('repair').hidden=!allowed;
+    el('copy').disabled=busy || copying || !el('report').value;
+  }
   async function run(fix=false) {
-    if (busy) return;
+    if (busy || (fix && !allowed)) return;
     busy=true;
-    el('repair').disabled=el('refresh').disabled=true;
+    allowed=false;
+    controls();
+    el('result').textContent='';
+    el('report').value='';
+    el('actions').classList.remove('primary');
+    el('return').append(el('retry'));
+    el('state').textContent=fix?'Estado antes de la acción':'Estado de la aplicación';
+    if (!fix) {
+      el('facts').replaceChildren();
+      row('facts','Comprobaciones','En curso');
+    }
+    el('extra').hidden=true;
+    el('checks').replaceChildren();
     try {
       if (!fix) {
+        guide(['En curso','Revisando el inicio','Si la revisión no avanza, vuelve a abrir esta página con conexión.',[]]);
         const available=await diagnose();
-        el('repair').disabled=!available || !navigator.locks?.request;
-        if (available && el('repair').disabled) say('Este navegador no permite coordinar una reparación segura. Reintenta el inicio o copia el informe.');
-      }
-      else {
+        const problem=data.action;
+        allowed=available && !!navigator.locks?.request && window.top===window;
+        const waiting=data.registration?.[1];
+        const uncertain=problem==='waiting' && (!valid(waiting.build) || !data.consistent || waiting.state!=='installed');
+        const view=views[uncertain?'uncertain':problem];
+        const primary=['unknown','offline','worker'].includes(problem);
+        if (primary || available) el('actions').append(el('retry'));
+        el('actions').classList.toggle('primary',primary || (available && !allowed));
+        el('repair').textContent=problem==='update'?'Buscar actualización':'Reparar aplicación';
+        guide(available && !allowed?[...view.slice(0,3),[retry]]:view,
+          problem==='waiting' && !uncertain?'ready':primary || problem==='update'?'neutral':'caution',!uncertain && ['waiting','update'].includes(problem));
+        facts();
+        say(available && !allowed?'Este navegador o ventana no permite coordinar la acción de forma segura. Usa el navegador habitual o copia el informe.':'');
+      } else {
         history.push('started');
         data.restored=0;
-        say('Verificando la instalación…');
+        guide(['En curso','Verificando la instalación','Mantén esta página abierta hasta obtener el resultado.',[]]);
+        say('Comprobando si hay otra revisión en curso…');
         const result=await navigator.locks.request('lanzo-recovery',{ifAvailable:true},repair);
         history.push(result);
-        say(result==='check' ? 'Comprobación solicitada. Revisa de nuevo para ver si hay una versión en espera.' :
-          'Archivos de inicio verificados. Reintenta el inicio para comprobar si ya aparece la interfaz.');
+        if (result==='check') {
+          guide(['Solicitud enviada','Búsqueda solicitada','Revisa si hay una instalación en curso o una versión en espera. La solicitud no confirma la activación.',[review]]);
+        } else {
+          guide(['SHA-256 comprobado','Archivos verificados',data.restored?
+            'Archivos repuestos y verificados: '+data.restored+'.':'No fue necesario reponer archivos.',[retry]]);
+          el('actions').classList.add('primary');
+          el('actions').append(el('retry'));
+        }
+        say('');
       }
-    } catch {
+    } catch (error) {
       if (fix) history.push(data.restored?'partial':'blocked');
-      say('No se pudo completar la revisión. Conservamos tus datos. Revisa la conexión, espera si hay otra actualización y vuelve a intentarlo.');
+      else {
+        el('facts').replaceChildren();
+        row('facts','Comprobaciones','Incompletas');
+      }
+      allowed=false;
+      const restored=fix && data.restored;
+      guide(['Revisión incompleta',restored?'Reparación parcial':error===occupied?'Otra revisión en curso':'No se completó la revisión',
+        (restored?'Archivos repuestos y verificados: '+restored+'. ':'')+
+        (error===occupied?'Espera a que termine la otra revisión.':error===timeout || error?.name==='TimeoutError'?'Se agotó el tiempo de espera.':'Comprueba la conexión y si hay cambios de versión.'),[review,retry]],'caution');
+      say('');
     } finally {
       if (history.length>8) history.splice(0,history.length-8);
-      busy=el('refresh').disabled=false;
+      if (fix) facts();
       display();
+      busy=false;
+      controls();
     }
   }
+  const occupied=Error(), timeout=Error();
   el('refresh').onclick=()=>run();
   el('repair').onclick=e=>{if(e.isTrusted && window.top===window) run(true)};
   el('copy').onclick=async()=>{
+    const report=el('report'), value=report.value, snapshot=data;
+    copying=true;
+    controls();
     try {
-      await navigator.clipboard.writeText(el('report').value);
-      el('result').textContent='Diagnóstico copiado.';
+      await limited(()=>navigator.clipboard.writeText(value));
+      if (!busy && snapshot===data && value===report.value) el('result').textContent='Diagnóstico copiado.';
     } catch {
-      el('report').select();
-      el('result').textContent='Mantén pulsado el informe y elige Copiar.';
+      if (busy || snapshot!==data || value!==report.value) return;
+      el('support').open=true;
+      el('result').textContent='Copia manual: mantén pulsado el informe y elige Copiar, o usa Ctrl+C o ⌘C.';
+      report.focus();
+      report.select();
+      report.scrollIntoView({block:'center'});
+    } finally {
+      copying=false;
+      controls();
     }
   };
+  network();
+  addEventListener('online', network);
+  addEventListener('offline', network);
   run();
 })();
 </script>
