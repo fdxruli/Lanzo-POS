@@ -67,6 +67,7 @@
     "test:pharmacy-catalog-f01-contract": "node --test scripts/supabase/pharmacy-catalog-f01-contract.node-test.mjs",
     "test:loy-foundation-01-contract": "node --test scripts/supabase/loy-foundation-01-contract.node-test.mjs",
     "test:loy-exclusions-catalog-01-contract": "node --test scripts/supabase/loy-exclusions-catalog-01-contract.node-test.mjs && vitest run src/services/salesCloud/__tests__/loyaltyWalletExclusionCatalog.test.js src/components/settings/__tests__/PharmacyWalletSettings.test.jsx",
+    "test:loy-policy-closed-guard-01-contract": "node --test scripts/supabase/loy-policy-closed-guard-01-contract.node-test.mjs",
     "test:loy-checkout-eligibility-01-contract": "node --test scripts/supabase/loy-checkout-eligibility-01-contract.node-test.mjs && vitest run src/services/salesCloud/__tests__/loyaltyWalletEligibility.test.js src/components/common/__tests__/PaymentModal.test.jsx src/services/financial/__tests__/financialIntentDexieConcurrency.test.js",
     "test:loy-int-01-contract": "node --test scripts/supabase/loy-int-01-lifecycle-contract.node-test.mjs",
     "test:loy-fin01-activation-gate": "node --test scripts/supabase/loy-fin01-activation-gate-contract.node-test.mjs && vitest run src/components/settings/__tests__/PharmacyWalletSettings.test.jsx src/services/salesCloud/__tests__/salesCloudRepository.test.js",

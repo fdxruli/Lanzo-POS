@@ -37,6 +37,7 @@ on:
       - 'scripts/supabase/gen-batch-receipt-747-*'
       - 'scripts/supabase/sales-history-receipt-748-*'
       - 'scripts/supabase/loy-exclusions-catalog-01-*'
+      - 'scripts/supabase/loy-policy-closed-guard-01-*'
       - 'scripts/supabase/loy-budget-timezone-pin-01-*'
       - 'supabase/migrations/20261230120000_loy_budget_timezone_pin_01.sql'
       - 'scripts/supabase/loy-monthly-budget-timezone-01-*'
@@ -62,6 +63,7 @@ on:
       - 'supabase/tests/loy_residual_ecommerce_reservation_sync.sql'
       - 'supabase/tests/loy_residual_reservation_race.sql'
       - 'supabase/tests/loy_foundation_01_*'
+      - 'supabase/tests/loy_policy_closed_guard_01_*'
       - 'supabase/tests/fixtures/loy-foundation-01/**'
       - 'supabase/tests/fixtures/loy-residual/**'
       - 'scripts/supabase/loy-residual-reservation-pg.py'
@@ -290,6 +292,8 @@ jobs:
           test -x "$PSQL_BIN"
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture loy_foundation_01_fixture
           node --check scripts/supabase/run-loy-foundation-01-postgres.mjs
+          node --check scripts/supabase/loy-policy-closed-guard-01-concurrency.mjs
+          node --test scripts/supabase/loy-policy-closed-guard-01-contract.node-test.mjs scripts/supabase/loy-policy-closed-guard-01-overlay.node-test.mjs
           node scripts/supabase/run-loy-foundation-01-postgres.mjs --isolated-fixture
           bash scripts/supabase/test-history-reward.sh
           LOY_WALLET_SQL_REJECTION="$LOY_FOUNDATION_01_EVIDENCE_DIR/rejection-loy-eligibility-uncategorized.json" \

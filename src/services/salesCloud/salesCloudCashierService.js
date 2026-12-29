@@ -1,10 +1,11 @@
 import { markCheckoutFinancialDispatch, restoreAbortedCheckoutCancellation } from '../auth/actorOperationalHandoff';
+import { db, STORES } from '../db/dexie';
 import {
   FINANCIAL_INTENT_STATUS,
   getFinancialIntent,
   getFinancialIntentByIdempotencyKey
 } from '../financial/financialIntentLedger';
-import { cloudEcommerceFinancialKey, ownsDurableCloudEcommerceCheckout, isReleasedCheckoutIntent } from '../financial/checkoutAttemptRecovery';
+import { cloudEcommerceFinancialKey, ownsDurableCheckout, ownsDurableCloudEcommerceCheckout, verifyCheckoutAbort } from '../financial/checkoutAttemptRecovery';
 import { recoverFinancialIntent } from '../financial/financialIntentRecovery';
 import Logger from '../Logger';
 import { getStableDeviceId } from '../supabase';
@@ -1756,9 +1757,23 @@ export const salesCloudCashierService = {
         ? salesCloudRepository.createCloudCreditSale
         : (inventoryEnabled ? salesCloudRepository.createCloudCashierInventorySale : salesCloudRepository.createCloudCashierSale);
 
-      if (checkoutBinding?.attemptId && !getEcommerceBusinessIdempotencyKey(sale)) {
+      let binding = checkoutBinding;
+      if (!protectedCloudEcommerce && checkoutBinding?.attemptId && !getEcommerceBusinessIdempotencyKey(sale)) {
         const previous = await getFinancialIntentByIdempotencyKey({ idempotencyKey, actorHandle: authorityActorHandle });
-        if (isReleasedCheckoutIntent(previous) && previous.requestPayload?.sale?.local_sale_id === checkoutBinding.orderId) {
+        if (previous?.status === 'ABORTED') {
+          const durableOrder = await db.table(STORES.SALES).get(checkoutBinding.orderId);
+          const owner = durableOrder && {
+            actorKey: durableOrder.checkoutActorKey,
+            deviceRef: durableOrder.checkoutDeviceRef,
+            tenant: { opaqueId: durableOrder.checkoutTenantOpaqueId,
+              databaseName: durableOrder.checkoutTenantDatabaseName }
+          };
+          const ownsAttempt = ownsDurableCheckout(durableOrder, checkoutBinding.attemptId, authorityActorHandle);
+          const validAbort = await verifyCheckoutAbort(previous, checkoutBinding.orderId, owner, idempotencyKey);
+          if (!ownsAttempt || !validAbort) {
+            throw new Error('CHECKOUT_FINANCIAL_BINDING_STALE');
+          }
+          binding = { ...checkoutBinding, predecessor: previous };
           idempotencyKey = `${idempotencyKey}:attempt:${checkoutBinding.attemptId}`;
         }
       }
@@ -1781,7 +1796,7 @@ export const salesCloudCashierService = {
         restaurantSettlement,
         idempotencyKey,
         actorHandle: authorityActorHandle,
-        ...(checkoutBinding ? { checkoutBinding } : {}),
+        ...(binding ? { checkoutBinding: binding } : {}),
         project: applySalesFinancialResponseProjection
       });
 

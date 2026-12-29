@@ -169,6 +169,67 @@ describe('buildCashCloseReceipt', () => {
     expect(receipt.closingModeLabel).toBe('Cierre ordinario');
   });
 
+  it.each([
+    ['normal Local', {
+      session: localSession(),
+      confirmedSessionId: 'session-a',
+      operationClosingMode: 'normal',
+      source: 'close_local',
+      cashAuthority: 'local'
+    }],
+    ['administrative Cloud', {
+      session: cloudSession({ closing_mode: 'admin_audited' }),
+      confirmedSessionId: 'cloud-session-a',
+      operationClosingMode: 'admin_audited',
+      source: 'close_cloud',
+      cashAuthority: 'cloud'
+    }]
+  ])('does not invent a latest verification for a %s close confirmation', (_, input) => {
+    const receipt = buildCashCloseReceipt({ ...input, operationConfirmed: true });
+
+    expect(receipt.operationStatus).toBe('confirmed');
+    expect(receipt.latestVerificationLabel).toBeNull();
+  });
+
+  it('does not infer a verification result for history without an explicit verification state', () => {
+    const receipt = buildCashCloseReceipt({ session: cloudSession(), source: 'history_cloud' });
+
+    expect(receipt.latestVerificationLabel).toBeNull();
+  });
+
+  it.each([
+    ['verified', 'Consulta Cloud actual verificada'],
+    ['failed', 'Consulta más reciente fallida; última copia disponible'],
+    ['pending', 'Consulta actual en curso'],
+    ['unverified', 'No confirmada en esta sesión']
+  ])('retains the explicit %s verification indicator', (verificationStatus, label) => {
+    const receipt = buildCashCloseReceipt({
+      session: cloudSession(),
+      source: 'history_cloud',
+      verificationStatus
+    });
+
+    expect(receipt.latestVerificationLabel).toBe(label);
+  });
+
+  it('marks a deferred Cloud snapshot as partial without changing financial authority', () => {
+    const receipt = buildCashCloseReceipt({
+      session: cloudSession(),
+      source: 'history_cloud',
+      cashAuthority: 'cloud',
+      verificationStatus: 'partial',
+      syncDeferred: true,
+      omittedCount: 2,
+      historyCoverage: { complete: false, syncDeferred: true, omittedCount: 2 }
+    });
+
+    expect(receipt.cashType).toBe('Caja Cloud');
+    expect(receipt.sourceLabel).toContain('Historial Cloud');
+    expect(receipt.latestVerificationLabel).toBe('Consulta Cloud parcial; cobertura incompleta');
+    expect(receipt.warnings).toContain('La consulta Cloud fue parcial; la cobertura completa del historial no está confirmada. Se omitieron 2 registros.');
+    expect(receipt.operationStatus).toBe('confirmed');
+  });
+
   it('does not mix summary values from a different session', () => {
     const receipt = buildCashCloseReceipt({
       session: null,

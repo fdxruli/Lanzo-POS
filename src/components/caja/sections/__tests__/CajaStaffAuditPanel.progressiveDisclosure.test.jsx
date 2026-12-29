@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CajaStaffAuditPanel from '../CajaStaffAuditPanel';
 
@@ -164,7 +164,7 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
 
     fireEvent.change(screen.getByLabelText('Filtrar auditoria por estado'), { target: { value: 'closed' } });
     expect(screen.getByText('Responsable: Administradora')).toBeVisible();
-    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Caja cuadrada · $0.00');
+    expect(screen.getByText('Diferencia de cierre').parentElement).toHaveTextContent('Datos contradictorios');
     expect(screen.getByText('0')).toBeVisible();
     expect(screen.getByText(/según el resumen de la sesión/i)).toBeVisible();
   });
@@ -340,7 +340,9 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
   });
 
   it('preserves the manual refresh and read-only review behavior', async () => {
-    const listCashSessionsForAudit = vi.fn().mockResolvedValue({ cashSessions: [staffSession] });
+    let resolveFirst;
+    const first = new Promise((resolve) => { resolveFirst = resolve; });
+    const listCashSessionsForAudit = vi.fn().mockReturnValueOnce(first).mockResolvedValue({ cashSessions: [staffSession] });
     const onReviewSession = vi.fn();
 
     const { unmount } = render(
@@ -351,6 +353,9 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
     );
 
     await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Actualizando' })).toBeDisabled();
+    await act(async () => resolveFirst({ cashSessions: [staffSession] }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Actualizar' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
     await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(2));
     unmount();
@@ -367,4 +372,246 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
     expect(screen.getByRole('button', { name: 'Sin conexion' })).toBeDisabled();
     expect(onReviewSession).not.toHaveBeenCalled();
   });
+});
+
+it('requests a bounded closed page and discards the previous tenant response', async () => {
+  const previous = Promise.withResolvers();
+  const read = vi.fn().mockReturnValueOnce(previous.promise).mockResolvedValue({
+    success: true, source: 'cloud', syncDeferred: true,
+    cashSessions: [{ ...staffSession, status: 'closed', responsible_name: 'Actual', fecha_cierre: '2026-08-27T08:00:00Z' }]
+  });
+  const panel = key => <CajaStaffAuditPanel initialStatus="closed" auditContextKey={key}
+    businessTimezone="America/Mexico_City" isCloudCash listCashSessionsForAudit={read} />;
+  const { rerender } = render(panel('tenant-a'));
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ status: 'closed', limit: 20 }));
+  rerender(panel('tenant-b'));
+  expect(await screen.findByText('Responsable: Actual')).toBeVisible();
+  await act(async () => previous.resolve({ success: true, source: 'cloud',
+    cashSessions: [{ ...staffSession, status: 'closed' }] }));
+  expect(screen.queryByText('Responsable: Ana García')).toBeNull();
+  expect(screen.getByText(/Consulta parcial/)).toBeVisible();
+  expect(screen.getByText('Esperado al cierre')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  expect(await screen.findByRole('dialog', { name: 'Comprobante de corte' })).toBeVisible();
+  expect(screen.queryByText('Revisar')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('keeps Cloud authority and exposes partial, failed, and recovered verification consistently', async () => {
+  const closedSession = { ...staffSession, id: 'partial-cloud-close', status: 'closed', estado: 'cerrada',
+    fecha_cierre: '2026-08-27T08:00:00Z', closing_mode: 'normal', closing_counted_amount: '100',
+    expected_cash_total: '100', cash_difference: '0' };
+  const complete = { success: true, source: 'cloud', cashSessions: [closedSession] };
+  const partial = { ...complete, syncDeferred: true, omittedCount: 1,
+    historyCoverage: { complete: false, syncDeferred: true, omittedCount: 1 } };
+  const read = vi.fn().mockResolvedValueOnce(partial)
+    .mockRejectedValueOnce(new Error('Cloud temporalmente no disponible'))
+    .mockResolvedValueOnce(complete);
+  render(<CajaStaffAuditPanel initialStatus="closed" isCloudCash listCashSessionsForAudit={read} />);
+
+  await screen.findByText(/Consulta parcial/);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const partialDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(partialDialog).toHaveTextContent('Caja Cloud');
+  expect(partialDialog).toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+  expect(partialDialog).toHaveTextContent('Se omitió 1 registro');
+  const printRoot = document.querySelector('#cash-close-receipt-print-root');
+  expect(printRoot).toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+  expect(printRoot).toHaveTextContent('Se omitió 1 registro');
+  fireEvent.click(within(partialDialog).getByRole('button', { name: 'Cerrar comprobante' }));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+  await screen.findByText(/No se pudo verificar la consulta actual/);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const failedDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(failedDialog).toHaveTextContent('Consulta más reciente fallida; última copia disponible');
+  expect(failedDialog).toHaveTextContent('Caja Cloud');
+  fireEvent.click(within(failedDialog).getByRole('button', { name: 'Cerrar comprobante' }));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+  await screen.findByText(/Fuente: consulta Cloud confirmada/);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const recoveredDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(recoveredDialog).toHaveTextContent('Consulta Cloud actual verificada');
+  expect(recoveredDialog).toHaveTextContent('Caja Cloud');
+});
+
+it('reconciles every closed session from expected and counted amounts, regardless of initial filter', () => {
+  const sessions = [
+    { ...staffSession, id: 'correct-shortage', status: 'closed', closing_mode: 'admin_audited', responsible_name: 'Reconciled close',
+      expected_cash_total: '100', closing_counted_amount: '90', diferencia: '-10', cash_difference: '-10' },
+    { ...staffSession, id: 'wrong-zero', status: 'closed', closing_mode: 'admin_audited', responsible_name: 'Expected and counted disagree',
+      expected_cash_total: '100', total_teorico_cloud: '100', closing_counted_amount: '90', cash_difference: '0' },
+    { ...staffSession, id: 'aliases-conflict', status: 'closed', closing_mode: 'admin_audited', responsible_name: 'Aliases disagree',
+      expected_cash_total: '100', closing_counted_amount: '90', diferencia: '-10', cash_difference: '0' },
+    { ...staffSession, id: 'missing-count', status: 'closed', closing_mode: 'admin_audited', responsible_name: 'Count missing',
+      expected_cash_total: '100', closing_counted_amount: null, cash_difference: '0' },
+    { ...staffSession, id: 'admin-unverified', status: 'closed', closing_mode: 'admin_unverified', responsible_name: 'No count close',
+      expected_cash_total: '100', closing_counted_amount: null, cash_difference: null }
+  ];
+  render(<CajaStaffAuditPanel initialStatus="all" isCloudCash adminCashSessions={sessions} adminCashSessionsSource="cloud" />);
+
+  const articles = screen.getAllByRole('article');
+  expect(articles[0].querySelector('.staff-audit-primary-field--difference')).toHaveTextContent('Faltante · $10.00');
+  expect(articles[1].querySelector('.staff-audit-primary-field--difference')).toHaveTextContent('Datos contradictorios');
+  expect(articles[1]).not.toHaveTextContent('Caja cuadrada');
+  expect(articles[2].querySelector('.staff-audit-primary-field--difference')).toHaveTextContent('Datos contradictorios');
+  expect(articles[3].querySelector('.staff-audit-primary-field--difference')).not.toHaveTextContent('Caja cuadrada');
+  expect(articles[3].querySelector('.staff-audit-primary-field--difference')).toHaveTextContent('$0.00');
+  expect(articles[4].querySelector('.staff-audit-primary-field--difference')).toHaveTextContent('Cierre sin conteo · Diferencia no determinada');
+});
+
+it('shows missing aggregates as unavailable and keeps an evidenced zero as zero', () => {
+  render(<CajaStaffAuditPanel adminCashSessions={[{
+    ...staffSession,
+    monto_inicial: null,
+    opening_amount: undefined,
+    ventas_efectivo: null,
+    cash_sales_total: undefined,
+    entradas_efectivo: null,
+    cash_entries_total: undefined,
+    salidas_efectivo: null,
+    cash_exits_total: undefined,
+    abonos_fiado: null,
+    customer_payments_total: undefined,
+    movements_count: undefined,
+    metadata: { movements_count: undefined }
+  }, {
+    ...staffSession, id: 'real-zeroes', monto_inicial: '0', ventas_efectivo: '0',
+    entradas_efectivo: '0', salidas_efectivo: '0', abonos_fiado: '0', movements_count: 0
+  }]} />);
+  fireEvent.click(screen.getAllByText('Detalles')[0]);
+  const first = screen.getAllByRole('article')[0];
+  for (const label of ['Monto inicial', 'Ventas en efectivo netas', 'Entradas', 'Salidas', 'Abonos/clientes']) {
+    expect(within(first).getByText(label).parentElement).toHaveTextContent('No disponible');
+  }
+  fireEvent.click(screen.getAllByText('Detalles')[1]);
+  const zeroes = screen.getAllByRole('article')[1];
+  expect(zeroes).toHaveTextContent('$0.00');
+  expect(first).toBeVisible();
+});
+
+it('keeps historical Cloud provenance but marks the receipt unverified after refresh failure', async () => {
+  const closed = { ...staffSession, status: 'closed', closing_mode: 'admin_audited',
+    expected_cash_total: '100', closing_counted_amount: '90', diferencia: '-10', cash_difference: '-10' };
+  const listCashSessionsForAudit = vi.fn()
+    .mockResolvedValueOnce({ success: true, source: 'cloud', cashSessions: [closed] })
+    .mockRejectedValueOnce(new Error('Cloud no disponible'))
+    .mockResolvedValueOnce({ success: true, source: 'cloud', cashSessions: [closed] });
+  render(<CajaStaffAuditPanel initialStatus="closed" auditContextKey="actor-a" businessName="Negocio"
+    isCloudCash listCashSessionsForAudit={listCashSessionsForAudit} />);
+  await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const confirmedDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(confirmedDialog).toHaveTextContent('Caja Cloud');
+  expect(confirmedDialog).toHaveTextContent('Historial Cloud confirmado');
+  fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+  await screen.findByText(/No se pudo verificar/);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(dialog).toHaveTextContent('Caja Cloud');
+  expect(dialog).toHaveTextContent('Verificación más reciente');
+  expect(dialog).toHaveTextContent('Consulta más reciente fallida; última copia disponible');
+  expect(dialog).toHaveTextContent('Historial Cloud');
+  expect(dialog).not.toHaveTextContent('Corte confirmado en Cloud');
+  fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+  await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(3));
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const recoveredDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(recoveredDialog).toHaveTextContent('Caja Cloud');
+  expect(recoveredDialog).toHaveTextContent('Consulta Cloud actual verificada');
+  expect(recoveredDialog).toHaveTextContent('Corte confirmado en Cloud');
+});
+
+it('keeps Cloud financial authority when the selected close is only a local cached copy', async () => {
+  const closed = { ...staffSession, id: 'cached-cloud-close', status: 'closed', closing_mode: 'admin_audited',
+    expected_cash_total: '100', closing_counted_amount: '90', diferencia: '-10', cash_difference: '-10' };
+  const listCashSessionsForAudit = vi.fn().mockResolvedValue({
+    success: true,
+    source: 'cloud',
+    cashSessions: [closed]
+  });
+
+  render(<CajaStaffAuditPanel initialStatus="closed" isCloudCash isReadOnly
+    adminCashSessions={[closed]} adminCashSessionsSource="cached"
+    listCashSessionsForAudit={listCashSessionsForAudit} />);
+
+  await screen.findByRole('button', { name: 'Ver comprobante' });
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(dialog).toHaveTextContent('Caja Cloud');
+  expect(dialog).toHaveTextContent('Copia local histórica; puede estar incompleta');
+  expect(dialog).toHaveTextContent('Esta copia local puede estar incompleta y no confirma una sincronización reciente.');
+  expect(dialog).not.toHaveTextContent('Historial Cloud confirmado');
+});
+
+it('uses Local financial authority when the panel is provided Local mode', async () => {
+  const closed = { ...staffSession, id: 'local-close', status: 'closed', closing_mode: 'admin_audited',
+    expected_cash_total: '100', closing_counted_amount: '90', diferencia: '-10', cash_difference: '-10' };
+  const listCashSessionsForAudit = vi.fn().mockResolvedValue({
+    success: true,
+    source: 'cached',
+    cashSessions: [closed]
+  });
+
+  render(<CajaStaffAuditPanel initialStatus="closed" isCloudCash={false}
+    adminCashSessions={[closed]} adminCashSessionsSource="cached"
+    listCashSessionsForAudit={listCashSessionsForAudit} />);
+
+  await screen.findByRole('button', { name: 'Ver comprobante' });
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(dialog).toHaveTextContent('Caja Local');
+  expect(dialog).toHaveTextContent('Copia local histórica; puede estar incompleta');
+});
+
+it('invalidates duplicate-page verification until a clean offset-zero refresh and receipt', async () => {
+  const closed = {
+    ...staffSession,
+    id: 'closed-paged-session',
+    status: 'closed',
+    estado: 'cerrada',
+    closing_mode: 'normal',
+    fecha_cierre: '2026-08-27T08:00:00Z',
+    expected_cash_total: '100',
+    monto_cierre: '100',
+    closing_counted_amount: '100',
+    diferencia: '0',
+    cash_difference: '0'
+  };
+  const listCashSessionsForAudit = vi.fn()
+    .mockResolvedValueOnce({ success: true, source: 'cloud', cashSessions: [closed],
+      historyCoverage: { complete: true, truncated: false, syncDeferred: false, omittedCount: 0 }, nextOffset: 20 })
+    .mockResolvedValueOnce({ success: true, source: 'cloud', cashSessions: [{ ...closed }],
+      historyCoverage: { complete: true, truncated: false, syncDeferred: false, omittedCount: 0 }, nextOffset: 40 })
+    .mockResolvedValueOnce({ success: true, source: 'cloud', cashSessions: [{ ...closed }],
+      historyCoverage: { complete: true, truncated: false, syncDeferred: false, omittedCount: 0 }, nextOffset: null });
+  render(<CajaStaffAuditPanel initialStatus="closed" isCloudCash listCashSessionsForAudit={listCashSessionsForAudit} />);
+  await screen.findByText('Fuente: consulta Cloud confirmada.');
+  expect(screen.getAllByRole('article')).toHaveLength(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Cargar más cajas' }));
+  expect(await screen.findByText(/La lista cambió durante la consulta/i)).toBeInTheDocument();
+  expect(screen.getAllByRole('article')).toHaveLength(1);
+  expect(document.body.textContent).toContain('Fuente: consulta Cloud parcial; cobertura histórica incompleta.');
+  expect([...document.querySelectorAll('button')].some(button => button.textContent.includes('Cargar más cajas'))).toBe(false);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const partialDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(partialDialog).toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+  expect(document.querySelector('#cash-close-receipt-print-root'))
+    .toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
+  fireEvent.click(partialDialog.querySelector('[aria-label="Cerrar comprobante"]'));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+  await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(3));
+  expect(listCashSessionsForAudit.mock.calls[2][0]).toEqual(expect.objectContaining({ offset: 0 }));
+  expect(await screen.findByText('Fuente: consulta Cloud confirmada.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+  const recoveredDialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+  expect(recoveredDialog).toHaveTextContent('Consulta Cloud actual verificada');
+  expect(recoveredDialog).not.toHaveTextContent('Consulta Cloud parcial; cobertura incompleta');
 });

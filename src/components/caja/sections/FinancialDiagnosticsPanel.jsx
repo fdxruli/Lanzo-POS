@@ -1,15 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { useActorRuntimeSnapshot } from '../../../services/auth/useActorRuntimeSnapshot';
 import {
   buildFinancialDiagnosticText,
+  getFinancialReceiptDiscrepancyMessage,
   getFinancialDiagnosticActionGuidance,
   getFinancialIntentOperationalGuidance
 } from '../../../services/financial/financialIntentDiagnostics';
 import {
-  getFinancialDiagnosticSummary,
-  getFinancialIntentDiagnostic,
-  listFinancialIntentDiagnostics
+  getFinancialDiagnosticSnapshot,
+  getFinancialIntentDiagnostic
 } from '../../../services/financial/financialIntentObservability';
 import { retryFinancialIntentProjection } from '../../../services/financial/financialProjectionRepair';
 import { refreshFinancialIntentReceipt } from '../../../services/financial/financialReceiptReconciliation';
@@ -22,6 +22,7 @@ const FILTERS = Object.freeze([
   ['attention', 'Requiere revisión'],
   ['pending', 'Pendientes'],
   ['projection', 'Actualización local'],
+  ['discrepancy', 'Discrepancias'],
   ['conflict', 'Conflictos'],
   ['blocked', 'Bloqueadas'],
   ['all', 'Todas']
@@ -30,6 +31,7 @@ const FILTERS = Object.freeze([
 const HEALTH_LABELS = Object.freeze({
   HEALTHY: 'Correcta',
   PROJECTION_ATTENTION: 'Actualización local pendiente',
+  RECEIPT_DISCREPANCY: 'Venta confirmada · requiere revisión',
   PREPARED_NOT_DISPATCHED: 'Preparada sin envío',
   RECEIPT_PENDING: 'Recibo pendiente',
   RECEIPT_PENDING_PROLONGED: 'Recibo pendiente prolongado',
@@ -38,19 +40,18 @@ const HEALTH_LABELS = Object.freeze({
 });
 
 const date = (value) => value ? new Date(value).toLocaleString() : 'Sin registro';
+const discrepancyLabel = (diagnostic) => (
+  `${String(diagnostic?.operationType || '').startsWith('sale.') ? 'Venta' : 'Operación'} confirmada · requiere revisión`
+);
 
 const diagnosticsOptions = (filter) => {
   if (filter === 'all') return { scope: 'all' };
   if (filter === 'pending') return { scope: 'all', statuses: ['PREPARED', 'DISPATCHING', 'PENDING_RECEIPT'] };
-  if (filter === 'projection') return { scope: 'all', statuses: ['COMPLETED'] };
+  if (filter === 'projection') return { scope: 'projection', statuses: ['COMPLETED'] };
+  if (filter === 'discrepancy') return { scope: 'discrepancy', statuses: ['COMPLETED'] };
   if (filter === 'conflict') return { scope: 'all', statuses: ['CONFLICT'] };
   if (filter === 'blocked') return { scope: 'all', statuses: ['BLOCKED'] };
   return { scope: 'attention' };
-};
-
-const matchesFilter = (diagnostic, filter) => {
-  if (filter === 'projection') return diagnostic.healthStatus === 'PROJECTION_ATTENTION';
-  return true;
 };
 
 const FINANCIAL_UNCERTAIN_STATUSES = new Set(['DISPATCHING', 'PENDING_RECEIPT', 'CONFLICT', 'BLOCKED']);
@@ -67,6 +68,8 @@ const isSupportUncertain = (diagnostic, feedback) => (
 const receiptFeedback = (result, diagnostic) => {
   const outcome = result?.outcome;
   switch (outcome) {
+    case 'receipt_discrepancy':
+      return 'La operación original sigue confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión; no vuelvas a cobrar.';
     case 'receipt_completed': {
       if (!diagnostic) {
         return 'El recibo confirma la operación. No se pudo verificar la proyección local; actualiza el diagnóstico. No vuelvas a cobrar.';
@@ -148,8 +151,10 @@ const FinancialDiagnosticsPanel = ({
     runtimeSnapshot.tenant?.generation ?? 'unknown'
   ].join(':');
   const [filter, setFilter] = useState('attention');
+  const queryContextKey = `${actionContextKey}:${filter}:${enabled ? 'enabled' : 'disabled'}:${cashMode.cloudEnabled ? 'cloud' : 'local'}`;
   const [diagnostics, setDiagnostics] = useState([]);
   const [summary, setSummary] = useState(null);
+  const [publishedContextKey, setPublishedContextKey] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [busyIntentId, setBusyIntentId] = useState(null);
@@ -159,33 +164,85 @@ const FinancialDiagnosticsPanel = ({
   const actionLockRef = useRef(false);
   const activeActionRef = useRef(null);
   const onDiagnosticsRefreshedRef = useRef(onDiagnosticsRefreshed);
+  const queryGenerationRef = useRef(0);
+  const queryContextKeyRef = useRef(queryContextKey);
+  const queryContextEpochRef = useRef(0);
+  const actionContextKeyRef = useRef(actionContextKey);
+  const diagnosticsContextRef = useRef(null);
+  const diagnosticsRef = useRef([]);
+  const mountedRef = useRef(false);
+  if (queryContextKeyRef.current !== queryContextKey) {
+    queryContextKeyRef.current = queryContextKey;
+    queryContextEpochRef.current += 1;
+  }
+  actionContextKeyRef.current = actionContextKey;
+  const queryContextEpoch = queryContextEpochRef.current;
 
   useEffect(() => { onDiagnosticsRefreshedRef.current = onDiagnosticsRefreshed; }, [onDiagnosticsRefreshed]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      queryGenerationRef.current += 1;
+    };
+  }, []);
+
   const reload = useCallback(async ({ notifyParent = true } = {}) => {
-    if (!enabled || !getCashMode().cloudEnabled) return [];
+    const requestContextKey = queryContextKey;
+    const requestContextEpoch = queryContextEpoch;
+    if (
+      !mountedRef.current
+      || queryContextKeyRef.current !== requestContextKey
+      || queryContextEpochRef.current !== requestContextEpoch
+    ) return [];
+    const requestGeneration = ++queryGenerationRef.current;
+    const isCurrent = () => (
+      mountedRef.current
+      && queryGenerationRef.current === requestGeneration
+      && queryContextKeyRef.current === requestContextKey
+      && queryContextEpochRef.current === requestContextEpoch
+    );
+    if (!enabled || !getCashMode().cloudEnabled) {
+      setLoading(false);
+      return [];
+    }
     setLoading(true);
     setMessage('');
+    let actorHandle;
     try {
+      actorHandle = actorRuntimeController.capture();
+      actorHandle.assertCurrent();
       const options = diagnosticsOptions(filter);
-      const [rows, nextSummary] = await Promise.all([
-        listFinancialIntentDiagnostics({ ...options, limit: 50 }),
-        getFinancialDiagnosticSummary({ limit: 50 })
-      ]);
-      const visible = rows.filter((diagnostic) => matchesFilter(diagnostic, filter));
+      const snapshot = await getFinancialDiagnosticSnapshot({ ...options, limit: 50, actorHandle });
+      actorHandle.assertCurrent();
+      if (!isCurrent()) return [];
+      const visible = snapshot.diagnostics;
+      diagnosticsRef.current = visible;
+      diagnosticsContextRef.current = actionContextKey;
+      setPublishedContextKey(actionContextKey);
       setDiagnostics(visible);
-      setSummary(nextSummary);
+      setSummary(snapshot.summary);
       if (notifyParent) onDiagnosticsRefreshedRef.current?.();
       return visible;
     } catch (error) {
+      try {
+        actorHandle?.assertCurrent?.();
+      } catch {
+        return [];
+      }
+      if (!isCurrent()) return [];
+      diagnosticsRef.current = [];
+      diagnosticsContextRef.current = actionContextKey;
+      setPublishedContextKey(actionContextKey);
       setDiagnostics([]);
       setSummary(null);
       setMessage(error?.code || 'No se pudo leer el diagnóstico financiero.');
       return [];
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [enabled, filter]);
+  }, [actionContextKey, enabled, filter, queryContextEpoch, queryContextKey]);
 
   useEffect(() => { reload(); }, [reload]);
 
@@ -198,11 +255,29 @@ const FinancialDiagnosticsPanel = ({
     activeActionRef.current = null;
     actionLockRef.current = false;
     setBusyIntentId(null);
+    setSelectedId(null);
     setActionFeedback({});
     setMessage('');
   }, [actionContextKey]);
 
-  const selected = useMemo(() => diagnostics.find((diagnostic) => diagnostic.intentId === selectedId) || null, [diagnostics, selectedId]);
+  const diagnosticsForContext = publishedContextKey === actionContextKey ? diagnostics : [];
+  const summaryForContext = publishedContextKey === actionContextKey ? summary : null;
+  const messageForContext = publishedContextKey === actionContextKey ? message : '';
+  const actionFeedbackForContext = publishedContextKey === actionContextKey ? actionFeedback : {};
+  const busyIntentIdForContext = publishedContextKey === actionContextKey ? busyIntentId : null;
+  const currentContextLoading = loading || publishedContextKey !== actionContextKey;
+  const isDiagnosticCurrent = (diagnostic, expectedContextKey = actionContextKey) => (
+    mountedRef.current
+    && actionContextKeyRef.current === expectedContextKey
+    && diagnosticsContextRef.current === expectedContextKey
+    && diagnosticsRef.current.includes(diagnostic)
+  );
+  const isQueryContextCurrent = (expectedContextKey = queryContextKey, expectedEpoch = queryContextEpoch) => (
+    mountedRef.current
+    && queryContextKeyRef.current === expectedContextKey
+    && queryContextEpochRef.current === expectedEpoch
+  );
+  const selected = diagnosticsForContext.find((diagnostic) => diagnostic.intentId === selectedId) || null;
 
   const beginAction = (diagnostic) => {
     if (!diagnostic || actionLockRef.current) return null;
@@ -234,6 +309,10 @@ const FinancialDiagnosticsPanel = ({
   };
 
   const withFinancialAction = async (diagnostic, action, kind) => {
+    const actionQueryContextKey = queryContextKey;
+    const actionQueryContextEpoch = queryContextEpoch;
+    const actionIdentityContextKey = actionContextKey;
+    if (!isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch) || !isDiagnosticCurrent(diagnostic, actionIdentityContextKey)) return;
     const token = beginAction(diagnostic);
     if (!token) return;
     const actorHandle = captureActionHandle();
@@ -247,8 +326,10 @@ const FinancialDiagnosticsPanel = ({
     try {
       const result = await action();
       actorHandle.assertCurrent();
+      if (!isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch) || !isDiagnosticCurrent(diagnostic, actionIdentityContextKey)) return;
       const nextDiagnostics = await reload({ notifyParent: false });
       actorHandle.assertCurrent();
+      if (!isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch)) return;
       if (activeActionRef.current !== token) return;
       let updated = nextDiagnostics.find((item) => item.intentId === diagnostic.intentId) || null;
       try {
@@ -259,7 +340,7 @@ const FinancialDiagnosticsPanel = ({
         updated = null;
       }
       actorHandle.assertCurrent();
-      if (activeActionRef.current !== token) return;
+      if (activeActionRef.current !== token || !isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch)) return;
       if (updated && onFinancialIntentUpdated) {
         onFinancialIntentUpdated({
           intentId: updated.intentId,
@@ -278,7 +359,7 @@ const FinancialDiagnosticsPanel = ({
       } catch {
         return;
       }
-      if (activeActionRef.current === token) {
+      if (activeActionRef.current === token && isQueryContextCurrent(actionQueryContextKey, actionQueryContextEpoch)) {
         const text = kind === 'receipt'
           ? 'No se pudo confirmar la consulta del recibo. No reenvíes la operación; vuelve a consultar de forma segura.'
           : 'No se confirmó la actualización local. No se ejecutó otra operación financiera.';
@@ -305,16 +386,29 @@ const FinancialDiagnosticsPanel = ({
   );
 
   const handleCopy = async (diagnostic) => {
+    const contextKey = actionContextKey;
+    if (!isDiagnosticCurrent(diagnostic, contextKey)) return;
+    const actorHandle = captureActionHandle();
+    if (!actorHandle) return;
     const mode = getCashMode();
     try {
+      actorHandle.assertCurrent();
+      if (!isDiagnosticCurrent(diagnostic, contextKey)) return;
       const copied = await writeClipboard(buildFinancialDiagnosticText(diagnostic, {
         tenantOpaqueId: mode.licenseDetails?.tenant_opaque_id || null,
         appVersion: globalThis.__APP_VERSION__ || null
       }));
+      actorHandle.assertCurrent();
+      if (!isDiagnosticCurrent(diagnostic, contextKey)) return;
       if (!copied) throw new Error('CLIPBOARD_UNAVAILABLE');
       setMessage('Diagnóstico sanitizado copiado.');
     } catch {
-      setMessage('No se pudo copiar el diagnóstico.');
+      try {
+        actorHandle.assertCurrent();
+      } catch {
+        return;
+      }
+      if (isDiagnosticCurrent(diagnostic, contextKey)) setMessage('No se pudo copiar el diagnóstico.');
     }
   };
 
@@ -323,34 +417,43 @@ const FinancialDiagnosticsPanel = ({
     return <section className="financial-diagnostics" aria-label="Diagnóstico financiero"><p>Diagnóstico financiero no disponible para este modo.</p></section>;
   }
 
-  const attentionCount = Number(summary?.requiringAttention || 0);
-  const staffStatusUnavailable = !loading && !summary;
+  const attentionCount = Number(summaryForContext?.requiringAttention || 0);
+  const coverageIncomplete = summaryForContext?.coverage?.complete === false;
+  const statusUnavailable = !currentContextLoading && (!summaryForContext || coverageIncomplete);
+  const coverageNotice = coverageIncomplete
+    ? `Cobertura parcial: se revisaron ${Number(summaryForContext.coverage.scannedRows || 0)} registros. Los conteos son mínimos y no acreditan ausencia de operaciones.`
+    : null;
+  const countText = (value) => coverageIncomplete
+    ? Number(value || 0) > 0 ? `≥${Number(value)}` : '—'
+    : Number(value || 0);
   if (!expanded) {
     return (
       <section className="financial-diagnostics financial-diagnostics--compact" aria-label="Verificación financiera">
         <div className="financial-diagnostics__compact-copy">
-          <span className={`financial-diagnostics__compact-indicator${attentionCount > 0 || staffStatusUnavailable ? ' is-attention' : ''}`} aria-hidden="true" />
+          <span className={`financial-diagnostics__compact-indicator${attentionCount > 0 || statusUnavailable ? ' is-attention' : ''}`} aria-hidden="true" />
           <div>
             <strong>
-              {loading
+              {currentContextLoading
                 ? 'Verificando operaciones financieras…'
-                : staffStatusUnavailable
-                  ? 'No se pudo verificar el estado financiero'
+                : statusUnavailable
+                  ? 'No se pudo completar la verificación financiera'
                   : attentionCount > 0
                     ? attentionCount === 1 ? 'Hay una operación pendiente de verificar' : `Hay ${attentionCount} operaciones pendientes de verificar`
                     : 'Operaciones financieras al día'}
             </strong>
             <p>
-              {attentionCount > 0
+              {coverageIncomplete
+                ? 'La cobertura quedó incompleta; los conteos no confirman que no existan más operaciones.'
+                : attentionCount > 0
                 ? 'Revisa el detalle antes de continuar con una operación relacionada.'
-                : staffStatusUnavailable
-                  ? 'Abre el detalle para actualizar o revisar el diagnóstico.'
+                : statusUnavailable
+                  ? 'La cobertura fue parcial. Abre el detalle para revisar lo consultado.'
                   : 'No hay operaciones propias que requieran atención.'}
             </p>
           </div>
         </div>
         <button type="button" aria-expanded="false" onClick={() => setExpanded(true)}>
-          {attentionCount > 0 || staffStatusUnavailable ? 'Revisar detalles' : 'Ver diagnóstico'}
+          {attentionCount > 0 || statusUnavailable ? 'Revisar detalles' : 'Ver diagnóstico'}
         </button>
       </section>
     );
@@ -361,51 +464,57 @@ const FinancialDiagnosticsPanel = ({
       <header className="financial-diagnostics__header">
         <div><p>Control local de reconciliación</p><h2 id="financial-diagnostics-title">Diagnóstico financiero</h2></div>
         <div className="financial-diagnostics__header-actions">
-          <button type="button" onClick={reload} disabled={loading || Boolean(busyIntentId)}>Actualizar vista</button>
+          <button type="button" onClick={reload} disabled={currentContextLoading || Boolean(busyIntentIdForContext)}>Actualizar vista</button>
           <button type="button" aria-expanded="true" onClick={() => setExpanded(false)}>Ocultar detalles</button>
         </div>
       </header>
-      {summary && (
+      {summaryForContext && (
         <div className="financial-diagnostics__summary" aria-label="Resumen de salud financiera">
-          <span><small>Requieren revisión</small><strong>{summary.requiringAttention}</strong></span>
-          <span><small>Recibos pendientes</small><strong>{summary.pendingReceipt + summary.pendingProlonged}</strong></span>
-          <span><small>Conflictos / bloqueadas</small><strong>{summary.conflict + summary.blocked}</strong></span>
-          <span><small>Actualización local fallida</small><strong>{summary.projectionFailed}</strong></span>
+          <span><small>Requieren revisión</small><strong>{countText(summaryForContext.requiringAttention)}</strong></span>
+          <span><small>Recibos pendientes</small><strong>{countText(summaryForContext.pendingReceipt + summaryForContext.pendingProlonged)}</strong></span>
+          <span><small>Conflictos / bloqueadas</small><strong>{countText(summaryForContext.conflict + summaryForContext.blocked)}</strong></span>
+          <span><small>Actualización local fallida</small><strong>{countText(summaryForContext.projectionFailed)}</strong></span>
+          <span><small>Discrepancias posteriores</small><strong>{countText(summaryForContext.receiptDiscrepancy)}</strong></span>
         </div>
       )}
       <div className="financial-diagnostics__filters" aria-label="Filtros de diagnóstico">
         {FILTERS.map(([value, label]) => <button key={value} type="button" className={filter === value ? 'is-selected' : ''} onClick={() => setFilter(value)}>{label}</button>)}
       </div>
-      {message && <p className="financial-diagnostics__message" role="status">{message}</p>}
-      {loading && <p>Cargando diagnóstico financiero…</p>}
-      {!loading && diagnostics.length === 0 && <p>No hay intents financieros relevantes en esta vista.</p>}
+      {coverageNotice && <p className="financial-diagnostics__message" role="status">{coverageNotice}</p>}
+      {messageForContext && <p className="financial-diagnostics__message" role="status">{messageForContext}</p>}
+      {currentContextLoading && <p>Cargando diagnóstico financiero…</p>}
+      {!currentContextLoading && diagnosticsForContext.length === 0 && <p>{coverageIncomplete
+        ? 'No se encontraron coincidencias en los registros consultados; la cobertura es parcial.'
+        : 'No hay intents financieros relevantes en esta vista.'}</p>}
       <div className="financial-diagnostics__list">
-        {diagnostics.map((diagnostic) => {
-          const feedback = actionFeedback[diagnostic.intentId];
+        {diagnosticsForContext.map((diagnostic) => {
+          const feedback = actionFeedbackForContext[diagnostic.intentId];
           const needsSupport = isSupportUncertain(diagnostic, feedback);
           const operationalGuidance = getFinancialIntentOperationalGuidance(diagnostic);
-          const receiptDisabled = !diagnostic.allowedActions.refreshReceipt || Boolean(busyIntentId);
-          const projectionDisabled = !diagnostic.allowedActions.retryProjection || Boolean(busyIntentId);
+          const receiptDisabled = !diagnostic.allowedActions.refreshReceipt || Boolean(busyIntentIdForContext);
+          const projectionDisabled = !diagnostic.allowedActions.retryProjection || Boolean(busyIntentIdForContext);
           const receiptHelp = receiptDisabled
-            ? getFinancialDiagnosticActionGuidance(diagnostic, 'receipt', { busy: Boolean(busyIntentId) })
+            ? getFinancialDiagnosticActionGuidance(diagnostic, 'receipt', { busy: Boolean(busyIntentIdForContext) })
             : null;
           const projectionHelp = projectionDisabled
-            ? getFinancialDiagnosticActionGuidance(diagnostic, 'projection', { busy: Boolean(busyIntentId) })
+            ? getFinancialDiagnosticActionGuidance(diagnostic, 'projection', { busy: Boolean(busyIntentIdForContext) })
             : null;
           const actionHelpPrefix = `financial-action-${String(diagnostic.intentId).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
           return (
             <article key={diagnostic.intentId} className="financial-diagnostics__item">
               <div>
                 <strong>{diagnostic.operationLabel}</strong>
-                <p>{HEALTH_LABELS[diagnostic.healthStatus] || diagnostic.healthStatus}</p>
+                <p>{diagnostic.healthStatus === 'RECEIPT_DISCREPANCY'
+                  ? discrepancyLabel(diagnostic)
+                  : HEALTH_LABELS[diagnostic.healthStatus] || diagnostic.healthStatus}</p>
                 {operationalGuidance && <p className="financial-diagnostics__item-feedback" role="status">{operationalGuidance}</p>}
-                {feedback?.text && feedback.text !== message && <p className="financial-diagnostics__item-feedback" role="status">{feedback.text}</p>}
+                {feedback?.text && feedback.text !== messageForContext && <p className="financial-diagnostics__item-feedback" role="status">{feedback.text}</p>}
                 {needsSupport && (
                   <Suspense fallback={<p className="financial-diagnostics__message" role="status">Preparando opciones de soporte…</p>}>
                     <FinancialSupportEscalation
                       diagnostic={diagnostic}
                       contextKey={actionContextKey}
-                      busy={Boolean(busyIntentId)}
+                      busy={Boolean(busyIntentIdForContext)}
                       beginAction={beginAction}
                       finishAction={finishAction}
                       isActionCurrent={isActionCurrent}
@@ -445,6 +554,7 @@ const FinancialDiagnosticsPanel = ({
         <section className="financial-diagnostics__detail" aria-label="Detalle de intent financiero">
           <header><h3>Detalle sanitizado</h3><button type="button" onClick={() => setSelectedId(null)}>Cerrar</button></header>
           <dl>
+            {selected.receiptDiscrepancy && <div><dt>Estado de verificación</dt><dd>{getFinancialReceiptDiscrepancyMessage(selected)}</dd></div>}
             <div><dt>Operación</dt><dd>{selected.operationLabel}</dd></div>
             <div><dt>Estado financiero</dt><dd>{selected.financialStatus}</dd></div>
             <div><dt>Estado local</dt><dd>{selected.projectionStatus}</dd></div>

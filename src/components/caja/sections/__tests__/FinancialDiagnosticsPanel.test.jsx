@@ -7,8 +7,9 @@ const TICKET_ID = '123e4567-e89b-42d3-a456-426614174000';
 const CORRELATION_ID = `financial:v1:${'a'.repeat(40)}`;
 
 const fixtures = vi.hoisted(() => ({
-  list: vi.fn(), summary: vi.fn(), getDiagnostic: vi.fn(), receipt: vi.fn(), projection: vi.fn(),
+  list: vi.fn(), summary: vi.fn(), snapshot: vi.fn(), getDiagnostic: vi.fn(), receipt: vi.fn(), projection: vi.fn(),
   listTickets: vi.fn(), actorChanged: false, tenantChanged: false,
+  contextIdentity: 'admin:a:tenant-a:session-a',
   mode: null,
   actorAccess: null,
   store: null
@@ -25,17 +26,21 @@ vi.mock('../../../../services/auth/useActorRuntimeSnapshot', () => ({
 }));
 vi.mock('../../../../services/auth/actorRuntimeController', () => ({
   actorRuntimeController: {
-    capture: () => ({
-      assertCurrent: () => {
-        if (fixtures.actorChanged || fixtures.tenantChanged) throw new Error('ACTOR_CONTEXT_CHANGED');
-      }
-    })
+    capture: () => {
+      const capturedContext = fixtures.contextIdentity;
+      return {
+        assertCurrent: () => {
+          if (fixtures.actorChanged || fixtures.tenantChanged || capturedContext !== fixtures.contextIdentity) throw new Error('ACTOR_CONTEXT_CHANGED');
+        }
+      };
+    }
   }
 }));
 vi.mock('../../../../store/useAppStore', () => ({
   useAppStore: (selector) => selector(fixtures.store)
 }));
 vi.mock('../../../../services/financial/financialIntentObservability', () => ({
+  getFinancialDiagnosticSnapshot: (...args) => fixtures.snapshot(...args),
   listFinancialIntentDiagnostics: (...args) => fixtures.list(...args),
   getFinancialDiagnosticSummary: (...args) => fixtures.summary(...args),
   getFinancialIntentDiagnostic: (...args) => fixtures.getDiagnostic(...args)
@@ -60,6 +65,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixtures.actorChanged = false;
   fixtures.tenantChanged = false;
+  fixtures.contextIdentity = 'admin:a:tenant-a:session-a';
   fixtures.mode = {
     cloudEnabled: true,
     licenseKey: 'transient-only',
@@ -85,6 +91,13 @@ beforeEach(() => {
   };
   fixtures.list.mockReset().mockResolvedValue([]);
   fixtures.summary.mockReset().mockResolvedValue({ requiringAttention: 0, pendingReceipt: 0, pendingProlonged: 0, conflict: 0, blocked: 0, projectionFailed: 0 });
+  fixtures.snapshot.mockReset().mockImplementation(async (options) => {
+    const [diagnostics, summary] = await Promise.all([
+      fixtures.list(options),
+      fixtures.summary({ limit: 50 })
+    ]);
+    return { diagnostics, summary };
+  });
   fixtures.getDiagnostic.mockReset().mockImplementation(async ({ intentId }) => diagnostic({ intentId, financialStatus: 'COMPLETED', projectionStatus: 'PENDING' }));
   fixtures.receipt.mockReset().mockResolvedValue({ outcome: 'receipt_completed' });
   fixtures.projection.mockReset().mockResolvedValue({ outcome: 'projection_applied' });
@@ -127,6 +140,16 @@ const pendingDiagnostic = (changes = {}) => diagnostic({
 
 const attentionSummary = () => ({ requiringAttention: 1, pendingReceipt: 1, pendingProlonged: 0, conflict: 0, blocked: 0, projectionFailed: 0 });
 
+const deferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+};
+
 const renderDiagnostic = async (row) => {
   fixtures.list.mockResolvedValue([row]);
   fixtures.summary.mockResolvedValue(attentionSummary());
@@ -137,6 +160,129 @@ const renderDiagnostic = async (row) => {
 };
 
 describe('FinancialDiagnosticsPanel', () => {
+  it('only publishes the latest filter query when A resolves after B', async () => {
+    const first = deferred();
+    const second = deferred();
+    fixtures.snapshot.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const onDiagnosticsRefreshed = vi.fn();
+    render(<FinancialDiagnosticsPanel enabled initiallyExpanded onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Discrepancias' }));
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(2));
+
+    second.resolve({ diagnostics: [diagnostic({ intentId: 'query-b', operationLabel: 'Resultado B vigente' })], summary: { visible: 1 } });
+    expect(await screen.findByText('Resultado B vigente')).toBeVisible();
+    first.reject(Object.assign(new Error('late A failure'), { code: 'LATE_A_ERROR' }));
+
+    await waitFor(() => expect(screen.queryByText('No se pudo leer el diagnóstico financiero.')).not.toBeInTheDocument());
+    expect(screen.getByText('Resultado B vigente')).toBeVisible();
+    expect(screen.queryByText('Venta de cajero')).not.toBeInTheDocument();
+    expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let an action from filter A invalidate the pending filter B query', async () => {
+    const receipt = deferred();
+    const second = deferred();
+    fixtures.snapshot
+      .mockResolvedValueOnce({ diagnostics: [pendingDiagnostic({ intentId: 'action-from-a' })], summary: attentionSummary() })
+      .mockReturnValueOnce(second.promise);
+    fixtures.receipt.mockReturnValueOnce(receipt.promise);
+    render(<FinancialDiagnosticsPanel enabled initiallyExpanded />);
+
+    await screen.findByText('Venta de cajero');
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar recibo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discrepancias' }));
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('Cargando diagnóstico financiero…')).toBeVisible();
+
+    receipt.resolve({ outcome: 'receipt_completed' });
+    await waitFor(() => expect(fixtures.receipt).toHaveBeenCalledTimes(1));
+    expect(fixtures.getDiagnostic).not.toHaveBeenCalled();
+    expect(screen.getByText('Cargando diagnóstico financiero…')).toBeVisible();
+
+    second.resolve({ diagnostics: [diagnostic({ intentId: 'filter-b-result', operationLabel: 'Resultado B después de acción A' })], summary: { visible: 1 } });
+    expect(await screen.findByText('Resultado B después de acción A')).toBeVisible();
+    await waitFor(() => expect(screen.queryByText('Cargando diagnóstico financiero…')).not.toBeInTheDocument());
+  });
+
+  it.each(['actor', 'tenant'])('discards a pending read after a %s context change', async changedContext => {
+    const first = deferred();
+    const second = deferred();
+    fixtures.snapshot.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const onDiagnosticsRefreshed = vi.fn();
+    const view = render(<FinancialDiagnosticsPanel enabled initiallyExpanded onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(1));
+
+    if (changedContext === 'actor') {
+      fixtures.mode = { ...fixtures.mode, actor: { actorKey: 'admin:b', isStaff: false } };
+      fixtures.actorAccess = { ...fixtures.actorAccess, actorId: 'admin-b', runtimeSnapshot: { ...fixtures.actorAccess.runtimeSnapshot, actorId: 'admin', sessionId: 'admin-session-b', generation: 2 } };
+      fixtures.contextIdentity = 'admin:b:tenant-a:session-b';
+    } else {
+      fixtures.actorAccess = { ...fixtures.actorAccess, runtimeSnapshot: { ...fixtures.actorAccess.runtimeSnapshot, sessionId: 'admin-session-a', tenant: { opaqueId: 'tenant-b', databaseName: 'LanzoDB_t_tenant-b', generation: 2 } } };
+      fixtures.contextIdentity = 'admin:a:tenant-b:session-a';
+    }
+    view.rerender(<FinancialDiagnosticsPanel enabled initiallyExpanded onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(2));
+
+    second.resolve({ diagnostics: [diagnostic({ intentId: `${changedContext}-new`, operationLabel: 'Contexto vigente' })], summary: { visible: 1 } });
+    expect(await screen.findByText('Contexto vigente')).toBeVisible();
+    first.resolve({ diagnostics: [diagnostic({ intentId: `${changedContext}-old`, operationLabel: 'Contexto anterior' })], summary: { visible: 1 } });
+
+    await waitFor(() => expect(screen.queryByText('Contexto anterior')).not.toBeInTheDocument());
+    expect(screen.getByText('Contexto vigente')).toBeVisible();
+    expect(onDiagnosticsRefreshed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['actor', 'tenant'])('hides loaded diagnostics and actions immediately after a %s context change', async changedContext => {
+    const nextContext = deferred();
+    fixtures.snapshot.mockResolvedValueOnce({
+      diagnostics: [pendingDiagnostic({ intentId: 'old-context-row', operationLabel: 'Diagnóstico del contexto anterior' })],
+      summary: { ...attentionSummary(), requiringAttention: 7 }
+    }).mockReturnValueOnce(nextContext.promise);
+    const view = render(<FinancialDiagnosticsPanel enabled initiallyExpanded />);
+
+    await screen.findByText('Diagnóstico del contexto anterior');
+    fireEvent.click(screen.getByRole('button', { name: 'Ver detalle' }));
+    expect(screen.getByRole('region', { name: 'Detalle de intent financiero' })).toBeVisible();
+    expect(screen.getByText('7')).toBeVisible();
+
+    if (changedContext === 'actor') {
+      fixtures.mode = { ...fixtures.mode, actor: { actorKey: 'admin:b', isStaff: false } };
+      fixtures.actorAccess = { ...fixtures.actorAccess, actorId: 'admin-b', runtimeSnapshot: { ...fixtures.actorAccess.runtimeSnapshot, actorId: 'admin-b', sessionId: 'admin-session-b', generation: 2 } };
+      fixtures.contextIdentity = 'admin:b:tenant-a:session-b';
+    } else {
+      fixtures.actorAccess = { ...fixtures.actorAccess, runtimeSnapshot: { ...fixtures.actorAccess.runtimeSnapshot, sessionId: 'admin-session-a', tenant: { opaqueId: 'tenant-b', databaseName: 'LanzoDB_t_tenant-b', generation: 2 } } };
+      fixtures.contextIdentity = 'admin:a:tenant-b:session-a';
+    }
+    view.rerender(<FinancialDiagnosticsPanel enabled initiallyExpanded />);
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(2));
+
+    expect(screen.queryByText('Diagnóstico del contexto anterior')).not.toBeInTheDocument();
+    expect(screen.queryByText('7')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Detalle de intent financiero' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copiar diagnóstico' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Consultar recibo' })).not.toBeInTheDocument();
+
+    nextContext.resolve({ diagnostics: [diagnostic({ intentId: `${changedContext}-new`, operationLabel: 'Diagnóstico del contexto vigente' })], summary: { visible: 1 } });
+    expect(await screen.findByText('Diagnóstico del contexto vigente')).toBeVisible();
+    expect(screen.queryByText('Diagnóstico del contexto anterior')).not.toBeInTheDocument();
+  });
+
+  it('does not publish or notify after the panel unmounts with a read pending', async () => {
+    const pending = deferred();
+    fixtures.snapshot.mockReturnValueOnce(pending.promise);
+    const onDiagnosticsRefreshed = vi.fn();
+    const view = render(<FinancialDiagnosticsPanel enabled onDiagnosticsRefreshed={onDiagnosticsRefreshed} />);
+    await waitFor(() => expect(fixtures.snapshot).toHaveBeenCalledTimes(1));
+
+    view.unmount();
+    pending.resolve({ diagnostics: [diagnostic({ intentId: 'unmounted', operationLabel: 'No publicar' })], summary: { visible: 1 } });
+    await Promise.resolve();
+
+    expect(onDiagnosticsRefreshed).not.toHaveBeenCalled();
+  });
+
   it('notifies Caja after a successful normal diagnostic refresh', async () => {
     const onDiagnosticsRefreshed = vi.fn();
     fixtures.list.mockResolvedValue([]);
@@ -226,6 +372,68 @@ describe('FinancialDiagnosticsPanel', () => {
     expect(document.getElementById(projection.getAttribute('aria-describedby'))).toHaveTextContent('La actualización local solo está disponible después de confirmar la operación.');
   });
 
+  it.each(['owner', 'staff'])('shows a sanitized completed-sale discrepancy to %s without recovery actions', async viewer => {
+    const actorKey = viewer === 'staff' ? 'staff:b' : 'admin:a';
+    if (viewer === 'staff') {
+      fixtures.mode = { ...fixtures.mode, actor: { actorKey, isStaff: true } };
+      fixtures.actorAccess = { ...fixtures.actorAccess, isAdmin: false, actorType: 'staff', actorId: 'b' };
+    }
+    const mismatch = diagnostic({
+      originActorKey: actorKey,
+      financialStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      healthStatus: 'RECEIPT_DISCREPANCY', receiptDiscrepancy: true,
+      allowedActions: { refreshReceipt: false, retryProjection: false, copyDiagnostic: true, requiresOriginActorLogin: false }
+    });
+    fixtures.list.mockResolvedValue([mismatch]);
+    fixtures.getDiagnostic.mockResolvedValue(mismatch);
+    fixtures.summary.mockResolvedValue({ ...attentionSummary(), receiptDiscrepancy: 1 });
+    render(<FinancialDiagnosticsPanel enabled />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revisar detalles' }));
+    expect(await screen.findAllByText('Venta confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.')).not.toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Consultar recibo' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reintentar actualización local' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Discrepancias' }));
+    expect(await screen.findByText('Venta confirmada · requiere revisión')).toBeVisible();
+    expect(fixtures.receipt).not.toHaveBeenCalled();
+    expect(fixtures.projection).not.toHaveBeenCalled();
+  });
+
+  it('labels a cash discrepancy as a confirmed operation', async () => {
+    const mismatch = diagnostic({
+      operationType: 'cash.movement', operationLabel: 'Movimiento de caja',
+      financialStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      healthStatus: 'RECEIPT_DISCREPANCY', receiptDiscrepancy: true,
+      allowedActions: { refreshReceipt: false, retryProjection: false, copyDiagnostic: true, requiresOriginActorLogin: false }
+    });
+    fixtures.list.mockResolvedValue([mismatch]);
+    fixtures.summary.mockResolvedValue({ ...attentionSummary(), receiptDiscrepancy: 1 });
+    render(<FinancialDiagnosticsPanel enabled />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revisar detalles' }));
+
+    expect(await screen.findAllByText('Operación confirmada. Se detectó una discrepancia en una verificación posterior. Requiere revisión.')).not.toHaveLength(0);
+    expect(screen.getByText('Operación confirmada · requiere revisión')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Consultar recibo' })).toBeDisabled();
+    expect(fixtures.receipt).not.toHaveBeenCalled();
+  });
+
+  it('reports partial query coverage without presenting an incomplete zero as confirmed', async () => {
+    fixtures.snapshot.mockResolvedValue({
+      diagnostics: [],
+      summary: {
+        requiringAttention: 0, pendingReceipt: 0, pendingProlonged: 0, conflict: 0,
+        blocked: 0, projectionFailed: 0, receiptDiscrepancy: 0,
+        coverage: { complete: false, scannedRows: 100, partialStatuses: ['COMPLETED'], failedStatuses: ['COMPLETED'] }
+      }
+    });
+    render(<FinancialDiagnosticsPanel enabled />);
+
+    expect(await screen.findByText('No se pudo completar la verificación financiera')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar detalles' }));
+    expect(await screen.findByText(/Cobertura parcial: se revisaron 100 registros/)).toBeVisible();
+    expect(screen.getByText('No se encontraron coincidencias en los registros consultados; la cobertura es parcial.')).toBeVisible();
+    expect(screen.getAllByText('—')).toHaveLength(5);
+  });
+
   it('explains a confirmed receipt and verifies the local projection state', async () => {
     const row = pendingDiagnostic();
     fixtures.getDiagnostic.mockResolvedValue(diagnostic({ financialStatus: 'COMPLETED', projectionStatus: 'PENDING' }));
@@ -233,6 +441,15 @@ describe('FinancialDiagnosticsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Consultar recibo' }));
     expect(await screen.findByText(/El recibo confirma la operación\. La proyección local sigue PENDING/)).toBeVisible();
     expect(fixtures.getDiagnostic).toHaveBeenCalledWith({ intentId: CORRELATION_ID });
+  });
+
+  it('reports a later receipt discrepancy without denying the confirmed operation', async () => {
+    fixtures.receipt.mockResolvedValue({ outcome: 'receipt_discrepancy' });
+    fixtures.getDiagnostic.mockResolvedValue(diagnostic({ financialStatus: 'COMPLETED', projectionStatus: 'APPLIED' }));
+    await renderDiagnostic(pendingDiagnostic());
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar recibo' }));
+    expect(await screen.findByText(/La operación original sigue confirmada.*discrepancia/)).toBeVisible();
+    expect(screen.queryByText(/No se confirmó el resultado del recibo/)).not.toBeInTheDocument();
   });
 
   it('shows operational guidance in the list and returns only verified statuses after a safe action', async () => {

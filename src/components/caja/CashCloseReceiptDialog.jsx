@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, CheckCircle2, FileText, Printer, ShieldCheck, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCircle2, FileText, Printer, ShieldCheck, X } from 'lucide-react';
 import { buildCashCloseReceipt } from '../../services/cash/cashCloseReceipt';
 import './CashCloseReceiptDialog.css';
 
@@ -29,7 +29,12 @@ const ReceiptDocument = ({ receipt }) => (
     <header className="cash-close-receipt__header">
       <p className="cash-close-receipt__eyebrow">Comprobante de corte de caja</p>
       <h1>{receipt.businessName || 'Comprobante de corte'}</h1>
-      <p className="cash-close-receipt__status"><CheckCircle2 size={17} aria-hidden="true" /> {receipt.operationStatusLabel}</p>
+      <p className="cash-close-receipt__status">
+        {receipt.operationStatus === 'confirmed'
+          ? <CheckCircle2 size={17} aria-hidden="true" />
+          : <AlertCircle size={17} aria-hidden="true" />}
+        {' '}{receipt.operationStatusLabel}
+      </p>
     </header>
 
     <section className="cash-close-receipt__identity" aria-label="Identidad del corte">
@@ -44,6 +49,9 @@ const ReceiptDocument = ({ receipt }) => (
         <div><dt>Fecha y hora de cierre</dt><dd>{receipt.closedAtLabel}</dd></div>
         <div><dt>Modalidad</dt><dd>{receipt.closingModeLabel}</dd></div>
         <div><dt>Procedencia del importe</dt><dd>{receipt.sourceLabel}</dd></div>
+        {receipt.latestVerificationLabel && (
+          <div><dt>Verificación más reciente</dt><dd>{receipt.latestVerificationLabel}</dd></div>
+        )}
       </dl>
     </section>
 
@@ -155,7 +163,7 @@ const CashCloseReceiptDialog = ({
 }) => {
   const receipt = useMemo(() => suppliedReceipt || (receiptInput ? buildCashCloseReceipt(receiptInput) : null), [receiptInput, suppliedReceipt]);
   const printReceiptKey = receipt
-    ? JSON.stringify([receipt.sessionId, receipt.source, receipt.businessName, receipt.closedAt, receipt.cashType])
+    ? JSON.stringify([receipt.sessionId, receipt.source, receipt.latestVerificationLabel, receipt.businessName, receipt.closedAt, receipt.cashType])
     : null;
   const dialogRef = useRef(null);
   const backdropRef = useRef(null);

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const fixtures = vi.hoisted(() => {
   const activeState = { activeOrders: new Map(), currentOrderId: null };
   const orderState = {};
-  const state = { sales: [] };
+  const state = { sales: [], intents: [] };
   return {
     state,
     useActiveOrders: {
@@ -29,6 +29,15 @@ const fixtures = vi.hoisted(() => {
             }
           };
         }
+        if (name === 'financial_intents') {
+          return {
+            get: async (id) => state.intents.find((item) => item.id === id) || null,
+            toArray: async () => structuredClone(state.intents),
+            where: () => ({ anyOf: (...values) => ({
+              filter: predicate => ({ toArray: async () => structuredClone(state.intents.filter(item => values.includes(item.operationType) && predicate(item))) })
+            }) })
+          };
+        }
         return {
           where: () => ({
             equals: () => ({
@@ -36,7 +45,8 @@ const fixtures = vi.hoisted(() => {
             })
           })
         };
-      }
+      },
+      transaction: async (...args) => args[args.length - 1]()
     }
   };
 });
@@ -75,6 +85,8 @@ import {
   runTrackedActorOperationWithHandle
 } from '../actorOperationalHandoff';
 import { actorRuntimeController } from '../actorRuntimeController';
+import { checkoutIntentsForOrder, matchesParkedDirectEvidence } from '../../financial/checkoutAttemptRecovery';
+import { financialRequestHashV1 } from '../../financial/financialCanonicalV1';
 
 const TENANT = Object.freeze({
   opaqueId: 't_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -112,6 +124,7 @@ describe('actor operational handoff barrier', () => {
   beforeEach(async () => {
     actorRuntimeController.lock('test_reset');
     fixtures.state.sales = [];
+    fixtures.state.intents = [];
     configureActorOperationalPersistence({ db: fixtures.db, salesStore: 'sales' });
     await installActorOperationalHandoffGuards();
     await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
@@ -438,6 +451,50 @@ describe('actor operational handoff barrier', () => {
       tenant: TENANT,
       actorKey: 'staff:staff-b'
     })).toThrowError(expect.objectContaining({ code: ACTOR_HANDOFF_CHECKOUT_OWNED }));
+  });
+
+  it('keeps operational ownership when an incomplete second receipt references a parked direct review', async () => {
+    const handle = createHandle();
+    const order = {
+      id: 'direct-parked-r3', status: 'open', checkoutDraft: true, isSaved: false,
+      isLockedForCheckout: true, checkoutAttemptId: 'attempt-r3', checkoutParkedAttemptId: 'attempt-r3',
+      checkoutActorKey: handle.actorKey, checkoutActorGeneration: handle.generation,
+      checkoutLockedAt: '2026-08-18T20:00:00.000Z', checkoutDeviceRef: handle.deviceRef,
+      checkoutTenantOpaqueId: TENANT.opaqueId, checkoutTenantDatabaseName: TENANT.databaseName,
+      checkoutRecoveryVersion: 1, checkoutContinuityVersion: 1,
+      checkoutFinancialIntentId: 'intent-r3', checkoutFinancialIdempotencyKey: 'sales.cloud_commit:direct-parked-r3:device-a'
+    };
+    const request = { sale: { id: order.id, local_sale_id: order.id, sales_channel: 'local', total: '10' }, items: [], payments: [] };
+    const proof = await financialRequestHashV1({
+      operationType: 'sale.cashier', request, actorKey: handle.actorKey, cashSessionId: null, cashStationId: null
+    });
+    order.checkoutDirectReviewHashV1 = proof.requestHash;
+    fixtures.state.sales = [order];
+    fixtures.state.intents = [
+      {
+        id: 'intent-r3', operationType: 'sale.cashier', status: 'PENDING_RECEIPT',
+        ledgerVersion: 1, requestContractVersion: 1, requestPayload: request,
+        canonicalRequest: proof.canonicalRequest, requestHash: proof.requestHash,
+        idempotencyKey: order.checkoutFinancialIdempotencyKey,
+        originActorKey: handle.actorKey, originActorType: handle.actorType, originActorId: handle.actorId,
+        originActorGeneration: handle.generation, originActorSessionId: 'old-session',
+        originDeviceRef: handle.deviceRef, originTenantOpaqueId: TENANT.opaqueId,
+        originTenantDatabaseName: TENANT.databaseName, cashSessionId: null, cashStationId: null,
+        dispatchAttemptCount: 1,
+        firstDispatchAt: '2026-08-18T20:00:00.000Z', lastDispatchAt: '2026-08-18T20:00:00.000Z',
+        projectionStatus: 'PENDING', responsePayload: null
+      },
+      { id: 'orphan-receipt', status: 'PENDING_RECEIPT', checkoutBinding: { orderId: order.id } }
+    ];
+    expect(matchesParkedDirectEvidence(order, fixtures.state.intents[0], TENANT)).toBe(true);
+    expect(await checkoutIntentsForOrder(fixtures.db.table('financial_intents'), order.id, order, handle)).toHaveLength(2);
+
+    await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
+
+    expect(getActorCheckoutOwnerships()).toEqual([expect.objectContaining({
+      orderId: order.id, actorKey: handle.actorKey, persisted: true
+    })]);
+    expect(order.isLockedForCheckout).toBe(true);
   });
 
   it('rebinds a persisted checkout only to the same reauthenticated actor generation', async () => {

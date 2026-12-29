@@ -4,7 +4,7 @@ import {
   actorRuntimeController,
   ActorRuntimeError
 } from './actorRuntimeController';
-import { checkoutIntentsForOrder, isLinkedDirectDraft, isCheckoutPendingReview, matchesParkedDirectEvidence, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
+import { checkoutIntentsForOrders, isLinkedDirectDraft, isCheckoutPendingReview, matchesParkedDirectEvidence, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview } from '../financial/checkoutAttemptRecovery';
 
 export const ACTOR_HANDOFF_PENDING_OPERATIONS = 'ACTOR_HANDOFF_PENDING_OPERATIONS';
 export const ACTOR_HANDOFF_CHECKOUT_OWNED = 'ACTOR_HANDOFF_CHECKOUT_OWNED';
@@ -122,10 +122,11 @@ export const refreshPersistedActorCheckoutOwnership = async ({ tenant = null, ex
       const snapshot = await operationalDb.transaction('r', sales, intents, async () => {
         const locks = await readLocks();
         const idle = new Set();
+        const linkedByOrder = locks.length ? await checkoutIntentsForOrders(intents, locks) : new Map();
         for (const order of locks) {
           const proof = verified.get(order.id);
           if (!proof || proof.attempt !== order.checkoutAttemptId) continue;
-          const linked = await checkoutIntentsForOrder(intents, order.id);
+          const linked = linkedByOrder.get(order.id) || [];
           if (linked.length === 1 && matchesParkedDirectEvidence(order, linked[0], tenant)
             && canonicalJsonV1(linked[0]) === proof.intent) idle.add(order.id);
         }
