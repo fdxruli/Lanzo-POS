@@ -70,7 +70,7 @@ export function requestAdminServiceWorkerUpdateCheck({
     return Promise.resolve({ status: 'throttled' });
   }
   lastUpdateCheckAt = checkedAt;
-  publish({ status: 'checking' });
+  publish({ status: 'checking', completed: false });
   const abort = new AbortController();
   let timer;
   const timeout = new Promise((_, reject) => {

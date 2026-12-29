@@ -35,7 +35,7 @@ export default function UpdateControls({ showApply = false } = {}) {
         <RefreshCw size={16} aria-hidden="true" /> Buscar actualizaciones
       </button>
       <p aria-live="polite">
-        {check.completed && check.status === 'current' ? 'Actualización completada. ' : ''}
+        {check.completed && ['current', 'available'].includes(check.status) ? 'Actualización completada. ' : ''}
         {error || (available && check.status === 'current'
           ? messages.pending : messages[check.status])}
       </p>

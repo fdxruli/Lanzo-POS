@@ -184,3 +184,17 @@ it.each([false,true])('requires a receipt from the usable document (verified=%s)
     resetAdminServiceWorkerUpdateMonitorForTests();
   }
 });
+
+it('confirms document B while keeping the newer publication available', async () => {
+  const sessionStorage = { getItem: () => 'B', removeItem: vi.fn() };
+  vi.stubGlobal('window', { sessionStorage, lanzoVerifiedBuild: 'B' });
+  try {
+    await expect(requestAdminServiceWorkerUpdateCheck({
+      ...createHarness(), runningBuildId:'B', now:()=>Date.now()
+    })).resolves.toMatchObject({ status:'available', completed:true, publishedBuild:{buildId:'published'} });
+    expect(sessionStorage.removeItem).toHaveBeenCalledWith('lanzo:update-target');
+  } finally {
+    vi.unstubAllGlobals();
+    resetAdminServiceWorkerUpdateMonitorForTests();
+  }
+});

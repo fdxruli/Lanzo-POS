@@ -342,6 +342,48 @@ describe('worker and publication identity', () => {
     expect(getAdminServiceWorkerState().publishedBuild.buildId).toBe(C);
     expect(h.windowTarget.location.reload).toHaveBeenCalledOnce();
   });
+  it('deduplicates persistence checks and rechecks the controller after activation', async () => {
+    const h = await setup();
+    const first = Promise.withResolvers();
+    const second = Promise.withResolvers();
+    const verify = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    setAdminServiceWorkerReloadGuard(() => true, verify);
+    const pending = activateAdminServiceWorkerUpdate();
+    expect(activateAdminServiceWorkerUpdate()).toBe(pending);
+    await h.publishC();
+    first.resolve(true);
+    await vi.waitFor(() => expect(h.events).toEqual([['requested', B]]));
+    h.activate();
+    h.serviceWorker.controller = { state: 'activated' };
+    h.serviceWorker.dispatch('controllerchange');
+    second.resolve(true);
+    expect(await pending).toBe(false);
+    expect(h.events).toEqual([['requested', B], ['activated', B]]);
+    expect(h.windowTarget.location.reload).not.toHaveBeenCalled();
+    expect(h.windowTarget.sessionStorage.setItem).not.toHaveBeenCalled();
+  });
+  it('clears a timed out attempt and permits explicit retry', async () => {
+    const h = await setup();
+    setAdminServiceWorkerReloadGuard(() => true);
+    const pending = activateAdminServiceWorkerUpdate();
+    h.windowTarget.setTimeout.mock.calls.at(-1)[0]();
+    await expect(pending).rejects.toThrow(/tiempo/);
+    const retry = activateAdminServiceWorkerUpdate();
+    h.activate();
+    expect(await retry).toBe(true);
+    expect(h.windowTarget.location.reload).toHaveBeenCalledOnce();
+  });
+  it('never labels an unidentified waiting worker with publication C', async () => {
+    const h = await setup();
+    h.registration.waiting = {state:'installed', postMessage:(_,ports)=>ports?.[0].postMessage({buildId:'unknown'})};
+    await h.publishC();
+    expect(getAdminServiceWorkerState().updateId).toBeNull();
+    setAdminServiceWorkerReloadGuard(() => true);
+    const pending = activateAdminServiceWorkerUpdate();
+    expect(h.events).toEqual([['requested',null]]);
+    h.serviceWorker.listeners.get('message')[0]({source:h.registration.waiting,data:{type:'ADMIN_UPDATE_BLOCKED'}});
+    await expect(pending).rejects.toMatchObject({code:'ADMIN_UPDATE_OTHER_WINDOWS'});
+  });
   it('ignores a late answer from a replaced worker', async()=>{
     const h=await setup();
     let port;

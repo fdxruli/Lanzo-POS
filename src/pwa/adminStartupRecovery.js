@@ -255,8 +255,8 @@ async function performAdminStartupRecovery({
   if (serviceWorker?.getRegistration) {
     try {
       registration = await bounded(serviceWorker.getRegistration('/'), timeoutMs);
-    } catch {
-      return { status: 'unavailable' };
+    } catch (failure) {
+      return { status: failure?.message === 'timeout' ? 'timeout' : 'unavailable' };
     }
     if (!contextIsCurrent()) return staleContext();
     if (!operationsAreSafe()) return operationActive();

@@ -412,7 +412,7 @@ const ReadyRuntimeLoading = ({
           ? 'Estamos verificando los archivos instalados. Mantén esta pestaña abierta.'
           : error
             ? assetFailure
-              ? 'La preparación local terminó, pero los archivos de esta sección no pudieron cargarse. La actualización sólo se iniciará si la sesión, la conexión y el estado operativo lo permiten.'
+              ? 'La preparación local terminó, pero los archivos de esta sección no pudieron cargarse.'
               : 'Lanzo no pudo completar su inicio. Esta pantalla no ejecutó una limpieza de datos y no puede confirmar el estado de operaciones pendientes.'
             : 'La base local está lista. Estamos cargando el entorno administrativo.'}
       </p>

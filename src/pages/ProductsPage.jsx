@@ -1434,7 +1434,7 @@ export default function ProductsPage() {
 
     return (
         <>
-            <main ref={operationalSurface} className="ui-page products-page" aria-label="Productos">
+            <main className="ui-page products-page" aria-label="Productos">
 
             {liaProductReview && <section className="lia-product-review" aria-labelledby="lia-product-review-title">
                 <div className="lia-product-review__heading">
@@ -1535,7 +1535,7 @@ export default function ProductsPage() {
             </div>
             </section>
 
-            <section className={`ui-section products-workspace${activeTab === 'categories' ? ' products-workspace--categories' : ''}${activeTab === 'batches' ? ' products-workspace--batches' : ''}${activeTab === 'add-product' ? ' products-workspace--form' : ''}`}>
+            <section ref={isLoading || (liaProductReview && currentLiaReviewRecord.status !== 'found') ? undefined : operationalSurface} className={`ui-section products-workspace${activeTab === 'categories' ? ' products-workspace--categories' : ''}${activeTab === 'batches' ? ' products-workspace--batches' : ''}${activeTab === 'add-product' ? ' products-workspace--form' : ''}`}>
             {refreshNoticeVisible
                 && productRefreshNotice.phase === 'pending' && (
                 <div className="ui-alert ui-alert--info" role="status">

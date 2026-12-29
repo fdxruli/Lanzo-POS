@@ -96,8 +96,8 @@ export const createPWASlice = (set, get) => {
   setUpdateAvailable: (available, updateId = null) => {
     const current = get();
     if (available) {
-      const isNew = !current.updateAvailable || (updateId && current.updateId && current.updateId !== updateId);
-      set({ updateAvailable: true, updateId: updateId || current.updateId,
+      const isNew = !current.updateAvailable || (updateId && current.updateId !== updateId);
+      set({ updateAvailable: true, updateId,
         showUpdateModal: isNew || current.showUpdateModal });
       return;
     }

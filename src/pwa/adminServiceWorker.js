@@ -38,15 +38,15 @@ let state = {
 };
 
 const publish = (patch) => {
-  const waiting = registration?.waiting;
+  const waiting = registration?.waiting || (waitingWorker?.state === 'installed' ? waitingWorker : null);
   const controller = navigatorRef?.serviceWorker?.controller;
   const published = (patch.publishedBuild ?? state.publishedBuild)?.buildId;
   const controllerId = identity(controller);
   const available = published && published !== (patch.runningBuildId || state.runningBuildId || APP_BUILD_ID) ? published : null;
   // A publication is never evidence about a particular ServiceWorker object.
-  const updateId = intent ? intent.target : deferred?.worker === controller && deferred
-    ? deferred.target : waiting ? identity(waiting)
-      : controllerId && controllerId !== APP_BUILD_ID ? controllerId : available;
+  const transition = intent || (deferred?.worker === controller ? deferred : null);
+  const updateId = transition ? transition.target : waiting ? identity(waiting)
+    : controllerId && controllerId !== APP_BUILD_ID ? controllerId : available;
   state = { ...state, ...patch, waitingId: identity(waiting), controllerId, updateId };
   listeners.forEach((listener) => listener({ ...state }));
 };
@@ -137,7 +137,14 @@ const getReloadBlockReason = () => {
 };
 const canReloadNow = () => getReloadBlockReason() === null;
 
+function checkActivationWorker() {
+  if (activationWorker?.state === 'redundant') {
+    rejectCurrentActivation(new Error('La versión en espera dejó de estar disponible.'));
+  }
+}
+
 function clearActivationTimer() {
+  activationWorker?.removeEventListener?.('statechange', checkActivationWorker);
   if (activationTimeout === null || activationTimeout === undefined || !windowRef) return;
   windowRef.clearTimeout(activationTimeout);
   activationTimeout = null;
@@ -389,6 +396,7 @@ function activateNow() {
       rejectCurrentActivation(new Error('La activación del Service Worker agotó el tiempo de espera.'));
     }, ACTIVATION_TIMEOUT_MS);
   });
+  activationWorker.addEventListener?.('statechange', checkActivationWorker);
   const pendingActivation = activationPromise;
 
   if (!skipWaitingSent) {

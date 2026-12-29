@@ -1,4 +1,4 @@
-import { operationalSurface } from '../pwa/bootSurface';
+import { operationalSurface, protectedSurface } from '../pwa/bootSurface';
 import { lazy, Suspense } from 'react';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 import './SettingsPage.css';
@@ -61,7 +61,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <main ref={operationalSurface} className="ui-page settings-page-wrapper" aria-label="Configuracion">
+    <main className="ui-page settings-page-wrapper" aria-label="Configuracion">
       <section className="ui-section settings-tabs-section" aria-label="Secciones de configuracion">
         <div className="tabs-container settings-tabs">
           <button type="button" className={`tab-btn ${activeTab === 'general' ? 'active' : ''}`} onClick={() => handleTabChange('general')} hidden={!tabIsVisible('general')}>Datos y Apariencia</button>
@@ -77,6 +77,7 @@ export default function SettingsPage() {
 
       <section
         key={`${settingsAccess.actorKey}:${settingsAccess.generation}`}
+        ref={['debug','test-ventas'].includes(activeTab) ? protectedSurface : operationalSurface}
         className="ui-section settings-content"
       >
         {activeTab === 'general' && <GeneralSettings />}

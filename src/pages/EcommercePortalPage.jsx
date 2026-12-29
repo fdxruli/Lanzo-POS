@@ -1,4 +1,3 @@
-import { operationalSurface } from '../pwa/bootSurface';
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import EcommercePortalSettings from '../components/ecommerce/EcommercePortalSettings';
@@ -38,7 +37,7 @@ export default function EcommercePortalPage() {
   }, [requestedFocus, searchParams, setSearchParams]);
 
   return (
-    <main ref={operationalSurface} className="ui-page ecommerce-portal-page" aria-label="Portal online">
+    <main className="ui-page ecommerce-portal-page" aria-label="Portal online">
       <EcommercePortalSettings
         requestedSection={requestedFocus === 'products' ? 'catalog' : null}
       />
