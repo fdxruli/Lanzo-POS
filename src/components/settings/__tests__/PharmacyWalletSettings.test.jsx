@@ -977,6 +977,186 @@ describe('PharmacyWalletSettings', () => {
     expect(screen.queryByText(/Política guardada en la versión 8/)).not.toBeInTheDocument();
   });
 
+  it('ignores a successful save from the first A session after an A→B→A context cycle', async () => {
+    const user = userEvent.setup();
+    let resolveFirstASave;
+    let readsForA = 0;
+    mocks.getPolicy.mockImplementation(({ licenseKey }) => {
+      if (licenseKey === 'license-a') {
+        readsForA += 1;
+        const version = readsForA === 1 ? 7 : 10;
+        const monthlyBudget = readsForA === 1 ? 100 : 400;
+        return Promise.resolve({
+          success: true, program_status: 'draft', policy_version: version,
+          policy: completePolicy({ monthly_budget: monthlyBudget })
+        });
+      }
+      return Promise.resolve({
+        success: true, program_status: 'draft', policy_version: 9,
+        policy: completePolicy({ monthly_budget: 300 })
+      });
+    });
+    mocks.savePolicy.mockImplementationOnce(() => new Promise((resolve) => { resolveFirstASave = resolve; }));
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    const view = renderWallet({ licenseKey: 'license-a', contextKey: 'tenant-a:license-a', captureSettingsAction });
+
+    const firstBudget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    expect(screen.getByText('Versión 7')).toBeInTheDocument();
+    await user.clear(firstBudget);
+    await user.type(firstBudget, '150');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    await waitFor(() => expect(resolveFirstASave).toBeTypeOf('function'));
+
+    view.rerenderWallet({ licenseKey: 'license-b', contextKey: 'tenant-b:license-b', captureSettingsAction });
+    expect(await screen.findByText('Versión 9')).toBeInTheDocument();
+    view.rerenderWallet({ licenseKey: 'license-a', contextKey: 'tenant-a:license-a', captureSettingsAction });
+    expect(await screen.findByText('Versión 10')).toBeInTheDocument();
+
+    const currentBudget = screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(currentBudget);
+    await user.type(currentBudget, '450');
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    await act(async () => {
+      resolveFirstASave(confirmedSave({ monthly_budget: 150 }, 8));
+    });
+
+    expect(screen.getByText('Versión 10')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(450);
+    expect(screen.getByText(/Hay cambios en el borrador que todavía no están guardados en Cloud/)).toBeInTheDocument();
+    expect(screen.queryByText(/Política guardada en la versión 8/)).not.toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(3);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+  });
+
+  it('ignores an authority rejection from the first A session after returning to A', async () => {
+    const user = userEvent.setup();
+    let rejectFirstASave;
+    let readsForA = 0;
+    mocks.getPolicy.mockImplementation(({ licenseKey }) => {
+      if (licenseKey === 'license-a') {
+        readsForA += 1;
+        return Promise.resolve({
+          success: true, program_status: 'draft', policy_version: readsForA === 1 ? 7 : 10,
+          policy: completePolicy({ monthly_budget: readsForA === 1 ? 100 : 400 })
+        });
+      }
+      return Promise.resolve({
+        success: true, program_status: 'draft', policy_version: 9,
+        policy: completePolicy({ monthly_budget: 300 })
+      });
+    });
+    mocks.savePolicy.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirstASave = reject; }));
+    const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
+    const view = renderWallet({ licenseKey: 'license-a', contextKey: 'tenant-a:license-a', captureSettingsAction });
+
+    const firstBudget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(firstBudget);
+    await user.type(firstBudget, '150');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    await waitFor(() => expect(rejectFirstASave).toBeTypeOf('function'));
+
+    view.rerenderWallet({ licenseKey: 'license-b', contextKey: 'tenant-b:license-b', captureSettingsAction });
+    expect(await screen.findByText('Versión 9')).toBeInTheDocument();
+    view.rerenderWallet({ licenseKey: 'license-a', contextKey: 'tenant-a:license-a', captureSettingsAction });
+    expect(await screen.findByText('Versión 10')).toBeInTheDocument();
+    const currentBudget = screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(currentBudget);
+    await user.type(currentBudget, '450');
+
+    await act(async () => {
+      rejectFirstASave(Object.assign(new Error('POS_PERMISSION_DENIED:settings_controls'), {
+        code: 'POS_PERMISSION_DENIED:settings_controls'
+      }));
+    });
+
+    expect(screen.getByText('Versión 10')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(450);
+    expect(screen.getByRole('button', { name: 'Guardar política' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Administrar exclusiones' })).toBeEnabled();
+    expect(screen.queryByText(/ya no tiene permiso/i)).not.toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(3);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['guardar', 'captureSettingsAction'],
+    ['guardar', 'assertCurrent'],
+    ['suspender', 'captureSettingsAction'],
+    ['suspender', 'assertCurrent']
+  ])('invalida la configuración ante revocación en %s durante %s antes de RPC', async (operationType, failureStage) => {
+    const user = userEvent.setup();
+    const permissionError = Object.assign(new Error('POS_PERMISSION_DENIED:settings_controls'), {
+      code: 'POS_PERMISSION_DENIED:settings_controls'
+    });
+    let actionCaptureCalls = 0;
+    const assertCurrent = vi.fn(() => {
+      if (failureStage === 'assertCurrent' && actionCaptureCalls === 2) throw permissionError;
+    });
+    const captureSettingsAction = vi.fn(() => {
+      actionCaptureCalls += 1;
+      if (failureStage === 'captureSettingsAction' && actionCaptureCalls === 2) throw permissionError;
+      return { assertCurrent };
+    });
+    const status = operationType === 'suspender' ? 'active' : 'draft';
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: status, policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    renderWallet({ licenseKey: 'license-a', contextKey: 'tenant-a:license-a', captureSettingsAction });
+    await screen.findByText('Versión 7');
+
+    if (operationType === 'guardar') {
+      const budget = screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+      await user.clear(budget);
+      await user.type(budget, '150');
+      await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    } else {
+      await user.click(screen.getByRole('button', { name: 'Suspender emisiones' }));
+    }
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/El actor ya no tiene permiso para controlar esta configuración/);
+    expect(screen.queryByText(/POS_PERMISSION_DENIED:settings_controls/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Guardar política' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Administrar exclusiones' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Suspender emisiones' })).not.toBeInTheDocument();
+    expect(captureSettingsAction).toHaveBeenCalledTimes(2);
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a non-authority capture failure recoverable without invalidating wallet controls', async () => {
+    const user = userEvent.setup();
+    let captureCalls = 0;
+    const captureSettingsAction = vi.fn(() => {
+      captureCalls += 1;
+      if (captureCalls === 2) throw new Error('temporary actor bridge failure');
+      return { assertCurrent: vi.fn() };
+    });
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'draft', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    renderWallet({ licenseKey: 'license-a', contextKey: 'tenant-a:license-a', captureSettingsAction });
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/La sesión o el permiso de configuración cambió/);
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(150);
+    expect(screen.getByRole('button', { name: 'Guardar política' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Administrar exclusiones' })).toBeEnabled();
+    expect(screen.queryByText(/temporary actor bridge failure/)).not.toBeInTheDocument();
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+  });
+
   it('guards dirty navigation and PWA updates, keeps cancelled edits, and releases after confirmed save', async () => {
     const user = userEvent.setup();
     const captureSettingsAction = vi.fn(() => ({ assertCurrent: vi.fn() }));
