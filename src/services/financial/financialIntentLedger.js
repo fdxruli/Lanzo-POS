@@ -2249,23 +2249,45 @@ export const getFinancialIntent = async (intentId) => db.table(STORES.FINANCIAL_
 export const listFinancialIntentsForRecovery = async ({ actorHandle = null, limit = 25 } = {}) => {
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent();
-  const rows = await db.table(STORES.FINANCIAL_INTENTS)
-    .where('originActorKey').equals(handle.actorKey)
-    .toArray();
+  const table = db.table(STORES.FINANCIAL_INTENTS);
+  const maximum = Math.min(Math.max(Number(limit) || 25, 1), 50);
+  const candidates = [];
+  const timestamp = value => {
+    const parsed = Date.parse(value || '');
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const compare = (left, right) => timestamp(left.lastRecoveryAt) - timestamp(right.lastRecoveryAt)
+    || timestamp(left.createdAt) - timestamp(right.createdAt)
+    || String(left.id).localeCompare(String(right.id));
+
+  // A full actor-scoped cursor gives later intents a turn even when older
+  // receipts remain unresolved. Keep only the bounded work set in memory and
+  // read it from one Dexie snapshot; no visual page limit is used here.
+  await db.transaction('r', table, async () => {
+    let visited = 0;
+    await table.where('originActorKey').equals(handle.actorKey).each(row => {
+      if ((visited++ % 64) === 0) handle.assertCurrent();
+      const eligible = [PREPARED, DISPATCHING, PENDING_RECEIPT, COMPLETED].includes(row.status)
+        && (row.status !== COMPLETED || [
+          FINANCIAL_PROJECTION_STATUS.PENDING,
+          FINANCIAL_PROJECTION_STATUS.FAILED
+        ].includes(row.projectionStatus));
+      if (!eligible) return;
+
+      let low = 0;
+      let high = candidates.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (compare(candidates[middle], row) <= 0) low = middle + 1;
+        else high = middle;
+      }
+      if (low < maximum) candidates.splice(low, 0, row);
+      if (candidates.length > maximum) candidates.pop();
+    });
+    handle.assertCurrent();
+  });
   handle.assertCurrent();
-  return rows
-    .filter((row) => [
-      PREPARED,
-      DISPATCHING,
-      PENDING_RECEIPT,
-      COMPLETED
-    ].includes(row.status))
-    .filter((row) => row.status !== COMPLETED || [
-      FINANCIAL_PROJECTION_STATUS.PENDING,
-      FINANCIAL_PROJECTION_STATUS.FAILED
-    ].includes(row.projectionStatus))
-    .sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)))
-    .slice(0, Math.min(Math.max(Number(limit) || 25, 1), 50));
+  return candidates;
 };
 
 export const financialIntentLedgerInternals = Object.freeze({ canonicalFinancialRequestV1, assertNoSecretPayload, secureKey, resolveStation, hasCapturedOrigin });

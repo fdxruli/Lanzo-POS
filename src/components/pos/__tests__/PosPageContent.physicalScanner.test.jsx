@@ -60,6 +60,7 @@ vi.mock('../PosFloatingBar', () => ({ default: () => <div data-testid="floating-
 vi.mock('../OrderTabs', () => ({ default: () => <div data-testid="order-tabs" /> }));
 
 import PosPageContent from '../PosPageContent';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT } from '../../../services/financial/checkoutAttemptRecovery';
 
 const data = {
   activeTablesCount: 0,
@@ -99,7 +100,8 @@ const actions = {
   handleLoadOpenOrder: vi.fn(),
   handleQuickTableAction: vi.fn(),
   fetchActiveTablesCount: vi.fn(),
-  handleAnnulKitchenRejectedOrder: vi.fn()
+  handleAnnulKitchenRejectedOrder: vi.fn(),
+  recoverInterruptedCheckouts: vi.fn()
 };
 
 const makeUi = (overrides = {}) => ({
@@ -149,6 +151,7 @@ beforeEach(() => {
     loadOrdersFromDB: vi.fn().mockResolvedValue(undefined),
     addMultipleScannedProducts: vi.fn(() => ({ success: true, addedCount: 1, incrementedCount: 0, failedCount: 0 }))
   };
+  actions.recoverInterruptedCheckouts.mockResolvedValue({ scanned: 0 });
   mocks.resolveWithCacheResult.mockResolvedValue({ status: 'RESOLVED', product: { id: 'product-1', name: 'Producto', price: 12 } });
 });
 
@@ -156,6 +159,48 @@ afterEach(() => {
   cleanup();
   document.body.innerHTML = '';
   vi.restoreAllMocks();
+});
+
+it('starts passive checkout recovery after durable order restoration and reports an editable recovery', async () => {
+  let ordersRestored = false;
+  let finishRecovery;
+  mocks.activeState.loadOrdersFromDB.mockImplementation(async () => { ordersRestored = true; });
+  actions.recoverInterruptedCheckouts.mockImplementation(() => {
+    expect(ordersRestored).toBe(true);
+    return new Promise(resolve => { finishRecovery = resolve; });
+  });
+
+  renderPos();
+  await waitFor(() => expect(actions.recoverInterruptedCheckouts).toHaveBeenCalledWith({ reason: 'pos-restore' }));
+  expect(screen.getByRole('status')).toHaveTextContent('Verificando pedidos interrumpidos');
+  await act(async () => finishRecovery({ scanned: 1, recoveredEditable: 1, confirmed: 0, parked: 0, protected: 0 }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Se recuperó el borrador sin cobrar');
+});
+
+it('replaces a pending notice with confirmed status when the protected sale projection applies', async () => {
+  const order = {
+    id: 'active-order',
+    items: [{ id: 'product-1', quantity: 1, price: 12 }],
+    isLockedForCheckout: true,
+    checkoutRecoveryVersion: 1,
+    checkoutAttemptId: 'attempt-1',
+    checkoutFinancialIntentId: 'intent-1',
+    checkoutParkedAttemptId: 'attempt-1'
+  };
+  mocks.activeState.activeOrders = new Map([[order.id, order]]);
+  mocks.activeState.currentOrderId = order.id;
+  actions.recoverInterruptedCheckouts.mockResolvedValue({
+    scanned: 1, recoveredEditable: 0, confirmed: 0, parked: 1, protected: 1, skipped: 0
+  });
+
+  renderPos();
+  expect(await screen.findByRole('status')).toHaveTextContent('Hay una venta protegida para revisión');
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(CHECKOUT_PROJECTION_APPLIED_EVENT, {
+      detail: { orderId: order.id, intentId: 'intent-1' }
+    }));
+  });
+  expect(screen.getByRole('status')).toHaveTextContent('La venta quedó confirmada y su pedido se actualizó');
 });
 
 describe('POS physical scanner integration', () => {

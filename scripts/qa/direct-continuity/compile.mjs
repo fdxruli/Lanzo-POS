@@ -55,6 +55,7 @@ for (const version of ['A', 'B']) {
         VITE_SUPABASE_PUBLISHABLE_KEY: 'synthetic-loopback-key',
         VITE_ENABLE_CLOUD_CASHIER_SALES: 'true',
         VITE_ENABLE_CLOUD_CASHIER_INVENTORY: 'true',
+        VITE_DIRECT_QA_PRICE: process.env.DIRECT_QA_PRICE || '10',
       }).map(([k, v]) => ['import.meta.env.' + k, JSON.stringify(v)]),
     ),
     build: { outDir, emptyOutDir: true },

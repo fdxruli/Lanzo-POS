@@ -20,6 +20,7 @@ export function prepareTerminal(psql) {
 export async function run({ psql, rpcSql, sqlQuote: q, output }) {
   const sql = (s) => psql(['-c', s]);
   const pass = randomUUID();
+  const cashierNames = { a: 'cashiera-' + randomUUID().slice(0, 8), b: 'cashierb-' + randomUUID().slice(0, 8) };
   const migration = (path) => readFile('supabase/migrations/' + path + '.sql', 'utf8');
   const install = async (path, name) => {
     const src = await migration(path);
@@ -43,8 +44,14 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
  update public.license_devices set device_mode='shared' where device_fingerprint='lab-device-b';
  insert into public.license_staff_users(license_id,username,display_name,password_hash,permissions)
  select id,u,u,extensions.crypt(${q(pass)},extensions.gen_salt('bf')), '{"pos":true,"cash_register":true,"products":true}'::jsonb
- from public.licenses cross join unnest(array['cashiera','cashierb']) u where license_key='lab-license-a';`);
+ from public.licenses cross join unnest(array[${q(cashierNames.a)},${q(cashierNames.b)}]) u where license_key='lab-license-a';`);
   const recovery = process.env.DIRECT_RECOVERY === 'true';
+  const automaticRecovery = process.env.DIRECT_AUTOMATIC === 'true';
+  const automaticInterrupt = process.env.DIRECT_AUTOMATIC_INTERRUPT === 'true';
+  const preFinancialInterrupt = process.env.DIRECT_PRE_FIN01_INTERRUPT === 'true';
+  const testPrice = automaticRecovery || automaticInterrupt || preFinancialInterrupt ? 100 : 10;
+  assert.ok([automaticRecovery, automaticInterrupt, preFinancialInterrupt].filter(Boolean).length <= 1);
+  assert.ok(!(automaticRecovery || automaticInterrupt) || recovery);
   assert.ok(recovery || process.env.DIRECT_INTERRUPT !== 'true');
   let verifying = false;
   const calls = [];
@@ -83,7 +90,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         ? 'writer'
         : name.startsWith('pos_get_financial_operation_receipt')
           ? 'receipt'
-          : null;
+          : name === 'pos_get_cash_station_state' ? 'preIntent' : null;
       calls.push(call);
       try {
         let cmd;
@@ -94,7 +101,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         else cmd = rpcSql(name, a);
         const data = JSON.parse(sql(cmd));
         call.success = data.success;
-        if (recovery && (stage === 'writer' || (stage === 'receipt' && !verifying)))
+        if (recovery && (stage === 'writer' || (stage === 'receipt' && !verifying && !automaticRecovery && !automaticInterrupt)))
           return res
             .writeHead(502)
             .end(JSON.stringify({ error: { code: 'ECONNRESET', message: 'Failed to fetch' } }));
@@ -129,6 +136,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
   const origin = 'http://127.0.0.1:' + server.address().port;
   const { chromium } = await import(process.env.FINANCIAL_QA_PLAYWRIGHT);
   const browser = await chromium.launch({
+    ...(process.env.FINANCIAL_QA_CHROMIUM ? { executablePath: process.env.FINANCIAL_QA_CHROMIUM } : {}),
     args: ['--no-sandbox', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
   });
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 1050 } });
@@ -143,7 +151,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
   page.setDefaultTimeout(20000);
   const state = (id) => page.evaluate((id) => window.qa.state(id), id);
   const login = async (who) => {
-    await page.fill('#staff-username', 'cashier' + who);
+    await page.fill('#staff-username', cashierNames[who]);
     await page.fill('#staff-password', pass);
     await page.getByRole('button', { name: 'Entrar', exact: true }).click();
     await page.waitForSelector('#pos-product-search');
@@ -152,7 +160,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     assert.equal(a.status, 'ready');
     assert.equal(
       a.actor,
-      sql(`select 'staff:'||id from license_staff_users where username=${q('cashier' + who)}`),
+      sql(`select 'staff:'||id from license_staff_users where username=${q(cashierNames[who])}`),
     );
     auth.push({
       actor: a.actor,
@@ -248,7 +256,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
       await page.locator('.order-tab-form button[type=submit]').click();
     }
     await page.fill('#pos-product-search', 'LOY R3 cancel product');
-    await page.getByRole('button', { name: /LOY R3 cancel product precio 10/i }).click();
+    await page.getByRole('button', { name: new RegExp(`LOY R3 cancel product precio ${testPrice}`, 'i') }).click();
     await wait(async () => (await state()).slots === 1, 'cart');
     return (await state()).current;
   };
@@ -302,6 +310,9 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     await dismiss();
   };
   try {
+    if (automaticRecovery || automaticInterrupt || preFinancialInterrupt) {
+      sql(`update public.pos_products set price=100 where license_id=${tenant} and id=${product}`);
+    }
     await page.goto(origin);
     const actor = await login('a');
     await wait(async () => !!(await workerBuild(page, 'active')), 'controller');
@@ -309,8 +320,88 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     const rejectedId = await fill(),
       rejectionMessage = 'IDEMPOTENCY_CONFLICT';
     const before = await snap('start', rejectedId);
-    if (recovery) {
+    if (preFinancialInterrupt) {
+      const preIntentGate = arm('preIntent');
       await pay();
+      await wait(() => preIntentGate.held, 'confirmed checkout paused before FIN01 creation');
+      const interrupted = await state(rejectedId);
+      assert.equal(interrupted.intent, undefined);
+      assert.equal(interrupted.locked, true);
+      await snap('pre-fin01-interrupt', rejectedId);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      preIntentGate.resolve();
+      await login('a');
+      await wait(async () => {
+        const s = await state(rejectedId);
+        return !s.locked && !s.intent && s.inMemory;
+      }, 'automatically restored no-intent draft');
+      const restored = await snap('pre-fin01-restored', rejectedId);
+      assert.equal(restored.effects.sales, 0);
+      assert.equal(restored.effects.payments, 0);
+      assert.equal(restored.effects.cash, 0);
+      assert.equal(restored.effects.inventory, 0);
+      assert.equal(restored.effects.receipts, 0);
+      assert.equal(restored.effects.stock, before.effects.stock);
+      assert.equal(restored.dispatches, 0);
+      assert.equal(restored.ledger, undefined);
+      console.log('PASS pre-FIN01 automatic restore');
+      return;
+    }
+    if (recovery) {
+      const automaticReceiptGate = automaticInterrupt ? arm('receipt') : null;
+      await pay();
+      if (automaticInterrupt) {
+        await wait(() => automaticReceiptGate.held, 'automatic receipt probe held');
+        const leased = await state(rejectedId);
+        assert.equal(leased.intent.status, 'PENDING_RECEIPT');
+        assert.ok(leased.intent.recoveryLeaseId);
+        await snap('automatic-interrupt-before-reload', rejectedId);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        automaticReceiptGate.resolve();
+        await login('a');
+        const activeLease = await state(rejectedId);
+        assert.ok(activeLease.locked && activeLease.intent.status === 'PENDING_RECEIPT');
+        const remaining = Date.parse(leased.intent.recoveryLeaseUntil) - Date.now();
+        assert.ok(remaining > 0 && remaining <= 30000);
+        await page.waitForTimeout(remaining + 150);
+        await wait(async () => {
+          const s = await state(rejectedId);
+          return s.intent?.status === 'COMPLETED' && s.intent?.projectionStatus === 'APPLIED'
+            && !s.pending.length;
+        }, 'automatic recovery after interrupted receipt read');
+        const recovered = await snap('automatic-interrupt-recovered', rejectedId);
+        await wait(() => page.getByRole('status').filter({ hasText: 'La venta quedó confirmada y su pedido se actualizó' }).count().then(count => count === 1),
+          'confirmed status replaces the protected notice after automatic projection');
+        for (const field of ['sales', 'payments', 'cash', 'inventory', 'receipts'])
+          assert.equal(recovered.effects[field], 1, field);
+        assert.equal(recovered.effects.stock, before.effects.stock - 1);
+        assert.equal(recovered.effects.cashAmount, 100);
+        assert.ok(recovered.effects.folio);
+        assert.equal(recovered.dispatches, 1);
+        console.log('PASS automatic interruption');
+        return;
+      }
+      if (automaticRecovery) {
+        await wait(async () => {
+          const s = await state(rejectedId);
+          return s.intent?.status === 'COMPLETED' && s.intent?.projectionStatus === 'APPLIED'
+            && !s.pending.length;
+        }, 'passive receipt and projection recovery');
+        const recovered = await snap('automatic-recovery', rejectedId);
+        await wait(() => page.getByRole('status').filter({ hasText: 'La venta quedó confirmada y su pedido se actualizó' }).count().then(count => count === 1),
+          'confirmed status replaces the protected notice after automatic projection');
+        for (const field of ['sales', 'payments', 'cash', 'inventory', 'receipts'])
+          assert.equal(recovered.effects[field], 1, field);
+        assert.equal(recovered.effects.stock, before.effects.stock - 1);
+        assert.equal(recovered.effects.cashAmount, 100);
+        assert.ok(recovered.effects.folio);
+        assert.equal(recovered.ledger.status, 'COMPLETED');
+        assert.equal(recovered.ledger.projectionStatus, 'APPLIED');
+        assert.equal(recovered.dispatches, 1);
+        assert.ok(calls.some(call => call.name.startsWith('pos_get_financial_operation_receipt')));
+        console.log('PASS automatic recovery');
+        return;
+      }
       await wait(async () => {
         const r = await state(rejectedId);
         return r.parked && !r.pending.length;

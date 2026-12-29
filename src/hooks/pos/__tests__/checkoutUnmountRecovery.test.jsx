@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { grantTestActor } from '../../../services/auth/__tests__/actorAccessTestHarness';
 
@@ -66,6 +66,102 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 afterAll(async () => { await db.delete(); });
+
+it('automatically releases a restored checkout lock when no financial intent or execution evidence exists', async () => {
+  const directOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.table('sales').put({ ...directOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id, isCurrentOrderLocked: false });
+  const first = mount();
+  await act(async () => {
+    expect(await first.result.current.handleInitiateCheckout()).toMatchObject({ success: true });
+  });
+  const locked = await db.table('sales').get(order.id);
+  expect(locked).toMatchObject({ isLockedForCheckout: true, checkoutRecoveryVersion: 1 });
+  first.unmount();
+
+  useActiveOrders.setState({ activeOrders: new Map(), currentOrderId: null, isCurrentOrderLocked: false });
+  await useActiveOrders.getState().loadOrdersFromDB();
+  const second = mount();
+  await act(async () => {
+    await expect(second.result.current.recoverInterruptedCheckouts({ reason: 'pos-restore' }))
+      .resolves.toMatchObject({ scanned: 1, recoveredEditable: 1, confirmed: 0 });
+  });
+
+  const recovered = await db.table('sales').get(order.id);
+  expect(recovered).toMatchObject({ status: 'open', isLockedForCheckout: false, items: directOrder.items, total: directOrder.total });
+  expect(recovered.checkoutAttemptId).toBeNull();
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+  expect(await db.menu.get('p')).toMatchObject({ stock: 10 });
+  second.unmount();
+});
+
+it('does not return a previous actor recovery result to the new authority context', async () => {
+  const directOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.table('sales').put({ ...directOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
+    isCurrentOrderLocked: false });
+  const hook = mount();
+  await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const locked = await db.table('sales').get(order.id);
+  let releaseRead;
+  vi.spyOn(db.table('sales'), 'get').mockImplementationOnce(() => new Promise(resolve => { releaseRead = resolve; }));
+
+  let previousRun;
+  await act(async () => {
+    previousRun = hook.result.current.recoverInterruptedCheckouts({ reason: 'context-race-a' });
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+
+  grantTestActor({ actorId: 'staff-b', permissions: ['pos'] });
+  let currentRun;
+  await act(async () => {
+    currentRun = hook.result.current.recoverInterruptedCheckouts({ reason: 'context-race-b' });
+    await Promise.resolve();
+  });
+  releaseRead(locked);
+
+  await act(async () => {
+    await expect(previousRun).rejects.toMatchObject({ code: 'ACTOR_CONTEXT_STALE' });
+    await expect(currentRun).resolves.toMatchObject({ scanned: 0, recoveredEditable: 0, confirmed: 0 });
+  });
+  expect((await db.table('sales').get(order.id)).isLockedForCheckout).toBe(true);
+  hook.unmount();
+});
+
+it('converges after durable release succeeds but the in-memory order reload fails', async () => {
+  const directOrder = { ...order, isSaved: false, checkoutDraft: true };
+  await db.table('sales').put({ ...directOrder, status: 'open' });
+  useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
+    isCurrentOrderLocked: false });
+  const hook = mount();
+  await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
+  const durableBefore = await db.table('sales').get(order.id);
+  const loadOrdersFromDB = useActiveOrders.getState().loadOrdersFromDB;
+  useActiveOrders.setState({ loadOrdersFromDB: async () => { throw new Error('SYNTHETIC_RELOAD_INTERRUPTION'); } });
+
+  await act(async () => {
+    await expect(hook.result.current.recoverInterruptedCheckouts({ reason: 'release-commit-before-ui' }))
+      .resolves.toMatchObject({ scanned: 1, protected: 1 });
+  });
+  const durableAfter = await db.table('sales').get(order.id);
+  expect(durableAfter).toMatchObject({ status: 'open', isLockedForCheckout: false, items: directOrder.items });
+  expect(durableAfter.checkoutAttemptId).toBeNull();
+  expect(durableBefore.checkoutAttemptId).toBeTruthy();
+  expect(useActiveOrders.getState().activeOrders.get(order.id).isLockedForCheckout).toBe(true);
+
+  hook.unmount();
+  useActiveOrders.setState({ loadOrdersFromDB, activeOrders: new Map(), currentOrderId: null, isCurrentOrderLocked: false });
+  await useActiveOrders.getState().loadOrdersFromDB();
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toMatchObject({
+    status: 'open', isLockedForCheckout: false, items: directOrder.items, total: directOrder.total
+  });
+  expect(await db.intents.count()).toBe(0);
+  expect(await db.transaction_log.count()).toBe(0);
+  expect(await db.inventory_events.count()).toBe(0);
+});
 
 it('recovers only cancellation of the same prepayment attempt after POS unmount', async () => {
   await db.table('menu').update('p', { requiresPrescription: true });
@@ -264,7 +360,15 @@ it.each([
   if (control === 'during-write') expect(writer).toBeDefined();
   if (control) {
     expect(result.commerciallyParked).not.toBe(true);
-    expect(await db.sales.toArray()).toEqual([row]);
+    if (['sales.processSale', 'financialIntent.recover', 'during-write'].includes(control)) {
+      await waitFor(async () => expect(await db.sales.get(order.id)).toMatchObject({
+        checkoutParkedAttemptId: 'original', checkoutDirectReviewHashV1: intent.requestHash
+      }));
+      expect(slots()).toBe(0);
+      expect(await db.intents.get(intent.id)).toEqual(intent);
+    } else {
+      expect(await db.sales.toArray()).toEqual([row]);
+    }
     return;
   }
   expect(result).toMatchObject({ commerciallyParked: true, financialStatus: status });

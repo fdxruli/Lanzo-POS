@@ -1,4 +1,4 @@
-import { isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT, isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
 // src/components/pos/PosPageContent.jsx
 import PropTypes from 'prop-types';
 import ProductMenu from './ProductMenu';
@@ -29,6 +29,11 @@ const hasBlockingScannerDialog = () => Boolean(
     document.querySelector('[role="dialog"], [aria-modal="true"], .ui-modal, .modal')
 );
 const isPosSearchCaptureTarget = (target) => target?.dataset?.posPhysicalCapture === 'true';
+const getPosActorContextIdentity = () => {
+    const state = actorRuntimeController.getState();
+    return [state.status, state.actorKey, state.sessionId, state.generation, state.deviceRef,
+        state.tenant?.opaqueId, state.tenant?.databaseName, state.tenant?.generation].join('|');
+};
 
 const ActiveOrderControls = ({ directRecoveryOnly }) => {
     const activeOrders = useActiveOrders((state) => state.activeOrders);
@@ -108,6 +113,8 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     const paymentModalOwner = data.paymentModalOwner;
     const licenseDetails = useAppStore(state => state.licenseDetails);
     const online = useSyncExternalStore(subscribeToConnectivity, getOnlineStatus, getOnlineStatus);
+    const actorContextIdentity = useSyncExternalStore(actorRuntimeController.subscribe,
+        getPosActorContextIdentity, getPosActorContextIdentity);
     const createOrder = useActiveOrders((state) => state.createOrder);
     const loadOrdersFromDB = useActiveOrders((state) => state.loadOrdersFromDB);
     const addMultipleScannedProducts = useActiveOrders((state) => state.addMultipleScannedProducts);
@@ -118,6 +125,9 @@ const PosPageContent = ({ data, ui, actions, features }) => {
             : null
     ));
     const [isInitializing, setIsInitializing] = useState(true);
+    const [checkoutRecoveryNotice, setCheckoutRecoveryNotice] = useState(null);
+    const recoverInterruptedCheckoutsRef = useRef(actions.recoverInterruptedCheckouts);
+    recoverInterruptedCheckoutsRef.current = actions.recoverInterruptedCheckouts;
     const isEcommerceDraft = currentOrder?.origin === 'ecommerce';
     const isRemoteTableReview = isRestaurantCloudTableShadow(currentOrder);
     const allowMixed = features?.isPharmacyBusiness
@@ -238,6 +248,9 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     }, [currentOrder?.id, resetPhysicalScanner]);
 
     useEffect(() => {
+        let mounted = true;
+        const contextIdentity = actorContextIdentity;
+        const isCurrent = () => mounted && getPosActorContextIdentity() === contextIdentity;
         const initializeOrders = async () => {
             try {
                 setIsInitializing(true);
@@ -246,12 +259,65 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                 console.error('Error en inicialización de órdenes:', error);
                 createOrder();
             } finally {
-                setIsInitializing(false);
+                if (isCurrent()) setIsInitializing(false);
+            }
+
+            if (!isCurrent() || typeof recoverInterruptedCheckoutsRef.current !== 'function') return;
+            setCheckoutRecoveryNotice({ contextIdentity, state: 'checking', text: 'Verificando pedidos interrumpidos…' });
+            try {
+                const summary = await recoverInterruptedCheckoutsRef.current({ reason: 'pos-restore' });
+                if (!isCurrent() || !summary || summary.scanned === 0) {
+                    if (isCurrent()) setCheckoutRecoveryNotice(null);
+                    return;
+                }
+                const currentOrders = useActiveOrders.getState().activeOrders;
+                const hasParkedReview = Array.from(currentOrders.values()).some(order =>
+                    order.checkoutRecoveryVersion === 1 && order.isLockedForCheckout
+                    && order.checkoutParkedAttemptId === order.checkoutAttemptId);
+                if (summary.recoveredEditable > 0) {
+                    setCheckoutRecoveryNotice({ contextIdentity, state: 'recovered', text: 'Se recuperó el borrador sin cobrar. Revisa el pedido y confirma cualquier nuevo cobro manualmente.' });
+                } else if (summary.confirmed > 0) {
+                    setCheckoutRecoveryNotice({ contextIdentity, state: 'confirmed', text: 'La venta quedó confirmada y se actualizó el pedido.' });
+                } else if (summary.parked > 0 || hasParkedReview) {
+                    setCheckoutRecoveryNotice({ contextIdentity, state: 'protected', text: 'Hay una venta protegida para revisión. No repitas el cobro; puedes continuar con otra venta independiente.' });
+                } else if (summary.protected > 0) {
+                    setCheckoutRecoveryNotice({ contextIdentity, state: 'protected', text: 'No se pudo acreditar el resultado de un cobro. El pedido sigue protegido; no repitas el cobro.' });
+                } else {
+                    setCheckoutRecoveryNotice(null);
+                }
+            } catch (error) {
+                if (!isCurrent()) return;
+                const code = String(error?.code || '');
+                setCheckoutRecoveryNotice({
+                    contextIdentity,
+                    state: 'protected',
+                    text: code.startsWith('ACTOR_')
+                        ? 'Cambió la sesión durante la verificación. La revisión permanece protegida.'
+                        : 'No se pudo completar la verificación. La revisión permanece protegida; puedes volver a intentarlo.'
+                });
             }
         };
 
-        initializeOrders();
-    }, [createOrder, loadOrdersFromDB]);
+        void initializeOrders();
+        return () => { mounted = false; };
+    }, [actorContextIdentity, createOrder, loadOrdersFromDB]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const contextIdentity = actorContextIdentity;
+        const onCheckoutProjectionApplied = event => {
+            if (getPosActorContextIdentity() !== contextIdentity) return;
+            const { orderId, intentId } = event?.detail || {};
+            if (!orderId || !intentId) return;
+            setCheckoutRecoveryNotice({
+                contextIdentity,
+                state: 'confirmed',
+                text: 'La venta quedó confirmada y su pedido se actualizó. Puedes continuar.'
+            });
+        };
+        window.addEventListener(CHECKOUT_PROJECTION_APPLIED_EVENT, onCheckoutProjectionApplied);
+        return () => window.removeEventListener(CHECKOUT_PROJECTION_APPLIED_EVENT, onCheckoutProjectionApplied);
+    }, [actorContextIdentity]);
 
     if (isInitializing) {
         return (
@@ -272,6 +338,12 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     return (
         <>
             <ActiveOrderControls directRecoveryOnly={features.hasTables} />
+            {checkoutRecoveryNotice?.contextIdentity === actorContextIdentity && (
+                <div role="status" aria-live="polite" data-checkout-recovery-state={checkoutRecoveryNotice.state}
+                    style={{ padding: '8px 16px', color: checkoutRecoveryNotice.state === 'protected' ? '#7a4b00' : '#315b35' }}>
+                    {checkoutRecoveryNotice.text}
+                </div>
+            )}
 
             <div className={`pos-page-layout${hasMobileFloatingBar ? ' pos-page-layout--with-floating-bar' : ''}`}>
                 <div className="pos-grid">

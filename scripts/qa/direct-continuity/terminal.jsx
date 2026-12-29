@@ -88,7 +88,7 @@ async function start() {
     await menu.add({
       id,
       name: 'LOY R3 cancel product',
-      price: 10,
+      price: Number(import.meta.env.VITE_DIRECT_QA_PRICE || 10),
       cost: 2,
       stock: 17,
       committedStock: 0,
