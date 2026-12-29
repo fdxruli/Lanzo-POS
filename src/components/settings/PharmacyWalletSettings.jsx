@@ -361,11 +361,46 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
       }
       actorHandle.assertCurrent('settings_controls');
     } catch (error) {
-      settingsAuthorityRef.current = null;
       const authorityReason = classifySettingsAuthorityLoss(error);
       if (authorityReason) {
+        settingsAuthorityRef.current = null;
         handleAuthorityLost(requestContextKey, authorityReason);
-      } else if (previousAuthority?.contextKey === requestContextKey
+        return;
+      }
+
+      const previousAuthorityMatchesContext = previousAuthority?.contextKey === requestContextKey
+        && previousAuthority.licenseKey === licenseKey
+        && generationContextKeyRef.current === requestContextKey
+        && generationLicenseKeyRef.current === licenseKey
+        && settingsAuthorityRef.current === previousAuthority
+        && previousAuthority.signature === settingsAuthoritySignature(
+          previousAuthority.actorHandle, requestContextKey, licenseKey
+        );
+      if (previousAuthorityMatchesContext) {
+        try {
+          previousAuthority.actorHandle.assertCurrent('settings_controls');
+        } catch (previousAuthorityError) {
+          settingsAuthorityRef.current = null;
+          handleAuthorityLost(
+            requestContextKey,
+            classifySettingsAuthorityLoss(previousAuthorityError) || 'context'
+          );
+          return;
+        }
+
+        // Revalidation of the previous handle succeeded. A transient failure
+        // while capturing its replacement must not invalidate a live draft or
+        // any operation already running under that same authority.
+        if (settingsAuthorityRef.current === previousAuthority
+          && generationContextKeyRef.current === requestContextKey
+          && generationLicenseKeyRef.current === licenseKey
+          && previousAuthority.signature === settingsAuthoritySignature(
+            previousAuthority.actorHandle, requestContextKey, licenseKey
+          )) return;
+      }
+
+      settingsAuthorityRef.current = null;
+      if (previousAuthority?.contextKey === requestContextKey
         && previousAuthority.licenseKey === licenseKey) {
         operationGenerationRef.current += 1;
         transitionOperationRef.current = null;

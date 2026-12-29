@@ -1070,6 +1070,125 @@ describe('PharmacyWalletSettings', () => {
     expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves a dirty draft when replacement capture fails but the previous authority remains current', async () => {
+    const user = userEvent.setup();
+    const previousHandle = settingsHandle();
+    const initialCapture = vi.fn(() => previousHandle);
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'draft', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    const view = renderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction: initialCapture
+    });
+
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    const transientCapture = vi.fn(() => { throw new Error('temporary actor bridge failure'); });
+    view.rerenderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction: transientCapture
+    });
+
+    expect(screen.getByText('Versión 7')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(150);
+    expect(screen.getByText(/Hay cambios en el borrador que todavía no están guardados en Cloud/)).toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).not.toHaveBeenCalled();
+    expect(previousHandle.assertCurrent).toHaveBeenCalledWith('settings_controls');
+    expect(transientCapture).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/temporary actor bridge failure/)).not.toBeInTheDocument();
+  });
+
+  it('keeps a pending save through transient replacement capture failure and accepts its confirmation once', async () => {
+    const user = userEvent.setup();
+    const previousHandle = settingsHandle();
+    const initialCapture = vi.fn(() => previousHandle);
+    let confirmSave;
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'draft', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    mocks.savePolicy.mockImplementation(() => new Promise((resolve) => { confirmSave = resolve; }));
+    const view = renderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction: initialCapture
+    });
+
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    await waitFor(() => expect(confirmSave).toBeTypeOf('function'));
+
+    const transientCapture = vi.fn(() => { throw new Error('temporary actor bridge failure'); });
+    view.rerenderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction: transientCapture
+    });
+    expect(screen.getByRole('button', { name: 'Guardando…' })).toBeDisabled();
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(150);
+    expect(getAdminUpdateDraftBlockReason()).not.toBeNull();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+
+    await act(async () => confirmSave(confirmedSave({ monthly_budget: 150 }, 8)));
+
+    expect(screen.getByText('Versión 8')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).toHaveValue(150);
+    expect(screen.getByText(/Política guardada en la versión 8/)).toBeInTheDocument();
+    expect(getAdminUpdateDraftBlockReason()).toBeNull();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+    expect(previousHandle.assertCurrent).toHaveBeenCalledWith('settings_controls');
+  });
+
+  it('invalidates real authority revocation during replacement capture and ignores the old save response', async () => {
+    const user = userEvent.setup();
+    const permissionError = Object.assign(new Error('internal PostgreSQL detail'), {
+      code: 'POS_PERMISSION_DENIED:settings_controls'
+    });
+    let revoked = false;
+    const previousHandle = settingsHandle();
+    previousHandle.assertCurrent.mockImplementation(() => {
+      if (revoked) throw permissionError;
+    });
+    const initialCapture = vi.fn(() => previousHandle);
+    let confirmSave;
+    mocks.getPolicy.mockResolvedValue({
+      success: true, program_status: 'draft', policy_version: 7,
+      policy: completePolicy({ monthly_budget: 100 })
+    });
+    mocks.savePolicy.mockImplementation(() => new Promise((resolve) => { confirmSave = resolve; }));
+    const view = renderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction: initialCapture
+    });
+
+    const budget = await screen.findByRole('spinbutton', { name: 'Presupuesto mensual ($)' });
+    await user.clear(budget);
+    await user.type(budget, '150');
+    await user.click(screen.getByRole('button', { name: 'Guardar política' }));
+    await waitFor(() => expect(confirmSave).toBeTypeOf('function'));
+    const assertionCountBeforeRevalidation = previousHandle.assertCurrent.mock.calls.length;
+    revoked = true;
+    const transientCapture = vi.fn(() => { throw new Error('temporary actor bridge failure'); });
+    view.rerenderWallet({
+      licenseKey: 'license-a', contextKey: 'tenant-a:license-a:actor-a:g7', captureSettingsAction: transientCapture
+    });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/ya no tiene permiso/i);
+    expect(screen.queryByRole('spinbutton', { name: 'Presupuesto mensual ($)' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Guardar política' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Administrar exclusiones' })).not.toBeInTheDocument();
+    await act(async () => confirmSave(confirmedSave({ monthly_budget: 150 }, 8)));
+    expect(screen.queryByText('Versión 8')).not.toBeInTheDocument();
+    expect(screen.queryByText(/internal PostgreSQL detail/)).not.toBeInTheDocument();
+    expect(mocks.getPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.savePolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.transitionProgram).not.toHaveBeenCalled();
+    expect(transientCapture).toHaveBeenCalledTimes(1);
+    expect(previousHandle.assertCurrent).toHaveBeenCalledTimes(assertionCountBeforeRevalidation + 1);
+  });
+
   it('invalidates a pending save when effective actor authority changes even if the context key is reused', async () => {
     const user = userEvent.setup();
     let confirmOldSave;
