@@ -88,12 +88,30 @@
     if (!frame && !document.hidden) frame = requestAnimationFrame(inspect);
   }
   const observer = new MutationObserver(schedule);
-  const resize = typeof ResizeObserver === 'function' && new ResizeObserver(schedule);
+  let resize = null;
+  try {
+    if (typeof ResizeObserver === 'function') {
+      const candidate = new ResizeObserver(schedule);
+      if (typeof candidate?.observe === 'function' && typeof candidate?.disconnect === 'function') {
+        resize = candidate;
+      }
+    }
+  } catch { /* Resize observation is optional. Mutation and lifecycle checks still work. */ }
+  function disconnectResize() {
+    if (!resize) return;
+    try { resize.disconnect(); } catch { /* Do not let an optional observer break mounting. */ }
+  }
   function observe() {
     observer.disconnect();
-    resize?.disconnect();
+    disconnectResize();
     for (const node of surfaces.keys()) {
-      resize?.observe(node);
+      if (resize) {
+        try { resize.observe(node); }
+        catch {
+          disconnectResize();
+          resize = null;
+        }
+      }
       for (let el=node;el;el=el.parentElement) {
         observer.observe(el, {childList:true,attributeFilter:['style','class','hidden','inert','disabled','aria-disabled','aria-hidden']});
       }

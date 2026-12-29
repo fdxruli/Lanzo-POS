@@ -67,6 +67,32 @@ describe('owner recovery screen', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Guardar nueva contraseña' })).toBeEnabled());
   });
 
+  it('registers the usable recovery surface without granting authenticated availability', async () => {
+    const releases = [];
+    const original = window.lanzoSurface;
+    window.lanzoSurface = (node, kind) => {
+      if (!node) return undefined;
+      const release = vi.fn();
+      releases.push({ node, kind, release });
+      return release;
+    };
+    try {
+      const view = render(<AdminAccountRecovery licenseKey="PRO" online onBack={vi.fn()} onRecovered={vi.fn()} />);
+      expect(releases).toHaveLength(1);
+      expect(releases[0].kind).toBe('recovery');
+      expect(releases[0].node).toContainElement(screen.getByLabelText('Código recibido de soporte'));
+      fill('Different123');
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar nueva contraseña' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('no coinciden');
+      expect(releases[0].release).not.toHaveBeenCalled();
+      view.unmount();
+      expect(releases[0].release).toHaveBeenCalledOnce();
+    } finally {
+      if (original === undefined) delete window.lanzoSurface;
+      else window.lanzoSurface = original;
+    }
+  });
+
   it('offers one support dialog action beside the assisted recovery instructions', () => {
     render(<AdminAccountRecovery licenseKey="PRO" online onBack={vi.fn()} onRecovered={vi.fn()} />);
     expect(screen.getByRole('button', { name: 'Ver opciones de soporte' })).toBeInTheDocument();

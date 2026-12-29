@@ -2,6 +2,8 @@
 import { requestAdminServiceWorkerUpdateCheck, resetAdminServiceWorkerUpdateMonitorForTests } from '../adminServiceWorkerUpdateMonitor';
 import { refreshAdminServiceWorkerBuild } from '../adminServiceWorker';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MessageChannel } from 'node:worker_threads';
+import { APP_BUILD_ID } from '../../config/appVersion';
 import {
   activateAdminServiceWorkerUpdate,
   getAdminServiceWorkerState,
@@ -173,6 +175,27 @@ describe('administrative Service Worker coordinator', () => {
     await expect(activateAdminServiceWorkerUpdate()).resolves.toBe(true);
     expect(harness.windowTarget.location.reload).toHaveBeenCalledOnce();
     expect(getAdminServiceWorkerState().reloadDeferred).toBe(false);
+  });
+
+  it('clears an unknown deferred transition when the controller is verified as this document build', async () => {
+    const harness = createHarness({ controlled: true });
+    const controller = {
+      state: 'activated',
+      postMessage: vi.fn((message, ports) => {
+        if (message.type === 'ADMIN_BUILD_INFO') ports[0].postMessage({ buildId: APP_BUILD_ID });
+      }),
+    };
+    harness.windowTarget.MessageChannel = MessageChannel;
+    await startAdminServiceWorker(harness);
+    harness.navigatorTarget.serviceWorker.controller = controller;
+    harness.registration.active = controller;
+    harness.serviceWorker.dispatch('controllerchange');
+    expect(getAdminServiceWorkerState().reloadDeferred).toBe(true);
+
+    await expect(refreshAdminServiceWorkerBuild()).resolves.toBe(APP_BUILD_ID);
+    expect(getAdminServiceWorkerState()).toMatchObject({
+      reloadDeferred: false, controllerId: APP_BUILD_ID, updateId: null,
+    });
   });
 
   it('recovers a stale banner whose referenced worker already activated', async () => {

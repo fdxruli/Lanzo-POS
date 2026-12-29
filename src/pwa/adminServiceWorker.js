@@ -41,12 +41,13 @@ const publish = (patch) => {
   const waiting = registration?.waiting || (waitingWorker?.state === 'installed' ? waitingWorker : null);
   const controller = navigatorRef?.serviceWorker?.controller;
   const published = (patch.publishedBuild ?? state.publishedBuild)?.buildId;
+  const runningBuildId = patch.runningBuildId || state.runningBuildId || APP_BUILD_ID;
   const controllerId = identity(controller);
-  const available = published && published !== (patch.runningBuildId || state.runningBuildId || APP_BUILD_ID) ? published : null;
+  const available = published && published !== runningBuildId ? published : null;
   // A publication is never evidence about a particular ServiceWorker object.
   const transition = intent || (deferred?.worker === controller ? deferred : null);
   const updateId = transition ? transition.target : waiting ? identity(waiting)
-    : controllerId && controllerId !== APP_BUILD_ID ? controllerId : available;
+    : controllerId && controllerId !== runningBuildId ? controllerId : available;
   state = { ...state, ...patch, waitingId: identity(waiting), controllerId, updateId };
   listeners.forEach((listener) => listener({ ...state }));
 };
@@ -77,7 +78,7 @@ function reloadWebNow(target) {
   return Promise.resolve(reloadNow(target));
 }
 
-export function refreshAdminServiceWorkerBuild() {
+export function refreshAdminServiceWorkerBuild({ runningBuildId = APP_BUILD_ID } = {}) {
   const sequence = ++lookup;
   const waiting = registration?.waiting;
   const worker = waiting || navigatorRef?.serviceWorker?.controller;
@@ -97,9 +98,13 @@ export function refreshAdminServiceWorkerBuild() {
       if (typeof buildId !== 'string' || !/^[a-f0-9]{40}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(buildId)) return resolve(null);
       if (identity(worker) && identity(worker) !== buildId) return resolve(null);
       identities.set(worker, buildId);
-      if (!waiting && buildId !== APP_BUILD_ID) {
+      if (!waiting && buildId !== runningBuildId) {
         if (deferred?.worker !== worker || !deferred.target) deferred = transitionFor(worker);
         publish({ reloadDeferred: true });
+      } else if (!waiting && deferred?.worker === worker &&
+          (deferred.target === buildId || (!deferred.target && buildId === runningBuildId))) {
+        deferred = null;
+        publish({ reloadDeferred: false });
       } else publish({});
       resolve(buildId);
     };
@@ -280,8 +285,8 @@ function handleControllerChange() {
 }
 
 export function startAdminServiceWorker({
-  navigatorTarget = navigator,
-  windowTarget = window,
+  navigatorTarget = globalThis.navigator,
+  windowTarget = globalThis.window,
 } = {}) {
   if (startPromise) return startPromise;
   navigatorRef = navigatorTarget;

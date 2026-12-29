@@ -6,6 +6,7 @@ import UpdatePrompt from './UpdatePrompt';
 
 const worker = vi.hoisted(() => ({
   activate: vi.fn().mockResolvedValue(true),
+  check: vi.fn().mockResolvedValue({ status: 'unverified' }),
   listener: null,
   state: {
     registered: false,
@@ -15,6 +16,10 @@ const worker = vi.hoisted(() => ({
     error: false,
     reloadDeferred: false,
   },
+}));
+
+vi.mock('../../pwa/adminServiceWorkerUpdateMonitor', () => ({
+  requestAdminServiceWorkerUpdateCheck: worker.check,
 }));
 
 vi.mock('../../pwa/adminServiceWorker', () => ({
@@ -31,6 +36,7 @@ describe('UpdatePrompt controlled activation', () => {
   beforeEach(() => {
     sessionStorage.clear();
     worker.activate.mockClear();
+    worker.check.mockClear();
     worker.state = {
       registered: false,
       installing: false,
@@ -56,6 +62,7 @@ describe('UpdatePrompt controlled activation', () => {
       registered: true,
       installing: false,
       waiting: true,
+      waitingId: 'verified-build',
       active: true,
       error: false,
     }));
@@ -73,6 +80,7 @@ describe('UpdatePrompt controlled activation', () => {
       registered: true,
       installing: false,
       waiting: true,
+      waitingId: 'verified-build',
       active: true,
       error: false,
     }));
@@ -90,6 +98,7 @@ describe('UpdatePrompt controlled activation', () => {
       active: true,
       error: false,
       reloadDeferred: true,
+      updateId: 'verified-build',
     }));
 
     expect(screen.getByText('Nueva actualización disponible')).toBeInTheDocument();
@@ -102,6 +111,7 @@ describe('UpdatePrompt controlled activation', () => {
       registered: true,
       installing: false,
       waiting: true,
+      waitingId: 'verified-build',
       active: true,
       error: false,
     }));
@@ -117,6 +127,7 @@ describe('UpdatePrompt controlled activation', () => {
       registered: true,
       installing: false,
       waiting: true,
+      waitingId: 'verified-build',
       active: true,
       error: false,
     }));
@@ -140,6 +151,7 @@ describe('UpdatePrompt controlled activation', () => {
       registered: true,
       installing: false,
       waiting: true,
+      waitingId: 'current-build',
       updateId: 'current-build',
       active: true,
       error: false,
@@ -153,8 +165,42 @@ describe('UpdatePrompt controlled activation', () => {
     act(() => useAppStore.getState().openUpdateModal());
     expect(screen.getByText('Nueva actualización disponible')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /más tarde/i }));
-    act(() => worker.listener({ waiting: true, updateId: 'next-build' }));
+    act(() => worker.listener({ waiting: true, waitingId: 'next-build', updateId: 'next-build' }));
     expect(screen.getByText('Nueva actualización disponible')).toBeInTheDocument();
 
+  });
+
+  it('does not present an unidentified waiting worker as an available verified update', async () => {
+    render(<UpdatePrompt />);
+    act(() => worker.listener({
+      registered: true, active: true, installing: false, waiting: true,
+      waitingId: null, updateId: null, reloadDeferred: false,
+    }));
+    expect(screen.getByRole('region', { name: 'Comprobación de actualización' }))
+      .toHaveTextContent(/no pudimos identificarla/i);
+    expect(screen.getByRole('button', { name: 'Comprobar versión' })).toBeEnabled();
+    expect(screen.queryByText('Nueva actualización disponible')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /actualizar ahora/i })).not.toBeInTheDocument();
+    expect(useAppStore.getState().updateAvailable).toBe(false);
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Comprobar versión' })));
+    expect(worker.check).toHaveBeenCalledWith({ force: true });
+    expect(screen.getByRole('region', { name: 'Comprobación de actualización' }))
+      .toHaveTextContent(/sigue sin identificarse.*no se activó/i);
+  });
+
+  it('reports offline and failed identity checks without claiming a different version', async () => {
+    render(<UpdatePrompt />);
+    act(() => worker.listener({ waiting: true, waitingId: null, updateId: null }));
+
+    worker.check.mockResolvedValueOnce({ status: 'offline' });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Comprobar versión' })));
+    expect(screen.getByRole('region', { name: 'Comprobación de actualización' }))
+      .toHaveTextContent(/no hay conexión.*no se activó/i);
+
+    worker.check.mockResolvedValueOnce({ status: 'error' });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Comprobar versión' })));
+    expect(screen.getByRole('region', { name: 'Comprobación de actualización' }))
+      .toHaveTextContent(/no pudimos identificar.*no se activó/i);
   });
 });
