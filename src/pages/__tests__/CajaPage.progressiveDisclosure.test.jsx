@@ -167,8 +167,10 @@ describe('CajaPage progressive disclosure', () => {
     fx.hook = makeState({ estadoCaja: 'needs_opening', cajaActual: null });
     renderCajaPage();
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Caja' })).toBeVisible();
-    expect(screen.getByText('Requiere apertura')).toBeVisible();
+    const pageHeading = screen.getByRole('heading', { level: 1, name: 'Caja' });
+    expect(pageHeading).toHaveClass('caja-page__title');
+    expect(pageHeading).toHaveAttribute('tabindex', '-1');
+    expect(screen.queryByText('Requiere apertura')).not.toBeInTheDocument();
     expect(tabLabels()).toEqual(['Turno', 'Movimientos', 'Historial']);
     expect(screen.getByTestId('cash-opening-panel')).toBeVisible();
     expect(screen.getByRole('tab', { name: 'Movimientos' })).toBeVisible();
@@ -235,11 +237,21 @@ describe('CajaPage progressive disclosure', () => {
 
   it('labels an unverified opening state as verification pending', () => {
     fx.hook = makeState({
-      estadoCaja: 'needs_opening', cajaActual: null, networkUnavailable: true, stateKnown: false
+      estadoCaja: 'needs_opening', cajaActual: null, networkUnavailable: false, stateKnown: false
     });
     renderCajaPage();
 
     expect(screen.getByText('Verificación pendiente')).toBeVisible();
+  });
+
+  it('keeps an unknown opening state visibly pending until verification succeeds', () => {
+    fx.hook = makeState({
+      estadoCaja: 'needs_opening', cajaActual: null, networkUnavailable: false, stateKnown: null
+    });
+    renderCajaPage();
+
+    expect(screen.getByText('Verificación pendiente')).toBeVisible();
+    expect(screen.queryByText('Requiere apertura')).not.toBeInTheDocument();
   });
 
   it('keeps financial protection without exposing section navigation', () => {

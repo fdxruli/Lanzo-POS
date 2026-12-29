@@ -311,11 +311,35 @@ describe('FinancialDiagnosticsPanel', () => {
 
     render(<FinancialDiagnosticsPanel enabled />);
 
-    expect(await screen.findByText('Operaciones financieras al día')).toBeVisible();
+    const compactStatus = await screen.findByText('Operaciones financieras al día');
+    expect(compactStatus).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Verificación financiera' }))
+      .toHaveClass('financial-diagnostics--compact');
     expect(screen.queryByRole('heading', { name: 'Diagnóstico financiero' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Ver diagnóstico' }));
     expect(await screen.findByRole('heading', { name: 'Diagnóstico financiero' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Ocultar detalles' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Diagnóstico financiero' }))
+      .toHaveClass('financial-diagnostics--staff-expanded');
+  });
+
+  it.each([
+    ['HEALTHY', 'success', 'Correcta'],
+    ['PROJECTION_ATTENTION', 'warning', 'Actualización local pendiente'],
+    ['RECEIPT_DISCREPANCY', 'danger', 'Venta confirmada · requiere revisión'],
+    ['PREPARED_NOT_DISPATCHED', 'info', 'Preparada sin envío'],
+    ['RECEIPT_PENDING', 'warning', 'Recibo pendiente'],
+    ['RECEIPT_PENDING_PROLONGED', 'warning', 'Recibo pendiente prolongado'],
+    ['CONFLICT', 'danger', 'Conflicto'],
+    ['BLOCKED', 'danger', 'Bloqueada']
+  ])('presents %s with the matching accessible status tone', async (healthStatus, tone, label) => {
+    fixtures.list.mockResolvedValue([diagnostic({ healthStatus })]);
+    fixtures.summary.mockResolvedValue(attentionSummary());
+
+    render(<FinancialDiagnosticsPanel enabled initiallyExpanded />);
+
+    const status = await screen.findByText(label);
+    expect(status).toHaveClass('financial-diagnostics__item-status', `financial-diagnostics__item-status--${tone}`);
   });
 
   it('gives staff a simple attention message and reveals only intentional detail', async () => {

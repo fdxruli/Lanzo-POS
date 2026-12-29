@@ -61,36 +61,6 @@
   padding: 0;
   border-bottom: 1px solid var(--ui-border-color);
 }
-.caja-page .caja-grid .caja-section-tabs {
-  display: flex;
-  gap: 1.1rem;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-.caja-page .caja-grid .caja-section-tab {
-  flex: 0 0 auto;
-  min-height: 48px;
-  padding: .5rem .1rem;
-  font-size: .87rem;
-  font-weight: 650;
-  color: var(--ui-text-muted);
-  border: 0;
-  border-bottom: 3px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.caja-page .caja-grid .caja-section-tab.is-active {
-  color: var(--ui-text-brand);
-  border: 0;
-  border-bottom: 3px solid var(--ui-border-selected);
-  background: transparent;
-  box-shadow: none;
-}
 .caja-page .caja-grid .caja-turno-layout,
 .caja-page .caja-grid .caja-business-layout { gap: 1.45rem; }
 /* Estado / efectivo teórico / desglose. */
@@ -645,7 +615,6 @@
 }
 @media (max-width: 560px) {
   .caja-page .caja-grid { padding: .25rem .9rem max(1.5rem, env(safe-area-inset-bottom)); gap: 1rem; }
-  .caja-page .caja-grid .caja-section-tab { flex: 0 0 auto; }
   .caja-page .caja-grid .caja-post-downgrade__row { grid-template-columns: minmax(0,1fr); }
   .caja-page .caja-grid .caja-post-downgrade__amount { justify-items: start; text-align: left; }
   .caja-page .caja-grid .staff-audit-primary,
