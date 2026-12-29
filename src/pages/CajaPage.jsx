@@ -92,16 +92,78 @@ const getCashPresentationRuntimeKey = (runtime) => JSON.stringify([
 
 const CajaPageShell = ({ status, statusTone = 'info', sectionLabel = 'Contenido de Caja', cashClosePresentation = null, children }) => (
   <main className="ui-page caja-page" aria-label="Caja">
-    <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
-      <h1 className="caja-page__title" tabIndex={-1}>Caja</h1>
-      <span className={`ui-badge ui-badge--${statusTone} caja-page__status`}>{status}</span>
-    </header>
+    <h1 className="caja-page__title" tabIndex={-1}>Caja</h1>
+    {status && (
+      <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
+        <span className={`ui-badge ui-badge--${statusTone} caja-page__status`}>{status}</span>
+      </header>
+    )}
     <section className="ui-section caja-grid" aria-label={sectionLabel}>
       {cashClosePresentation}
       {children}
     </section>
   </main>
 );
+
+const OpenCashMovementViews = ({
+  movimientos,
+  isCloudCash,
+  isReadOnly,
+  readCashHistory,
+  readClosedMovements,
+  historyPreferenceScope,
+  businessName,
+  businessTimezone,
+  isSectionActive
+}) => {
+  const [activeView, setActiveView] = useState('current');
+  const [historyRequested, setHistoryRequested] = useState(false);
+  const selectView = (view) => {
+    if (view === 'closed') setHistoryRequested(true);
+    setActiveView(view);
+  };
+
+  return (
+    <>
+      <div className="cash-history-controls" role="group" aria-label="Vista de movimientos">
+        <button
+          type="button"
+          className={`ui-button ui-button--sm ${activeView === 'current' ? 'ui-button--secondary' : 'ui-button--ghost'}`}
+          aria-pressed={activeView === 'current'}
+          onClick={() => selectView('current')}
+        >
+          Turno actual
+        </button>
+        <button
+          type="button"
+          className={`ui-button ui-button--sm ${activeView === 'closed' ? 'ui-button--secondary' : 'ui-button--ghost'}`}
+          aria-pressed={activeView === 'closed'}
+          onClick={() => selectView('closed')}
+        >
+          Turnos cerrados
+        </button>
+      </div>
+      <div hidden={activeView !== 'current'}>
+        <CajaMovementsList movimientos={movimientos} isCloudCash={isCloudCash} businessTimezone={businessTimezone} />
+      </div>
+      {historyRequested && (
+        <div hidden={activeView !== 'closed'}>
+          <CajaHistoryList
+            movementMode
+            isActive={isSectionActive && activeView === 'closed'}
+            readClosedMovements={readClosedMovements}
+            isCloudCash={isCloudCash}
+            isReadOnly={isReadOnly}
+            readCashHistory={readCashHistory}
+            historyPreferenceScope={historyPreferenceScope}
+            businessName={businessName}
+            businessTimezone={businessTimezone}
+          />
+        </div>
+      )}
+    </>
+  );
+};
 const CASH_MOVEMENT_REJECTED_MESSAGE = 'El intent confirmó que el movimiento fue rechazado. Caja verificó el saldo actualizado y puedes continuar.';
 const CASH_MOVEMENT_LOCKING_STATES = new Set([
   'checking_financial_intents',
@@ -1277,6 +1339,14 @@ export default function CajaPage() {
     ...(showBusinessCashSummary ? [{ id: 'negocio', label: 'Negocio' }] : []),
     ...(showStandaloneStaffAudit ? [{ id: 'auditoria', label: 'Auditoría' }] : [])
   ];
+  const openMovementViewContextKey = JSON.stringify([
+    currentCashPresentationContext.contextKey,
+    cashActor?.isStaff === true,
+    aperturaPendiente?.cashStationId || cajaActual?.cashStationId || cajaActual?.cash_station_id || null,
+    aperturaPendiente?.localStationKey || cajaActual?.localStationKey || cajaActual?.local_station_key || null,
+    isCloudCashReadOnly,
+    financialCode || null
+  ]);
   const cajaSectionContextKey = [
     cashActor?.actorKey || 'no-actor',
     isCloudCash ? 'cloud' : 'local',
@@ -2376,14 +2446,14 @@ export default function CajaPage() {
   if (estadoCaja === 'needs_opening') {
     const openingHeaderStatus = isCloudCashReadOnly
       ? { label: 'Solo consulta', tone: 'warning' }
-      : networkUnavailable || stateKnown === false
+      : networkUnavailable || stateKnown !== true
         ? { label: 'Verificación pendiente', tone: 'info' }
-        : { label: 'Requiere apertura', tone: 'warning' };
+        : null;
 
     return (
       <CajaPageShell
-        status={openingHeaderStatus.label}
-        statusTone={openingHeaderStatus.tone}
+        status={openingHeaderStatus?.label}
+        statusTone={openingHeaderStatus?.tone}
         sectionLabel="Gestión de Caja"
         cashClosePresentation={cashClosePresentation}
       >
@@ -2671,7 +2741,18 @@ export default function CajaPage() {
           className="caja-section-panel caja-section-panel--list"
         >
           {visibleVisitedSections.has('movimientos') && (
-            <CajaMovementsList movimientos={movimientosCaja} isCloudCash={isCloudCash} businessTimezone={businessTimezone} />
+            <OpenCashMovementViews
+              key={`open-movements:${openMovementViewContextKey}`}
+              movimientos={movimientosCaja}
+              isCloudCash={isCloudCash}
+              isReadOnly={isCloudCashReadOnly}
+              readCashHistory={readCashHistory}
+              readClosedMovements={readClosedMovements}
+              historyPreferenceScope={cashHistoryPreferenceScope}
+              businessName={businessName}
+              businessTimezone={businessTimezone}
+              isSectionActive={activeCajaSection === 'movimientos'}
+            />
           )}
         </div>
 

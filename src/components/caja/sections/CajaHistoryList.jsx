@@ -100,39 +100,77 @@ const mergeHistoryCoverage = (...coverageValues) => {
 };
 
 // A keyed instance owns each read, including retries and A → B → A.
-function LocalRead({ read, id, children }) {
-  const [value, setValue] = useState(null);
+function LocalRead({ read, id, children, active = true, providedValue }) {
+  const [state, setState] = useState({ status: 'idle', value: null });
   const [attempt, retry] = useState(0);
-  useEffect(() => {
-    let active = true;
-    Promise.resolve().then(() => read(id)).then(rows => {
-      if (active) setValue(rows);
+  const requestSequenceRef = useRef(0);
+
+  useLayoutEffect(() => {
+    if (!active) return undefined;
+    const requestSequence = ++requestSequenceRef.current;
+    let current = true;
+    setState(previous => ({ ...previous, status: 'loading' }));
+    Promise.resolve().then(() => read(id)).then(value => {
+      if (current && requestSequence === requestSequenceRef.current) {
+        setState({ status: 'ready', value });
+      }
     }).catch(() => {
-      if (active) setValue(false);
+      if (current && requestSequence === requestSequenceRef.current) {
+        setState(previous => ({ ...previous, status: 'error' }));
+      }
     });
-    return () => { active = false; };
-  }, [read, id, attempt]);
-  if (value === false) return <p role="alert">Historial no disponible. <button type="button" onClick={() => {
-    setValue(null);
-    retry(n => n + 1);
-  }}>Reintentar</button></p>;
-  if (!value) return <p role="status">Consultando historial…</p>;
-  const hasMovementWrapper = !Array.isArray(value) && Array.isArray(value?.movements);
-  const hasSessionWrapper = !Array.isArray(value) && Array.isArray(value?.sessions);
-  const historyCoverage = hasMovementWrapper || hasSessionWrapper ? value.historyCoverage || { complete: false } : null;
-  const rows = hasMovementWrapper ? value.movements : hasSessionWrapper ? value.sessions : value;
-  return children(rows, historyCoverage);
+    return () => {
+      current = false;
+      if (requestSequence === requestSequenceRef.current) requestSequenceRef.current += 1;
+    };
+  }, [active, id, read, attempt]);
+
+  const renderValue = value => {
+    const hasMovementWrapper = !Array.isArray(value) && Array.isArray(value?.movements);
+    const hasSessionWrapper = !Array.isArray(value) && Array.isArray(value?.sessions);
+    const historyCoverage = hasMovementWrapper || hasSessionWrapper ? value.historyCoverage || { complete: false } : null;
+    const rows = hasMovementWrapper ? value.movements : hasSessionWrapper ? value.sessions : value;
+    return children(rows, historyCoverage);
+  };
+  const hasProvidedValue = providedValue !== undefined;
+  const displayValue = hasProvidedValue ? providedValue : state.value;
+  const isBusy = !hasProvidedValue && active && (state.status === 'idle' || state.status === 'loading');
+  const isError = !hasProvidedValue && state.status === 'error';
+  const hasValue = displayValue !== null;
+  const statusMessage = hasValue
+    ? 'Actualizando el historial. La lectura anterior permanece oculta hasta verificarse.'
+    : isError ? '' : isBusy ? 'Consultando historial…' : 'Historial no consultado.';
+  const errorMessage = hasValue
+    ? 'No se pudo revalidar el historial. Los datos conservados pertenecen a una lectura anterior y pueden estar desactualizados.'
+    : 'Historial no disponible.';
+  return <>
+    <p role="status" hidden={!isBusy || hasValue}>{statusMessage}</p>
+    {isBusy && hasValue && <p role="status">{statusMessage}</p>}
+    {isError && <p role="alert">{errorMessage} <button type="button" onClick={() => retry(value => value + 1)}>Reintentar</button></p>}
+    {hasValue
+      ? <div hidden={isBusy} style={isBusy ? undefined : { display: 'contents' }}>{renderValue(displayValue)}</div>
+      : !isBusy && !isError && <p role="status">{statusMessage}</p>}
+  </>;
 }
 
-function ClosedTurns({ sessions, read, cloud, historyCoverage = null, ...props }) {
+function ClosedTurns({ sessions, read, cloud, isActive = true, historyCoverage = null, ...props }) {
   const [selected, select] = useState('');
   const turns = [...sessions].sort((a, b) => Date.parse(b.fecha_cierre || b.closed_at) - Date.parse(a.fecha_cierre || a.closed_at));
   const turn = turns.find(s => s.id === selected) || turns[0];
-  if (!turn) return <p role="status">Historial no disponible. No hay turnos cerrados en esta vista.</p>;
+  if (!turn) {
+    const message = historyCoverage?.complete === false
+      ? historyCoverage.message || 'La consulta parcial no incluye turnos cerrados verificables.'
+      : 'No hay turnos cerrados disponibles en esta vista.';
+    return <p role="status">{message}</p>;
+  }
   const list = (rows, localCoverage = null) => {
     const coverage = mergeHistoryCoverage(historyCoverage, localCoverage, turn.historyCoverage) || { complete: false };
     return <CajaMovementsList key={turn.id} historical movimientos={rows || []} historyCoverage={coverage} {...props} />;
   };
+  const providedMovements = cloud ? {
+    movements: turn.historyMovements || [],
+    historyCoverage: turn.historyCoverage || historyCoverage
+  } : undefined;
   return <>
     <label style={{ display: 'grid', gap: 4, marginBlock: 12 }}>Turno cerrado
       <select className="filter-select" style={{ minWidth: 0, width: '100%', minHeight: 44 }} value={turn.id} onChange={e => select(e.target.value)}>
@@ -143,7 +181,15 @@ function ClosedTurns({ sessions, read, cloud, historyCoverage = null, ...props }
         </option>)}
       </select>
     </label>
-    {cloud ? list(turn.historyMovements || []) : <LocalRead key={turn.id} read={read} id={turn.id}>{list}</LocalRead>}
+    <LocalRead
+      key={turn.id}
+      read={read}
+      id={turn.id}
+      active={isActive && !cloud}
+      providedValue={providedMovements}
+    >
+      {list}
+    </LocalRead>
   </>;
 }
 
@@ -156,6 +202,7 @@ const CajaHistoryList = ({
   eyebrow = 'Turnos anteriores',
   isCloudCash = false,
   isReadOnly = false,
+  isActive = true,
   readCashHistory = null,
   historyPreferenceScope = null,
   businessName = null,
@@ -169,6 +216,7 @@ const CajaHistoryList = ({
   const [cloudIncomplete, setCloudIncomplete] = useState(false);
   const [cloudCoverage, setCloudCoverage] = useState(null);
   const [cloudUnavailable, setCloudUnavailable] = useState(false);
+  const [cloudNeedsVerification, setCloudNeedsVerification] = useState(false);
   const [historyMessage, setHistoryMessage] = useState('');
   const [selectedReceipt, setSelectedReceipt] = useState(null);
   const preferenceScopeHash = useMemo(() => hashScope(JSON.stringify([
@@ -178,6 +226,11 @@ const CajaHistoryList = ({
   const requestSequenceRef = useRef(0);
   const loadingCloudRef = useRef(false);
   const activeRequestScopeHashRef = useRef(null);
+  const wasActiveRef = useRef(isActive);
+  const isActiveRef = useRef(isActive);
+  const cloudSnapshotRef = useRef({ history: cloudHistory, scopeHash: cloudHistoryScopeHash });
+  isActiveRef.current = isActive;
+  cloudSnapshotRef.current = { history: cloudHistory, scopeHash: cloudHistoryScopeHash };
   const currentScopeHashRef = useRef(preferenceScopeHash);
   currentScopeHashRef.current = preferenceScopeHash;
   const scopedCloudHistory = isCloudCash && !isReadOnly && cloudHistoryScopeHash === preferenceScopeHash
@@ -187,6 +240,19 @@ const CajaHistoryList = ({
     && activeRequestScopeHashRef.current === preferenceScopeHash
     && isCloudCash
     && !isReadOnly;
+  const cloudCoverageNeedsVerification = movementMode && scopedCloudHistory !== null
+    && (cloudNeedsVerification || cloudUnavailable || isLoadingCurrentCloudHistory);
+  const effectiveCloudCoverage = useMemo(() => {
+    if (!cloudCoverageNeedsVerification) return cloudCoverage;
+    const verificationMessage = cloudUnavailable
+      ? 'No se pudo confirmar la cobertura Cloud actual; los datos conservados pertenecen a una lectura anterior.'
+      : 'La cobertura de la lectura Cloud conservada aún requiere verificación.';
+    return {
+      ...(cloudCoverage || {}),
+      complete: false,
+      message: [cloudCoverage?.message, verificationMessage].filter(Boolean).join(' ')
+    };
+  }, [cloudCoverage, cloudCoverageNeedsVerification, cloudUnavailable]);
   const historial = useMemo(() => scopedCloudHistory ?? localHistory ?? [], [localHistory, scopedCloudHistory]);
   const currentReceiptSource = scopedCloudHistory !== null ? 'history_cloud' : 'history_local';
   const selectedReceiptSession = selectedReceipt?.scopeHash === preferenceScopeHash
@@ -195,10 +261,10 @@ const CajaHistoryList = ({
     : null;
   const selectedReceiptCoverage = useMemo(() => selectedReceiptSession
     ? mergeHistoryCoverage(
-      currentReceiptSource === 'history_cloud' ? cloudCoverage : null,
+      currentReceiptSource === 'history_cloud' ? effectiveCloudCoverage : null,
       selectedReceiptSession.historyCoverage
     )
-    : null, [cloudCoverage, currentReceiptSource, selectedReceiptSession]);
+    : null, [currentReceiptSource, effectiveCloudCoverage, selectedReceiptSession]);
   const selectedReceiptInput = useMemo(() => selectedReceiptSession
     ? ({
       session: selectedReceiptSession,
@@ -229,15 +295,21 @@ const CajaHistoryList = ({
     if (!readCashHistory || loadingCloudRef.current || isReadOnly || !isCloudCash) return;
     const requestSequence = ++requestSequenceRef.current;
     const requestScopeHash = preferenceScopeHash;
+    const hasCurrentSnapshot = cloudSnapshotRef.current.scopeHash === requestScopeHash
+      && cloudSnapshotRef.current.history !== null;
+    const keepSnapshotDuringRefresh = movementMode && hasCurrentSnapshot;
     loadingCloudRef.current = true;
     activeRequestScopeHashRef.current = requestScopeHash;
     setLoadingCloud(true);
-    setCloudHistory(null);
-    setCloudHistoryScopeHash(null);
-    setCloudCoverage(null);
-    setCloudIncomplete(false);
+    if (!keepSnapshotDuringRefresh) {
+      setCloudHistory(null);
+      setCloudHistoryScopeHash(null);
+      setCloudCoverage(null);
+      setCloudIncomplete(false);
+      setPaginaActual(1);
+    }
+    setCloudNeedsVerification(keepSnapshotDuringRefresh);
     setCloudUnavailable(false);
-    setPaginaActual(1);
     setHistoryMessage('');
     if (persistPreference) {
       setPreferCloud(true);
@@ -265,6 +337,8 @@ const CajaHistoryList = ({
       setCloudCoverage(coverage);
       const incomplete = coverage.complete === false;
       setCloudIncomplete(incomplete);
+      setCloudNeedsVerification(!isActiveRef.current);
+      setCloudUnavailable(false);
       setHistoryMessage([
         truncated ? 'Se alcanzó el límite de la consulta. Pueden faltar turnos o movimientos.' : '',
         syncDeferred ? 'Existen cambios todavía pendientes de sincronización.' : '',
@@ -272,15 +346,23 @@ const CajaHistoryList = ({
       ].filter(Boolean).join(' '));
     } catch (error) {
       if (requestSequence !== requestSequenceRef.current || requestScopeHash !== currentScopeHashRef.current) return;
-      setCloudHistory(null);
-      setCloudHistoryScopeHash(null);
-      setCloudCoverage(null);
-      setCloudIncomplete(false);
+      const hasCurrentSnapshotAfterFailure = cloudSnapshotRef.current.scopeHash === requestScopeHash
+        && cloudSnapshotRef.current.history !== null
+        && movementMode;
+      if (!hasCurrentSnapshotAfterFailure) {
+        setCloudHistory(null);
+        setCloudHistoryScopeHash(null);
+        setCloudCoverage(null);
+        setCloudIncomplete(false);
+      }
+      setCloudNeedsVerification(true);
       setCloudUnavailable(true);
       const detail = String(error?.message || '').trim();
-      setHistoryMessage(detail && !/^(cloud no disponible|no se pudo consultar el historial cloud)/i.test(detail)
-        ? `Detalle de consulta: ${detail}`
-        : '');
+      setHistoryMessage(hasCurrentSnapshotAfterFailure
+        ? 'La lectura Cloud anterior quedó sin revalidar; su contenido puede estar desactualizado.'
+        : detail && !/^(cloud no disponible|no se pudo consultar el historial cloud)/i.test(detail)
+          ? `Detalle de consulta: ${detail}`
+          : '');
     } finally {
       if (requestSequence === requestSequenceRef.current) {
         loadingCloudRef.current = false;
@@ -303,11 +385,37 @@ const CajaHistoryList = ({
     setPaginaActual(1);
     const shouldPreferCloud = Boolean(isCloudCash && readCloudPreference(preferenceScopeHash));
     setPreferCloud(shouldPreferCloud);
+    setCloudNeedsVerification(shouldPreferCloud);
     setHistoryMessage('');
-    if (shouldPreferCloud && readCashHistory && !isReadOnly) {
+    if (shouldPreferCloud && readCashHistory && !isReadOnly && isActiveRef.current) {
       void loadCloudHistory({ persistPreference: false });
     }
   }, [isCloudCash, isReadOnly, loadCloudHistory, preferenceScopeHash, readCashHistory]);
+
+  useEffect(() => () => {
+    requestSequenceRef.current += 1;
+    loadingCloudRef.current = false;
+    activeRequestScopeHashRef.current = null;
+  }, []);
+
+  useLayoutEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (!movementMode || !isCloudCash || isReadOnly || !readCashHistory || !preferCloud) return;
+    if (!isActive) {
+      setCloudNeedsVerification(true);
+      if (loadingCloudRef.current) {
+        requestSequenceRef.current += 1;
+        loadingCloudRef.current = false;
+        activeRequestScopeHashRef.current = null;
+        setLoadingCloud(false);
+      }
+      return;
+    }
+    if (!wasActive && !loadingCloudRef.current) {
+      void loadCloudHistory({ persistPreference: false });
+    }
+  }, [isActive, isCloudCash, isReadOnly, loadCloudHistory, movementMode, preferCloud, readCashHistory]);
 
   const showLocalHistory = () => {
     requestSequenceRef.current += 1;
@@ -319,26 +427,29 @@ const CajaHistoryList = ({
     setCloudCoverage(null);
     setCloudIncomplete(false);
     setCloudUnavailable(false);
+    setCloudNeedsVerification(false);
     setPreferCloud(false);
     setPaginaActual(1);
     clearCloudPreference(preferenceScopeHash);
     setHistoryMessage('');
   };
 
-  const historyStatusLabel = scopedCloudHistory !== null
-    ? cloudIncomplete
-      ? 'Consulta Cloud parcial; su cobertura no está completa al momento de la lectura.'
-      : 'Consulta Cloud completa y vigente al momento de la lectura.'
+  const historyStatusLabel = isLoadingCurrentCloudHistory
+    ? 'Consulta Cloud en curso; la lectura anterior permanece oculta hasta verificarse.'
+    : scopedCloudHistory !== null
+      ? cloudNeedsVerification || cloudUnavailable
+        ? 'Consulta Cloud no revalidada; se conserva una lectura anterior que puede estar desactualizada.'
+        : cloudIncomplete
+          ? 'Consulta Cloud parcial; su cobertura no está completa al momento de la lectura.'
+          : 'Consulta Cloud completa y vigente al momento de la lectura.'
     : isReadOnly
       ? 'Cloud no disponible para esta sesión. Se muestra la vista local, que puede estar incompleta.'
-      : isLoadingCurrentCloudHistory
-        ? 'Consulta Cloud en curso. Se muestra la vista local mientras llega la respuesta.'
-        : cloudUnavailable
+      : cloudUnavailable
           ? 'Cloud no disponible. Se muestra la vista local, que puede estar incompleta.'
           : preferCloud
             ? 'Preferencia Cloud activa; la vista local se muestra mientras Cloud no confirma los datos.'
             : 'Vista local de los cortes disponibles (puede estar incompleta).';
-  const historyNoticeClass = scopedCloudHistory !== null && !cloudIncomplete
+  const historyNoticeClass = scopedCloudHistory !== null && !cloudIncomplete && !cloudNeedsVerification && !cloudUnavailable && !isLoadingCurrentCloudHistory
     ? 'cash-opening-notice'
     : 'cash-opening-notice cash-opening-notice--warning';
 
@@ -346,9 +457,12 @@ const CajaHistoryList = ({
     <div className={historyNoticeClass}>
       <div>
         <div className="cash-history-status" role="status" aria-live="polite" aria-atomic="true">
-          <p>{movementMode && !scopedCloudHistory
-            ? isLoadingCurrentCloudHistory ? 'Consultando movimientos Cloud…'
-              : (cloudUnavailable || isReadOnly ? 'Cloud no disponible. ' : '') + 'Consulta parcial · Vista local de esta estación. Puede estar incompleta.'
+          <p>{movementMode
+            ? isLoadingCurrentCloudHistory
+              ? 'Consultando movimientos Cloud…'
+              : scopedCloudHistory !== null
+                ? historyStatusLabel
+                : (cloudUnavailable || isReadOnly ? 'Cloud no disponible. ' : '') + 'Consulta parcial · Vista local de esta estación. Puede estar incompleta.'
             : historyStatusLabel}</p>
           {historyMessage && <p className="cash-history-status__detail">{historyMessage}</p>}
         </div>
@@ -528,15 +642,33 @@ const CajaHistoryList = ({
   );
 
   if (movementMode) {
-    const turns = (sessions, localCoverage = null) => <ClosedTurns sessions={sessions} cloud={scopedCloudHistory !== null}
-      read={readClosedMovements} historyCoverage={scopedCloudHistory !== null ? cloudCoverage : localCoverage}
-      businessTimezone={businessTimezone} isCloudCash={isCloudCash} />;
+    const isShowingCloud = scopedCloudHistory !== null;
+    const localCoverage = isCloudCash ? null : { complete: false };
+    const turns = (sessions, coverage = localCoverage) => <ClosedTurns
+      sessions={sessions}
+      cloud={isShowingCloud}
+      isActive={isActive}
+      read={readClosedMovements}
+      historyCoverage={isShowingCloud ? effectiveCloudCoverage : coverage}
+      businessTimezone={businessTimezone}
+      isCloudCash={isCloudCash}
+    />;
+    const cloudSessions = isShowingCloud
+      ? { sessions: scopedCloudHistory, historyCoverage: effectiveCloudCoverage }
+      : undefined;
+    const localIsActive = isActive && !isShowingCloud && (!preferCloud || cloudUnavailable);
     return <>
       {historyControls}
-      {!isLoadingCurrentCloudHistory && (scopedCloudHistory !== null ? turns(scopedCloudHistory) : <>
+      <div hidden={isLoadingCurrentCloudHistory}>
         {!isCloudCash && <p role="status">Consulta parcial · Vista local de esta estación. Puede estar incompleta.</p>}
-        <LocalRead read={readClosedMovements}>{turns}</LocalRead>
-      </>)}
+        <LocalRead
+          read={readClosedMovements}
+          active={localIsActive}
+          providedValue={cloudSessions}
+        >
+          {turns}
+        </LocalRead>
+      </div>
     </>;
   }
 

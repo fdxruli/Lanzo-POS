@@ -5,19 +5,23 @@
 
 .caja-page__header {
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   flex-wrap: wrap;
+  gap: 0;
   max-width: 1260px;
-  margin: 0 auto var(--ui-space-md);
+  margin: 0 auto var(--ui-space-sm);
 }
 
 .caja-page__title {
-  min-width: 0;
-  margin: 0;
-  color: var(--ui-text-strong);
-  font-size: 1.45rem;
-  font-weight: 700;
-  line-height: 1.2;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .caja-page__status {
@@ -1112,7 +1116,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .caja-grid #caja-movements-container,
+  .caja-grid .caja-movements-container,
   .caja-grid #caja-history-container {
     grid-column: span 1;
   }
@@ -1138,7 +1142,7 @@
     grid-area: actions;
   }
 
-  .caja-grid #caja-movements-container {
+  .caja-grid .caja-movements-container {
     grid-area: movements;
   }
 
@@ -1186,7 +1190,7 @@
 
   .caja-grid .status-card,
   .caja-grid .actions-card,
-  .caja-grid #caja-movements-container,
+  .caja-grid .caja-movements-container,
   .caja-grid #caja-history-container {
     align-self: start;
   }
@@ -1700,43 +1704,6 @@
   min-width: 0;
 }
 
-.caja-grid .caja-section-tabs {
-  display: flex;
-  gap: 0.35rem;
-  max-width: 100%;
-  padding: 0.25rem;
-  overflow-x: auto;
-  background: var(--light-background);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  scrollbar-width: thin;
-}
-
-.caja-grid .caja-section-tab {
-  min-width: max-content;
-  min-height: 44px;
-  padding: 0.55rem 0.85rem;
-  color: var(--text-light);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  font-size: 0.8rem;
-  font-weight: 800;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.caja-grid .caja-section-tab:hover {
-  color: var(--primary-color);
-}
-
-.caja-grid .caja-section-tab.is-active {
-  color: var(--primary-color);
-  background: var(--card-background-color);
-  border-color: color-mix(in srgb, var(--primary-color) 28%, var(--border-color));
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--primary-color) 12%, transparent);
-}
-
 .caja-grid .caja-section-panel {
   grid-column: 1 / -1;
   width: 100%;
@@ -1964,14 +1931,6 @@
 }
 
 @media (max-width: 520px) {
-  .caja-grid .caja-section-tabs {
-    margin-inline: 0;
-  }
-
-  .caja-grid .caja-section-tab {
-    flex: 1 0 auto;
-  }
-
   .caja-grid .caja-integrity-warning__summary {
     overflow-wrap: anywhere;
   }

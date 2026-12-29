@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useId, useState, useMemo } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -20,6 +20,10 @@ import {
 } from './cashMovementPresentation';
 
 const CajaMovementsList = ({ movimientos, historical = false, initialFilterType = 'todos', isCloudCash = false, businessTimezone = null, historyCoverage = null }) => {
+  const movementIdPrefix = `caja-movements-${useId().replace(/:/g, '')}`;
+  const containerId = `${movementIdPrefix}-container`;
+  const titleId = `${movementIdPrefix}-title`;
+  const listId = `${movementIdPrefix}-list`;
   const [filtroTipo, setFiltroTipo] = useState(initialFilterType);
   const [busqueda, setBusqueda] = useState('');
 
@@ -75,7 +79,7 @@ const CajaMovementsList = ({ movimientos, historical = false, initialFilterType 
   const hayFiltrosActivos = filtroTipo !== 'todos' || busqueda;
 
   return (
-    <section id="caja-movements-container" className="ui-card ui-card--compact caja-card" aria-labelledby="movements-title">
+    <section id={containerId} className="ui-card ui-card--compact caja-card caja-movements-container" aria-labelledby={titleId}>
       <div className="section-header">
         <div className="section-heading">
           <span className="section-heading-icon" aria-hidden="true">
@@ -83,7 +87,7 @@ const CajaMovementsList = ({ movimientos, historical = false, initialFilterType 
           </span>
           <div>
             <p className="section-eyebrow">{historical ? 'Solo lectura' : 'Actividad reciente'}</p>
-            <h3 id="movements-title" className="section-title">{historical ? 'Movimientos del turno cerrado' : 'Movimientos del turno'}</h3>
+            <h3 id={titleId} className="section-title">{historical ? 'Movimientos del turno cerrado' : 'Movimientos del turno'}</h3>
           </div>
         </div>
         <span className="ui-badge ui-badge--neutral items-count">{movimientosRender.length} de {movimientos.length}</span>
@@ -121,7 +125,7 @@ const CajaMovementsList = ({ movimientos, historical = false, initialFilterType 
         )}
       </div>
 
-      <div id="caja-movements-list" className="movements-list">
+      <div id={listId} className="movements-list">
         {historical && historyCoverage?.complete === false && (
           <p className="cash-history-status__detail" role="status">
             {historyCoverage.message || 'Consulta parcial. Se muestran los movimientos disponibles; pueden faltar registros.'}

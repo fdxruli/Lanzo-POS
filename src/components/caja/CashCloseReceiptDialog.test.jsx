@@ -432,4 +432,20 @@ describe('CashCloseReceiptDialog', () => {
       trigger.remove();
     }
   });
+
+  it('returns focus to Caja heading when the receipt has no available trigger', () => {
+    const view = render(
+      <main aria-label="Caja">
+        <h1 className="caja-page__title" tabIndex={-1}>Caja</h1>
+        <CashCloseReceiptDialog receipt={receipt()} onClose={vi.fn()} />
+      </main>
+    );
+    const fallbackHeading = screen.getByRole('heading', { level: 1, name: 'Caja' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar comprobante' }));
+
+    expect(fallbackHeading).toHaveAttribute('tabindex', '-1');
+    expect(document.activeElement).toBe(fallbackHeading);
+    view.unmount();
+  });
 });
