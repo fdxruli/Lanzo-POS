@@ -2,6 +2,7 @@ name: Shared Terminal Actor Scoped Storage Validation
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     branches:
       - main
     paths:
@@ -31,6 +32,10 @@ on:
       - 'docs/reports/SHARED.TERMINAL.4.CASH.STATION.FINANCIAL.HANDOFF.md'
       - '.github/workflows/shared-terminal-actor-scoped-storage.yml'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('lanzo-shared-terminal-actor-scoped-storage-pr-{0}', github.event.pull_request.number) || format('lanzo-shared-terminal-actor-scoped-storage-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -220,6 +225,7 @@ jobs:
 
   full-suite-baseline:
     name: Full suite BASE repeated (observational)
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     needs:
       - resolve-pr-base
     env:
@@ -396,6 +402,7 @@ jobs:
 
   full-suite-candidate:
     name: Full suite CANDIDATE repeated (observational)
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -687,7 +694,7 @@ jobs:
 
   differential-regression-gate:
     name: Differential repeated full-suite regression gate
-    if: always()
+    if: ${{ !cancelled() }}
     needs:
       - resolve-pr-base
       - full-suite-baseline
@@ -698,6 +705,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Require non-draft candidate for final comparison
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
+        run: |
+          echo "Full comparison deferred: mark this PR ready for review to run all final checks." >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Draft PR: full comparison not executed; not release-certified."
+          exit 1
       - name: Checkout exact candidate HEAD
         uses: actions/checkout@v4
         with:
@@ -738,7 +751,7 @@ jobs:
           cat differential/full-suite-differential.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload differential evidence
-        if: always()
+        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.SHARED_TERMINAL_3_DIFFERENTIAL_ARTIFACT }}
