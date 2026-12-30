@@ -492,9 +492,9 @@ ${databaseMerge}`);
     }
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
       if (project) {
-        const projection = 'const result = await project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId });';
-        assert.ok(source.includes(projection));
-        source = source.replace(projection, `
+        const projection = 'project: () => project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId })';
+        assert.ok(source.includes(projection), 'Recovery harness must hold the actual projection callback');
+        source = source.replace(projection, `project: async () => {
           if (globalThis.__holdLegacyProjection && intent.operationType === 'sale.cashier_inventory') {
             throw new Error('QA_INTERRUPT_BEFORE_LOCAL_PROJECTION');
           }
@@ -502,7 +502,8 @@ ${databaseMerge}`);
             globalThis.__z737ProjectionHeld = true;
             await new Promise(resolve => { globalThis.__z737ReleaseProjection = resolve; });
           }
-          ${projection}`);
+          return project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId });
+        }`);
       }
       assert.match(source, /const persistPreparedFinancialIntent = async/);
       return `${source}\nexport { persistPreparedFinancialIntent as __qaPersistPreparedFinancialIntent };\n`;

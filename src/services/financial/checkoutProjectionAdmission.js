@@ -6,6 +6,31 @@ export const CHECKOUT_PROJECTION_DEFERRED_PREFIX = 'CHECKOUT_PROJECTION_DEFERRED
 export const CHECKOUT_PROJECTION_DEFERRED_ACTIVE_ORDER = `${CHECKOUT_PROJECTION_DEFERRED_PREFIX}ACTIVE_ORDER`;
 export const CHECKOUT_PROJECTION_DEFERRED_STORAGE = `${CHECKOUT_PROJECTION_DEFERRED_PREFIX}STORAGE_UNAVAILABLE`;
 
+const operationalAdmissionGuards = new Set();
+
+export const registerCheckoutProjectionAdmissionGuard = guard => {
+  if (!guard || typeof guard.capture !== 'function' || typeof guard.isCurrent !== 'function') {
+    throw new Error('CHECKOUT_PROJECTION_GUARD_INVALID');
+  }
+  operationalAdmissionGuards.add(guard);
+  return () => operationalAdmissionGuards.delete(guard);
+};
+
+const captureOperationalAdmissions = (intent, actorHandle) => Array.from(operationalAdmissionGuards, guard => ({
+  guard,
+  token: guard.capture({ intent, actorHandle })
+})).filter(entry => entry.token !== null && entry.token !== undefined);
+
+const assertOperationalAdmissions = admissions => {
+  for (const { guard, token } of admissions) {
+    if (guard.isCurrent(token) === false) {
+      throw Object.assign(new Error(CHECKOUT_PROJECTION_DEFERRED_ACTIVE_ORDER), {
+        code: CHECKOUT_PROJECTION_DEFERRED_ACTIVE_ORDER
+      });
+    }
+  }
+};
+
 const isSameCheckoutContext = (order, actorHandle) => (
   order?.checkoutActorKey === actorHandle?.actorKey
   && order?.checkoutDeviceRef === actorHandle?.deviceRef
@@ -52,6 +77,13 @@ export const runCheckoutProjectionWithAdmission = async ({
     });
   }
 
+  // The durable SALES transaction below serializes cross-window lock writes.
+  // A mounted POS also supplies an in-memory operational fence so a checkout
+  // action that has started but has not committed its durable lock cannot race
+  // a receipt projection in this window.
+  const operationalAdmissions = captureOperationalAdmissions(intent, actorHandle);
+  assertOperationalAdmissions(operationalAdmissions);
+
   let projectionStarted = false;
   let admission;
   try {
@@ -70,6 +102,8 @@ export const runCheckoutProjectionWithAdmission = async ({
     ], async transaction => {
       const transactionSales = transaction.table(STORES.SALES);
       const currentOrder = await transactionSales.get(currentOrderId);
+      actorHandle.assertCurrent('pos');
+      assertOperationalAdmissions(operationalAdmissions);
       if (!currentOrder) return { admitted: false };
       // The sale service also projects local ids that are not direct POS
       // checkouts. Only a durable active checkout lock needs cross-window
@@ -95,6 +129,7 @@ export const runCheckoutProjectionWithAdmission = async ({
         return undefined;
       });
       actorHandle.assertCurrent('pos');
+      assertOperationalAdmissions(operationalAdmissions);
       if (found) {
         throw Object.assign(new Error(CHECKOUT_PROJECTION_DEFERRED_ACTIVE_ORDER), {
           code: CHECKOUT_PROJECTION_DEFERRED_ACTIVE_ORDER
@@ -106,7 +141,10 @@ export const runCheckoutProjectionWithAdmission = async ({
       // respect to lockOrderForCheckout's SALES write transaction.
       await transactionSales.put(currentOrder);
       projectionStarted = true;
-      return { admitted: true, result: await project(projectionArgs) };
+      const result = await project(projectionArgs);
+      actorHandle.assertCurrent('pos');
+      assertOperationalAdmissions(operationalAdmissions);
+      return { admitted: true, result };
     });
   } catch (error) {
     if (String(error?.code || '').startsWith('ACTOR_')) throw error;

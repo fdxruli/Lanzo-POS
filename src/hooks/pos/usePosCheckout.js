@@ -55,6 +55,7 @@ import {
     ownsCheckoutSnapshot,
     resolveCheckoutTarget
 } from './checkoutTargetIdentity';
+import { registerCheckoutProjectionAdmissionGuard } from '../../services/financial/checkoutProjectionAdmission';
 
 const runPosCheckoutOperation = (action, ...args) => runPosActorUiOperation('checkout', (...params) => {
     actorRuntimeController.capture('pos');
@@ -105,6 +106,25 @@ const directReviewMessage = status => {
 
 const checkoutReleaseTokenKey = (handle, orderId, attemptId) => [handle.tenant?.opaqueId,
     handle.tenant?.databaseName, handle.actorKey, handle.deviceRef, orderId, attemptId].join(':');
+
+const releasedCheckoutOutcome = reason => {
+    if (reason === 'discount_rollback') return {
+        code: 'CHECKOUT_RECOVERED_DISCOUNT_REJECTED',
+        message: 'Cloud rechazó el motivo del descuento y no confirmó la venta. Corrige el descuento antes de confirmar un nuevo cobro. Verifica cualquier pago externo.'
+    };
+    if (reason === 'loyalty_eligibility_rollback') return {
+        code: 'CHECKOUT_RECOVERED_LOYALTY_REJECTED',
+        message: 'Cloud rechazó el canje y confirmó la reversión transaccional. El pedido quedó liberado; verifica cualquier pago externo y corrige el medio de pago antes de confirmar un nuevo cobro.'
+    };
+    if (reason === 'customer_rollback') return {
+        code: 'CHECKOUT_RECOVERED_CUSTOMER_REJECTED',
+        message: 'Cloud rechazó al cliente seleccionado y no confirmó la venta. Actualiza el directorio o selecciona otro cliente. Verifica cualquier pago externo antes de continuar.'
+    };
+    return {
+        code: 'CHECKOUT_RECOVERED_UNSENT',
+        message: 'Borrador recuperado. Lanzo no confirmó esta venta. Antes de volver a cobrar, verifica si hubo un pago externo'
+    };
+};
 
 const hasCheckoutWriter = (actorHandle, verificationId) => getPendingActorOperations().some(operation =>
     operation.id !== verificationId && operation.actorKey === actorHandle.actorKey
@@ -657,6 +677,7 @@ export function usePosCheckout({
     const automaticRecoveryTimersRef = useRef(new Map());
     const automaticRecoveryPendingRef = useRef(false);
     const activeCheckoutRecoveryIntentCountsRef = useRef(new Map());
+    const activeCheckoutActionsRef = useRef(new Map());
     const checkoutInteractionGenerationRef = useRef(0);
     const recoverInterruptedCheckoutsRef = useRef(null);
     const recoveryMutationPromiseRef = useRef(null);
@@ -733,7 +754,9 @@ export function usePosCheckout({
             return { handled: true, success: false, code: admission.value?.code || 'CHECKOUT_RELEASE_DURABLE_MISMATCH' };
         }
         durableReleasedAttemptsRef.current.delete(key);
-        return { handled: true, success: true, orderId, attemptId };
+        const outcome = releasedCheckoutOutcome(proof.reason);
+        return { handled: true, success: true, orderId, attemptId,
+            reason: proof.reason || null, code: outcome.code, message: outcome.message };
     }, [runRecoveryMutation]);
     const getLiveCheckoutTarget = useCallback(({
         expectedOrderId = null,
@@ -840,14 +863,53 @@ export function usePosCheckout({
         };
         checkoutInteractionGenerationRef.current += 1;
         context.interactionGeneration = checkoutInteractionGenerationRef.current;
-        const pendingMutation = recoveryMutationPromiseRef.current;
-        if (pendingMutation) await pendingMutation;
-        if (!checkoutActivityContextIsCurrent(context)) {
-            return obsoleteResult();
+        const actionId = Symbol('checkout-action');
+        activeCheckoutActionsRef.current.set(actionId, context);
+        try {
+            const pendingMutation = recoveryMutationPromiseRef.current;
+            if (pendingMutation) await pendingMutation;
+            if (!checkoutActivityContextIsCurrent(context)) return obsoleteResult();
+            const result = await runPosCheckoutOperation(action, ...args, context);
+            if (result?.code === 'CHECKOUT_RELEASE_PROJECTION_PENDING') {
+                queueMicrotask(() => {
+                    if (checkoutActionOwnerContextIsCurrent(context)
+                        && !['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
+                        void recoverInterruptedCheckoutsRef.current?.({ reason: 'released-checkout-view-retry' }).catch(() => {});
+                    }
+                });
+            }
+            return result?.code === 'CHECKOUT_ACTION_OBSOLETE' ? obsoleteResult(result) : result;
+        } finally {
+            activeCheckoutActionsRef.current.delete(actionId);
         }
-        const result = await runPosCheckoutOperation(action, ...args, context);
-        return result?.code === 'CHECKOUT_ACTION_OBSOLETE' ? obsoleteResult(result) : result;
-    }, [captureCheckoutActivityContext, checkoutActivityContextIsCurrent]);
+    }, [captureCheckoutActivityContext, checkoutActivityContextIsCurrent,
+        checkoutActionOwnerContextIsCurrent]);
+
+    useEffect(() => registerCheckoutProjectionAdmissionGuard({
+        capture: ({ actorHandle, intent }) => {
+            actorHandle.assertCurrent('pos');
+            return {
+                actorHandle,
+                orderId: intent?.requestPayload?.sale?.local_sale_id || null,
+                interactionGeneration: checkoutInteractionGenerationRef.current,
+                tenantGeneration: actorHandle.tenant?.generation ?? null
+            };
+        },
+        isCurrent: token => {
+            try { token.actorHandle.assertCurrent('pos'); } catch { return false; }
+            if (token.interactionGeneration !== checkoutInteractionGenerationRef.current
+                || token.tenantGeneration !== (token.actorHandle.tenant?.generation ?? null)) return false;
+            const snapshot = checkoutSnapshotRef.current;
+            if (processInFlightRef.current && snapshot?.orderId !== token.orderId) return false;
+            if (['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)
+                && !processInFlightRef.current) return false;
+            for (const actionContext of activeCheckoutActionsRef.current.values()) {
+                try { actionContext.actorHandle.assertCurrent('pos'); } catch { continue; }
+                if (actionContext.orderId !== token.orderId) return false;
+            }
+            return true;
+        }
+    }), []);
 
     useEffect(() => {
         if (typeof useActiveOrders.subscribe !== 'function') return undefined;
@@ -1572,9 +1634,10 @@ export function usePosCheckout({
         const admissionGeneration = recoveryGeneration ?? checkoutInteractionGenerationRef.current;
         const assertPassiveCurrent = () => {
             actorHandle.assertCurrent('pos');
+            const incompatibleWriter = hasIncompatibleCheckoutWriter(actorHandle, verificationId);
             if (admissionGeneration !== checkoutInteractionGenerationRef.current
                 || processInFlightRef.current
-                || hasIncompatibleCheckoutWriter(actorHandle, verificationId)
+                || incompatibleWriter
                 || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
                 throw deferredRecoveryError();
             }
@@ -1659,7 +1722,8 @@ export function usePosCheckout({
                         actorGeneration: actorHandle.generation, actorSessionId: actorHandle.sessionId,
                         deviceRef: actorHandle.deviceRef,
                         actorKey: actorHandle.actorKey, tenantOpaqueId: actorHandle.tenant?.opaqueId,
-                        tenantDatabaseName: actorHandle.tenant?.databaseName });
+                        tenantDatabaseName: actorHandle.tenant?.databaseName,
+                        reason: null });
                     actorHandle.assertCurrent('pos');
                     await refreshOwnership();
                     if (checkoutSnapshotRef.current?.orderId === orderId) checkoutSnapshotRef.current = null;
@@ -1685,9 +1749,10 @@ export function usePosCheckout({
                             checkoutAttemptId: attemptId, durableReleased: true,
                             message: 'El intento se liberó de forma segura; la vista del pedido sigue pendiente de sincronización.' };
                     }
-                    const message = 'Borrador recuperado. Lanzo no confirmó esta venta. Antes de volver a cobrar, verifica si hubo un pago externo';
+                    const outcome = releasedCheckoutOutcome(null);
+                    const message = outcome.message;
                     notify(message, null, { type: 'success' });
-                    return { success: true, code: 'CHECKOUT_RECOVERED_UNSENT', orderId,
+                    return { success: true, code: outcome.code, orderId,
                         checkoutAttemptId: attemptId, viewConverged: true, message };
                 }
             }
@@ -1718,7 +1783,8 @@ export function usePosCheckout({
                         actorGeneration: actorHandle.generation, actorSessionId: actorHandle.sessionId,
                         deviceRef: actorHandle.deviceRef,
                         actorKey: actorHandle.actorKey, tenantOpaqueId: actorHandle.tenant?.opaqueId,
-                        tenantDatabaseName: actorHandle.tenant?.databaseName });
+                        tenantDatabaseName: actorHandle.tenant?.databaseName,
+                        reason: unsentResult.reason || null });
                     actorHandle.assertCurrent('pos');
                     await refreshOwnership();
                     if (checkoutSnapshotRef.current?.orderId === orderId) checkoutSnapshotRef.current = null;
@@ -1751,27 +1817,10 @@ export function usePosCheckout({
                             checkoutAttemptId: attemptId, durableReleased: true,
                             message: rollbackMessage };
                     }
-                    if (unsent.reason === 'discount_rollback') {
-                        notify('Cloud rechazó el motivo del descuento y no confirmó la venta. Corrige el descuento antes de confirmar un nuevo cobro. Verifica cualquier pago externo.', null, { type: 'warning' });
-                        return { success: true, code: 'CHECKOUT_RECOVERED_DISCOUNT_REJECTED', orderId,
-                            checkoutAttemptId: attemptId, viewConverged: true,
-                            message: 'Cloud rechazó el motivo del descuento y no confirmó la venta. Corrige el descuento antes de confirmar un nuevo cobro. Verifica cualquier pago externo.' };
-                    }
-                    if (unsent.reason === 'loyalty_eligibility_rollback') {
-                        notify('Cloud rechazó el canje y confirmó la reversión transaccional. El pedido quedó liberado; verifica cualquier pago externo y corrige el medio de pago antes de confirmar un nuevo cobro.', null, { type: 'warning' });
-                        return { success: true, code: 'CHECKOUT_RECOVERED_LOYALTY_REJECTED', orderId,
-                            checkoutAttemptId: attemptId, viewConverged: true,
-                            message: 'Cloud rechazó el canje y confirmó la reversión transaccional. El pedido quedó liberado; verifica cualquier pago externo y corrige el medio de pago antes de confirmar un nuevo cobro.' };
-                    }
-                    if (unsent.reason === 'customer_rollback') {
-                        notify('Cloud rechazó al cliente seleccionado y no confirmó la venta. Actualiza el directorio o selecciona otro cliente. Verifica cualquier pago externo antes de continuar.', null, { type: 'warning' });
-                        return { success: true, code: 'CHECKOUT_RECOVERED_CUSTOMER_REJECTED', orderId,
-                            checkoutAttemptId: attemptId, viewConverged: true,
-                            message: 'Cloud rechazó al cliente seleccionado y no confirmó la venta. Actualiza el directorio o selecciona otro cliente. Verifica cualquier pago externo antes de continuar.' };
-                    }
-                    const message = 'Borrador recuperado. Lanzo no confirmó esta venta. Antes de volver a cobrar, verifica si hubo un pago externo';
-                    notify(message, null, { type: 'success' });
-                    return { success: true, code: 'CHECKOUT_RECOVERED_UNSENT', orderId,
+                    const outcome = releasedCheckoutOutcome(unsent.reason);
+                    const message = outcome.message;
+                    notify(message, null, { type: unsent.reason ? 'warning' : 'success' });
+                    return { success: true, code: outcome.code, orderId,
                         checkoutAttemptId: attemptId, viewConverged: true, message };
                 }
                 if (unsent.reason === 'lease_held') {
@@ -2020,8 +2069,9 @@ export function usePosCheckout({
                         if (durableRelease.success) {
                             clearRetry(candidate);
                             summary.recoveredEditable += 1;
-                            publish({ success: true, code: 'CHECKOUT_RECOVERED_UNSENT', orderId: candidate.id,
-                                checkoutAttemptId: candidate.checkoutAttemptId, viewConverged: true });
+                            publish({ success: true, code: durableRelease.code || 'CHECKOUT_RECOVERED_UNSENT',
+                                orderId: candidate.id, checkoutAttemptId: candidate.checkoutAttemptId,
+                                viewConverged: true, message: durableRelease.message });
                         } else if (durableRelease.code === 'CHECKOUT_RECOVERY_DEFERRED') {
                             summary.skipped += 1;
                         } else {
@@ -2318,9 +2368,9 @@ export function usePosCheckout({
             if (!releaseContextCurrent) return buildObsoleteCheckoutActionResult(actionContext);
             if (released.handled) {
                 if (released.success) {
-                    const message = 'Borrador recuperado. Lanzo no confirmó esta venta. Antes de volver a cobrar, verifica si hubo un pago externo';
-                    showMessageModal(message, null, { type: 'success' });
-                    return { success: true, code: 'CHECKOUT_RECOVERED_UNSENT', orderId: activeOrderId,
+                    const message = released.message || releasedCheckoutOutcome(null).message;
+                    showMessageModal(message, null, { type: released.reason ? 'warning' : 'success' });
+                    return { success: true, code: released.code || 'CHECKOUT_RECOVERED_UNSENT', orderId: activeOrderId,
                         checkoutAttemptId: activeAttempt, viewConverged: true, message };
                 }
                 return { success: false, code: 'CHECKOUT_RELEASE_PROJECTION_PENDING', orderId: activeOrderId,

@@ -343,6 +343,35 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     await wait(async () => hasBuildVersion(await workerBuild(page, 'waiting'), 'B'), 'worker B');
     await update.waitFor();
   };
+  const applyCheckedUpdate = async (label) => {
+    const documentIsB = () => page.evaluate(() => window.qa?.build?.endsWith(':2026-12-30T00:00:01.000Z'));
+    await wait(() => update.isEnabled(), `${label}: verified update is enabled`);
+    await update.click();
+    const needsFreshCheck = await page.waitForFunction(() => {
+      const build = window.qa?.build || '';
+      const message = document.querySelector('.update-controls p')?.textContent || '';
+      return build.endsWith(':2026-12-30T00:00:01.000Z')
+        || /El controlador cambió|Vuelve a comprobar la actualización/i.test(message);
+    }, { timeout: 30000 }).then((handle) => handle.jsonValue());
+    if (!needsFreshCheck) throw new Error(`${label}: update did not reach a verifiable state`);
+    if (!(await documentIsB())) {
+      const status = await page.locator('.update-controls p').innerText().catch(() => '');
+      if (/El controlador cambió|Vuelve a comprobar la actualización/i.test(status)) {
+        await dismiss();
+        await button('Buscar actualizaciones').click();
+        await wait(async () => {
+          const active = await workerBuild(page, 'active');
+          return hasBuildVersion(active, 'B')
+            || (hasBuildVersion(await workerBuild(page, 'waiting'), 'B') && await update.isEnabled());
+        }, `${label}: fresh controller identity is checked`);
+        if (!hasBuildVersion(await workerBuild(page, 'active'), 'B')) await update.click();
+      }
+      await wait(async () => hasBuildVersion(await workerBuild(page, 'active'), 'B'), `${label}: worker B activates`);
+      if (!(await documentIsB())) await page.reload({ waitUntil: 'domcontentloaded' });
+    }
+    await page.waitForFunction(() => window.qa?.build?.endsWith(':2026-12-30T00:00:01.000Z'));
+    assert.ok(hasBuildVersion(await workerBuild(page, 'active'), 'B'), `${label}: active worker is B`);
+  };
   const blocked = async (tag, id) => {
     const beforeLoad = navigations;
     await update.click();
@@ -587,6 +616,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         }, 'A recovery reaches projection admission or has already converged after B closes');
         if (projectionGate.held) {
           console.log('two-window A reached post-admission projection barrier after B closed');
+          await blocked('two-window-projection-active', rejectedId);
           projectionGate.resolve();
         }
         await wait(async () => {
@@ -752,14 +782,20 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
       }
       const receipt = arm('receipt'),
         projection = arm('projection');
+      await check();
       verifying = true;
       await button('Verificar estado del cobro').click();
       const guard = async (gate, label) => {
         await wait(() => gate.held, label);
-        if (label === 'U2-receipt') await check();
         const r = await state(rejectedId);
         assert.ok(r.pending.includes('checkout.verify') && r.pending.includes('financialIntent.recover'));
         assert.ok(r.intent.recoveryLeaseId && Date.parse(r.intent.recoveryLeaseUntil) > Date.now());
+        if (label === 'U2-receipt') {
+          assert.equal(r.intent.status, 'PENDING_RECEIPT');
+          assert.deepEqual(effects(rejectedId, r.intent.idempotencyKey), pending.effects);
+          gate.resolve();
+          return;
+        }
         await button('Cerrar sesión Staff').click();
         await button('Sí, cerrar sesión').click();
         await page
@@ -839,8 +875,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     assert.equal(parked.dispatches, 1);
     const original = (await state(rejectedId)).intent;
     await dismiss();
-    await update.click();
-    await page.waitForFunction(() => window.qa?.build.endsWith(':2026-12-30T00:00:01.000Z'));
+    await applyCheckedUpdate('A-B-A recovery update');
     assert.equal(await login('a'), actor);
     const restored = await snap('U3', rejectedId);
     assert.deepEqual(restored.effects, before.effects);

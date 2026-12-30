@@ -52,6 +52,7 @@ import {
 } from '../financialIntentLedger';
 import { retryFinancialIntentProjection } from '../financialProjectionRepair';
 import { applyFinancialProjection, registerFinancialProjectionHandler } from '../financialProjectionRegistry';
+import { registerCheckoutProjectionAdmissionGuard } from '../checkoutProjectionAdmission';
 
 const intentId = 'intent-projection-race';
 
@@ -258,6 +259,38 @@ describe('financial projection real Dexie ownership', () => {
     } finally {
       transactionSpy.mockRestore();
       unregister();
+    }
+  });
+
+  it('defers an external coordinator projection when the POS action generation changes while Dexie admission waits', async () => {
+    let generation = 1;
+    let checks = 0;
+    const unregisterGuard = registerCheckoutProjectionAdmissionGuard({
+      capture: () => ({ generation }),
+      isCurrent: token => {
+        checks += 1;
+        if (checks === 2) generation = 2;
+        return token.generation === generation;
+      }
+    });
+    const handler = vi.fn(async () => ({ applied: true }));
+    const unregisterHandler = registerFinancialProjectionHandler('sale.cashier', handler);
+    try {
+      await expect(runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
+      })).resolves.toMatchObject({
+        outcome: 'projection_deferred', reason: 'CHECKOUT_PROJECTION_DEFERRED_ACTIVE_ORDER'
+      });
+      expect(checks).toBeGreaterThanOrEqual(2);
+      expect(handler).not.toHaveBeenCalled();
+      expect(await getFinancialIntent(intentId)).toMatchObject({
+        status: FINANCIAL_INTENT_STATUS.COMPLETED,
+        projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING,
+        recoveryLeaseId: null
+      });
+    } finally {
+      unregisterGuard();
+      unregisterHandler();
     }
   });
 
