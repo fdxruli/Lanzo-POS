@@ -839,6 +839,7 @@ it.each(['event', 'hydration'])('recovers a lost V1 Cloud response and finalizes
     ...makeActiveOrder(), status: 'open', checkoutDraft: true,
     isLockedForCheckout: true, checkoutRecoveryVersion: 1, checkoutAttemptId: attempt,
     checkoutActorKey: runtime.actorHandle.actorKey, checkoutDeviceRef: runtime.actorHandle.deviceRef,
+    checkoutActorGeneration: runtime.actorHandle.generation,
     checkoutTenantOpaqueId: runtime.actorHandle.tenant.opaqueId,
     checkoutTenantDatabaseName: runtime.actorHandle.tenant.databaseName
   });
