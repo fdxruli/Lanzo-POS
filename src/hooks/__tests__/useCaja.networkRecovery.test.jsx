@@ -104,6 +104,7 @@ vi.mock('../../store/useAppStore', () => {
 });
 
 import { useCaja } from '../useCaja';
+import { buildBusinessCashSummary } from '../../services/cash/businessCashSummary';
 
 const cachedSession = {
   id: 'cash-known',
@@ -957,6 +958,59 @@ it('does not accredit administrative coverage when the query state is unknown', 
 
   expect(result.current.adminCoverage).toBe(false);
   expect(result.current.adminCashSessions).toEqual([administrativeSession]);
+});
+
+it('keeps current coverage and the business total when the latest snapshot is split across cajaActual', async () => {
+  const ownerId = 'owner-distributed-version';
+  const ownerV4a = {
+    ...administrativeSession,
+    id: ownerId,
+    actor_key: 'admin:one',
+    server_version: 4,
+    expected_cash_total: '100',
+    total_teorico_cloud: '100'
+  };
+  const ownerV4b = { ...ownerV4a, expected_cash_total: '200', total_teorico_cloud: '200' };
+  const staff = {
+    ...administrativeSession,
+    id: 'staff-distributed-version',
+    actor_key: 'staff:staff-one',
+    actorKey: 'staff:staff-one',
+    device_role: 'staff',
+    staff_user_id: 'staff-one',
+    expected_cash_total: '12',
+    total_teorico_cloud: '12'
+  };
+  const ownerV5 = {
+    ...ownerV4a,
+    server_version: 5,
+    expected_cash_total: '385',
+    total_teorico_cloud: '385'
+  };
+  const rows = [ownerV4a, ownerV4b, staff];
+  runtime.getCurrent.mockResolvedValueOnce({
+    ...validResult(),
+    stateKnown: true,
+    cashSession: ownerV5,
+    adminOpenSessions: rows,
+    response: { admin_open_sessions: rows },
+    financialState: { stateKnown: true },
+    mode: { ...runtime.mode, stateKnown: true }
+  });
+
+  const { result } = renderHook(() => useCaja({ runtimeKey: 'distributed-snapshots' }));
+  await waitFor(() => {
+    expect(result.current.adminContextCurrent).toBe(true);
+    expect(result.current.adminCoverage).toBe(true);
+  });
+
+  const summary = buildBusinessCashSummary(result.current.adminCashSessions, result.current.cajaActual);
+  expect(summary).toMatchObject({
+    openCount: 2,
+    expectedCashTotal: '397',
+    expectedCashStatus: 'confirmed',
+    staffTotal: '12'
+  });
 });
 
 describe('current-context cash read failures', () => {

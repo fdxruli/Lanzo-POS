@@ -16,7 +16,8 @@ const getFailureKind = (error) => {
   return 'module';
 };
 
-const getConfirmedLabel = (receiptInput) => {
+const getConfirmedLabel = (receiptInput, receipt = null) => {
+  if (receipt?.operationStatusLabel) return receipt.operationStatusLabel;
   if (receiptInput?.operationConfirmed) return 'Corte confirmado';
   if (receiptInput?.source === 'history_cloud') return 'Corte confirmado en Cloud';
   if (receiptInput?.source === 'history_local') return 'Copia histórica local';
@@ -34,6 +35,7 @@ const backupStatusLabels = Object.freeze({
 });
 
 const ReceiptUnavailable = ({
+  receipt = null,
   receiptInput,
   backup,
   sync,
@@ -57,7 +59,10 @@ const ReceiptUnavailable = ({
   };
   const requiresAction = Boolean(backup?.requiresAction || sync?.status === 'pending');
   const failureKind = getFailureKind(error);
-  const confirmedLabel = getConfirmedLabel(receiptInput);
+  const confirmedLabel = getConfirmedLabel(receiptInput, receipt);
+  const unresolvedResultMessage = receipt?.hasUnresolvedFinancialEvidence
+    ? 'La evidencia del cierre sigue en revisión y no confirma el resultado financiero.'
+    : 'El resultado financiero permanece sin cambios.';
   const sessionId = receiptInput?.session?.id
     ?? receiptInput?.session?.cash_session_id
     ?? receiptInput?.confirmedSessionId
@@ -78,8 +83,8 @@ const ReceiptUnavailable = ({
       <p>{failureKind === 'offline'
         ? 'No hay conexión para cargar el comprobante. El resultado financiero permanece sin cambios; vuelve a intentarlo cuando haya conexión.'
         : failureKind === 'chunk'
-          ? 'No se pudo descargar el módulo del comprobante. Puede ser un problema temporal o una versión anterior; el cierre sigue confirmado y puedes volver a intentar la carga.'
-          : 'El módulo del comprobante encontró un error al iniciar. El resultado financiero permanece sin cambios; puedes volver a intentar la carga.'}</p>
+          ? `No se pudo descargar el módulo del comprobante. Puede ser un problema temporal o una versión anterior; ${unresolvedResultMessage} Puedes volver a intentar la carga.`
+          : `El módulo del comprobante encontró un error al iniciar. ${unresolvedResultMessage} Puedes volver a intentar la carga.`}</p>
       {backup && (
         <div aria-label="Estado del respaldo">
           <p>Copia local: {backupStatusLabels[backup.local?.status] || 'No disponible'}</p>
@@ -174,11 +179,15 @@ const LazyCashCloseReceiptDialog = ({
       } else if (result?.status === 'offline') {
         setVersionMessage('Conéctate a Internet para buscar una versión vigente.');
       } else {
-        setVersionMessage('No se pudo comprobar la versión. El cierre sigue confirmado; puedes reintentar la carga.');
+        setVersionMessage(dialogProps.receipt?.hasUnresolvedFinancialEvidence
+          ? 'No se pudo comprobar la versión. La evidencia del cierre sigue en revisión; puedes reintentar la carga.'
+          : 'No se pudo comprobar la versión. El cierre sigue confirmado; puedes reintentar la carga.');
       }
     } catch {
       if (versionCheckSequenceRef.current === checkId) {
-        setVersionMessage('No se pudo comprobar la versión. El cierre sigue confirmado; puedes reintentar la carga.');
+        setVersionMessage(dialogProps.receipt?.hasUnresolvedFinancialEvidence
+          ? 'No se pudo comprobar la versión. La evidencia del cierre sigue en revisión; puedes reintentar la carga.'
+          : 'No se pudo comprobar la versión. El cierre sigue confirmado; puedes reintentar la carga.');
       }
     } finally {
       if (versionCheckSequenceRef.current === checkId) setIsCheckingVersion(false);

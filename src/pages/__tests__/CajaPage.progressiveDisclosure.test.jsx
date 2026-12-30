@@ -135,6 +135,14 @@ vi.mock('../../components/caja/sections', () => ({
   CajaLegacyCashTransition: () => null, CajaPostDowngradeReconciliationPanel: () => null,
   FinancialDiagnosticsPanel: () => null
 }));
+vi.mock('../../components/caja/sections/CajaStaffAuditPanel.jsx', () => ({
+  default: function StaffAuditPanelMock({ listCashSessionsForAudit, isReadOnly }) {
+    React.useEffect(() => { listCashSessionsForAudit(); }, [listCashSessionsForAudit]);
+    return <div data-testid="staff-audit" data-read-only={String(Boolean(isReadOnly))}>
+      <button type="button" onClick={listCashSessionsForAudit}>Actualizar</button>
+    </div>;
+  }
+}));
 vi.mock('../../components/caja/sections/CajaBusinessCashSummary.jsx', () => ({
   default: ({ attentionSessionId }) => (
     <div data-testid="business-summary" data-attention-session-id={attentionSessionId || ''}>

@@ -6,8 +6,15 @@ import {
   getCashSessionStationLabel,
   hasCompleteBusinessCashCoverage,
   getUniqueOpenBusinessCashSessions,
-  isOpenBusinessCashSession
+  isOpenBusinessCashSession,
+  chooseCashSessionSnapshots
 } from './businessCashSummary';
+import { compareCashCloseReceiptEvidence } from './cashCloseReceiptSnapshotEvidence';
+
+const closedSnapshotOptions = {
+  cashAuthority: 'cloud',
+  resolveClosedReceiptEvidence: compareCashCloseReceiptEvidence
+};
 
 const session = (id, expected, overrides = {}) => ({
   id,
@@ -266,6 +273,149 @@ describe('administrative coverage integrity', () => {
   });
 
   it.each([
+    ['opening fund', { monto_inicial: '50', opening_amount: '50', closing_counted_amount: '100', monto_cierre: '100', cash_difference: '0', diferencia: '0' },
+      { monto_inicial: '40', opening_amount: '40', closing_counted_amount: '100', monto_cierre: '100', cash_difference: '0', diferencia: '0' }, ['openingFund']],
+    ['counted amount', { closing_counted_amount: '100', monto_cierre: '100', cash_difference: '0', diferencia: '0' },
+      { closing_counted_amount: '90', monto_cierre: '90', cash_difference: '-10', diferencia: '-10' }, ['counted', 'difference']],
+    ['difference amount', { closing_counted_amount: '90', monto_cierre: '90', cash_difference: '-10', diferencia: '-10' },
+      { closing_counted_amount: '90', monto_cierre: '90', cash_difference: '0', diferencia: '0' }, ['difference']],
+    ['next shift fund', { closing_counted_amount: '100', monto_cierre: '100', cash_difference: '0', diferencia: '0', next_shift_fund: '20', monto_fondo_siguiente_turno: '20' },
+      { closing_counted_amount: '100', monto_cierre: '100', cash_difference: '0', diferencia: '0', next_shift_fund: '10', monto_fondo_siguiente_turno: '10' }, ['nextShiftFund']]
+  ])('preserves same-version closed receipt conflict in %s in both orders', (_label, firstFields, secondFields, conflictFields) => {
+    const base = {
+      ...owner,
+      id: 'closed-receipt-conflict',
+      status: 'closed',
+      estado: 'cerrada',
+      server_version: 5,
+      closing_mode: 'normal',
+      expected_cash_total: '100',
+      total_teorico_cloud: '100',
+      monto_inicial: '50',
+      opening_amount: '50'
+    };
+    const snapshots = [{ ...base, ...firstFields }, { ...base, ...secondFields }];
+
+    for (const rows of [snapshots, [...snapshots].reverse()]) {
+      const resolved = chooseCashSessionSnapshots(rows, closedSnapshotOptions);
+      expect(resolved).toMatchObject({
+        cashCloseReceiptEvidenceStatus: 'conflicting',
+        cashCloseReceiptUnresolved: true,
+        cashCloseReceiptConflictFields: expect.arrayContaining(conflictFields)
+      });
+    }
+  });
+
+  it('does not certify closed snapshots when a consumer omits the receipt evidence policy', () => {
+    const base = {
+      ...owner,
+      id: 'closed-receipt-policy-required',
+      status: 'closed',
+      server_version: 5,
+      expected_cash_total: '100',
+      closing_counted_amount: '100',
+      cash_difference: '0'
+    };
+    const resolved = chooseCashSessionSnapshots([base, { ...base }]);
+    expect(resolved).toMatchObject({
+      cashCloseReceiptEvidenceStatus: 'incomplete',
+      cashCloseReceiptUnresolved: true,
+      cashCloseReceiptIncompleteFields: ['receipt']
+    });
+  });
+
+  it('treats equivalent monetary formats as equal and keeps zero distinct from missing evidence', () => {
+    const base = {
+      ...owner,
+      id: 'closed-receipt-format',
+      status: 'closed',
+      estado: 'cerrada',
+      server_version: 5,
+      closing_mode: 'normal',
+      expected_cash_total: '100',
+      closing_counted_amount: '90',
+      cash_difference: '-10',
+      next_shift_fund: '0'
+    };
+    const equivalent = { ...base, expected_cash_total: '100.00', closing_counted_amount: '90.0', cash_difference: '-10.00', next_shift_fund: '0.00' };
+    expect(chooseCashSessionSnapshots([base, equivalent], closedSnapshotOptions))
+      .not.toMatchObject({ cashCloseReceiptUnresolved: true });
+
+    const zero = { ...base, closing_counted_amount: '0', cash_difference: '-100' };
+    const absent = { ...base, closing_counted_amount: null, cash_difference: null };
+    const unresolved = chooseCashSessionSnapshots([zero, absent], closedSnapshotOptions);
+    expect(unresolved).toMatchObject({
+      cashCloseReceiptEvidenceStatus: 'incomplete',
+      cashCloseReceiptUnresolved: true,
+      cashCloseReceiptIncompleteFields: expect.arrayContaining(['counted', 'difference'])
+    });
+  });
+
+  it('lets a valid later closed snapshot resolve older receipt amounts but protects max-version conflicts', () => {
+    const base = {
+      ...owner,
+      id: 'closed-receipt-versioned',
+      status: 'closed',
+      estado: 'cerrada',
+      closing_mode: 'normal',
+      expected_cash_total: '100',
+      total_teorico_cloud: '100'
+    };
+    const oldCount100 = { ...base, server_version: 4, closing_counted_amount: '100', cash_difference: '0' };
+    const oldCount90 = { ...base, server_version: 4, closing_counted_amount: '90', cash_difference: '-10' };
+    const latest = { ...base, server_version: 5, closing_counted_amount: '80', cash_difference: '-20' };
+
+    for (const rows of permutations([oldCount100, oldCount90, latest])) {
+      expect(chooseCashSessionSnapshots(rows, closedSnapshotOptions)).toMatchObject({
+        server_version: 5,
+        closing_counted_amount: '80'
+      });
+      expect(chooseCashSessionSnapshots(rows, closedSnapshotOptions)).not.toMatchObject({ cashCloseReceiptUnresolved: true });
+    }
+
+    const maxConflict = { ...base, server_version: 5, closing_counted_amount: '70', cash_difference: '-30' };
+    for (const rows of permutations([oldCount100, latest, maxConflict])) {
+      expect(chooseCashSessionSnapshots(rows, closedSnapshotOptions)).toMatchObject({
+        cashCloseReceiptEvidenceStatus: 'conflicting',
+        cashCloseReceiptUnresolved: true
+      });
+    }
+  });
+
+  it.each([
+    ['closing actor', { closed_by_actor_key: 'admin:closer-a' }, { closed_by_actor_key: 'admin:closer-b' }],
+    ['closing actor aliases', { closed_by_actor_key: 'admin:closer-a', closedByActorKey: 'admin:closer-b' }, {}]
+  ])('does not let a newer version hide contradictory %s evidence', (_label, identityA, identityB) => {
+    const base = {
+      ...owner,
+      id: 'closed-identity-conflict',
+      status: 'closed',
+      estado: 'cerrada',
+      closing_mode: 'normal',
+      server_version: 4,
+      expected_cash_total: '100',
+      total_teorico_cloud: '100',
+      monto_inicial: '50',
+      opening_amount: '50',
+      closing_counted_amount: '90',
+      monto_cierre: '90',
+      cash_difference: '-10',
+      diferencia: '-10'
+    };
+    const snapshots = [
+      { ...base, ...identityA },
+      { ...base, server_version: 5, ...identityB }
+    ];
+    for (const rows of [snapshots, [...snapshots].reverse()]) {
+      expect(chooseCashSessionSnapshots(rows, closedSnapshotOptions)).toMatchObject({
+        cashIdentityConflict: true,
+        cashCloseReceiptEvidenceStatus: 'conflicting',
+        cashCloseReceiptConflictFields: expect.arrayContaining(['identity'])
+      });
+    }
+  });
+
+  it.each([
     ['actor', { ...staff, actor_key: 'admin:other' }],
     ['station', { ...staff, cash_station_id: 'cash_station_device_650e8400-e29b-41d4-a716-446655440001' }],
     ['license', { ...staff, license_id: 'business-b' }]
@@ -295,6 +445,76 @@ describe('administrative coverage integrity', () => {
     const unresolved = { ...owner, id: 'versioned', expected_cash_total: '381.00' };
     expect(covered([older, unresolved])).toBe(false);
     expect(covered([unresolved, older])).toBe(false);
+  });
+
+  it.each([
+    ['listed v4 snapshots conflict; current v5 resolves them', [[4, 100], [4, 200]], [5, 900]],
+    ['current contributes v4=$200 against listed v4=$100 and v5=$900', [[4, 100], [5, 900]], [4, 200]],
+    ['current contributes v4=$100 against listed v4=$200 and v5=$900', [[4, 200], [5, 900]], [4, 100]]
+  ])('resolves coverage and summary from the complete snapshot set when %s', (_label, listedEvidence, currentEvidence) => {
+    const id = 'current-session-distributed-snapshots';
+    const listed = listedEvidence.map(([version, amount]) => ({
+      ...owner,
+      id,
+      server_version: version,
+      expected_cash_total: String(amount),
+      total_teorico_cloud: String(amount)
+    }));
+    const current = {
+      ...owner,
+      id,
+      server_version: currentEvidence[0],
+      expected_cash_total: String(currentEvidence[1]),
+      total_teorico_cloud: String(currentEvidence[1])
+    };
+
+    for (const rows of permutations(listed)) {
+      expect(covered(rows, current)).toBe(true);
+      expect(buildBusinessCashSummary(rows, current)).toMatchObject({
+        openCount: 1,
+        expectedCashTotal: '900',
+        expectedCashStatus: 'confirmed'
+      });
+    }
+  });
+
+  it('merges current v5 before deciding coverage for listed v4 conflicts and preserves the business total', () => {
+    const ownerId = 'distributed-owner-session';
+    const ownerV4a = { ...owner, id: ownerId, server_version: 4, expected_cash_total: '100', total_teorico_cloud: '100' };
+    const ownerV4b = { ...owner, id: ownerId, server_version: 4, expected_cash_total: '200', total_teorico_cloud: '200' };
+    const ownerV5 = { ...owner, id: ownerId, server_version: 5, expected_cash_total: '385', total_teorico_cloud: '385' };
+    const rows = [ownerV4a, ownerV4b, staff];
+
+    expect(covered(rows, ownerV5)).toBe(true);
+    expect(buildBusinessCashSummary(rows, ownerV5)).toMatchObject({
+      openCount: 2,
+      expectedCashTotal: '397',
+      expectedCashStatus: 'confirmed',
+      currentActorTotal: '385',
+      staffTotal: '12'
+    });
+  });
+
+  it.each([
+    ['conflict at max version', { server_version: 5, expected_cash_total: '900', total_teorico_cloud: '900' }, [
+      { server_version: 5, expected_cash_total: '901', total_teorico_cloud: '901' }
+    ]],
+    ['contradictory identity alias', { server_version: 5, expected_cash_total: '900', total_teorico_cloud: '900', cash_session_id: 'different' }, []],
+    ['invalid version aliases', { server_version: 5, serverVersion: 4, expected_cash_total: '900', total_teorico_cloud: '900' }, []]
+  ])('keeps coverage unavailable for a current session with %s', (_label, currentPatch, additionalListed) => {
+    const id = 'distributed-current-negative';
+    const listed = [
+      { ...owner, id, server_version: 4, expected_cash_total: '100', total_teorico_cloud: '100' },
+      ...additionalListed.map((patch) => ({ ...owner, id, ...patch }))
+    ];
+    const current = { ...owner, id, ...currentPatch };
+    expect(covered(listed, current)).toBe(false);
+  });
+
+  it('requires the current session identity to be present in the administrative listing', () => {
+    const listed = [{ ...owner, id: 'listed-owner', server_version: 4 }];
+    const current = { ...owner, id: 'not-listed-owner', server_version: 5 };
+    expect(covered(listed, current)).toBe(false);
   });
 
   it('does not let contradictory version aliases select an arbitrary amount in either row order', () => {

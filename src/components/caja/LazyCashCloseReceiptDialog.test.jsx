@@ -134,6 +134,27 @@ describe('LazyCashCloseReceiptDialog', () => {
     expect(loadReceiptModule).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps contradictory evidence unconfirmed when the lazy receipt module fails to load', async () => {
+    quietErrorBoundary();
+    const loadReceiptModule = vi.fn().mockRejectedValue(new Error('receipt module initialization failed'));
+    render(
+      <LazyCashCloseReceiptDialog
+        receiptInput={receiptInput('conflicted-lazy-close')}
+        receipt={{
+          operationStatus: 'conflicting',
+          operationStatusLabel: 'Datos contradictorios; cierre no confirmado',
+          hasUnresolvedFinancialEvidence: true
+        }}
+        loadReceiptModule={loadReceiptModule}
+      />
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Datos contradictorios; cierre no confirmado');
+    expect(alert).toHaveTextContent('no confirma el resultado financiero');
+    expect(alert).not.toHaveTextContent('Corte confirmado');
+  });
+
   it('uses the latest authorized session if the earlier module request resolves late', async () => {
     let resolveImport;
     const loadReceiptModule = vi.fn(() => new Promise((resolve) => { resolveImport = resolve; }));

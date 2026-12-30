@@ -151,6 +151,7 @@ const hasExplicitIdentityConflict = (session = {}) => {
   const role = presentAliasValues(session, ['device_role', 'deviceRole']).map((value) => value.toLowerCase());
   const explicitActorKey = session.actor_key ?? session.actorKey ?? null;
   const staffIds = presentAliasValues(session, ['staff_user_id', 'staffUserId']);
+  const closingActors = presentAliasValues(session, ['closed_by_actor_key', 'closedByActorKey']);
   const staffRoleContradiction = role.some((value) => ['staff', 'admin', 'owner'].includes(value))
     && explicitActorKey
     && role.some((value) => value === 'staff') !== String(explicitActorKey).startsWith('staff:');
@@ -159,6 +160,7 @@ const hasExplicitIdentityConflict = (session = {}) => {
   return !aliasesAgree(session, ['id', 'cash_session_id'])
     || !aliasesAgree(session, ['status', 'estado'], (left, right) => normalizedSessionStatus(left) === normalizedSessionStatus(right))
     || !aliasesAgree(session, ['actor_key', 'actorKey'])
+    || !aliasesAgree(session, ['closed_by_actor_key', 'closedByActorKey'])
     || (station.length > 0 && !stationAliasesAgree(session))
     || !aliasesAgree(session, ['license_id', 'licenseId'])
     || !aliasesAgree(session, ['device_role', 'deviceRole'], (left, right) => left.toLowerCase() === right.toLowerCase())
@@ -167,6 +169,7 @@ const hasExplicitIdentityConflict = (session = {}) => {
     || station.length > 1 && station.some((value) => !areCashStationsEquivalent(station[0], value))
     || license.length > 1 && license.some((value) => value !== license[0])
     || staffIds.length > 1 && staffIds.some((value) => value !== staffIds[0])
+    || closingActors.length > 1 && closingActors.some((value) => value !== closingActors[0])
     || staffRoleContradiction
     || actorStaffIdContradiction;
 };
@@ -177,6 +180,9 @@ const hasIdentityContradiction = (left = {}, right = {}) => (
   || (canonicalSessionId(left) && canonicalSessionId(right)
     && canonicalSessionId(left) !== canonicalSessionId(right))
   || (sessionActorKey(left) && sessionActorKey(right) && sessionActorKey(left) !== sessionActorKey(right))
+  || ((left.closed_by_actor_key ?? left.closedByActorKey)
+    && (right.closed_by_actor_key ?? right.closedByActorKey)
+    && (left.closed_by_actor_key ?? left.closedByActorKey) !== (right.closed_by_actor_key ?? right.closedByActorKey))
   || (sessionStationId(left) && sessionStationId(right)
     && sessionStationId(left) !== sessionStationId(right)
     && !areCashStationsEquivalent(sessionStationId(left), sessionStationId(right)))
@@ -267,7 +273,10 @@ const expectedCashEvidenceKey = (session) => {
 };
 
 /** Resolve every snapshot of one canonical session together, before version precedence can discard evidence. */
-const resolveCashSessionSnapshotGroup = (snapshots = []) => {
+const resolveCashSessionSnapshotGroup = (snapshots = [], {
+  cashAuthority = 'cloud',
+  resolveClosedReceiptEvidence = null
+} = {}) => {
   const rows = snapshots.filter(Boolean);
   if (rows.length === 0) return null;
 
@@ -279,6 +288,8 @@ const resolveCashSessionSnapshotGroup = (snapshots = []) => {
     Boolean(session?.cashVersionConflict) || hasUnusableVersionEvidence(session)
   ));
   const preexistingConflict = rows.some((session) => session?.cashSnapshotConflict);
+  const anyClosedSnapshot = rows.some((session) => sessionStatusEvidence(session).status === 'closed');
+  const invalidStatusEvidence = rows.some((session) => !sessionStatusEvidence(session).valid);
 
   for (let left = 0; left < rows.length; left += 1) {
     for (let right = left + 1; right < rows.length; right += 1) {
@@ -287,7 +298,22 @@ const resolveCashSessionSnapshotGroup = (snapshots = []) => {
   }
 
   if (identityConflict || versionConflict || preexistingConflict) {
-    return conflictingCashSnapshot(deterministicFallback, { identityConflict, versionConflict });
+    const receiptEvidence = anyClosedSnapshot ? {
+      status: 'conflicting',
+      conflictFields: [
+        ...(identityConflict ? ['identity'] : []),
+        ...(versionConflict ? ['serverVersion'] : []),
+        ...(preexistingConflict ? ['snapshot'] : [])
+      ],
+      incompleteFields: []
+    } : null;
+    return conflictingCashSnapshot(deterministicFallback, { identityConflict, versionConflict, receiptEvidence });
+  }
+  if (anyClosedSnapshot && invalidStatusEvidence) {
+    return conflictingCashSnapshot(deterministicFallback, {
+      clearExpected: false,
+      receiptEvidence: { status: 'incomplete', conflictFields: [], incompleteFields: ['status'] }
+    });
   }
 
   const versions = rows.map(sessionVersionEvidence);
@@ -298,8 +324,32 @@ const resolveCashSessionSnapshotGroup = (snapshots = []) => {
   const candidates = allVersionsComparable
     ? rows.filter((_session, index) => versions[index].version === maximumVersion)
     : rows;
+  const candidateStatuses = candidates.map((session) => sessionStatusEvidence(session).status);
+  if (new Set(candidateStatuses).size > 1) {
+    return conflictingCashSnapshot(deterministicFallback, {
+      identityConflict: true,
+      receiptEvidence: candidateStatuses.includes('closed') ? {
+        status: 'conflicting', conflictFields: ['status'], incompleteFields: []
+      } : null
+    });
+  }
+
   const amountEvidence = new Set(candidates.map(expectedCashEvidenceKey));
-  if (amountEvidence.size !== 1) return conflictingCashSnapshot(deterministicFallback);
+  if (amountEvidence.size !== 1) {
+    return conflictingCashSnapshot(deterministicFallback, {
+      receiptEvidence: candidateStatuses[0] === 'closed' ? {
+        status: 'conflicting', conflictFields: ['expected'], incompleteFields: []
+      } : null
+    });
+  }
+
+  const receiptEvidence = candidateStatuses[0] === 'closed'
+    ? resolveClosedReceiptEvidence?.(candidates, cashAuthority)
+      || { status: 'incomplete', conflictFields: [], incompleteFields: ['receipt'] }
+    : null;
+  if (receiptEvidence?.status) {
+    return conflictingCashSnapshot(deterministicFallback, { receiptEvidence, clearExpected: false });
+  }
 
   if (allVersionsComparable) return chooseDeterministicSnapshot(candidates);
   const versionedCandidates = rows.filter((_session, index) => versions[index].status === 'valid');
@@ -312,8 +362,8 @@ const resolveCashSessionSnapshotGroup = (snapshots = []) => {
   )));
 };
 
-export const chooseCashSessionSnapshots = (snapshots = []) => (
-  resolveCashSessionSnapshotGroup(Array.isArray(snapshots) ? snapshots : [])
+export const chooseCashSessionSnapshots = (snapshots = [], options = {}) => (
+  resolveCashSessionSnapshotGroup(Array.isArray(snapshots) ? snapshots : [], options)
 );
 
 /** Validate the original administrative rows before the repository projection can hide a row. */
@@ -334,10 +384,6 @@ export const hasCompleteBusinessCashCoverage = (rawSessions, projectedSessions, 
       : '';
     rawIdentities.push(`${identity.id}\u001f${identity.actorKey}\u001f${identity.stationId}\u001f${identity.licenseId || ''}\u001f${versionEvidenceKey(session)}\u001f${identity.expectedCash.status}\u001f${amountEvidence}`);
   }
-  const snapshotsById = new Map([...rawSnapshotsById.entries()].map(([id, group]) => (
-    [id, resolveCashSessionSnapshotGroup(group)]
-  )));
-  if ([...snapshotsById.values()].some((session) => resolveExpectedCashAmount(session).status !== 'available')) return false;
   const projectedIdentities = [];
   for (const session of projectedSessions) {
     const identity = integrityIdentity(session);
@@ -361,25 +407,43 @@ export const hasCompleteBusinessCashCoverage = (rawSessions, projectedSessions, 
     const currentStatus = sessionStatusEvidence(currentCashSession);
     if (!currentStatus.valid) return false;
   }
+  let currentSessionId = null;
   if (isOpenBusinessCashSession(currentCashSession)) {
     const current = integrityIdentity(currentCashSession);
     const listedSnapshots = rawSnapshotsById.get(current.id);
     if (!current.identityValid || !listedSnapshots
       || (licenseId && current.licenseId && current.licenseId !== String(licenseId))) return false;
-    const resolvedCurrent = resolveCashSessionSnapshotGroup([...listedSnapshots, currentCashSession]);
-    if (resolveExpectedCashAmount(resolvedCurrent).status !== 'available') return false;
+    currentSessionId = current.id;
+  }
+  for (const [id, group] of rawSnapshotsById.entries()) {
+    const snapshots = currentSessionId === id ? [...group, currentCashSession] : group;
+    const resolved = resolveCashSessionSnapshotGroup(snapshots);
+    if (resolveExpectedCashAmount(resolved).status !== 'available') return false;
   }
   return true;
 };
 
-const conflictingCashSnapshot = (session, { identityConflict = false, versionConflict = false } = {}) => ({
+const conflictingCashSnapshot = (session, {
+  identityConflict = false,
+  versionConflict = false,
+  receiptEvidence = null,
+  clearExpected = true
+} = {}) => ({
   ...session,
-  expected_cash_total: null,
-  total_teorico_cloud: null,
-  expectedCashStatus: 'conflicting',
+  ...(clearExpected ? {
+    expected_cash_total: null,
+    total_teorico_cloud: null,
+    expectedCashStatus: 'conflicting'
+  } : {}),
   cashSnapshotConflict: true,
   cashVersionConflict: versionConflict || Boolean(session?.cashVersionConflict),
-  cashIdentityConflict: identityConflict || Boolean(session?.cashIdentityConflict)
+  cashIdentityConflict: identityConflict || Boolean(session?.cashIdentityConflict),
+  ...(receiptEvidence?.status ? {
+    cashCloseReceiptEvidenceStatus: receiptEvidence.status,
+    cashCloseReceiptUnresolved: true,
+    cashCloseReceiptConflictFields: receiptEvidence.conflictFields || [],
+    cashCloseReceiptIncompleteFields: receiptEvidence.incompleteFields || []
+  } : {})
 });
 
 export const chooseCashSessionSnapshot = (current, incoming) => {

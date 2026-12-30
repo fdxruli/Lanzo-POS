@@ -209,6 +209,11 @@ vi.mock('../../components/caja/sections', () => ({
     </nav>
   )
 }));
+vi.mock('../../components/caja/sections/CajaStaffAuditPanel.jsx', () => ({
+  default: ({ onReviewSession }) => (
+    <button type="button" onClick={() => onReviewSession({ id: 'cash-foreign-staff' })}>Revisar caja ajena</button>
+  )
+}));
 
 import CajaPage, {
   getCashCloseBackupFailureMessage,

@@ -51,7 +51,6 @@ import {
   CajaActionsCard,
   CajaMovementsList,
   CajaHistoryList,
-  CajaStaffAuditPanel,
   CajaAdminCashAuditModal,
   CajaPostDowngradeReconciliationPanel,
   CajaOpeningPanel,
@@ -73,6 +72,7 @@ import './CajaPage.css';
 import './CajaPage.redesign.css';
 
 const LazyCajaBusinessCashSummary = lazy(() => import('../components/caja/sections/CajaBusinessCashSummary.jsx'));
+const LazyCajaStaffAuditPanel = lazy(() => import('../components/caja/sections/CajaStaffAuditPanel.jsx'));
 const BusinessCashSummaryBoundary = (props) => (
   <Suspense fallback={(
     <div className="caja-card business-cash-card" role="status" aria-live="polite" aria-busy="true">
@@ -1368,19 +1368,21 @@ export default function CajaPage() {
     && showAdminAuditPanel
     && !showBusinessCashSummary;
   const staffAuditPanel = showAdminAuditPanel ? (
-    <CajaStaffAuditPanel
-      key={JSON.stringify([currentCashPresentationContext.contextKey, isCloudCashReadOnly])}
-      businessName={businessName}
-      isCloudCash={isCloudCash}
-      initialStatus={showBusinessCashSummary ? 'closed' : 'open'}
-      businessTimezone={businessTimezone}
-      adminCashSessions={adminCashSessions}
-      adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
-      auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
-      listCashSessionsForAudit={listCashSessionsForAudit}
-      isReadOnly={isCloudCashReadOnly}
-      onReviewSession={(session) => setReviewCashSessionId(session.id)}
-    />
+    <Suspense fallback={<div className="ui-loading-state" role="status">Cargando auditoría de Caja…</div>}>
+      <LazyCajaStaffAuditPanel
+        key={JSON.stringify([currentCashPresentationContext.contextKey, isCloudCashReadOnly])}
+        businessName={businessName}
+        isCloudCash={isCloudCash}
+        initialStatus={showBusinessCashSummary ? 'closed' : 'open'}
+        businessTimezone={businessTimezone}
+        adminCashSessions={adminCashSessions}
+        adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+        auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
+        listCashSessionsForAudit={listCashSessionsForAudit}
+        isReadOnly={isCloudCashReadOnly}
+        onReviewSession={(session) => setReviewCashSessionId(session.id)}
+      />
+    </Suspense>
   ) : null;
   const cajaSections = [
     { id: 'turno', label: 'Turno' },
@@ -2481,17 +2483,19 @@ export default function CajaPage() {
             onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
           />
           {showAdminAuditPanel && (
-            <CajaStaffAuditPanel
-              key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
-              businessTimezone={businessTimezone}
-              isCloudCash={isCloudCash}
-              adminCashSessions={adminCashSessions}
-              adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
-              auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
-              listCashSessionsForAudit={listCashSessionsForAudit}
-              isReadOnly={isCloudCashReadOnly}
-              onReviewSession={(session) => setReviewCashSessionId(session.id)}
-            />
+            <Suspense fallback={<div className="ui-loading-state" role="status">Cargando auditoría de Caja…</div>}>
+              <LazyCajaStaffAuditPanel
+                key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+                businessTimezone={businessTimezone}
+                isCloudCash={isCloudCash}
+                adminCashSessions={adminCashSessions}
+                adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+                auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
+                listCashSessionsForAudit={listCashSessionsForAudit}
+                isReadOnly={isCloudCashReadOnly}
+                onReviewSession={(session) => setReviewCashSessionId(session.id)}
+              />
+            </Suspense>
           )}
           {adminAuthorized && <CajaAdminCashAuditModal
             cashSessionId={reviewCashSessionId}

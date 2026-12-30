@@ -135,3 +135,37 @@ Ahora se reúnen todos los snapshots de cada ID canónico, incluida `cajaActual`
 - ESLint focalizado y `git diff --check` pasaron.
 - Build administrativo con las variables sintéticas de `.github/workflows/pwa-update-validation.yml` y postbuild completó sobre la BASE vigente. Midiendo `dist/sw.js` con el mismo inventario por URL única que `adminPwaArchitecture.test.js`: **6,723,243 / 6,725,000 bytes** (6,565.67 KiB), 44 URLs únicas, 35 archivos JS de un máximo de 48; quedan **1,757 bytes**. Postbuild verificó 32 assets de inicio, 0 assets core Local, 4 assets de bot y 30 dependencias estáticas. El chunk de `CajaBusinessCashSummary` se emitió (7,911 bytes) y no forma parte del precache. Las suites `adminPwaArchitecture` y `adminLazyRouteRecoveryArchitecture` pasaron **29/29**; `npm run build:store` también pasó. No se cambiaron límites ni patrones del Service Worker.
 - Se añadió un fallback accesible y breve durante la carga diferida del resumen; no se repitieron las 42 capturas. La carga, el fallback y la ruta real de Caja se comprobaron en pruebas DOM/React, sin presentarlo como validación visual de navegador. No se agregaron dependencias ni se modificó presupuesto PWA, monitor, Service Worker, FIN01 ni checkout.
+
+## R1.3 — Integridad de cierre y cobertura conjunta
+
+R1.3 parte del HEAD auditado `6778d78ff56e9f78cf5b7afb25d13739da668863` y conserva la BASE `3d8f62578dd2854f31868177a176490e8e17005a`. Se mantiene el comportamiento R1–R1.2. El cambio funcional se limita a la evidencia del comprobante cerrado, la resolución de snapshots del resumen/auditoría y la distribución diferida del panel administrativo para respetar el límite PWA.
+
+### D01 — Evidencia financiera del comprobante
+
+El selector anterior solo comparaba el efectivo esperado al elegir una versión de turno cerrado. Dos snapshots v5 podían compartir `$100` esperado y discrepar en contado `$100`/`$90` y diferencia `$0`/`-$10`; el representante seleccionado volvía a construir un comprobante que se veía confirmado.
+
+Ahora el constructor y el comparador comparten los normalizadores monetarios de `cashCloseReceiptEvidence.js`. Para los candidatos de versión máxima, el comparador también evalúa contado, diferencia derivada/registrada, fondo siguiente, fondo inicial y modalidad. Cero disponible permanece distinto de ausente o inválido. El selector sigue validando identidad, aliases de versión y precedencia sobre el grupo completo; una máxima contradictoria queda sin resolver. `CajaStaffAuditPanel` usa ese resultado tanto para la fila como para el diálogo. El diálogo deshabilita impresión, protege `window.print` y cambia la clave de preparación cuando cambia la evidencia, por lo que una actualización no conserva una impresión antigua. El fallback del chunk diferido recibe el recibo actual y tampoco afirma que el cierre esté confirmado ante un conflicto.
+
+- **RED:** sobre el HEAD auditado, los dos snapshots de mismo turno/v5 mostraban `$10` de faltante desde el selector y permitían el flujo de comprobante confirmado. Una actualización posterior podía dejar abierta la presentación anterior.
+- **GREEN:** el test integrado real de `CajaStaffAuditPanel`, selector y constructor muestra `Datos contradictorios`, abre solo la revisión, deshabilita imprimir y confirma que `window.print` no se llama. El caso válido abre e imprime una vez. Al entrar evidencia contradictoria tras abrir, la misma presentación se convierte a revisión y la impresión queda bloqueada. La prueba del fallback diferido conserva el estado contradictorio si el módulo no carga.
+- Se cubren ambos órdenes para conflictos de contado/diferencia/fondo siguiente, formatos monetarios equivalentes, cero frente a ausente, resolución mediante una versión posterior válida y conflicto persistente en la máxima.
+
+### D02 — Cobertura y total con el mismo conjunto
+
+La cobertura validaba y resolvía las filas administrativas antes de añadir `cajaActual`. Esa cobertura podía rechazar un conflicto monetario v4 que la versión v5 actual sí resolvía. Ahora se valida primero el multiconjunto original contra su proyección y la identidad de la sesión actual; después se incorpora `cajaActual` al grupo canónico correspondiente y se resuelve ese grupo completo. Las tres distribuciones A/B/C y el orden invertido producen la misma cobertura, tarjeta y consolidado. El contrato de sesión actual dentro del listado, `stateKnown` explícito y los controles de filas omitidas/inválidas permanecen vigentes.
+
+El selector común no certifica una sesión cerrada si el consumidor no entrega la política de evidencia del comprobante; la auditoría Staff inyecta el comparador real. Los consumidores de sesiones abiertas y cobertura administrativa no comparan datos de cierre y conservan el resolver monetario común.
+
+- **RED:** en el HEAD auditado, las filas administrativas v4 `$100` y v4 `$200` daban cobertura incompleta aunque `cajaActual` añadiera v5 `$900`.
+- **GREEN A/B/C:** listado v4 `$100` + v4 `$200`, listado v4 `$100` + v5 `$900`, y listado v4 `$200` + v5 `$900`, con el snapshot restante en `cajaActual`, acreditan cobertura y eligen una sesión `$900` en ambos órdenes del listado.
+- **GREEN integrado:** Caja con propietario `$385` y Staff `$12` produce dos sesiones únicas y total `$397`; la venta total Staff `$15` no participa. Se preservan los negativos de máxima contradictoria, identidad/aliases de `cajaActual`, versión inválida, falta de sesión actual y estado financiero desconocido.
+
+### Validación R1.3
+
+- Las nueve suites focales de `businessCashSummary`, `cashCloseReceipt`, `CajaStaffAuditPanel`, ambos diálogos, `CajaHistoryList`, `useCaja.networkRecovery` y las dos suites de CajaPage: **378/378**.
+- Las suites de integración directa de resumen, comprobante y auditoría pasaron **148/148**; las rutas de CajaPage y navegación diferida pasaron **90/90**.
+- ESLint focalizado y `git diff --check` pasaron.
+- `npm run build:store` pasó en 21.30 s; no hubo cambios en el build público.
+- Build administrativo con `VITE_SUPABASE_URL=https://update-qa.invalid` y `VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-update-qa-public-key`, igual a `.github/workflows/pwa-update-validation.yml`, terminó con postbuild. Se midió `dist/sw.js` por URLs únicas con el mismo método de `adminPwaArchitecture.test.js`: **6,714,746 / 6,725,000 bytes**, 44 URLs, 35 JS de 48; quedan **10,254 bytes**. Postbuild verificó 32 assets de inicio, 0 assets de ruta core Local, 4 assets de bot y 30 dependencias estáticas. Las suites `adminPwaArchitecture` y `adminLazyRouteRecoveryArchitecture` pasaron **29/29**.
+- Para recuperar el presupuesto sin tocar Worker, límites ni comportamiento Local, `CajaStaffAuditPanel` se divide en un chunk de **17,810 bytes** cargado al abrir la superficie administrativa. El chunk se excluye del precaché Local y el `CacheFirst` administrativo existente lo conserva después del primer acceso online. La pantalla de CajaPage conserva un fallback de carga. El constructor y la impresión del comprobante siguen en su chunk precargado.
+- **CI y Vercel del nuevo HEAD:** pendientes de publicar este commit y consultar los checks correspondientes. No se realizó merge ni despliegue productivo.

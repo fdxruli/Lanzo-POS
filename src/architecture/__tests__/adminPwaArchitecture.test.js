@@ -387,6 +387,8 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     expect(inventory.uniqueUrls).toContain('manifest.webmanifest');
     expect(joined).toMatch(/assets\/index-.*\.js/);
     expect(joined).toMatch(/assets\/App-.*\.js/);
+    expect(emittedAssets.some((asset) => /^assets\/CajaStaffAuditPanel-.*\.js$/.test(asset))).toBe(true);
+    expect(joined).not.toMatch(/CajaStaffAuditPanel/);
     expect(joined).toMatch(/assets\/databaseRuntime-.*\.js/);
     expect(joined).toMatch(/assets\/PosApplicationBootstrap-.*\.js/);
     expect(joined).toMatch(/assets\/useMessageStore-.*\.js/);

@@ -36,6 +36,20 @@ const permutations = (values) => values.length < 2
     ...values.slice(index + 1)
   ]).map((rest) => [value, ...rest]));
 
+const replaceWindowPrint = () => {
+  const hadPrint = Object.prototype.hasOwnProperty.call(window, 'print');
+  const originalPrint = window.print;
+  const print = vi.fn();
+  Object.defineProperty(window, 'print', { configurable: true, writable: true, value: print });
+  return {
+    print,
+    restore: () => {
+      if (hadPrint) Object.defineProperty(window, 'print', { configurable: true, writable: true, value: originalPrint });
+      else delete window.print;
+    }
+  };
+};
+
 describe('CajaStaffAuditPanel progressive disclosure', () => {
   it('keeps primary audit fields visible and secondary metrics behind Detalles', async () => {
     const listCashSessionsForAudit = vi.fn().mockResolvedValue({ cashSessions: [staffSession] });
@@ -498,6 +512,118 @@ it('reconciles every closed session from expected and counted amounts, regardles
   expect(articles[3].querySelector('.staff-audit-primary-field--difference')).not.toHaveTextContent('Caja cuadrada');
   expect(articles[3].querySelector('.staff-audit-primary-field--difference')).toHaveTextContent('$0.00');
   expect(articles[4].querySelector('.staff-audit-primary-field--difference')).toHaveTextContent('Cierre sin conteo · Diferencia no determinada');
+});
+
+it('opens contradictory close data only as an audit view and blocks certified print', async () => {
+  const print = replaceWindowPrint();
+  const closedBase = {
+    ...staffSession,
+    id: 'same-version-contradictory-close',
+    status: 'closed',
+    estado: 'cerrada',
+    closing_mode: 'normal',
+    expected_cash_total: '100',
+    total_teorico_cloud: '100',
+    monto_inicial: '50',
+    opening_amount: '50',
+    server_version: 5
+  };
+  const sessions = [
+    { ...closedBase, closing_counted_amount: '100', monto_cierre: '100', cash_difference: '0', diferencia: '0' },
+    { ...closedBase, closing_counted_amount: '90', monto_cierre: '90', cash_difference: '-10', diferencia: '-10' }
+  ];
+
+  try {
+    render(<CajaStaffAuditPanel initialStatus="closed" isCloudCash adminCashSessions={sessions} adminCashSessionsSource="cloud" />);
+    const article = screen.getByRole('article');
+    expect(article.querySelector('.staff-audit-primary-field--difference')).toHaveTextContent('Datos contradictorios');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar datos contradictorios' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Revisión del cierre' });
+    expect(dialog).toHaveTextContent('Datos contradictorios');
+    expect(dialog).not.toHaveTextContent('Corte confirmado en Cloud');
+    const printButton = within(dialog).getByRole('button', { name: 'Imprimir / guardar PDF' });
+    expect(printButton).toBeDisabled();
+    fireEvent.click(printButton);
+    expect(print.print).not.toHaveBeenCalled();
+  } finally {
+    print.restore();
+  }
+});
+
+it('keeps a valid close receipt printable through the real audit and receipt flow', async () => {
+  const print = replaceWindowPrint();
+  const validClose = {
+    ...staffSession,
+    id: 'valid-close-receipt-flow',
+    status: 'closed',
+    estado: 'cerrada',
+    closing_mode: 'normal',
+    expected_cash_total: '100',
+    total_teorico_cloud: '100',
+    monto_inicial: '50',
+    opening_amount: '50',
+    closing_counted_amount: '90',
+    monto_cierre: '90',
+    cash_difference: '-10',
+    diferencia: '-10',
+    next_shift_fund: '10',
+    monto_fondo_siguiente_turno: '10',
+    server_version: 5
+  };
+
+  try {
+    render(<CajaStaffAuditPanel initialStatus="closed" isCloudCash adminCashSessions={[validClose]} adminCashSessionsSource="cloud" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+    expect(dialog).not.toHaveTextContent('Datos contradictorios');
+    const printButton = within(dialog).getByRole('button', { name: 'Imprimir / guardar PDF' });
+    expect(printButton).toBeEnabled();
+    fireEvent.click(printButton);
+    expect(print.print).toHaveBeenCalledTimes(1);
+  } finally {
+    print.restore();
+  }
+});
+
+it('invalidates an open receipt when refreshed evidence becomes contradictory', async () => {
+  const print = replaceWindowPrint();
+  const base = {
+    ...staffSession,
+    id: 'updated-contradictory-receipt',
+    status: 'closed',
+    estado: 'cerrada',
+    closing_mode: 'normal',
+    expected_cash_total: '100',
+    total_teorico_cloud: '100',
+    monto_inicial: '50',
+    opening_amount: '50',
+    closing_counted_amount: '100',
+    monto_cierre: '100',
+    cash_difference: '0',
+    diferencia: '0',
+    server_version: 5
+  };
+  const panel = (rows) => <CajaStaffAuditPanel initialStatus="closed" isCloudCash adminCashSessions={rows} adminCashSessionsSource="cloud" />;
+
+  try {
+    const { rerender } = render(panel([base]));
+    fireEvent.click(screen.getByRole('button', { name: 'Ver comprobante' }));
+    expect(await screen.findByRole('dialog', { name: 'Comprobante de corte' })).not.toHaveTextContent('Datos contradictorios');
+
+    rerender(panel([
+      base,
+      { ...base, closing_counted_amount: '90', monto_cierre: '90', cash_difference: '-10', diferencia: '-10' }
+    ]));
+    const dialog = await screen.findByRole('dialog', { name: 'Revisión del cierre' });
+    expect(dialog).toHaveTextContent('Datos contradictorios');
+    const printButton = within(dialog).getByRole('button', { name: 'Imprimir / guardar PDF' });
+    expect(printButton).toBeDisabled();
+    fireEvent.click(printButton);
+    expect(print.print).not.toHaveBeenCalled();
+  } finally {
+    print.restore();
+  }
 });
 
 it('shows missing aggregates as unavailable and keeps an evidenced zero as zero', () => {
