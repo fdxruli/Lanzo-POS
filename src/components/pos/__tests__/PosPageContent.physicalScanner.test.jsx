@@ -225,6 +225,18 @@ it('keeps one protected attempt visible while another attempt confirms and conve
   fireEvent.click(screen.getByRole('button', { name: 'Cerrar confirmación' }));
   expect(screen.getByRole('status')).toHaveTextContent('Hay una venta protegida');
   expect(screen.queryByText(/La venta quedó confirmada/)).toBeNull();
+  await act(async () => {
+    for (const detail of [
+      { orderId: 'other-order', checkoutAttemptId: 'attempt-3', state: 'confirmed',
+        auxiliary: true, message: 'Inventario pendiente' },
+      { orderId: 'active-order', checkoutAttemptId: 'attempt-1', state: 'recovered',
+        message: 'Borrador recuperado' }
+    ]) window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, {
+      detail: { ...detail, contextIdentity: currentContextIdentity(), viewConverged: true }
+    }));
+  });
+  expect(screen.getByRole('status')).toHaveTextContent('Borrador recuperado');
+  expect(screen.queryByText('Inventario pendiente')).toBeNull();
 });
 
 it('hides prior-context recovery data and ignores its delayed notification after an actor change', async () => {

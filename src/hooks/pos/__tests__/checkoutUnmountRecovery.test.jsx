@@ -1192,6 +1192,9 @@ it('manual checkout verification reconciles a durable release without FIN01 or a
   await db.sales.put({ ...directOrder, status: 'open' });
   useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
     isCurrentOrderLocked: false });
+  const notices = [];
+  const record = e => notices.push(e.detail);
+  window.addEventListener('lanzo:checkout-recovery-result', record);
   const hook = mount();
   await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
   const originalLoad = useActiveOrders.getState().loadOrdersFromDB;
@@ -1200,6 +1203,8 @@ it('manual checkout verification reconciles a durable release without FIN01 or a
     await expect(hook.result.current.recoverInterruptedCheckouts({ reason: 'manual-release-projection-failure' }))
       .resolves.toMatchObject({ scanned: 1, protected: 1, recoveredEditable: 0 });
   });
+  const protectedNotice = notices.at(-1);
+  expect(protectedNotice.state).toBe('protected');
   const released = await db.sales.get(directOrder.id);
   expect(released).toMatchObject({ isLockedForCheckout: false, checkoutAttemptId: null });
   expect(useActiveOrders.getState().activeOrders.get(directOrder.id).isLockedForCheckout).toBe(true);
@@ -1211,6 +1216,10 @@ it('manual checkout verification reconciles a durable release without FIN01 or a
   expect(useActiveOrders.getState().activeOrders.get(directOrder.id)).toMatchObject({
     isLockedForCheckout: false, checkoutAttemptId: null, items: directOrder.items, total: directOrder.total
   });
+  window.removeEventListener('lanzo:checkout-recovery-result', record);
+  expect(notices.at(-1)).toMatchObject({ state: 'recovered', orderId: directOrder.id,
+    checkoutAttemptId: protectedNotice.checkoutAttemptId, contextIdentity: protectedNotice.contextIdentity });
+  expect(notices.at(-1).message).toMatch(/pago externo/);
   expect(await db.sales.count()).toBe(1);
   expect((await db.sales.get(directOrder.id)).items[0]).toMatchObject(directOrder.items[0]);
   expect(await db.intents.count()).toBe(0);
@@ -1728,41 +1737,103 @@ it.each(['case22', 'orphan', 'alias', 'clean'])('R2 D01 modal cleanup %s', async
   forgetPrepaymentCheckout(order.id, locked.checkoutAttemptId);
 });
 
-it.each(['matching', 'mismatch', 'read failure', 'refresh failure', 'missing log'])(
+it.each(['matching', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read failure', 'refresh failure',
+  'missing log', 'key', 'actor', 'hash', 'hash race', 'attempt race', 'slow', 'revoked', 'tenant', 'alias', 'actor race', 'tenant race', 'canonical', 'historical', 'missing attempt'])(
   'S3 reconciles APPLIED locally with %s and never re-enters FIN01', async scenario => {
     const actor = actorRuntimeController.capture('pos');
+    const originalTenant = tenantState.current;
+    const changeTenant = () => { tenantState.current = { opaqueId: 'other', databaseName: 'other', generation: 2 }; };
     const draft = { ...order, isSaved: false, checkoutDraft: true, status: 'open', isLockedForCheckout: true };
     const now = new Date().toISOString();
+    const requestPayload = { sale: { local_sale_id: order.id }, items: [], payments: [] };
+    const proof = await financialRequestHashV1({ operationType: 'sale.cashier', request: requestPayload, actorKey: actor.actorKey });
     const parked = { ...draft, ...checkoutAttemptFields(draft, 'original', actor, now),
-      checkoutParkedAttemptId: 'original', checkoutFinancialIntentId: 'intent', checkoutFinancialIdempotencyKey: 'key' };
-    const intent = { id: 'intent', operationType: 'sale.cashier', idempotencyKey: 'key', ledgerVersion: 1,
+      checkoutParkedAttemptId: scenario.includes('unparked') ? null : 'original',
+      checkoutDirectReviewHashV1: scenario.includes('unparked') ? null : proof.requestHash, checkoutFinancialIntentId: 'intent', checkoutFinancialIdempotencyKey: 'key' };
+    const intent = { ...proof, originActorId: actor.actorId, originActorType: actor.actorType, id: 'intent', operationType: 'sale.cashier', idempotencyKey: 'key', ledgerVersion: 1,
       requestContractVersion: 1, status: 'COMPLETED', lastReceiptStatus: 'COMPLETED', projectionStatus: 'APPLIED',
-      requestPayload: { sale: { local_sale_id: order.id } }, responsePayload: { sale: { id: 'cloud' } },
+      requestPayload, responsePayload: { sale: { id: 'cloud' } },
       firstDispatchAt: now, lastDispatchAt: now, dispatchAttemptCount: 1,
       originActorKey: actor.actorKey, originActorGeneration: actor.generation, originActorSessionId: actor.sessionId,
       originDeviceRef: actor.deviceRef, originTenantOpaqueId: actor.tenant.opaqueId,
       originTenantDatabaseName: actor.tenant.databaseName };
+    if (scenario === 'canonical') intent.requestPayload.sale.total = 99;
+    if (scenario === 'historical') {
+      intent.originActorGeneration = parked.checkoutActorGeneration = actor.generation - 1;
+      intent.originActorSessionId = 'old-session';
+    }
     const sale = { ...order, status: 'closed', sourceMode: 'cloud_committed', cloudSalesSyncStatus: 'synced',
       cloudSaleId: scenario === 'mismatch' ? 'other' : 'cloud', payments: [{amount: 20}] };
+    if (scenario !== 'missing attempt') sale.checkoutAttemptId = 'original';
+    const field = { key: 'checkoutFinancialIdempotencyKey', actor: 'checkoutActorKey',
+      hash: 'checkoutDirectReviewHashV1', alias: 'localCheckoutAttemptId' }[scenario];
+    if (field) sale[field] = 'other';
     await db.sales.put(sale);
     await db.intents.put(intent);
     if (scenario !== 'missing log') await db.transaction_log.put({ id: 'log', saleId: order.id, status: 'COMPLETED',
       type: 'CLOUD_SALE', sourceMode: 'cloud_committed', cloudSaleId: sale.cloudSaleId });
-    useActiveOrders.setState({ activeOrders: new Map([[order.id, parked]]), currentOrderId: order.id });
+    const other = { ...order, id: 'independent', isSaved: false,
+      items: scenario.startsWith('auto') ? order.items : [] };
+    useActiveOrders.setState({ activeOrders: new Map([[other.id, other], [order.id, parked]]), currentOrderId: order.id });
+    const remove = vi.fn(useActiveOrders.getState().removeOrder);
+    useActiveOrders.setState({ removeOrder: remove });
+    const messages = [];
+    const listen = e => messages.push(e.detail);
+    window.addEventListener('lanzo:checkout-recovery-result', listen);
+    let release;
+    const barrier = new Promise(resolve => { release = resolve; });
     const refreshOutOfStock = vi.fn(async () => {
-      if (scenario === 'refresh failure') throw new Error('inventory unavailable');
+      if (['slow', 'revoked', 'tenant'].includes(scenario)) await barrier;
+      if (['refresh failure', 'revoked', 'tenant'].includes(scenario)) throw new Error('inventory unavailable');
     });
     const hook = mount(undefined, { refreshOutOfStock });
     if (scenario === 'read failure') vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('storage'));
+    if (scenario.endsWith('race')) {
+      const read = db.transaction.bind(db);
+      vi.spyOn(db, 'transaction').mockImplementationOnce(async (...args) => {
+        const proof = await read(...args);
+        if (scenario === 'actor race') grantTestActor({ actorId: 'staff-b', permissions: ['pos'] });
+        else if (scenario === 'tenant race') changeTenant();
+        if (scenario === 'actor race' || scenario === 'tenant race') return proof;
+        const changed = { ...parked, [scenario === 'hash race' ? 'checkoutDirectReviewHashV1' : 'checkoutAttemptId']: 'replacement' };
+        useActiveOrders.setState({ activeOrders: new Map([[other.id, other], [order.id, changed]]) });
+        return proof;
+      });
+    }
     let result;
-    await act(async () => { result = await hook.result.current.handleInitiateCheckout(); });
-    const success = ['matching', 'refresh failure'].includes(scenario);
-    expect(result.code).toBe(success ? 'CHECKOUT_RECOVERED_COMMITTED' : scenario === 'mismatch'
+    await act(async () => {
+      if (scenario.startsWith('auto')) {
+        result = (await hook.result.current.recoverInterruptedCheckouts({ reason: 'restore' })).results.at(-1);
+      } else {
+        const task = hook.result.current.handleInitiateCheckout();
+        if (['slow', 'revoked', 'tenant'].includes(scenario)) {
+          await vi.waitFor(() => expect(refreshOutOfStock).toHaveBeenCalled());
+          const confirmed = messages.at(-1)?.state;
+          if (scenario === 'revoked') actorRuntimeController.refreshStaffPermissions({
+            captured: actor, actorId: actor.actorId, permissions: [] });
+          if (scenario === 'tenant') changeTenant();
+          release();
+          expect(confirmed).toBe('confirmed');
+        }
+        result = await task;
+      }
+    });
+    tenantState.current = originalTenant;
+    window.removeEventListener('lanzo:checkout-recovery-result', listen);
+    expect(useActiveOrders.getState().activeOrders.get(other.id)).toEqual(other);
+    if (['actor race', 'tenant race'].includes(scenario)) expect(messages).toHaveLength(0);
+    if (['revoked', 'tenant'].includes(scenario)) expect(messages).toHaveLength(1);
+    const success = ['matching', 'refresh failure', 'auto', 'auto unparked', 'unparked', 'slow', 'revoked', 'tenant', 'historical'].includes(scenario);
+    if (!['revoked', 'tenant'].includes(scenario) && !scenario.endsWith('race')) expect(result.code).toBe(success ? 'CHECKOUT_RECOVERED_COMMITTED' : field || ['mismatch', 'canonical'].includes(scenario)
       ? 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED' : 'CHECKOUT_VIEW_PENDING');
-    if (success) expect(result.message).toContain('Venta confirmada · Folio no disponible');
-    if (scenario === 'refresh failure') expect(result.message).toContain('inventario pendiente');
-    if (scenario !== 'mismatch') expect(result.message).not.toContain('no coinciden');
-    expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(!success);
+    if (success) expect(messages[0].message).toContain('Venta confirmada · Folio no disponible');
+    if (scenario === 'refresh failure') expect(messages.at(-1).message).toContain('inventario pendiente');
+    if (!field && !['revoked', 'tenant', 'mismatch', 'canonical'].includes(scenario) && !scenario.endsWith('race')) expect(result.message).not.toContain('no coinciden');
+    // A real actor handoff hides the original operator's parked reviews.
+    // The old verification must never call removeOrder on behalf of the new session.
+    expect(remove).toHaveBeenCalledTimes(success ? 1 : 0);
+    if (scenario !== 'actor race') expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(!success);
+    useActiveOrders.setState({ removeOrder: remove.getMockImplementation() });
     expect(recoveryHarness.calls).toHaveLength(0);
     expect(hook.modal.openModal).not.toHaveBeenCalled();
     expect(await db.intents.toArray()).toEqual([intent]);

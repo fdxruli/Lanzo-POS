@@ -43,7 +43,8 @@ const mergeCheckoutRecoveryNotice = (current, notice) => {
     if (!notice?.contextIdentity || !notice.orderId || !notice.checkoutAttemptId) return current;
     const key = checkoutNoticeKey(notice);
     const prior = current.find(item => checkoutNoticeKey(item) === key);
-    if (prior?.state === 'confirmed' && notice.state !== 'confirmed') return current;
+    if (notice.auxiliary && prior?.state !== 'confirmed') return current;
+    if (prior?.state === 'confirmed' && !notice.auxiliary) return current;
     if (prior?.financialStatus === 'COMPLETED' && notice.state !== 'confirmed'
         && notice.financialStatus !== 'COMPLETED') return current;
     const retained = current.filter(item => checkoutNoticeKey(item) !== key);

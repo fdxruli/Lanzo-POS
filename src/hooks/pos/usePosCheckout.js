@@ -11,7 +11,7 @@ import { db, STORES } from '../../services/db/dexie';
 import { SALE_STATUS } from '../../services/sales/financialStats';
 import { normalizeCartItems } from '../../utils/cartLineIdentity';
 import { resolveImmutableOrderCreatedAt } from '../../services/sales/stableSaleTimestamp';
-import { CHECKOUT_PROJECTION_APPLIED_EVENT, CHECKOUT_RECOVERY_RESULT_EVENT, isCheckoutPendingReview, checkoutLeaseAllowsParking, checkoutIntentsForOrder, hasBoundDispatchedDirectReview, isCheckoutSaleIntent, isDirectCheckoutDraft, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT, CHECKOUT_RECOVERY_RESULT_EVENT, checkoutLeaseAllowsParking, checkoutIntentsForOrder, hasBoundDispatchedDirectReview, isCheckoutSaleIntent, isDirectCheckoutDraft, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { salesCloudShadowService } from '../../services/salesCloud/salesCloudShadowService';
 import { useActiveOrders } from './useActiveOrders';
@@ -1618,29 +1618,51 @@ export function usePosCheckout({
 
     const recoveryMounted = useRef(false);
     const [checking, setChecking] = useState(null);
-    const emitRecovery = useCallback((handle, order, result) => {
-        if (!recoveryMounted.current || !order?.checkoutAttemptId || typeof window === 'undefined') return;
+    const publishRecovery = useCallback((handle, detail) => {
+        if (!recoveryMounted.current || typeof window === 'undefined') return;
         handle.assertCurrent('pos');
-        window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, { detail: {
+        const send = notice => window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, { detail: notice }));
+        if (detail.checkoutAttemptId) send(detail);
+        if (detail.state !== 'confirmed') return;
+        // Never hold the checkout admission while refreshing secondary consumers.
+        let warning = '';
+        const update = suffix => {
+            if (!recoveryMounted.current || !detail.checkoutAttemptId) return;
+            try { handle.assertCurrent('pos'); } catch { return; }
+            send({ ...detail, auxiliary: true, message: detail.message + warning + suffix });
+        };
+        let delayed = false;
+        const timer = setTimeout(() => {
+            delayed = true;
+            update(' · Actualización de inventario en curso.');
+        }, 5000);
+        void (async () => {
+            try {
+                handle.assertCurrent('pos');
+                try {
+                    broadcastDBChange({ action: 'sale-completed', saleId: detail.orderId });
+                } catch {
+                    warning = ' · Aviso a otras vistas pendiente.';
+                    update('');
+                }
+                handle.assertCurrent('pos');
+                await posSearch.refreshOutOfStock();
+                if (delayed) update('');
+            } catch {
+                update(' · Actualización de inventario pendiente.');
+            } finally {
+                clearTimeout(timer);
+            }
+        })();
+    }, [posSearch]);
+    const emitRecovery = useCallback((handle, order, result) => {
+        if (!order?.checkoutAttemptId) return;
+        publishRecovery(handle, {
             ...result, orderId: order.id, checkoutAttemptId: order.checkoutAttemptId,
             contextIdentity: actorContextIdentity(handle),
             state: result.viewConverged ? (result.code === 'CHECKOUT_RECOVERED_COMMITTED' ? 'confirmed' : 'recovered') : 'protected'
-        } }));
-    }, []);
-    const refreshConfirmed = useCallback(async (handle, sale) => {
-        const message = confirmedCheckoutMessage(sale);
-        if (!recoveryMounted.current) return message;
-        try {
-            handle.assertCurrent('pos');
-            broadcastDBChange({ action: 'sale-completed', saleId: sale.id });
-            await posSearch.refreshOutOfStock();
-            handle.assertCurrent('pos');
-            return message;
-        } catch {
-            handle.assertCurrent('pos');
-            return message + ' · Actualización de inventario pendiente.';
-        }
-    }, [posSearch]);
+        });
+    }, [publishRecovery]);
     const repairCart = useCallback(async (order, actorHandle, assertCurrent) => {
         const identity = { orderId: order.id, checkoutAttemptId: order.checkoutAttemptId,
             intentId: order.checkoutFinancialIntentId };
@@ -1661,16 +1683,16 @@ export function usePosCheckout({
                 ? { code: 'CHECKOUT_VIEW_PENDING', message: 'No pudimos comprobar los datos locales. Conserva la referencia.' }
                 : appliedCheckoutState(proof.outcome)) };
         }
-        const message = await refreshConfirmed(actorHandle, proof.sale);
+        const message = confirmedCheckoutMessage(proof.sale);
         return { ...identity, message, success: true, saleId: order.id, viewConverged: true,
             code: 'CHECKOUT_RECOVERED_COMMITTED' };
-    }, [refreshConfirmed]);
+    }, []);
 
     useEffect(() => {
         recoveryMounted.current = true;
         const onProjectionApplied = async ({ detail }) => {
             const order = useActiveOrders.getState().activeOrders.get(detail?.orderId);
-            if (!isCheckoutPendingReview(order) || order.checkoutFinancialIntentId !== detail.intentId
+            if (!order?.isLockedForCheckout || order.checkoutFinancialIntentId !== detail.intentId
                 || (detail.checkoutAttemptId && order.checkoutAttemptId !== detail.checkoutAttemptId)) return;
             try {
                 const handle = actorRuntimeController.capture('pos');
@@ -1772,8 +1794,9 @@ export function usePosCheckout({
             });
             if (!completion.admitted) return null;
             if (checkoutSnapshotRef.current?.orderId === orderId) checkoutSnapshotRef.current = null;
-            const message = await refreshConfirmed(actorHandle, sale);
+            const message = confirmedCheckoutMessage(sale);
             actorHandle.assertCurrent('pos');
+            if (!guided && !automatic) publishRecovery(actorHandle, { orderId, state: 'confirmed', message });
             notify(message, null, { type: 'success' });
             return { success: true, code: 'CHECKOUT_RECOVERED_COMMITTED', saleId: orderId, orderId,
                 checkoutAttemptId: durableOrder?.checkoutAttemptId || null, intentId, viewConverged: true, message, folio: sale.folio };
@@ -1781,7 +1804,7 @@ export function usePosCheckout({
         let confirmedState;
         try {
             assertPassiveCurrent();
-            if (isCheckoutPendingReview(displayed) && durableOrder?.status === 'closed') {
+            if (guided && displayed.checkoutFinancialIntentId && durableOrder?.status === 'closed') {
                 const admission = await performRecoveryMutation(() => repairCart(displayed, actorHandle, assertPassiveCurrent));
                 if (!admission.admitted) throw deferredRecoveryError();
                 return admission.value;
@@ -2001,6 +2024,15 @@ export function usePosCheckout({
                         if (current?.status === 'COMPLETED' && current.projectionStatus === 'APPLIED'
                             && sale?.status === 'closed' && sale.sourceMode === 'cloud_committed'
                             && sale.cloudSaleId && sale.cloudSaleId === current.responsePayload?.sale?.id) {
+                            if (guided) {
+                                const active = useActiveOrders.getState().activeOrders.get(orderId);
+                                if (active?.checkoutAttemptId !== guided || active.checkoutFinancialIntentId !== intent.id) {
+                                    throw deferredRecoveryError();
+                                }
+                                const admission = await performRecoveryMutation(() => repairCart(active, actorHandle, assertPassiveCurrent));
+                                if (!admission.admitted) throw deferredRecoveryError();
+                                return admission.value;
+                            }
                             const result = await complete(sale, intent.id);
                             if (result) return result;
                         }
@@ -2056,7 +2088,7 @@ export function usePosCheckout({
                 setChecking(value => value?.key === key ? null : value);
             }
         }
-    }, [emitRecovery, refreshConfirmed, repairCart, runRecoveryMutation]);
+    }, [emitRecovery, publishRecovery, repairCart, runRecoveryMutation]);
 
     const inflightChecks = useRef(new Map());
     const verifyLockedCheckout = useCallback((orderId, durable, options) => {
@@ -2120,7 +2152,7 @@ export function usePosCheckout({
                 };
                 summary.results.push(normalized);
                 if (recoveryMounted.current && typeof window !== 'undefined' && normalized.orderId) {
-                    window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, { detail: normalized }));
+                    publishRecovery(actorHandle, normalized);
                 }
             };
             const clearRetry = candidate => {
@@ -2224,7 +2256,7 @@ export function usePosCheckout({
                         }
                         continue;
                     }
-                    if (!(durable?.status === 'closed' && isCheckoutPendingReview(current))
+                    if (!(durable?.status === 'closed' && current.checkoutFinancialIntentId)
                         && (!durable || durable.checkoutAttemptId !== candidate.checkoutAttemptId
                         || durable.isLockedForCheckout !== true)) {
                         summary.protected += 1;
@@ -2291,7 +2323,7 @@ export function usePosCheckout({
                 }
             }
         }
-    }, [reconcileDurablyReleasedCheckout, verifyLockedCheckout]);
+    }, [publishRecovery, reconcileDurablyReleasedCheckout, verifyLockedCheckout]);
 
     recoverInterruptedCheckoutsRef.current = recoverInterruptedCheckouts;
 
@@ -2540,16 +2572,18 @@ export function usePosCheckout({
             if (released.handled) {
                 if (released.success) {
                     const message = released.message || releasedCheckoutOutcome(null).message;
-                    showMessageModal(message, null, { type: released.reason ? 'warning' : 'success' });
-                    return { success: true, code: released.code || 'CHECKOUT_RECOVERED_UNSENT', orderId: activeOrderId,
+                    const result = { success: true, code: released.code || 'CHECKOUT_RECOVERED_UNSENT', orderId: activeOrderId,
                         checkoutAttemptId: activeAttempt, viewConverged: true, message };
+                    emitRecovery(actionContext.actorHandle, initialTarget.activeOrder, result);
+                    return result;
                 }
                 return { success: false, code: 'CHECKOUT_RELEASE_PROJECTION_PENDING', orderId: activeOrderId,
                     checkoutAttemptId: activeAttempt, durableReleased: true,
                     message: 'La liberación durable está acreditada; la vista del pedido sigue protegida mientras se verifica su correspondencia.' };
             }
         }
-        if (durableOrder?.checkoutFinancialIntentId || durableOrder?.checkoutFinancialIdempotencyKey
+        if ((durableOrder?.status === 'closed' && initialTarget.activeOrder?.checkoutFinancialIntentId)
+            || durableOrder?.checkoutFinancialIntentId || durableOrder?.checkoutFinancialIdempotencyKey
             || (durableOrder?.status === 'closed' && durableOrder.localCommitBinding)) {
             return verifyForAction(activeOrderId, durableOrder);
         }

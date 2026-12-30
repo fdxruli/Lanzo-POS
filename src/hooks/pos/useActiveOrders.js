@@ -967,50 +967,88 @@ export const useActiveOrders = create(
     },
 
     reconcileParkedCloudCheckout: async ({ orderId, intentId, actorHandle, checkoutAttemptId, assertCurrent }) => {
-      const order = get().activeOrders.get(orderId);
-      const detailed = Boolean(checkoutAttemptId);
-      const result = (outcome, sale) => detailed ? { outcome, sale } : outcome === 'converged';
+      const initial = get().activeOrders.get(orderId);
+      const attempt = checkoutAttemptId || initial?.checkoutAttemptId;
+      const key = initial?.checkoutFinancialIdempotencyKey;
+      const hash = initial?.checkoutDirectReviewHashV1;
+      const generation = initial?.checkoutActorGeneration;
+      const parked = initial?.checkoutParkedAttemptId;
+      const result = (outcome, sale) => checkoutAttemptId ? { outcome, sale } : outcome === 'converged';
       const current = () => {
         actorHandle.assertCurrent('pos');
         assertCurrent?.();
         const active = get().activeOrders.get(orderId);
-        return isCheckoutPendingReview(active) && active.checkoutFinancialIntentId === intentId
-          && active.checkoutActorKey === actorHandle.actorKey && active.checkoutAttemptId === order?.checkoutAttemptId
-          && (!detailed || (ownsDurableCheckout(active, checkoutAttemptId, actorHandle)
-            && active.checkoutFinancialIdempotencyKey === order.checkoutFinancialIdempotencyKey));
+        return active === initial && active?.id === orderId && ownsDurableCheckout(active, attempt, actorHandle)
+          && active.checkoutFinancialIntentId === intentId
+          && active.checkoutActorGeneration === generation && active.checkoutParkedAttemptId === parked
+          && active.checkoutFinancialIdempotencyKey === key && active.checkoutDirectReviewHashV1 === hash;
       };
-      if (!current()) return result('stale');
-      const tables = [db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG)];
-      if (detailed) tables.push(db.table(STORES.FINANCIAL_INTENTS));
+      if (!current() || !intentId) return result('stale');
+      const tables = [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS].map(name => db.table(name));
       let proof;
       try {
         proof = await db.transaction('r', ...tables, async () => ({
           sale: await tables[0].get(orderId),
-          logs: await tables[1].filter(log => log?.saleId === orderId).toArray(),
-          intent: await tables[2]?.get(intentId)
+          logs: await tables[1].filter(log => log?.saleId === orderId && log.type === 'CLOUD_SALE'
+            && log.status === 'COMPLETED').toArray(),
+          intent: await tables[2].get(intentId)
         }));
-      } catch (error) {
-        if (!detailed) throw error;
+      } catch {
         return result(current() ? 'unreadable' : 'stale');
       }
       if (!current()) return result('stale');
       const { sale, logs, intent } = proof;
-      if (detailed) {
-        if (intent?.status !== 'COMPLETED' || intent.projectionStatus !== 'APPLIED'
-          || !hasBoundDispatchedDirectReview(order, intent)
-          || (order.checkoutDirectReviewHashV1 && order.checkoutDirectReviewHashV1 !== intent.requestHash)
-          || (sale?.checkoutAttemptId && sale.checkoutAttemptId !== checkoutAttemptId)
-          || (sale?.checkoutFinancialIntentId && sale.checkoutFinancialIntentId !== intentId)) return result('unverified');
-        if (sale?.cloudSaleId && sale.cloudSaleId !== intent.responsePayload.sale.id) return result('mismatch');
-      }
-      if (sale?.sourceMode !== 'cloud_committed'
+      const order = get().activeOrders.get(orderId);
+      const receipt = intent?.responsePayload;
+      const cloud = receipt?.sale;
+      if (!sale || intent?.status !== 'COMPLETED' || intent.projectionStatus !== 'APPLIED'
+        || !/^sha256:[a-f0-9]{64}$/.test(intent.requestHash) || !cloud?.id) return result('unverified');
+
+      // Origin generation/session belong to the persisted attempt, even after a new login.
+      const rows = [order, sale, intent, intent.checkoutBinding, sale.checkoutBinding, intent.requestPayload?.sale,
+        intent.canonicalRequest?.sale, receipt, cloud, ...logs].filter(Boolean);
+      const conflicts = (value, ...keys) => rows.some(row => keys.some(key => ![null, undefined].includes(row[key]) && row[key] !== value));
+      if (conflicts(orderId, 'localSaleId', 'local_sale_id', 'orderId', 'order_id')
+        || conflicts(attempt, 'checkoutAttemptId', 'localCheckoutAttemptId', 'attemptId', 'checkout_attempt_id', 'checkoutParkedAttemptId')
+        || conflicts(intentId, 'checkoutFinancialIntentId', 'intentId', 'financialIntentId')
+        || conflicts(intent.idempotencyKey, 'checkoutFinancialIdempotencyKey', 'financialIdempotencyKey', 'idempotencyKey', 'idempotency_key')
+        || conflicts(intent.requestHash, 'checkoutDirectReviewHashV1', 'requestHash', 'request_hash')
+        || conflicts(intent.originActorKey, 'checkoutActorKey', 'actorKey', 'originActorKey', 'actor_key')
+        || conflicts(intent.originActorId, 'checkoutActorId', 'originActorId')
+        || conflicts(intent.originActorType, 'checkoutActorType', 'originActorType')
+        || conflicts(intent.originActorGeneration, 'checkoutActorGeneration', 'actorGeneration', 'originActorGeneration')
+        || conflicts(intent.originActorSessionId, 'checkoutActorSessionId', 'actorSessionId', 'originActorSessionId')
+        || conflicts(intent.originDeviceRef, 'checkoutDeviceRef', 'deviceRef', 'originDeviceRef')
+        || conflicts(intent.originTenantOpaqueId, 'checkoutTenantOpaqueId', 'tenantOpaqueId', 'originTenantOpaqueId')
+        || conflicts(intent.originTenantDatabaseName, 'checkoutTenantDatabaseName', 'tenantDatabaseName', 'originTenantDatabaseName')
+        || conflicts(cloud.id, 'cloudSaleId', 'cloud_sale_id', 'responseSaleId')
+        || [intent.requestPayload?.sale?.id, intent.canonicalRequest?.sale?.id, intent.saleId, sale.id]
+          .some(id => ![null, undefined].includes(id) && id !== orderId)) return result('mismatch');
+      if (!(sale.checkoutAttemptId || sale.localCheckoutAttemptId || sale.checkoutBinding?.attemptId)
+        || !hasBoundDispatchedDirectReview(order, intent) || intent.lastReceiptStatus !== 'COMPLETED'
+        || logs.length !== 1 || sale.sourceMode !== 'cloud_committed'
         || !hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)) return result('unreadable');
+      try {
+        const { assertFinancialIntentRecoveryAuthority } = await import('../../services/financial/financialIntentLedger');
+        const { canonicalJsonV1, financialRequestHashV1 } = await import('../../services/financial/financialCanonicalV1');
+        assertFinancialIntentRecoveryAuthority(intent, actorHandle);
+        const computed = await financialRequestHashV1({
+          operationType: intent.operationType, request: intent.requestPayload, actorKey: intent.originActorKey,
+          cashSessionId: intent.cashSessionId, cashStationId: intent.cashStationId
+        });
+        if (!current()) return result('stale');
+        if (!intent.canonicalRequest) return result('unverified');
+        if (computed.requestHash !== intent.requestHash
+          || canonicalJsonV1(computed.canonicalRequest) !== canonicalJsonV1(intent.canonicalRequest)) return result('mismatch');
+      } catch {
+        return result(current() ? 'unverified' : 'stale');
+      }
+      if (!current()) return result('stale');
       try {
         const removed = await get().removeOrder(orderId);
         actorHandle.assertCurrent('pos');
         return result(removed?.success && !get().activeOrders.has(orderId) ? 'converged' : 'pending', sale);
-      } catch (error) {
-        if (!detailed) throw error;
+      } catch {
         return result(current() ? 'pending' : 'stale');
       }
     },
