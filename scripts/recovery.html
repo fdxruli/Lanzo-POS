@@ -56,8 +56,6 @@ button:disabled{cursor:wait;opacity:.7}
 #refresh svg{color:var(--mint)}
 #actions:has(:not([hidden])){margin-bottom:1.4rem}
 #actions{display:grid;gap:.7rem;margin:0 var(--pad)}
-#retry{order:-1}
-#actions:not(.primary) #retry{order:1}
 #repair,.primary #retry,#copy{background:var(--mint);color:#093528;font-weight:700}
 .primary #repair,body:has(#actions :not([hidden])) #copy{background:transparent;color:var(--mint);border-color:#518375}
 #copy{width:100%;margin-top:1rem}
@@ -100,7 +98,7 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
 <div class="hero">
 <div>
 <div id="badge"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6V12L16 14"/></svg><span id="label">Revisión</span></div>
-<h2 id="title" aria-live="polite">Comprobando el inicio</h2>
+<h2 id="title" tabindex="-1" aria-live="polite">Comprobando el inicio</h2>
 <p id="intro">Si la revisión no avanza, vuelve a abrir esta página con conexión. Verifica cualquier cobro dudoso antes de repetirlo.</p>
 </div>
 <svg id="art" aria-hidden="true" viewBox="-100 -100 200 200">
@@ -141,6 +139,7 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
 </main>
 <script>
 (() => {
+  const entrypoint = __ENTRY__;
   const assets = __RESOURCES__;
   const build = '__BUILD__';
   const el = id => document.getElementById(id);
@@ -148,17 +147,22 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
   const unavailable = 'sin verificar';
   const valid = value => typeof value === 'string' && /^[a-f0-9]{40}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) ? value : null;
   const history = [];
-  let busy = false, data;
+  let busy = false, data, observed, generation=0;
+  const confirmed=(publication,doc)=>publication===build && doc?.build===build && doc.entryKnown;
+  function invalidate() {
+    generation++;
+    if (!data || busy) return;
+    if (document.activeElement===el('repair')) el('title').focus();
+    allowed=false;
+    controls();
+    guide(['Cambio detectado','Revisa de nuevo','La instalación o la conexión pudo cambiar desde la última revisión.',[review,retry]],'caution');
+    el('state').textContent='Estado antes del cambio';
+    say('');
+  }
   const display = () => el('report').value = JSON.stringify(data, null, 2);
   const network = () => {
     el('network').textContent = navigator.onLine ? 'Con conexión aparente' : 'Sin conexión';
-    if (data && !busy) {
-      allowed=false;
-      controls();
-      guide(['Cambio de red','Revisa de nuevo','La conexión cambió desde el último diagnóstico.',[review,retry]],'caution');
-      el('state').textContent='Estado antes del cambio';
-      say('');
-    }
+    if (data) invalidate();
   };
 
   async function limited(fn, ms = 3500) {
@@ -182,10 +186,17 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
   async function documentInfo() {
     const r=await request('/index.html?lanzo_verify=1');
     if (!r.ok || !r.headers.get('content-type')?.includes('text/html')) return null;
-    const html=await r.text();
-    const id=valid(html.match(/<meta name="lanzo-build" content="([^"]+)"/)?.[1]);
-    const entry=html.match(/<script type="module"[^>]* src="([^"]+)"/)?.[1];
-    return {build:id,entryKnown:Object.hasOwn(assets,entry)};
+    // Template contents stay inert. Ignore commented-out scripts and reject ambiguous documents.
+    const template=document.createElement('template');
+    template.innerHTML=await r.text();
+    const root=template.content;
+    const ids=root.querySelectorAll('meta[name="lanzo-build"]');
+    const modules=[...root.querySelectorAll('script[type]')].filter(script=>script.type.trim().toLowerCase()==='module');
+    return {
+      build:ids.length===1?valid(ids[0].content):null,
+      entryKnown:modules.length===1 && !root.querySelector('base') &&
+        modules[0].getAttribute('src')===entrypoint && Object.hasOwn(assets,entrypoint)
+    };
   }
   function evidence() {
     const events = [];
@@ -229,6 +240,8 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
     ['Cuando sea seguro, cierra todo','Cierra la app instalada y todas las pestañas de Lanzo, incluida esta página.'],
     ['Vuelve a abrir el POS','Espera unos segundos y abre Lanzo desde el ícono de tu dispositivo.']];
   const views = {
+    different:['Pendiente de activar','Otra versión en espera','La versión preparada es distinta de la publicada ahora. La activación se realiza al cerrar todas las ventanas.',[...closeSteps,
+      ['Revisa de nuevo','Después de la activación, vuelve a abrir este centro para comprobar la versión.']]],
     waiting:['Pendiente de activar','Actualización lista','La versión ya está descargada. No necesitas reparar la aplicación.',closeSteps],
     uncertain:['Pendiente de activar','Versión en espera','No pudimos confirmar qué versión está en espera. Si tienes dudas, consulta a soporte antes de cerrar.',closeSteps],
     installing:['En curso','Instalando una versión','Mantén la conexión y espera a que termine la descarga.',[review]],
@@ -311,7 +324,9 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
     data = {v:1, at:new Date().toISOString(), platform:/Android/.test(navigator.userAgent)?'Android':'otro',
       installed:matchMedia('(display-mode: standalone)').matches, online:navigator.onLine,
       center:valid(build), recent:evidence(), history, limits:'Sin inspección comercial. Red observada bajo el controlador.'};
-    const snapshot=data;
+    const epoch=generation;
+    observed=null;
+    let observation;
     const checks = {
       local:()=>{localStorage.getItem('lanzo.boot.0');return true},
       session:()=>{sessionStorage.getItem('lanzo.target');return true},
@@ -329,10 +344,7 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
         const controller=sw.controller;
         const workers=[reg.active,reg.waiting,reg.installing];
         const [id,active,waiting,installing]=await Promise.all([controller,...workers].map(identify));
-        if (snapshot.registration===unavailable) return false;
-        snapshot.controller=id;
-        snapshot.consistent=sw.controller===controller && workers[0]===controller &&
-          reg.active===workers[0] && reg.waiting===workers[1] && reg.installing===workers[2];
+        observation={reg,controller,workers,id,epoch};
         return ['active','waiting','installing'].map((key,i)=>({
           key,state:workers[i]?.state||null,build:[active,waiting,installing][i]
         }));
@@ -344,9 +356,23 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
       }))
     };
     await Promise.all(Object.entries(checks).map(async ([key,fn])=>data[key]=await probe(fn)));
-    const problem = !navigator.onLine ? 'offline' : data.published!==build || data.document?.build!==build || !data.document.entryKnown ? 'version' :
+    if (Array.isArray(data.registration)) {
+      const {reg,controller,workers,id}=observation;
+      const sw=navigator.serviceWorker;
+      const current=await probe(()=>sw.getRegistration('/'));
+      data.controller=id;
+      data.consistent=current===reg && sw.controller===controller && workers[0]===controller &&
+        reg.active===workers[0] && reg.waiting===workers[1] && reg.installing===workers[2] &&
+        workers.every((worker,i)=>(worker?.state||null)===data.registration[i].state);
+      observed=observation;
+    }
+    const problem = !navigator.onLine ? 'offline' : !confirmed(data.published,data.document) ? 'version' :
+      epoch!==generation ? 'conflict' :
       !Array.isArray(data.registration) ? 'worker' :
       data.registration[2].state ? 'installing' :
+      data.registration[1].state && (!data.consistent || data.registration[1].state!=='installed' ||
+        data.registration[0].state!=='activated' || (valid(data.controller) && valid(data.registration[0].build) &&
+        data.controller!==data.registration[0].build)) ? 'conflict' :
       data.registration[1].state ? 'waiting' :
       data.controller===null ? 'uncontrolled' :
       !data.consistent ? 'conflict' :
@@ -358,38 +384,72 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
     data.action=problem;
     return ['update','cache','unknown'].includes(problem);
   }
+  // Unlike reads, browser effects cannot be abandoned by racing the clock.
+  // Keep the Web Lock callback pending until the browser settles the operation.
+  async function effect(start, ms=3500, pending) {
+    const deadline=Date.now()+ms;
+    const started=performance.now();
+    let expired=false;
+    const timer=setTimeout(()=>{
+      expired=true;
+      if (pending) return pending();
+      say('Se agotó el tiempo de espera. Hay una operación pendiente en el navegador. Mantén esta ventana abierta y espera antes de revisar de nuevo.');
+    },ms);
+    try {
+      const value=await start();
+      if (expired || Date.now()>=deadline || performance.now()-started>=ms) throw timeout;
+      return value;
+    } finally { clearTimeout(timer); }
+  }
   async function repair(lock) {
     if (!lock) throw occupied;
     const sw=navigator.serviceWorker;
-    const reg=await limited(()=>sw.getRegistration('/'));
-    const active=reg?.active;
-    const stable=()=>navigator.onLine && scope(reg) && active===sw.controller && active===reg.active && !reg.installing && !reg.waiting;
-    if (!stable() || await published()!==build || (await documentInfo())?.build!==build || !stable()) throw Error();
-    const id=await identify(active);
-    if (!valid(id) || id!==data.controller || active.state!=='activated' || !stable()) throw Error();
-    if (id!==build) {
-      if (!stable()) throw Error();
+    const {reg,controller,epoch}=observed;
+    const updating=data.action==='update';
+    function stable(afterUpdate=false) {
+      if (epoch!==generation || !navigator.onLine || !scope(reg) ||
+          controller!==sw.controller || controller!==reg.active || controller.state!=='activated' ||
+          (!afterUpdate && (reg.installing || reg.waiting))) throw Error();
+    }
+    async function revalidate(afterUpdate=false) {
+      stable(afterUpdate);
+      const id=await identify(controller);
+      if (!valid(id) || id!==data.controller) throw Error();
+      const [publication,doc]=await Promise.all([published(),documentInfo()]);
+      if (!confirmed(publication,doc) || await limited(()=>sw.getRegistration('/'))!==reg) throw Error();
+      stable(afterUpdate);
+    }
+    await revalidate();
+    stable();
+    if (updating) {
       say('Buscando una actualización. Mantén esta ventana abierta…');
-      await limited(()=>reg.update(),15000);
+      await effect(()=>reg.update(),15000);
+      // A legitimate update can now be installing or waiting.
+      await revalidate(true);
       return 'check';
     }
     if (!(await limited(()=>caches.has(precache)))) throw Error();
-    const cache=await limited(()=>caches.open(precache));
+    stable();
+    const cache=await effect(()=>caches.open(precache));
     const digest=async r=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await r.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
     for (const [path,hash] of Object.entries(assets)) {
-      if (!stable()) throw Error();
+      stable();
       const old=await limited(()=>cache.match(path));
       if (mime(old,path) && await limited(()=>digest(old))===hash) continue;
+      stable();
       say('Descargando y verificando un archivo de inicio…');
       const response=await request(path+'?lanzo_verify=1');
-      if (!mime(response,path) || await limited(()=>digest(response.clone()))!==hash || await published()!==build || !stable()) throw Error();
-      // Atomic replacement of this immutable resource only. No cache eviction.
-      await limited(()=>cache.put(path,response));
+      if (!mime(response,path) || await limited(()=>digest(response.clone()))!==hash) throw Error();
+      await revalidate();
+      stable();
+      await effect(()=>cache.put(path,response));
+      stable();
       const stored=await limited(()=>cache.match(path));
-      if (!mime(stored,path) || await limited(()=>digest(stored))!==hash || !stable()) throw Error();
+      if (!mime(stored,path) || await limited(()=>digest(stored))!==hash) throw Error();
+      stable();
       data.restored++;
     }
-    if (!stable()) throw Error();
+    await revalidate();
     return 'checked';
   }
   let allowed=false, copying=false;
@@ -401,6 +461,8 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
   }
   async function run(fix=false) {
     if (busy || (fix && !allowed)) return;
+    const trigger=document.activeElement;
+    if (fix && trigger===el('repair')) el('title').focus();
     busy=true;
     allowed=false;
     controls();
@@ -422,14 +484,19 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
         const problem=data.action;
         allowed=available && !!navigator.locks?.request && window.top===window;
         const waiting=data.registration?.[1];
-        const uncertain=problem==='waiting' && (!valid(waiting.build) || !data.consistent || waiting.state!=='installed');
-        const view=views[uncertain?'uncertain':problem];
+        let presentation=problem;
+        if (problem==='waiting') {
+          if (!valid(waiting.build)) presentation='uncertain';
+          else if (waiting.build!==data.published) presentation='different';
+        }
+        const view=views[presentation];
         const primary=['unknown','offline','worker'].includes(problem);
-        if (primary || available) el('actions').append(el('retry'));
+        if (primary) el('actions').prepend(el('retry'));
+        else if (available) el('actions').append(el('retry'));
         el('actions').classList.toggle('primary',primary || (available && !allowed));
         el('repair').textContent=problem==='update'?'Buscar actualización':'Reparar aplicación';
         guide(available && !allowed?[...view.slice(0,3),[retry]]:view,
-          problem==='waiting' && !uncertain?'ready':primary || problem==='update'?'neutral':'caution',!uncertain && ['waiting','update'].includes(problem));
+          presentation==='waiting'?'ready':primary || problem==='update'?'neutral':'caution',['waiting','update'].includes(presentation));
         facts();
         say(available && !allowed?'Este navegador o ventana no permite coordinar la acción de forma segura. Usa el navegador habitual o copia el informe.':'');
       } else {
@@ -438,6 +505,8 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
         guide(['En curso','Verificando la instalación','Mantén esta página abierta hasta obtener el resultado.',[]]);
         say('Comprobando si hay otra revisión en curso…');
         const result=await navigator.locks.request('lanzo-recovery',{ifAvailable:true},repair);
+        if (generation!==observed.epoch || observed.controller!==navigator.serviceWorker.controller ||
+            observed.reg.active!==observed.controller || !navigator.onLine) throw Error();
         history.push(result);
         if (result==='check') {
           guide(['Solicitud enviada','Búsqueda solicitada','Revisa si hay una instalación en curso o una versión en espera. La solicitud no confirma la activación.',[review]]);
@@ -467,6 +536,7 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
       display();
       busy=false;
       controls();
+      if (trigger===el('refresh') && document.activeElement===document.body) trigger.focus({preventScroll:true});
     }
   }
   const occupied=Error(), timeout=Error();
@@ -474,10 +544,13 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
   el('repair').onclick=e=>{if(e.isTrusted && window.top===window) run(true)};
   el('copy').onclick=async()=>{
     const report=el('report'), value=report.value, snapshot=data;
+    const trigger=document.activeElement;
     copying=true;
     controls();
     try {
-      await limited(()=>navigator.clipboard.writeText(value));
+      await effect(()=>navigator.clipboard.writeText(value),3500,()=>{
+        if (snapshot===data && !busy) el('result').textContent='Copia pendiente en el navegador. Puedes abrir el informe para copiarlo manualmente.';
+      });
       if (!busy && snapshot===data && value===report.value) el('result').textContent='Diagnóstico copiado.';
     } catch {
       if (busy || snapshot!==data || value!==report.value) return;
@@ -489,8 +562,13 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
     } finally {
       copying=false;
       controls();
+      if (trigger===el('copy') && !busy && snapshot===data && document.activeElement===document.body) trigger.focus({preventScroll:true});
     }
   };
+  try { navigator.serviceWorker?.addEventListener?.('controllerchange',invalidate); }
+  catch { /* Storage-restricted contexts still get a read-only diagnosis. */ }
+  document.addEventListener('freeze',invalidate);
+  addEventListener('pagehide',invalidate);
   network();
   addEventListener('online', network);
   addEventListener('offline', network);

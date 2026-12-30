@@ -116,3 +116,11 @@ La reparación y la búsqueda requieren coordinación entre ventanas. Si otra re
 QA física de Muse tras publicación autorizada. Sin iniciar ventas ni alterar archivos, abrir ambas rutas en Android habitual, girar la pantalla, comprobar accesibilidad de pasos y copia manual. Solo si hay una espera natural, seguir los pasos 3 a 5 del inicio de esta guía. Comparar los informes antes y después, sin compartir datos comerciales.
 
 Para reproducir la matriz sintética local, después del build POS ejecutar `node scripts/audit-recovery-ui.mjs` con el mismo NODE_PATH y CHROMIUM_PATH de la auditoría de arranque. Las capturas quedan en /tmp.
+
+### Operaciones pendientes y revisión de versión
+
+Si vence el tiempo de una operación iniciada por el navegador, conserva la ventana abierta. Mientras siga pendiente, el centro mantiene el Web Lock y no permite iniciar otra revisión. Cuando se resuelva o falle, vuelve a revisar. Un timeout no cancela una escritura o una búsqueda ya iniciada. Si el navegador destruye la pestaña, termina el control de esa ejecución y el navegador puede liberar el bloqueo aunque un efecto siga en curso. No hay bloqueos persistentes. Al reabrir, comprueba otra vez el estado antes de actuar.
+
+El centro contrasta el documento con la entrada principal exacta del build. Una discrepancia de publicación, documento, registro o controlador impide seguir reparando. Las lecturas de red y las escrituras locales no forman una transacción atómica. Si la versión preparada difiere de la publicación, cierra todas las ventanas solo cuando sea seguro y vuelve a revisar después de la activación natural. La diferencia de identificadores no determina qué versión es más reciente.
+
+La auditoría de interfaz incluye pruebas de transición con dos pestañas del mismo origen, Web Locks reales y efectos suspendidos en Chromium. El servidor de archivos es local. No se requieren cuentas ni servicios externos.

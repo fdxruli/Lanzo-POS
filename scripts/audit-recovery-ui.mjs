@@ -1,4 +1,6 @@
 // After npm run build, use the same NODE_PATH and Chromium as audit-boot-recovery.
+import { startSwitchableStaticServer } from './lib/pwa-audit-helpers.mjs';
+import { transitions } from './audit-recovery-transitions.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
@@ -9,7 +11,8 @@ const html = await readFile('dist/recovery.html','utf8');
 const { buildId:build } = JSON.parse(await readFile('dist/build-info.json'));
 const assets = Object.keys(JSON.parse(html.match(/const assets = (.*);/)[1]));
 const previous = 'a17ffbb821a41baa7abc2631a1bc36580aa2bbdf'+build.slice(40);
-const origin = 'http://127.0.0.1:8089';
+const server=await startSwitchableStaticServer('dist');
+const origin=server.baseUrl.origin;
 const cases = {
   waiting:'Actualización lista', installing:'Instalando una versión', update:'Busca la actualización',
   cache:'Revisa los archivos locales', unknown:'Prueba a abrir el POS', offline:'Intenta abrir sin red',
@@ -58,7 +61,7 @@ try {
       };
       Object.defineProperty(window,'caches',{value:{keys:()=>[],has:()=>true,match:cache.match,open:()=>{
         if(mode==='changed') serviceWorker.controller=worker(build);
-        if(mode==='timeout') return new Promise(()=>{});
+        if(mode==='timeout') return new Promise(resolve=>{window.releaseOpen=()=>resolve(cache)});
         return cache;
       }}});
     },{mode,expected,build,previous,assets});
@@ -72,7 +75,7 @@ try {
         if(req.method()==='HEAD' || !['unknown','cache','partial'].includes(mode))
           return r.fulfill({contentType:path.endsWith('.css')?'text/css':'text/javascript',body:''});
         if(mode==='partial' && url.search && path===assets[1]) return r.fulfill({contentType:path.endsWith('.css')?'text/css':'text/javascript',body:'wrong'});
-        return r.fulfill({path:'dist'+path});
+        return r.continue();
       }
       return r.fulfill({contentType:'text/html',body:html});
     });
@@ -106,6 +109,13 @@ try {
         await page.screenshot({path:'/tmp/wait-'+width+'-'+height+'.png',fullPage:true});
       }
     }
+    const first=expected==='unknown'||['offline','worker'].includes(expected)||mode==='missing'?'retry':available?'repair':'';
+    await page.focus('#refresh');
+    await page.keyboard.press('Tab');
+    if(first) assert.equal(await page.evaluate(()=>document.activeElement.id),first,mode);
+    else assert(await page.locator('#extra summary').evaluate(node=>node===document.activeElement),mode);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'refresh',mode);
     if(mode==='anonymous') assert.doesNotMatch(await page.innerText('#facts'),/7d5ce375/);
     if(mode==='missing') assert.match(await page.innerText('#message'),/coordinar/);
     if(mode==='dates') assert.match(await page.innerText('#facts'),/2000-01-01/);
@@ -123,6 +133,12 @@ try {
     }
     if(available){
       await page.locator('#repair').dblclick();
+      if(mode==='timeout'){
+        await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('pendiente'));
+        assert(await page.isDisabled('#refresh'));
+        assert.equal(await page.inputValue('#report'),'');
+        await page.evaluate(()=>window.releaseOpen());
+      }
       await ready();
       const result=await report();
       const action=({cache:'checked',unknown:'checked',partial:'partial',update:'check'})[mode]||'blocked';
@@ -133,4 +149,5 @@ try {
     console.info('PASS',mode);
     await page.close();
   }
-} finally { await browser.close(); }
+  await transitions(browser,html,build,assets,origin);
+} finally { await browser.close(); await server.close(); }
