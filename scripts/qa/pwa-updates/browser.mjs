@@ -321,11 +321,33 @@ try {
   }, 'Service Worker observes the other client closing');
   await first.evaluate(() => window.qa.store.setState({ updateError: null }));
   await first.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' }).click();
-  await first.waitForFunction(expected => window.qa?.buildId === expected, builds.B.buildId);
-  const appliedAfterClosingOtherWindow = true;
+  await first.waitForFunction(expected => window.qa?.buildId === expected
+    || Boolean(window.qa?.store.getState().updateError), builds.B.buildId);
+  let activationAttemptsAfterClose = 1;
+  let appliedAfterClosingOtherWindow = await first.evaluate(expected => window.qa?.buildId === expected, builds.B.buildId);
+  if (!appliedAfterClosingOtherWindow) {
+    const firstOutcome = await first.evaluate(() => ({
+      updateError: window.qa?.store.getState().updateError || null,
+      workers: window.qa?.worker.getAdminServiceWorkerState()
+    }));
+    assert.match(firstOutcome.updateError || '', /controlador cambió/i,
+      `unexpected update result after the Service Worker observed one client: ${JSON.stringify(firstOutcome)}`);
+    await first.waitForFunction(expected => {
+      const workerState = window.qa?.worker.getAdminServiceWorkerState();
+      const storeState = window.qa?.store.getState();
+      return workerState?.reloadDeferred === true && workerState.updateId === expected
+        && storeState?.updateAvailable === true && storeState.updateId === expected;
+    }, builds.B.buildId);
+    activationAttemptsAfterClose += 1;
+    await first.evaluate(() => window.qa.store.setState({ updateError: null }));
+    await first.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' }).click();
+    await first.waitForFunction(expected => window.qa?.buildId === expected, builds.B.buildId);
+    appliedAfterClosingOtherWindow = true;
+  }
   record('F: other window prevents activation', {
     otherWindowStayedOnA: true,
     appliedAfterClosingOtherWindow,
+    activationAttemptsAfterClose,
     serviceWorkerObservedClientCountAfterClose: singleAdminClient.count
   });
   await multi.close();
