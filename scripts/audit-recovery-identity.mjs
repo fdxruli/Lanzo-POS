@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 const {chromium}=createRequire(import.meta.url)('playwright-core');
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium'});
 const build='d'.repeat(40)+':2026-12-29T05:00:00.000Z';
-const html=(await readFile('scripts/recovery.html','utf8')).replace('__BUILD__',build).replace('__RESOURCES__','{"/assets/a.js":"hash"}');
+const html=(await readFile('scripts/recovery.html','utf8')).replace('__ENTRY__','"/assets/a.js"').replace('__BUILD__',build).replace('__RESOURCES__','{"/assets/a.js":"hash"}');
 try {
   for (const [mode,expected] of Object.entries({
     timeout:'unidentified',invalid:'unidentified',absent:'uncontrolled',conflict:'conflict',
@@ -37,7 +37,7 @@ try {
     assert.equal(await page.evaluate(()=>JSON.parse(document.querySelector('#report').value).action),expected,mode);
     assert.equal(await page.locator('#repair').isEnabled(),['update','cache'].includes(expected),mode);
     assert.equal(await page.evaluate(()=>window.updates),0);
-    console.log(mode,expected);
+    console.info(mode,expected);
     await page.close();
   }
 } finally { await browser.close(); }

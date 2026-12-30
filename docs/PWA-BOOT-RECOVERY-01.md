@@ -95,3 +95,32 @@ La transición diferida del controlador se conserva separada de la autorización
 RED se ejecutó en un worktree temporal desde BASE `3698e729d112a01002a72dc251ce94ec052c0cfc` con las seis pruebas adversariales nuevas: 4 fallaron y 2 pasaron. Fallaron la identidad tardía de B después del timeout, el doble efecto tras el reintento inmediato, el callback de timeout antiguo que rechazaba la activación nueva de C y la reproducción con el límite real de 20 segundos. Pasaron las guardas que bloquean una respuesta tardía tras cambio de controlador y una persistencia que vence antes de la activación. GREEN en HEAD pasó las seis: tras vencer el intento hubo cero recargas, cero recibos tardíos y cero activaciones adicionales; el reintento explícito válido produjo una recarga y un recibo; la nueva activación de C no fue rechazada por el timer antiguo; un controlador sustituto no recibió efectos.
 
 La prueba temporal reproduce `controllerchange` en 19.3 segundos y entrega la identidad de B después del límite de 20 segundos. El intento original termina rechazado y la respuesta posterior no actúa. En la variante de reintento, la respuesta antigua tampoco agrega una recarga: el único efecto pertenece al intento explícito nuevo. La suite completa focalizada de PWA, actualización, recuperación, finanzas, base de datos y entrega pasó 36 archivos/542 pruebas; las pruebas arquitectónicas PWA pasaron 30/30; ESLint y `git diff --check` pasaron. El build POS pasó y conservó 43 recursos de precaché por 6,678,911 bytes, 46,089 bytes bajo el límite de 6,725,000; el mayor recurso es el chunk App de 2,864,519 bytes, 281,209 bajo el límite Workbox por archivo. No se añadieron recursos ni dependencias. Chromium real pasó la prueba de identidad R1.3 con cuatro combinaciones de controlador/worker: el caso worker desconocido dejó cero `SKIP_WAITING`, recibos y recargas; el worker esperando identificado recibió un `SKIP_WAITING`, un ciclo de recibos con su propio build y una recarga. La CI hospedada de este HEAD se revisa tras publicar el commit. La recuperación del teléfono real requiere QA posterior al despliegue productivo.
+
+## Centro de recuperación · LANZO-RECOVERY-UI-01
+
+La revisión inicial es de lectura. **Revisar de nuevo** (flecha circular en móvil) actualiza las observaciones. La conexión es la indicada por el navegador. **Ver más comprobaciones** distingue controlador, registro, documento y publicación. El campo técnico `installed` solo refleja el modo de visualización del centro.
+
+| Diagnóstico | Siguiente paso |
+| --- | --- |
+| waiting | Terminar operaciones, cerrar todas las ventanas cuando sea seguro y reabrir desde el ícono. Sin identidad confirmada no se atribuye versión. |
+| installing, conflict | Esperar y revisar de nuevo. |
+| update | Buscar actualización y volver a revisar. La solicitud no acredita activación. |
+| cache | Verificar y reponer selectivamente con conexión. |
+| unknown | Reintentar inicio. La revisión SHA-256 es opcional. |
+| offline | Probar inicio local y revisar al recuperar red. |
+| network, version | Revisar red y volver a comprobar o reabrir el centro. |
+| worker, uncontrolled, unidentified | Usar el perfil habitual, reintentar y acudir a soporte si persiste. |
+
+La reparación y la búsqueda requieren coordinación entre ventanas. Si otra revisión ocupa el bloqueo, espera y revisa de nuevo. Si el navegador carece de esta función, reintenta inicio o copia el informe. Ante un resultado parcial conserva los datos y vuelve a revisar. **Ver informe completo** permite copiar manualmente.
+
+QA física de Muse tras publicación autorizada. Sin iniciar ventas ni alterar archivos, abrir ambas rutas en Android habitual, girar la pantalla, comprobar accesibilidad de pasos y copia manual. Solo si hay una espera natural, seguir los pasos 3 a 5 del inicio de esta guía. Comparar los informes antes y después, sin compartir datos comerciales.
+
+Para reproducir la matriz sintética local, después del build POS ejecutar `node scripts/audit-recovery-ui.mjs` con el mismo NODE_PATH y CHROMIUM_PATH de la auditoría de arranque. Las capturas quedan en /tmp.
+
+### Operaciones pendientes y revisión de versión
+
+Si vence el tiempo de una operación iniciada por el navegador, conserva la ventana abierta. Mientras siga pendiente, el centro mantiene el Web Lock y no permite iniciar otra revisión. Cuando se resuelva o falle, vuelve a revisar. Un timeout no cancela una escritura o una búsqueda ya iniciada. Si el navegador destruye la pestaña, termina el control de esa ejecución y el navegador puede liberar el bloqueo aunque un efecto siga en curso. No hay bloqueos persistentes. Al reabrir, comprueba otra vez el estado antes de actuar.
+
+El centro contrasta el documento con la entrada principal exacta del build. Una discrepancia de publicación, documento, registro o controlador impide seguir reparando. Las lecturas de red y las escrituras locales no forman una transacción atómica. Si la versión preparada difiere de la publicación, cierra todas las ventanas solo cuando sea seguro y vuelve a revisar después de la activación natural. La diferencia de identificadores no determina qué versión es más reciente.
+
+La auditoría de interfaz incluye pruebas de transición con dos pestañas del mismo origen, Web Locks reales y efectos suspendidos en Chromium. El servidor de archivos es local. No se requieren cuentas ni servicios externos.
