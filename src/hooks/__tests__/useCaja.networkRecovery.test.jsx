@@ -829,3 +829,34 @@ it.each([null, '0'])('preserves Cloud monetary aggregate %s in the actual export
   expect(rows).toHaveLength(5);
   for (const row of rows) expect(row).toContain(amount === null ? '"No disponible"' : '"$0.00"');
 });
+
+it('rejects late administrative results across runtime generations and detects filtered rows', async () => {
+  let finish;
+  runtime.getCurrent.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ ...validResult(), response: { admin_open_sessions: [null] }, adminOpenSessions: [] })
+    .mockResolvedValueOnce({ ...validResult(), cashSession: null, response: { admin_open_sessions: [] }, adminOpenSessions: [] });
+  const view = renderHook(runtimeKey => useCaja({ runtimeKey }), { initialProps: 'tenant-a' });
+  view.rerender('tenant-b');
+  await flush();
+  expect(view.result.current.adminContextCurrent).toBe(true);
+  expect(view.result.current.adminCoverage).toBe(false);
+  await act(async () => finish({ ...validResult(), response: { admin_open_sessions: [cachedSession] }, adminOpenSessions: [cachedSession] }));
+  expect(view.result.current.adminCashSessions).toEqual([]);
+  await act(async () => view.result.current.sincronizarEstadoCaja({ force: true }));
+  expect(view.result.current.adminCoverage).toBe(true);
+});
+
+it('does not certify a fallback or expose a row with a foreign license', async () => {
+  const foreign = { ...cachedSession, license_id: 'other' };
+  runtime.getCurrent.mockResolvedValueOnce({ ...validResult(), adminOpenSessions: [] })
+    .mockResolvedValueOnce({ ...validResult(), response: { admin_open_sessions: [foreign] }, adminOpenSessions: [foreign] })
+    .mockResolvedValueOnce({ ...validResult(), response: { admin_open_sessions: [cachedSession] }, adminOpenSessions: [cachedSession] });
+  const { result } = renderHook(() => useCaja({ runtimeKey: 'tenant' }));
+  await flush();
+  expect(result.current.adminCoverage).toBe(false);
+  await act(async () => result.current.sincronizarEstadoCaja({ force: true }));
+  expect(result.current.adminCashSessions).toEqual([]);
+  expect(result.current.adminCoverage).toBe(false);
+  await act(async () => result.current.sincronizarEstadoCaja({ force: true }));
+  expect(result.current.adminCoverage).toBe(true);
+});

@@ -2,7 +2,7 @@ import { AlertTriangle, Building2, Clock3, UserRound, UsersRound } from 'lucide-
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import {
-  getUniqueOpenBusinessCashSessions,
+  buildBusinessCashSummary,
   getCashSessionAge,
   getCashSessionStationLabel,
   isStaffCashSession
@@ -149,6 +149,7 @@ const CashSessionCard = ({
 
 const CajaBusinessCashSummary = ({
   adminOpenSessions = [],
+  coverage = false,
   cajaActual = null,
   onReviewSession = null,
   isReadOnly = false,
@@ -157,18 +158,13 @@ const CajaBusinessCashSummary = ({
   currentStationIdentityVerified = false,
   businessTimezone = null
 }) => {
-  const sessions = getUniqueOpenBusinessCashSessions(adminOpenSessions, cajaActual);
+  const { sessions, openCount, otherAdminCount, expectedCashTotal, expectedCashStatus } =
+    buildBusinessCashSummary(adminOpenSessions, cajaActual);
+  const complete = coverage && !isReadOnly && expectedCashStatus === 'confirmed';
   const currentSessionId = getSessionId(cajaActual || {});
   const currentActorSession = currentSessionId
     ? sessions.find((session) => String(getSessionId(session)) === String(currentSessionId)) || null
     : null;
-  const openCount = sessions.length;
-  const otherAdminCount = sessions.filter((session) => {
-    const sessionId = getSessionId(session);
-    const isCurrentSession = Boolean(currentSessionId && sessionId
-      && String(sessionId) === String(currentSessionId));
-    return !isCurrentSession && !isStaffCashSession(session);
-  }).length;
   const activeStationId = currentStationId || getStationIdentity(currentActorSession || cajaActual || {});
   const activeStationVerified = Boolean(
     activeStationId && (
@@ -198,9 +194,19 @@ const CajaBusinessCashSummary = ({
             <h2 id="business-cash-title" className="section-title">Cajas abiertas por estación</h2>
           </div>
         </div>
-        <span className="items-count">
+        {(coverage || openCount > 0) && <span className="items-count">
           {openCount} {openCount === 1 ? 'turno abierto' : 'turnos abiertos'}
-        </span>
+        </span>}
+      </div>
+
+      <div className="business-cash-total">
+        <span>Efectivo esperado del negocio</span>
+        <strong>{complete
+          ? openCount ? formatMoney(expectedCashTotal) : 'Sin cajas abiertas'
+          : 'Total no disponible'}</strong>
+        <small>{complete ? 'Según los turnos abiertos de la consulta.'
+          : expectedCashStatus === 'conflicting' ? 'Datos contradictorios entre consultas.'
+            : 'Información incompleta o pendiente de verificación. Solo se muestran los turnos recibidos.'}</small>
       </div>
 
       {otherAdminCount > 0 && (
@@ -213,13 +219,13 @@ const CajaBusinessCashSummary = ({
         </div>
       )}
 
-      {!currentActorSession && (
+      {(coverage || openCount > 0) && !currentActorSession && (
         <div className="business-cash-current-station" role="status">
           <strong>Esta estación</strong>
           {activeStationVerified
             ? sessionsAtStation.length > 0
               ? <p>Hay {sessionsAtStation.length} {sessionsAtStation.length === 1 ? 'turno abierto' : 'turnos abiertos'} en esta estación. Cada sesión se muestra por separado.</p>
-              : <p>No hay sesiones abiertas vinculadas a esta estación. Las sesiones sin relación verificada se muestran aparte.</p>
+              : coverage && <p>No hay sesiones abiertas vinculadas a esta estación. Las sesiones sin relación verificada se muestran aparte.</p>
             : <p>No se pudo verificar la estación actual. Los turnos se muestran individualmente, sin atribuirlos a ella.</p>}
         </div>
       )}
@@ -259,7 +265,7 @@ const CajaBusinessCashSummary = ({
             />
           );
         })}
-        {visibleSessions.length === 0 && (
+        {coverage && visibleSessions.length === 0 && (
           <p className="business-cash-empty"><UsersRound size={17} aria-hidden="true" />
             {currentActorSession ? 'No hay otros turnos abiertos para mostrar.' : 'No hay turnos abiertos en este momento.'}
           </p>

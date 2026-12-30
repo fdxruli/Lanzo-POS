@@ -33,6 +33,7 @@ const CajaStatusCard = ({
   isBackupLoading,
   isCloudCash = false,
   isReadOnly = false,
+  balancePending = false,
   showReadOnlyStatus = true,
   cashActor = null,
   businessTimezone = null,
@@ -47,7 +48,8 @@ const CajaStatusCard = ({
     : null;
 
   const cashAwaitingVerification = ['cloud_unavailable', 'cloud_conflict'].includes(cashAmounts?.source);
-  const cachedCloudCash = cashAmounts?.source === 'cloud_aggregate' && isReadOnly;
+  const pendingCloud = isCloudCash && (isReadOnly || balancePending || cashAwaitingVerification);
+  const cachedCloudCash = cashAmounts?.source === 'cloud_aggregate' && pendingCloud;
   const hasExpectedCashAmount = cashAmounts?.totalTeorico !== null
     && cashAmounts?.totalTeorico !== undefined
     && cashAmounts?.totalTeorico !== '';
@@ -83,9 +85,9 @@ const CajaStatusCard = ({
       <div className="status-ribbon">
         <div className="status-ribbon-main">
           <div className="status-badges">
-            <span className="ui-badge ui-badge--success status-badge open">
+            <span className={pendingCloud ? 'ui-badge ui-badge--info status-badge' : 'ui-badge ui-badge--success status-badge open'}>
               <span className="status-badge-dot" aria-hidden="true" />
-              Turno activo
+              {pendingCloud ? 'Turno abierto' : 'Turno activo'}
             </span>
           </div>
         </div>
@@ -97,7 +99,7 @@ const CajaStatusCard = ({
             <WalletCards size={22} />
           </span>
           <div>
-            <p className="cash-hero-eyebrow">Mi caja · disponible en este turno</p>
+            <p className="cash-hero-eyebrow">{pendingCloud ? 'Mi caja · saldo por confirmar' : 'Mi caja · disponible en este turno'}</p>
             <h2 id="cash-total-title">{cachedCloudCash ? 'Último saldo Cloud disponible' : 'Efectivo teórico de mi caja'}</h2>
           </div>
         </div>
@@ -115,7 +117,7 @@ const CajaStatusCard = ({
             </strong>
             {cashAmounts?.source === 'cloud_aggregate' ? (
               <p className="cash-hero-source" role="status">
-                {isReadOnly
+                {isReadOnly || balancePending
                   ? 'Último saldo Cloud disponible; pendiente de verificación.'
                   : 'Efectivo esperado recibido de Cloud.'}
               </p>

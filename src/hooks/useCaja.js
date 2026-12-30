@@ -169,6 +169,20 @@ const hasPreviousShiftFundReference = (cashSession) => {
 
 const normalizeRepositoryResult = (result = {}) => {
   const mode = result.mode || cashRepository.getMode();
+  // The repository filters malformed rows. Only the original RPC can certify coverage.
+  const raw = result.response?.admin_open_sessions ?? result.admin_open_sessions;
+  const license = mode.licenseDetails?.license_id || mode.licenseDetails?.id;
+  const belongsToBusiness = (row) => {
+    const id = row?.license_id ?? row?.licenseId;
+    return row && (id === undefined || id === null || id === license);
+  };
+  const rows = result.adminOpenSessions ?? result.admin_open_sessions;
+  const administrative = Array.isArray(rows) ? rows.filter(belongsToBusiness) : [];
+  const ownSession = result.cashSession ?? result.cash_session;
+  const adminCoverage = Array.isArray(raw) && Array.isArray(rows)
+    && raw.length === administrative.length && raw.every(belongsToBusiness)
+    && (!isOpenCashSession(ownSession) || administrative.some((row) => row.id === ownSession.id))
+    && result.stateKnown === true;
   const financialState = result.financialState || result.financial_state || null;
   const networkUnavailable = Boolean(
     result.networkUnavailable
@@ -202,16 +216,15 @@ const normalizeRepositoryResult = (result = {}) => {
     stationOpenCashSession: result.stationOpenCashSession || result.station_open_cash_session || null,
     previousShiftClose: result.previousShiftClose || result.previous_shift_close || null,
     previousShiftCloseStatus: result.previousShiftCloseStatus || result.previous_shift_close_status || null,
-    adminOpenSessions: Array.isArray(result.adminOpenSessions || result.admin_open_sessions)
-      ? (result.adminOpenSessions || result.admin_open_sessions).filter(Boolean)
-      : [],
+    adminCoverage,
+    adminOpenSessions: administrative,
     legacyAdminCashSessions: Array.isArray(result.legacyAdminCashSessions || result.legacy_admin_cash_sessions)
       ? (result.legacyAdminCashSessions || result.legacy_admin_cash_sessions).filter(Boolean)
       : []
   };
 };
 
-export function useCaja({ executionScope = null } = {}) {
+export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
   const businessTimezone = useAppStore((state) => state.companyProfile?.timezone || null);
   const [cajaActual, setCajaActual] = useState(null);
   const [historialCajas, setHistorialCajas] = useState([]);
@@ -334,6 +347,8 @@ export function useCaja({ executionScope = null } = {}) {
     const nextMode = {
       ...currentMode,
       ...(displayResult.mode || {}),
+      adminCoverage: displayResult.adminCoverage,
+      runtimeKey,
       readOnly: nextReadOnly,
       stateKnown: displayResult.stateKnown,
       networkUnavailable: displayResult.networkUnavailable,
@@ -422,7 +437,7 @@ export function useCaja({ executionScope = null } = {}) {
           : 'open'
     );
     totalesCacheRef.current = { teoricoTimestamp: 0, teoricoData: null, teoricoCajaId: null, totalesTurnoKey: null };
-  }, []);
+  }, [runtimeKey]);
 
   const buildNetworkFallbackResult = useCallback(() => {
     const mode = cashRepository.getMode();
@@ -458,7 +473,7 @@ export function useCaja({ executionScope = null } = {}) {
   const cargarEstadoCaja = useCallback(({ showLoading = true, force = false } = {}) => {
     const readOwner = readLifecycleRef.current;
     const isReadCurrent = () => readOwner
-      ? readOwner.active && readOwner === readLifecycleRef.current && readOwner.route.isCurrent()
+      ? readOwner.active && readOwner === readLifecycleRef.current && (!readOwner.route || readOwner.route.isCurrent())
       : readLifecycleRef.current === null;
     if (!isReadCurrent()) return Promise.resolve(null);
     const currentVerification = verificationInFlightRef.current;
@@ -530,7 +545,7 @@ export function useCaja({ executionScope = null } = {}) {
         }
       }
     };
-    const request = readOwner ? readOwner.route.runRead(performRead) : performRead();
+    const request = readOwner?.route ? readOwner.route.runRead(performRead) : performRead();
 
     verification.promise = request;
     verificationInFlightRef.current = verification;
@@ -545,10 +560,10 @@ export function useCaja({ executionScope = null } = {}) {
 
   useEffect(() => {
     mountedRef.current = true;
-    const owner = executionScope ? { active: true, route: getCancellationCashRefreshRoute(executionScope) } : null;
+    const owner = { active: true, route: executionScope ? getCancellationCashRefreshRoute(executionScope) : null };
     readLifecycleRef.current = owner;
-    return () => { if (owner) owner.active = false; };
-  }, [executionScope]);
+    return () => { owner.active = false; };
+  }, [executionScope, runtimeKey]);
 
   useEffect(() => {
     cargarEstadoCaja();
@@ -1550,17 +1565,20 @@ export function useCaja({ executionScope = null } = {}) {
         cashActor.actorKey
       ])
       : null,
+    adminContextCurrent: isCloudCash && cashMode.runtimeKey === runtimeKey
+      && matchesCashScope(cashMode, cashRepository.getMode()),
+    adminCoverage: cashMode.adminCoverage === true,
     adminCashSessions,
     legacyAdminCashSessions,
     legacyCashAdoptionRecoveries
-  }), [adminCashSessions, cashActor, cashMode, isCloudCash, isCloudCashReadOnly, isRetrying, legacyAdminCashSessions, legacyCashAdoptionRecoveries]);
+  }), [runtimeKey, adminCashSessions, cashActor, cashMode, isCloudCash, isCloudCashReadOnly, isRetrying, legacyAdminCashSessions, legacyCashAdoptionRecoveries]);
 
   return {
     cajaActual,
     historialCajas,
     movimientosCaja,
     error,
-    isLoading,
+    isLoading: isLoading || (runtimeKey !== null && cashMode.runtimeKey !== runtimeKey && estadoCaja !== 'error'),
     estadoCaja,
     aperturaPendiente,
     totalesTurno,

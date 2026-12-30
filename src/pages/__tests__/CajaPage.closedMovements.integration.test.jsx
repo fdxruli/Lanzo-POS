@@ -59,11 +59,16 @@ vi.mock('../../services/backup/backupManager', () => ({ backupManager: { backup:
 vi.mock('../../services/auth/useSettingsAccess', () => ({ useSettingsAccess: () => ({ canAccessSection: () => false }) }));
 vi.mock('../../services/googleDriveService', () => ({ uploadBackup: vi.fn() }));
 vi.mock('../../services/Logger', () => ({ default: { error: vi.fn(), warn: vi.fn(), log: vi.fn() } }));
-vi.mock('../../services/cash/businessCashSummary', () => ({
-  canShowBusinessCashSummary: () => false,
-  getCashSessionAge: () => ({ level: 'normal', label: 'Abierta hace 1 h' }),
-  getCashSessionStationLabel: (session) => session?.station_name || 'Estación principal',
-  isOpenBusinessCashSession: () => false
+vi.mock('../../services/auth/useActorRuntimeSnapshot', () => ({ useActorRuntimeSnapshot: () => fx.runtime }));
+vi.mock('../../services/cash/cashActor', async (load) => ({
+  ...await load(),
+  getCashMode: () => ({ cloudEnabled: fx.hook.isCloudCash, actor: fx.hook.cashActor })
+}));
+vi.mock('../../services/financial/financialIntentObservability', () => ({
+  getFinancialDiagnosticSnapshot: async () => ({
+    diagnostics: [], summary: { requiringAttention: 0, coverage: { complete: true } }
+  }),
+  scanCashMovementPreflight: async () => ({ complete: true, ambiguous: false, blocking: [] })
 }));
 vi.mock('../../services/cash/cashSessionAgeAttention', () => ({
   getCashSessionAttentionDomId: (id) => `cash-session-attention-${id}`,
@@ -87,27 +92,22 @@ vi.mock('../../components/caja/modals', () => ({
 vi.mock('../../components/caja/sections', async () => {
   const { default: CajaMovementsList } = await vi.importActual('../../components/caja/sections/CajaMovementsList.jsx');
   const { default: CajaHistoryList } = await vi.importActual('../../components/caja/sections/CajaHistoryList.jsx');
+  const { default: CajaBusinessCashSummary } = await vi.importActual('../../components/caja/sections/CajaBusinessCashSummary.jsx');
+  const { default: FinancialDiagnosticsPanel } = await vi.importActual('../../components/caja/sections/FinancialDiagnosticsPanel.jsx');
+  const { default: CajaSectionTabs } = await vi.importActual('../../components/caja/sections/CajaSectionTabs.jsx');
   return {
     CajaMovementsList,
     CajaHistoryList,
     CajaStatusCard: () => null,
     CajaActionsCard: () => null,
     CajaStaffAuditPanel: () => null,
-    CajaBusinessCashSummary: () => null,
+    CajaBusinessCashSummary,
     CajaAdminCashAuditModal: () => null,
     CajaPostDowngradeReconciliationPanel: () => null,
     CajaOpeningPanel: () => null,
     CajaLegacyCashTransition: () => null,
-    FinancialDiagnosticsPanel: () => null,
-    CajaSectionTabs: ({ sections, activeSection, onChange }) => (
-      <nav aria-label="Secciones de Caja">
-        {sections.map((section) => (
-          <button key={section.id} type="button" role="tab" aria-selected={activeSection === section.id} onClick={() => onChange(section.id)}>
-            {section.label}
-          </button>
-        ))}
-      </nav>
-    )
+    FinancialDiagnosticsPanel,
+    CajaSectionTabs
   };
 });
 
@@ -700,5 +700,65 @@ describe('CajaPage closed movement integration', () => {
     expect(await screen.findByText('Movimiento antes de abrir')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Turno actual' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Turnos cerrados' })).not.toBeInTheDocument();
+  });
+});
+
+describe('CajaPage business navigation', () => {
+  const owner = { id: 'owner', status: 'open', actor_key: 'admin:a', expected_cash_total: '385' };
+  const staff = { id: 'other', status: 'open', device_role: 'staff', responsible_name: 'Staff QA',
+    sales_total: '15', expected_cash_total: '12' };
+  const setup = (overrides = {}) => {
+    fx.hook = makeState({
+      isCloudCash: true, adminContextCurrent: true, adminCoverage: true,
+      cajaActual: owner, adminCashSessions: [owner, staff],
+      sincronizarEstadoCaja: vi.fn().mockResolvedValue({ success: true, stateKnown: true, cashSession: owner }),
+      ...overrides
+    });
+    const view = renderPage();
+    expect(screen.queryByText('Staff QA')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Negocio' }));
+    return (changes) => {
+      Object.assign(fx.hook, changes);
+      view.rerender(<MemoryRouter initialEntries={['/caja']}><CajaPage /></MemoryRouter>);
+    };
+  };
+
+  it('updates cards and total together and revokes access while the old data is still supplied', async () => {
+    const update = setup();
+    expect(await screen.findByText('$397.00')).toBeVisible();
+    expect(screen.getByText('$385.00')).toBeVisible();
+    expect(screen.getByText('$12.00')).toBeVisible();
+    expect(screen.getAllByRole('button', { name: 'Revisar' })).toHaveLength(2);
+    update({ adminCashSessions: [owner, { ...staff, expected_cash_total: null }] });
+    expect(screen.getByText('Total no disponible')).toBeVisible();
+    expect(screen.getByText('$385.00')).toBeVisible();
+    update({ adminCashSessions: [owner] });
+    expect(screen.getAllByText('$385.00')).toHaveLength(2);
+    expect(screen.queryByText('Staff QA')).toBeNull();
+    fx.runtime = { ...fx.runtime, generation: 2, actorKey: 'staff:b', actorType: 'staff' };
+    update({ adminCashSessions: [owner, staff] });
+    expect(screen.queryByRole('tab', { name: 'Negocio' })).toBeNull();
+    expect(screen.queryByText('Staff QA')).toBeNull();
+  });
+
+  it('coordinates the diagnostic with the pending balance and the existing verification', async () => {
+    const pending = deferred();
+    setup({ sincronizarEstadoCaja: vi.fn().mockReturnValue(pending.promise) });
+    expect(await screen.findByText('Diagnóstico de operaciones')).toBeVisible();
+    expect(screen.queryByText('Operaciones financieras al día')).toBeNull();
+    expect(screen.getByText('Total no disponible')).toBeVisible();
+    await act(async () => pending.resolve({ success: true, stateKnown: true, cashSession: owner }));
+    expect(await screen.findByText('Operaciones financieras al día')).toBeVisible();
+    expect(screen.getByText('$397.00')).toBeVisible();
+  });
+
+  it('distinguishes empty and missing coverage before opening', async () => {
+    const update = setup({ estadoCaja: 'needs_opening', cajaActual: null, adminCashSessions: [staff] });
+    expect(await screen.findAllByText('$12.00')).toHaveLength(2);
+    update({ adminCashSessions: [], adminCoverage: false });
+    expect(screen.getByText('Total no disponible')).toBeVisible();
+    expect(screen.queryByText('Sin cajas abiertas')).toBeNull();
+    update({ adminCoverage: true });
+    expect(screen.getByText('Sin cajas abiertas')).toBeVisible();
   });
 });

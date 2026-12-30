@@ -198,3 +198,16 @@ describe('canShowBusinessCashSummary', () => {
     expect(canShowBusinessCashSummary({ isCloudCash: false, adminOpenSessions: [] })).toBe(false);
   });
 });
+
+it('requires identifiable sessions and preserves exact signed amounts on shared stations', () => {
+  const rows = ['385.10', '12', '-0.10'].map((amount, index) =>
+    session(String(index), amount, { cash_station_id: 'shared', sales_total: '15' }));
+  expect(buildBusinessCashSummary(rows, rows[0])).toMatchObject({ openCount: 3, expectedCashTotal: '397' });
+  for (const invalid of [null, session('', 0), session(' ', 9), session('x', 1, { cash_session_id: 'y' })]) {
+    expect(buildBusinessCashSummary([...rows, invalid]).expectedCashTotal).toBeNull();
+  }
+  expect(buildBusinessCashSummary().expectedCashTotal).toBeNull();
+  expect(buildBusinessCashSummary([]).expectedCashTotal).toBe('0');
+  expect(buildBusinessCashSummary([session('valid', 1, { cash_sales_total: 'invalid' })]))
+    .toMatchObject({ expectedCashTotal: '1', cashSalesTotal: null });
+});

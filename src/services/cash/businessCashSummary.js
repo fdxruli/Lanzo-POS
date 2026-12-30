@@ -129,11 +129,23 @@ export const getUniqueOpenBusinessCashSessions = (openSessions = [], currentCash
 };
 
 const addAmount = (summary, field, value) => {
-  summary[field] = Money.toExactString(Money.add(Money.init(summary[field]), Money.init(value)));
+  if (summary[field] === null) return;
+  try {
+    summary[field] = Money.toExactString(Money.add(summary[field], value));
+  } catch {
+    // A malformed breakdown cannot invalidate an independently confirmed balance.
+    summary[field] = null;
+  }
 };
 
-export const buildBusinessCashSummary = (openSessions = [], currentCashSession = null) => {
+export const buildBusinessCashSummary = (openSessions, currentCashSession = null) => {
   const sessions = getUniqueOpenBusinessCashSessions(openSessions, currentCashSession);
+  const incomplete = !Array.isArray(openSessions) || openSessions.some((row) => !row)
+    || sessions.some((row) => {
+      const id = row.id ?? row.cash_session_id;
+      return typeof id !== 'string' || !id.trim() || id.trim() !== id
+        || (row.cash_session_id !== undefined && row.cash_session_id !== null && row.cash_session_id !== id);
+    });
   const currentId = currentCashSession?.id || currentCashSession?.cash_session_id || null;
   let expectedCashTotal = Money.init(0);
   let expectedCashUnavailableCount = 0;
@@ -187,12 +199,12 @@ export const buildBusinessCashSummary = (openSessions = [], currentCashSession =
     }
   });
 
-  summary.expectedCashTotal = expectedCashUnavailableCount > 0
+  summary.expectedCashTotal = incomplete || expectedCashUnavailableCount > 0
     ? null
     : Money.toExactString(expectedCashTotal);
   summary.expectedCashStatus = expectedCashConflictCount > 0
     ? 'conflicting'
-    : expectedCashUnavailableCount > 0
+    : incomplete || expectedCashUnavailableCount > 0
       ? 'unavailable'
       : 'confirmed';
   summary.expectedCashUnavailableCount = expectedCashUnavailableCount;

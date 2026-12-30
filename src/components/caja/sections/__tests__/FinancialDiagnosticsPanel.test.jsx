@@ -90,7 +90,7 @@ beforeEach(() => {
     openNotificationCenter: vi.fn()
   };
   fixtures.list.mockReset().mockResolvedValue([]);
-  fixtures.summary.mockReset().mockResolvedValue({ requiringAttention: 0, pendingReceipt: 0, pendingProlonged: 0, conflict: 0, blocked: 0, projectionFailed: 0 });
+  fixtures.summary.mockReset().mockResolvedValue({ coverage: { complete: true }, requiringAttention: 0, pendingReceipt: 0, pendingProlonged: 0, conflict: 0, blocked: 0, projectionFailed: 0 });
   fixtures.snapshot.mockReset().mockImplementation(async (options) => {
     const [diagnostics, summary] = await Promise.all([
       fixtures.list(options),
@@ -631,4 +631,14 @@ describe('FinancialDiagnosticsPanel', () => {
     expect(fixtures.store.createTicket).toHaveBeenCalledTimes(1);
     expect(fixtures.listTickets).toHaveBeenCalledTimes(1);
   });
+});
+
+it('withholds success until Caja confirms its balance without reloading FIN01', async () => {
+  fixtures.list.mockResolvedValue([]);
+  const view = render(<FinancialDiagnosticsPanel enabled balancePending />);
+  expect(await screen.findByText('Diagnóstico de operaciones')).toBeVisible();
+  expect(screen.queryByText('Operaciones financieras al día')).toBeNull();
+  view.rerender(<FinancialDiagnosticsPanel enabled />);
+  expect(screen.getByText('Operaciones financieras al día')).toBeVisible();
+  expect(fixtures.snapshot).toHaveBeenCalledTimes(1);
 });

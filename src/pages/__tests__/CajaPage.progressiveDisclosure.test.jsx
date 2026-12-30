@@ -9,6 +9,17 @@ const fx = vi.hoisted(() => ({
   cashAge: { level: 'normal', label: 'Abierta hace 1 h' }
 }));
 
+vi.mock('../../services/auth/actorRuntimeController', async (importOriginal) => ({
+  ...await importOriginal(),
+  actorRuntimeController: {
+    subscribe: () => () => {},
+    getState: () => ({
+      generation: 1, status: 'granted', actorType: fx.hook?.cashActor?.isStaff ? 'staff' : 'admin',
+      actorKey: fx.hook?.cashActor?.actorKey
+    }),
+    capture: () => { throw new Error('No financial handle in navigation fixture'); }
+  }
+}));
 vi.mock('../../hooks/useCaja', () => ({ useCaja: () => fx.hook }));
 vi.mock('../../hooks/useModal', () => ({
   useModal: () => {
@@ -142,6 +153,7 @@ const makeState = ({
   aperturaPendiente: null, error: null, totalesTurno: { ventasContado: '0', abonosFiado: '0' },
   isCloudCash, isCloudCashReadOnly, networkUnavailable, stateKnown,
   isRetrying: false, reintentarVerificacion: fx.retry,
+  adminContextCurrent: true,
   cashActor: { actorKey, isStaff, responsibleName: 'Responsable A' },
   adminCashSessions: [], legacyAdminCashSessions: [], listCashSessionsForAudit: fx.audit,
   getCashSessionDetailForAudit: vi.fn(), cerrarCajaAdministrativamente: vi.fn(),
