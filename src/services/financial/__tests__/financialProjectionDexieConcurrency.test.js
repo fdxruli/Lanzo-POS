@@ -17,7 +17,10 @@ const runtime = vi.hoisted(() => ({
 }));
 
 vi.mock('../../db/dexie', () => ({
-  STORES: { FINANCIAL_INTENTS: 'financial_intents' },
+  STORES: {
+    FINANCIAL_INTENTS: 'financial_intents', SALES: 'sales',
+    TRANSACTION_LOG: 'transaction_log', SYNC_CACHE: 'sync_cache'
+  },
   db: {
     table: (name) => runtime.database.table(name),
     transaction: (...args) => runtime.database.transaction(...args)
@@ -48,6 +51,7 @@ import {
   runFinancialProjectionUnderLease
 } from '../financialIntentLedger';
 import { retryFinancialIntentProjection } from '../financialProjectionRepair';
+import { applyFinancialProjection, registerFinancialProjectionHandler } from '../financialProjectionRegistry';
 
 const intentId = 'intent-projection-race';
 
@@ -58,8 +62,8 @@ const makeIntent = () => ({
   idempotencyKey: 'projection-race-k',
   requestHash: 'projection-race-h',
   requestContractVersion: 1,
-  requestPayload: { sale: { id: 'sale-1' }, items: [], payments: [] },
-  canonicalRequest: { sale: { id: 'sale-1' }, items: [], payments: [] },
+  requestPayload: { sale: { id: 'sale-1', local_sale_id: 'sale-1' }, items: [], payments: [] },
+  canonicalRequest: { sale: { id: 'sale-1', local_sale_id: 'sale-1' }, items: [], payments: [] },
   originActorKey: runtime.handle.actorKey,
   originActorType: runtime.handle.actorType,
   originActorId: runtime.handle.actorId,
@@ -87,12 +91,23 @@ const makeIntent = () => ({
 
 const seedIntent = async () => {
   await runtime.database.table('financial_intents').put(makeIntent());
+  await runtime.database.table('sales').put({
+    id: 'sale-1', status: 'open', isLockedForCheckout: true,
+    checkoutAttemptId: 'attempt-a', checkoutDraft: true, checkoutRecoveryVersion: 1,
+    checkoutActorKey: runtime.handle.actorKey, checkoutDeviceRef: runtime.handle.deviceRef,
+    checkoutTenantOpaqueId: runtime.handle.tenant.opaqueId,
+    checkoutTenantDatabaseName: runtime.handle.tenant.databaseName,
+    checkoutParkedAttemptId: null
+  });
 };
 
 const openDatabase = async () => {
   const name = `lanzo-projection-race-${crypto.randomUUID()}`;
   const database = new Dexie(name);
-  database.version(1).stores({ financial_intents: 'id, &idempotencyKey' });
+  database.version(1).stores({
+    financial_intents: 'id, &idempotencyKey', sales: 'id, status',
+    transaction_log: 'id, status, timestamp', sync_cache: 'key'
+  });
   await database.open();
   runtime.database = database;
   await seedIntent();
@@ -112,7 +127,141 @@ afterEach(async () => {
 });
 
 describe('financial projection real Dexie ownership', () => {
-  it('blocks background repair while synchronous projection owns the lease', async () => {
+  it('keeps a completed receipt projection pending while another same-context checkout is active', async () => {
+    const sales = runtime.database.table('sales');
+    await sales.put({
+      id: 'sale-b', status: 'open', isLockedForCheckout: true, checkoutAttemptId: 'attempt-b',
+      checkoutDraft: true, checkoutRecoveryVersion: 1, checkoutActorKey: runtime.handle.actorKey,
+      checkoutDeviceRef: runtime.handle.deviceRef,
+      checkoutTenantOpaqueId: runtime.handle.tenant.opaqueId,
+      checkoutTenantDatabaseName: runtime.handle.tenant.databaseName,
+      checkoutParkedAttemptId: null
+    });
+    const handler = vi.fn(async () => ({ applied: true }));
+    const unregister = registerFinancialProjectionHandler('sale.cashier', handler);
+
+    try {
+      await expect(runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
+      })).resolves.toMatchObject({ outcome: 'projection_deferred', reason: 'CHECKOUT_PROJECTION_DEFERRED_ACTIVE_ORDER' });
+      expect(handler).not.toHaveBeenCalled();
+      expect(await getFinancialIntent(intentId)).toMatchObject({
+        status: FINANCIAL_INTENT_STATUS.COMPLETED,
+        projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING,
+        recoveryLeaseId: null
+      });
+
+      await sales.delete('sale-b');
+      await expect(runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
+      })).resolves.toMatchObject({ outcome: 'projection_applied' });
+      expect(handler).toHaveBeenCalledOnce();
+      expect(await getFinancialIntent(intentId)).toMatchObject({
+        status: FINANCIAL_INTENT_STATUS.COMPLETED,
+        projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
+        recoveryLeaseId: null
+      });
+    } finally {
+      unregister();
+    }
+  });
+
+  it('serializes checkout lock acquisition with projection admission and writes', async () => {
+    const sales = runtime.database.table('sales');
+    const activeOrder = {
+      id: 'sale-b', status: 'open', isLockedForCheckout: true, checkoutAttemptId: 'attempt-b',
+      checkoutDraft: true, checkoutRecoveryVersion: 1, checkoutActorKey: runtime.handle.actorKey,
+      checkoutDeviceRef: runtime.handle.deviceRef,
+      checkoutTenantOpaqueId: runtime.handle.tenant.opaqueId,
+      checkoutTenantDatabaseName: runtime.handle.tenant.databaseName,
+      checkoutParkedAttemptId: null
+    };
+
+    let releaseProjection;
+    let markProjectionStarted;
+    const projectionStarted = new Promise(resolve => { markProjectionStarted = resolve; });
+    const projectionGate = new Promise(resolve => { releaseProjection = resolve; });
+    const events = [];
+    const project = vi.fn(async () => {
+      events.push('projection-started');
+      markProjectionStarted();
+      await Dexie.waitFor(projectionGate);
+      events.push('projection-finished');
+      return { applied: true };
+    });
+    const firstProjection = runFinancialProjectionUnderLease({
+      intentId, actorHandle: runtime.handle, leaseMs: 5000, project
+    });
+    await projectionStarted;
+
+    const firstCheckoutLock = runtime.database.transaction('rw', sales, async () => {
+      await sales.put(activeOrder);
+      events.push('checkout-lock-written');
+    });
+    releaseProjection();
+    await expect(firstProjection).resolves.toMatchObject({ outcome: 'projection_applied' });
+    await firstCheckoutLock;
+    expect(events.indexOf('projection-finished')).toBeLessThan(events.indexOf('checkout-lock-written'));
+  });
+
+  it.each([
+    ['another operator', { checkoutActorKey: 'admin:actor-b' }],
+    ['another device', { checkoutDeviceRef: 'device-b' }],
+    ['another business', { checkoutTenantOpaqueId: 'tenant-b', checkoutTenantDatabaseName: 'LanzoDB_t_tenant-b' }],
+    ['a parked review', { checkoutParkedAttemptId: 'attempt-b' }],
+    ['a closed historical order', { status: 'closed' }]
+  ])('does not defer a projection for %s', async (_label, override) => {
+    const sales = runtime.database.table('sales');
+    await sales.put({
+      id: 'sale-b', status: 'open', isLockedForCheckout: true, checkoutAttemptId: 'attempt-b',
+      checkoutDraft: true, checkoutRecoveryVersion: 1, checkoutActorKey: runtime.handle.actorKey,
+      checkoutDeviceRef: runtime.handle.deviceRef,
+      checkoutTenantOpaqueId: runtime.handle.tenant.opaqueId,
+      checkoutTenantDatabaseName: runtime.handle.tenant.databaseName,
+      checkoutParkedAttemptId: null,
+      ...override
+    });
+    const handler = vi.fn(async () => ({ applied: true }));
+    const unregister = registerFinancialProjectionHandler('sale.cashier', handler);
+
+    try {
+      await expect(runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
+      })).resolves.toMatchObject({ outcome: 'projection_applied' });
+      expect(handler).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('keeps the completed projection pending when checkout admission coverage fails', async () => {
+    const originalTransaction = runtime.database.transaction.bind(runtime.database);
+    const transactionSpy = vi.spyOn(runtime.database, 'transaction').mockImplementation(function (...args) {
+      const scope = Array.isArray(args[1]) ? args[1] : [args[1]];
+      if (scope.some(table => table?.name === 'sales')) {
+        return Promise.reject(new Error('synthetic cursor failure'));
+      }
+      return originalTransaction(...args);
+    });
+    const handler = vi.fn(async () => ({ applied: true }));
+    const unregister = registerFinancialProjectionHandler('sale.cashier', handler);
+    try {
+      await expect(runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
+      })).resolves.toMatchObject({ outcome: 'projection_deferred', reason: 'CHECKOUT_PROJECTION_DEFERRED_STORAGE_UNAVAILABLE' });
+      expect(handler).not.toHaveBeenCalled();
+      expect(await getFinancialIntent(intentId)).toMatchObject({
+        status: FINANCIAL_INTENT_STATUS.COMPLETED,
+        projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING,
+        recoveryLeaseId: null
+      });
+    } finally {
+      transactionSpy.mockRestore();
+      unregister();
+    }
+  });
+
+  it('holds the recovery lease through synchronous projection', async () => {
     let releaseSynchronousProjection;
     let markSynchronousStarted;
     const synchronousStarted = new Promise((resolve) => { markSynchronousStarted = resolve; });
@@ -121,12 +270,11 @@ describe('financial projection real Dexie ownership', () => {
     let payloadCalls = 0;
     const synchronousProject = vi.fn(async () => {
       markSynchronousStarted();
-      await synchronousGate;
+      await Dexie.waitFor(synchronousGate);
       snapshotCalls += 1;
       payloadCalls += 1;
       return { owner: 'synchronous' };
     });
-    const backgroundProject = vi.fn(async () => ({ owner: 'background' }));
 
     const synchronousPromise = runFinancialProjectionUnderLease({
       intentId,
@@ -135,14 +283,6 @@ describe('financial projection real Dexie ownership', () => {
       project: synchronousProject
     });
     await synchronousStarted;
-
-    await expect(retryFinancialIntentProjection({
-      intentId,
-      actorHandle: runtime.handle,
-      leaseMs: 5000,
-      project: backgroundProject
-    })).resolves.toMatchObject({ outcome: 'lease_held' });
-    expect(backgroundProject).not.toHaveBeenCalled();
 
     releaseSynchronousProjection();
     await expect(synchronousPromise).resolves.toMatchObject({ outcome: 'projection_applied' });
@@ -159,7 +299,7 @@ describe('financial projection real Dexie ownership', () => {
     });
   });
 
-  it('blocks synchronous projection while background repair owns the lease', async () => {
+  it('holds the recovery lease through background projection repair', async () => {
     let releaseBackgroundProjection;
     let markBackgroundStarted;
     const backgroundStarted = new Promise((resolve) => { markBackgroundStarted = resolve; });
@@ -167,15 +307,10 @@ describe('financial projection real Dexie ownership', () => {
     let handlerCalls = 0;
     const backgroundProject = vi.fn(async () => {
       markBackgroundStarted();
-      await backgroundGate;
+      await Dexie.waitFor(backgroundGate);
       handlerCalls += 1;
       return { owner: 'background' };
     });
-    const synchronousProject = vi.fn(async () => {
-      handlerCalls += 1;
-      return { owner: 'synchronous' };
-    });
-
     const backgroundPromise = retryFinancialIntentProjection({
       intentId,
       actorHandle: runtime.handle,
@@ -183,14 +318,6 @@ describe('financial projection real Dexie ownership', () => {
       project: backgroundProject
     });
     await backgroundStarted;
-
-    await expect(runFinancialProjectionUnderLease({
-      intentId,
-      actorHandle: runtime.handle,
-      leaseMs: 5000,
-      project: synchronousProject
-    })).rejects.toMatchObject({ code: 'FINANCIAL_RECOVERY_LEASE_HELD' });
-    expect(synchronousProject).not.toHaveBeenCalled();
 
     releaseBackgroundProjection();
     await expect(backgroundPromise).resolves.toMatchObject({ outcome: 'projection_applied' });

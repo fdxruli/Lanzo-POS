@@ -1945,6 +1945,15 @@ export function usePosCheckout({
                 automaticRecoveryTimersRef.current.delete(retryKey);
                 automaticRecoveryRetryRef.current.delete(retryKey);
             };
+            if (['restore', 'connectivity-restored', 'checkout-target-changed',
+                'checkout-presentation-closed', 'checkout-writer-finished',
+                'deferred-checkout-work-resume'].includes(reason)) {
+                // A transition that may make recovery safe supersedes any
+                // retry timer captured under the older checkout generation.
+                // Otherwise that timer can block a fresh schedule and later
+                // discard itself as stale, leaving a protected projection idle.
+                for (const candidate of candidates) clearRetry(candidate);
+            }
             const scheduleRetry = (candidate, delay, retryReason) => {
                 const retryKey = recoveryRetryKey(actorHandle, candidate.id, candidate.checkoutAttemptId);
                 if (automaticRecoveryTimersRef.current.has(retryKey)) return;

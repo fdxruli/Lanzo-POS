@@ -48,26 +48,33 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
   const recovery = process.env.DIRECT_RECOVERY === 'true';
   const automaticRecovery = process.env.DIRECT_AUTOMATIC === 'true';
   const automaticInterrupt = process.env.DIRECT_AUTOMATIC_INTERRUPT === 'true';
+  const rollbackResponseLost = process.env.DIRECT_ROLLBACK_RESPONSE_LOST === 'true';
+  const multiWindow = process.env.DIRECT_MULTI_WINDOW === 'true';
   const preFinancialInterrupt = process.env.DIRECT_PRE_FIN01_INTERRUPT === 'true';
-  const testPrice = automaticRecovery || automaticInterrupt || preFinancialInterrupt ? 100 : 10;
-  assert.ok([automaticRecovery, automaticInterrupt, preFinancialInterrupt].filter(Boolean).length <= 1);
+  const testPrice = automaticRecovery || automaticInterrupt || rollbackResponseLost || preFinancialInterrupt ? 100 : 10;
+  assert.ok([automaticRecovery, automaticInterrupt, rollbackResponseLost, preFinancialInterrupt].filter(Boolean).length <= 1);
   assert.ok(!(automaticRecovery || automaticInterrupt) || recovery);
+  assert.ok(!rollbackResponseLost || recovery, 'the rollback response-loss case requires recovery mode');
+  assert.ok(!multiWindow || automaticRecovery, 'The two-window case requires passive recovery');
   assert.ok(recovery || process.env.DIRECT_INTERRUPT !== 'true');
   let verifying = false;
   const calls = [];
+  const admissionEvents = [];
   let version = 'A';
   const gates = new Map();
-  const arm = (key) => {
+  const arm = (key, { repeat = false } = {}) => {
     const gate = Promise.withResolvers();
+    gate.repeat = repeat;
     gates.set(key, gate);
     return gate;
   };
   const hold = async (key) => {
     const gate = gates.get(key);
     if (gate) {
-      gates.delete(key);
+      if (!gate.repeat) gates.delete(key);
       gate.held = true;
       await gate.promise;
+      if (gate.repeat && gates.get(key) === gate) gates.delete(key);
     }
   };
   const server = createServer(async (req, res) => {
@@ -78,7 +85,13 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     )
       return res.writeHead(403).end();
     if (url.pathname === '/projection') {
+      admissionEvents.push({ stage: 'project', at: Date.now() });
       await hold('projection');
+      return res.end('ok');
+    }
+    if (url.pathname === '/admission') {
+      admissionEvents.push({ stage: url.searchParams.get('stage'), found: url.searchParams.get('found') === '1',
+        orderId: url.searchParams.get('order') || null, at: Date.now() });
       return res.end('ok');
     }
     if (req.method === 'POST' && url.pathname === '/qa-rpc') {
@@ -101,16 +114,27 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         else cmd = rpcSql(name, a);
         const data = JSON.parse(sql(cmd));
         call.success = data.success;
-        if (recovery && (stage === 'writer' || (stage === 'receipt' && !verifying && !automaticRecovery && !automaticInterrupt)))
+        if (recovery && (stage === 'writer' || (stage === 'receipt' && !verifying
+            && !automaticRecovery && !automaticInterrupt && !rollbackResponseLost))) {
+          call.responseSent = true;
           return res
             .writeHead(502)
             .end(JSON.stringify({ error: { code: 'ECONNRESET', message: 'Failed to fetch' } }));
+        }
         await hold(stage);
+        call.responseSent = true;
         return res.end(JSON.stringify({ data }));
       } catch (e) {
         const message = e.stderr?.toString().match(/ERROR:\s*([^\n]+)/)?.[1] || 'UNSUPPORTED';
         call.error = e.code;
+        if (rollbackResponseLost && stage === 'writer') {
+          call.responseSent = true;
+          return res
+            .writeHead(502)
+            .end(JSON.stringify({ error: { code: 'ECONNRESET', message: 'Failed to fetch' } }));
+        }
         await hold(stage);
+        call.responseSent = true;
         return res.end(JSON.stringify({ error: { message, code: e.code || 'P0001', details: null } }));
       }
     }
@@ -144,19 +168,35 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     (url) => url.origin !== origin,
     (route) => route.abort(),
   );
-  const page = await ctx.newPage();
+  let page = await ctx.newPage();
+  const observeFinancialBrowserErrors = (target, label) => {
+    target.on('console', message => {
+      const value = message.text();
+      if (/Checkout recovery|FINANCIAL|projection|Projection|TransactionInactive/i.test(value)) {
+        console.log(`browser ${label} ${message.type()}: ${value.slice(0, 240)}`);
+      }
+    });
+    target.on('pageerror', error => {
+      console.log(`browser ${label} pageerror: ${error?.name || 'Error'} ${String(error?.message || '').slice(0, 180)}`);
+    });
+  };
+  observeFinancialBrowserErrors(page, 'A');
   let navigations = 0;
   page.on('load', () => navigations++);
   const auth = [];
   page.setDefaultTimeout(20000);
   const state = (id) => page.evaluate((id) => window.qa.state(id), id);
-  const login = async (who) => {
-    await page.fill('#staff-username', cashierNames[who]);
-    await page.fill('#staff-password', pass);
-    await page.getByRole('button', { name: 'Entrar', exact: true }).click();
-    await page.waitForSelector('#pos-product-search');
-    assert.equal(await page.evaluate(() => qa.verify()), true);
-    const a = await state();
+  const stateOn = (target, id) => target.evaluate((id) => window.qa.state(id), id);
+  const login = async (who, target = page) => {
+    await target.waitForFunction(() => Boolean(window.qa), null, { timeout: 20000 });
+    if (!(await target.locator('#pos-product-search').count())) {
+      await target.fill('#staff-username', cashierNames[who]);
+      await target.fill('#staff-password', pass);
+      await target.getByRole('button', { name: 'Entrar', exact: true }).click();
+    }
+    await target.waitForSelector('#pos-product-search');
+    assert.equal(await target.evaluate(() => qa.verify()), true);
+    const a = await stateOn(target);
     assert.equal(a.status, 'ready');
     assert.equal(
       a.actor,
@@ -166,9 +206,9 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
       actor: a.actor,
       staffLogin: true,
       sessionVerified: true,
-      build: await page.evaluate(() => qa.build),
+      build: await target.evaluate(() => qa.build),
     });
-    await page.screenshot({ path: join(output, 'authenticated-' + auth.length + '.png') });
+    if (target === page) await target.screenshot({ path: join(output, 'authenticated-' + auth.length + '.png') });
     return a.actor;
   };
   const workerBuild = (page, kind) =>
@@ -222,7 +262,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
       tag,
       id,
       navigations,
-      update: await page.locator('.update-controls p').innerText(),
+      update: await page.locator('.update-controls p').innerText().catch(() => null),
       local: { ...local, reviewVisible },
       build: await workerBuild(page, 'active'),
       waiting: await workerBuild(page, 'waiting'),
@@ -239,6 +279,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
             'status',
             'lastReceiptStatus',
             'projectionStatus',
+            'projectionErrorCode',
             'originActorKey',
             'recoveryLeaseUntil',
           ].map((k) => [k, intent[k]]),
@@ -249,17 +290,19 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     await page.screenshot({ path: join(output, tag + '.png') });
     return record;
   };
-  const button = (name) => page.getByRole('button', { name, exact: true });
-  const fill = async () => {
-    if ((await state()).parked || !(await page.locator('#pos-product-search').isEnabled())) {
-      await button('Crear nueva orden').click();
-      await page.locator('.order-tab-form button[type=submit]').click();
+  const buttonFor = (target, name) => target.getByRole('button', { name, exact: true });
+  const button = (name) => buttonFor(page, name);
+  const fillOn = async (target) => {
+    if ((await stateOn(target)).parked || !(await target.locator('#pos-product-search').isEnabled())) {
+      await buttonFor(target, 'Crear nueva orden').click();
+      await target.locator('.order-tab-form button[type=submit]').click();
     }
-    await page.fill('#pos-product-search', 'LOY R3 cancel product');
-    await page.getByRole('button', { name: new RegExp(`LOY R3 cancel product precio ${testPrice}`, 'i') }).click();
-    await wait(async () => (await state()).slots === 1, 'cart');
-    return (await state()).current;
+    await target.fill('#pos-product-search', 'LOY R3 cancel product');
+    await target.getByRole('button', { name: new RegExp(`LOY R3 cancel product precio ${testPrice}`, 'i') }).click();
+    await wait(async () => (await stateOn(target)).slots === 1, 'cart');
+    return (await stateOn(target)).current;
   };
+  const fill = () => fillOn(page);
   const pay = async () => {
     await button('Cobrar').click();
     await page.getByRole('button', { name: /^Exacto/ }).click();
@@ -276,12 +319,12 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     assert.equal(r.ledger.status, 'COMPLETED');
     assert.equal(r.ledger.projectionStatus, 'APPLIED');
     assert.equal(r.effects.stock, before.effects.stock - 1);
-    assert.equal(r.effects.cashAmount, 10);
+    assert.equal(r.effects.cashAmount, testPrice);
     assert.ok(r.effects.folio);
     assert.equal(r.dispatches, 1);
     await button('Ahora no').click();
   };
-  const update = page.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' });
+  let update = page.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' });
   const dismiss = async () => {
     for (const n of ['Aceptar', 'Entendido', 'Cerrar', 'Posponer actualización'])
       if (await button(n).first().isVisible())
@@ -310,7 +353,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     await dismiss();
   };
   try {
-    if (automaticRecovery || automaticInterrupt || preFinancialInterrupt) {
+    if (automaticRecovery || automaticInterrupt || rollbackResponseLost || preFinancialInterrupt) {
       sql(`update public.pos_products set price=100 where license_id=${tenant} and id=${product}`);
     }
     await page.goto(origin);
@@ -320,6 +363,16 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     const rejectedId = await fill(),
       rejectionMessage = 'IDEMPOTENCY_CONFLICT';
     const before = await snap('start', rejectedId);
+    if (rollbackResponseLost) {
+      psql([
+        '-c',
+        `create function private.qa_direct_rollback_lost() returns trigger language plpgsql as $qa$
+        begin raise exception 'QA_ROLLBACK_RESPONSE_LOST' using errcode='P0001'; end; $qa$;
+        create trigger qa_direct_rollback_lost before insert on public.pos_sales for each row
+        when (new.license_id=${tenant} and (new.id=${q(rejectedId)} or new.local_sale_id=${q(rejectedId)}))
+        execute function private.qa_direct_rollback_lost();`,
+      ]);
+    }
     if (preFinancialInterrupt) {
       const preIntentGate = arm('preIntent');
       await pay();
@@ -348,8 +401,251 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
       return;
     }
     if (recovery) {
-      const automaticReceiptGate = automaticInterrupt ? arm('receipt') : null;
+      const automaticReceiptGate = rollbackResponseLost
+        ? arm('receipt', { repeat: true })
+        : automaticInterrupt
+        ? arm('receipt')
+        : automaticRecovery && multiWindow ? arm('receipt', { repeat: true }) : null;
       await pay();
+      if (rollbackResponseLost) {
+        await wait(() => automaticReceiptGate.held, 'receipt lookup held after a rollback response is lost');
+        const held = await snap('rollback-response-lost-receipt-held', rejectedId);
+        assert.equal(held.ledger.status, 'PENDING_RECEIPT');
+        assert.equal(held.ledger.dispatchAttemptCount, 1);
+        assert.equal(held.ledger.projectionStatus, 'PENDING');
+        assert.ok(held.local.locked, 'the checkout remains protected while the receipt lookup is unresolved');
+        for (const field of ['sales', 'payments', 'cash', 'inventory', 'receipts']) assert.equal(held.effects[field], 0, field);
+        assert.equal(held.effects.stock, before.effects.stock);
+        assert.equal(held.dispatches, 1);
+
+        automaticReceiptGate.resolve();
+        await wait(async () => {
+          const current = await state(rejectedId);
+          return current.intent?.status === 'PENDING_RECEIPT'
+            && current.intent?.lastReceiptStatus === 'NOT_FOUND';
+        }, 'a negative receipt lookup remains non-authoritative after the rollback response loss');
+        const stillProtected = await snap('rollback-response-lost-not-found', rejectedId);
+        assert.equal(stillProtected.ledger.status, 'PENDING_RECEIPT');
+        assert.equal(stillProtected.ledger.dispatchAttemptCount, 1);
+        assert.equal(stillProtected.local.locked, true);
+        assert.equal(stillProtected.dispatches, 1);
+        for (const field of ['sales', 'payments', 'cash', 'inventory', 'receipts']) assert.equal(stillProtected.effects[field], 0, field);
+        assert.equal(stillProtected.effects.stock, before.effects.stock);
+
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await login('a');
+        await wait(async () => {
+          const current = await state(rejectedId);
+          return current.intent?.status === 'PENDING_RECEIPT' && current.locked === true;
+        }, 'reload preserves the unresolved rollback review');
+        const afterReload = await snap('rollback-response-lost-after-reload', rejectedId);
+        assert.equal(afterReload.ledger.dispatchAttemptCount, 1);
+        assert.equal(afterReload.dispatches, 1);
+        assert.equal(afterReload.effects.sales, 0);
+        assert.equal(afterReload.effects.payments, 0);
+        assert.equal(afterReload.effects.cash, 0);
+        assert.equal(afterReload.effects.inventory, 0);
+        assert.equal(afterReload.effects.receipts, 0);
+        assert.equal(afterReload.effects.stock, before.effects.stock);
+        console.log('PASS rollback response loss remains protected');
+        return;
+      }
+      if (automaticRecovery && multiWindow) {
+        await wait(() => automaticReceiptGate.held, 'passive coordinator holds the original receipt read');
+        const activeRecovery = await state(rejectedId);
+        assert.equal(activeRecovery.intent.status, 'PENDING_RECEIPT');
+        assert.ok(activeRecovery.intent.recoveryLeaseId);
+        await check();
+        await blocked('two-window-recovery-active', rejectedId);
+
+        const receiptReadsBeforeManualCheck = calls.filter((call) => call.name.startsWith('pos_get_financial_operation_receipt')).length;
+        assert.equal(receiptReadsBeforeManualCheck, 1);
+        verifying = true;
+        await button('Verificar estado del cobro').click();
+        assert.equal(calls.filter((call) => call.name.startsWith('pos_get_financial_operation_receipt')).length,
+          receiptReadsBeforeManualCheck, 'Manual verification joins the active coordinator lease');
+
+        const secondPage = await ctx.newPage();
+        observeFinancialBrowserErrors(secondPage, 'B');
+        secondPage.setDefaultTimeout(20000);
+        await secondPage.goto(origin);
+        assert.equal(await login('a', secondPage), actor);
+        assert.equal(await page.evaluate(() => qa.verify()), false,
+          'the second window rotates the single active shared-device staff session');
+        const secondUpdatePromptClose = buttonFor(secondPage, 'Posponer actualización');
+        if (await secondUpdatePromptClose.isVisible()) await secondUpdatePromptClose.click();
+        const secondOrderId = await fillOn(secondPage);
+        await buttonFor(secondPage, 'Cobrar').click();
+        await secondPage.getByRole('button', { name: /^Exacto/ }).click();
+        await buttonFor(secondPage, 'Confirmar Pago').waitFor();
+        const secondOrder = await stateOn(secondPage, secondOrderId);
+        console.log('two-window active B lock classification', secondOrder.checkoutContext);
+        assert.equal(secondOrder.locked, true);
+        assert.equal(secondOrder.intent, undefined);
+
+        // The new staff session supersedes A's session. Close the stale tab so
+        // its background verifier cannot invalidate B while B owns the modal.
+        // The durable A intent and checkout marker remain in shared IndexedDB.
+        await page.close();
+        page = secondPage;
+        update = page.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' });
+
+        const receiptReadsOnRelease = calls.filter((call) => call.name.startsWith('pos_get_financial_operation_receipt')).length;
+        const projectionGate = arm('projection');
+        const admissionBoundary = Date.now();
+        admissionEvents.push({ stage: 'barrier-armed', at: admissionBoundary });
+        await secondPage.evaluate(() => localStorage.removeItem('__qaProjectionAdmission'));
+        automaticReceiptGate.resolve();
+        if (automaticReceiptGate.repeat && gates.get('receipt') === automaticReceiptGate) gates.delete('receipt');
+        await wait(async () => {
+          const receiptReads = calls.filter((call) => call.name.startsWith('pos_get_financial_operation_receipt'));
+          return receiptReads.length >= receiptReadsOnRelease && receiptReads.every((call) => call.responseSent === true);
+        }, 'the held receipt response returns after the second window takes authority');
+        assert.equal(await buttonFor(secondPage, 'Confirmar Pago').isVisible(), true);
+        const projectionAdmittedDuringPresentation = Boolean(projectionGate.held);
+        const whileBPresented = await stateOn(secondPage, rejectedId);
+        const effectsWhileBPresented = effects(rejectedId, whileBPresented.intent?.idempotencyKey);
+        console.log('two-window projection admitted while other payment remained open:', projectionAdmittedDuringPresentation);
+        console.log('two-window A durable state while B payment remains open', {
+          admissionEvents,
+          locked: whileBPresented.locked,
+          checkoutContext: whileBPresented.checkoutContext,
+          databaseName: whileBPresented.databaseName,
+          openRows: whileBPresented.openRows,
+          status: whileBPresented.intent?.status,
+          projectionStatus: whileBPresented.intent?.projectionStatus,
+          projectionErrorCode: whileBPresented.intent?.projectionErrorCode,
+          localSaleId: whileBPresented.intent?.requestPayload?.sale?.local_sale_id,
+          operationType: whileBPresented.intent?.operationType,
+          admissionTrace: whileBPresented.admissionTrace,
+          lastReceiptStatus: whileBPresented.intent?.lastReceiptStatus
+        });
+        assert.equal(projectionAdmittedDuringPresentation, false,
+          'A pending recovery projection must not be admitted while another window presents payment');
+        assert.notEqual(whileBPresented.intent?.projectionStatus, 'APPLIED');
+        assert.equal(effectsWhileBPresented.sales, 1);
+        assert.equal(calls.filter((call) => call.sale === rejectedId).length, 1);
+        assert.ok(whileBPresented.locked || whileBPresented.checkoutContext?.parked,
+          'A must retain its lock or durable parked protection while B presents payment');
+        assert.ok(['PENDING_RECEIPT', 'COMPLETED'].includes(whileBPresented.intent?.status),
+          'a lost dispatch response remains uncertain until this actor can reconcile its receipt');
+        assert.equal(whileBPresented.intent?.projectionStatus, 'PENDING');
+        assert.ok(whileBPresented.openRows.some(row => row.id === secondOrderId && row.locked),
+          'the second window has a durable active checkout lock while A remains protected');
+        assert.equal(admissionEvents.some(event => event.stage === 'project' && event.at >= admissionBoundary), false,
+          'projection must not pass admission while B is presenting payment');
+        const scansWhileBPresented = admissionEvents.filter(event => event.stage === 'scan' && event.at >= admissionBoundary);
+        assert.ok(scansWhileBPresented.every(event => event.found),
+          'every admission scan after B owns its durable lock must defer A');
+        if (projectionGate.held) {
+          projectionGate.resolve();
+          await wait(async () => {
+            const current = await stateOn(secondPage, rejectedId);
+            return current.intent?.status === 'COMPLETED' && current.intent?.projectionStatus === 'APPLIED';
+          }, 'projection completes after its deterministic barrier is released');
+        }
+        await buttonFor(secondPage, 'Cancelar').click();
+        await secondPage.locator('#payment-modal').waitFor({ state: 'detached' });
+        await wait(async () => secondPage.locator('#pos-product-search').isEnabled(), 'second-window payment closes with its draft editable');
+        const checkoutClosedBoundary = Date.now();
+        const bAfterCancel = await stateOn(secondPage, secondOrderId);
+        console.log('two-window B checkout after cancel', bAfterCancel.checkoutContext);
+        assert.notEqual(bAfterCancel.checkoutContext?.locked, true);
+        const aAfterCancel = await stateOn(secondPage, rejectedId);
+        const aAfterCancelSummary = {
+          locked: aAfterCancel.locked,
+          parked: aAfterCancel.parked,
+          recoveryEvents: aAfterCancel.recoveryEvents,
+          pendingDetails: aAfterCancel.pendingDetails,
+          intent: aAfterCancel.intent && {
+            status: aAfterCancel.intent.status,
+            projectionStatus: aAfterCancel.intent.projectionStatus,
+            recoveryLeaseId: aAfterCancel.intent.recoveryLeaseId,
+            recoveryLeaseUntil: aAfterCancel.intent.recoveryLeaseUntil
+          }
+        };
+        console.log('two-window A recovery state after B closes', JSON.stringify(aAfterCancelSummary));
+        evidence.push({ tag: 'two-window-after-cancel', local: aAfterCancelSummary });
+        const leaseUntil = Date.parse(aAfterCancel.intent?.recoveryLeaseUntil || '');
+        const leaseRemaining = leaseUntil - Date.now();
+        if (Number.isFinite(leaseRemaining) && leaseRemaining > 0) {
+          await secondPage.waitForTimeout(leaseRemaining + 150);
+        }
+        await wait(() => admissionEvents.some(event => event.stage === 'scan' && event.at >= checkoutClosedBoundary),
+          'the authorized actor retries after the recorded lease expires');
+        const latestScan = [...admissionEvents].reverse().find(event => event.stage === 'scan' && event.at >= checkoutClosedBoundary);
+        assert.equal(latestScan?.found, false,
+          'after B closes, the current order scan contains no competing checkout lock');
+        await wait(() => projectionGate.held,
+          'A projection reaches the deterministic barrier after B closes its payment presentation');
+        console.log('two-window A reached post-admission projection barrier after B closed');
+        projectionGate.resolve();
+        await wait(async () => {
+          const current = await stateOn(secondPage, rejectedId);
+          return current.intent?.status === 'COMPLETED'
+            && ['APPLIED', 'FAILED'].includes(current.intent?.projectionStatus);
+        }, 'the authorized second window finishes A projection after closing its payment presentation');
+        const recoveredInSecondWindow = await stateOn(secondPage, rejectedId);
+        console.log('two-window A post-projection result', {
+          status: recoveredInSecondWindow.intent?.status,
+          projectionStatus: recoveredInSecondWindow.intent?.projectionStatus,
+          projectionErrorCode: recoveredInSecondWindow.intent?.projectionErrorCode,
+          saleStatus: recoveredInSecondWindow.checkoutContext?.durableStatus
+        });
+        assert.equal(recoveredInSecondWindow.intent?.projectionStatus, 'APPLIED');
+        assert.equal(effects(rejectedId, recoveredInSecondWindow.intent.idempotencyKey).sales, 1);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await login('a');
+        await wait(async () => {
+          const current = await state(rejectedId);
+          return current.intent?.status === 'COMPLETED' && current.intent?.projectionStatus === 'APPLIED';
+        }, 'recovery resumes after the second window closes payment and the original actor revalidates');
+        const recovered = await snap('two-window-recovered', rejectedId);
+        assert.equal(recovered.effects.sales, 1);
+        assert.equal(recovered.dispatches, 1);
+
+        await wait(async () => update.isEnabled(), 'update control after two-window recovery becomes idle');
+        const activationNavigation = page
+          .waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 })
+          .then(() => true)
+          .catch(() => false);
+        await update.click();
+        const updateWithOpenCart = page.getByText('Actualizar con carritos abiertos', { exact: true });
+        if (await updateWithOpenCart.isVisible().catch(() => false)) {
+          await page.getByRole('button', { name: 'Actualizar ahora', exact: true }).last().click();
+        }
+        const activatedWithNavigation = await activationNavigation;
+        if (!activatedWithNavigation) {
+          await wait(async () => (await workerBuild(page, 'active'))?.endsWith(':B'), 'waiting worker activates after two-window recovery');
+          await page.reload({ waitUntil: 'domcontentloaded' });
+        }
+        await page.waitForFunction(() => window.qa?.build?.endsWith(':B'));
+        assert.ok((await workerBuild(page, 'active'))?.endsWith(':B'));
+        await login('a');
+        const afterUpdate = await snap('two-window-recovered-after-update', rejectedId);
+        assert.equal(afterUpdate.ledger.status, 'COMPLETED');
+        assert.equal(afterUpdate.ledger.projectionStatus, 'APPLIED');
+        assert.equal(afterUpdate.dispatches, 1);
+        assert.deepEqual(afterUpdate.effects, recovered.effects);
+        const independentSaleId = (await state()).current;
+        assert.ok(independentSaleId && independentSaleId !== rejectedId,
+          'the independent B draft remains available after A recovery and PWA activation');
+        const independentBefore = await snap('two-window-independent-sale-before', independentSaleId);
+        await pay();
+        await button('Ahora no').waitFor();
+        const independentSale = await snap('two-window-independent-sale', independentSaleId);
+        for (const field of ['sales', 'payments', 'cash', 'inventory', 'receipts'])
+          assert.equal(independentSale.effects[field], 1, field);
+        assert.equal(independentSale.ledger.status, 'COMPLETED');
+        assert.equal(independentSale.ledger.projectionStatus, 'APPLIED');
+        assert.equal(independentSale.effects.stock, independentBefore.effects.stock - 1);
+        assert.equal(independentSale.effects.cashAmount, testPrice);
+        assert.ok(independentSale.effects.folio);
+        assert.equal(independentSale.dispatches, 1);
+        await button('Ahora no').click();
+        console.log('PASS two-window recovery');
+        return;
+      }
       if (automaticInterrupt) {
         await wait(() => automaticReceiptGate.held, 'automatic receipt probe held');
         const leased = await state(rejectedId);
@@ -484,6 +780,27 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
       for (const key of ['requestHash', 'id', 'idempotencyKey', 'dispatchAttemptCount', 'originActorKey'])
         assert.equal(end.ledger[key], pending.ledger[key]);
       assert.equal(end.ledger.recoveryLeaseUntil, null);
+      await wait(async () => update.isEnabled(), 'update control after recovery becomes idle');
+      const activationNavigation = page
+        .waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 })
+        .then(() => true)
+        .catch(() => false);
+      await update.click();
+      const activatedWithNavigation = await activationNavigation;
+      if (!activatedWithNavigation) {
+        await wait(async () => (await workerBuild(page, 'active'))?.endsWith(':B'), 'waiting worker activates after recovery becomes idle');
+        await page.reload({ waitUntil: 'domcontentloaded' });
+      }
+      await page.waitForFunction(() => window.qa?.build?.endsWith(':B'));
+      assert.ok((await workerBuild(page, 'active'))?.endsWith(':B'));
+      await login('a');
+      const afterUpdate = await snap('applied-after-update', rejectedId);
+      assert.equal(afterUpdate.ledger.status, 'COMPLETED');
+      assert.equal(afterUpdate.ledger.projectionStatus, 'APPLIED');
+      assert.equal(afterUpdate.dispatches, 1);
+      assert.deepEqual(afterUpdate.effects, end.effects);
+      assert.equal(afterUpdate.local.locked, false);
+      await sale('after-recovery-update-sale');
       console.log('PASS recovery');
       return;
     }
@@ -578,18 +895,26 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     await page.reload();
     await login('a');
     const lost = await snap('missing-marker', rejectedId);
-    assert.equal(lost.local.slots, 1);
-    assert.ok(lost.local.owned);
+    assert.equal(lost.local.slots, 0);
+    assert.equal(lost.local.owned, false);
+    assert.ok(lost.local.reviewVisible && lost.local.locked && lost.local.parked);
+    assert.equal(lost.local.attempt, parked.local.attempt);
     assert.deepEqual((await state(rejectedId)).intent, original);
     await button('Cerrar sesión Staff').click();
     await button('Sí, cerrar sesión').click();
-    await page.getByText(/Hay un cobro o cierre de venta/).waitFor();
-    await snap('missing-marker-blocked', rejectedId);
-    assert.equal((await state()).actor, actor);
+    await page.locator('#staff-username').waitFor();
+    await wait(async () => !(await page.locator('#staff-username').isDisabled()), 'final logout form idle');
+    await wait(() => calls.filter((c) => c.name === 'staff_logout_session' && c.success).length === 3,
+      'final authenticated logout settles');
+    assert.equal(calls.filter((c) => c.name === 'staff_logout_session' && c.success).length, 3);
+    await login('a');
+    const protectedAfterLogout = await state(rejectedId);
+    assert.ok(protectedAfterLogout.locked && protectedAfterLogout.parked);
+    assert.deepEqual(protectedAfterLogout.intent, original);
     console.log('PASS A-B-A');
   } finally {
     for (const gate of gates.values()) gate.resolve();
-    await writeFile(join(output, 'trace.json'), JSON.stringify({ auth, evidence, rpc: calls }, null, 2));
+    await writeFile(join(output, 'trace.json'), JSON.stringify({ auth, evidence, rpc: calls, admissionEvents }, null, 2));
     console.log((await page.locator('body').innerText()).slice(-550));
     await browser.close();
     server.close();

@@ -84,11 +84,12 @@ async function start() {
   registerActorOperationalActiveOrders({ useActiveOrders, db, STORES });
   const menu = db.table(STORES.MENU);
   const id = 'loy-r3-product-cancel';
-  if (!(await menu.get(id)))
+  const qaPrice = Number(import.meta.env.VITE_DIRECT_QA_PRICE || 10);
+  if (!(await menu.get(id))) {
     await menu.add({
       id,
       name: 'LOY R3 cancel product',
-      price: Number(import.meta.env.VITE_DIRECT_QA_PRICE || 10),
+      price: qaPrice,
       cost: 2,
       stock: 17,
       committedStock: 0,
@@ -101,6 +102,9 @@ async function start() {
       lastSyncedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
     });
+  } else {
+    await menu.update(id, { price: qaPrice, stock: 17, committedStock: 0 });
+  }
   await db
     .table(STORES.COMPANY)
     .put({
@@ -151,6 +155,7 @@ async function start() {
     async state(id) {
       const orders = useActiveOrders.getState();
       const row = id && (await db.table(STORES.SALES).get(id));
+      const openRows = await db.table(STORES.SALES).where('status').equals('open').toArray();
       const intent =
         id &&
         (await db
@@ -161,17 +166,60 @@ async function start() {
         actor: actorRuntimeController.getState().actorKey,
         status: useAppStore.getState().appStatus,
         attempt: row?.checkoutAttemptId,
+        checkoutContext: row ? {
+          durableStatus: row.status,
+          locked: row.isLockedForCheckout === true,
+          directDraft: row.checkoutDraft === true || row.isSaved === false,
+          recoveryVersion: row.checkoutRecoveryVersion || null,
+          actorMatches: row.checkoutActorKey === actorRuntimeController.getState().actorKey,
+          deviceMatches: row.checkoutDeviceRef === actorRuntimeController.getState().deviceRef,
+          tenantMatches: row.checkoutTenantOpaqueId === actorRuntimeController.getState().tenant?.opaqueId
+            && row.checkoutTenantDatabaseName === actorRuntimeController.getState().tenant?.databaseName,
+          parked: row.checkoutParkedAttemptId === row.checkoutAttemptId
+        } : null,
         current: orders.currentOrderId,
+        databaseName: actorRuntimeController.getState().tenant?.databaseName || null,
+        openRows: openRows.map(open => ({
+          id: open.id,
+          locked: open.isLockedForCheckout === true,
+          attempt: open.checkoutAttemptId || null,
+          recoveryVersion: open.checkoutRecoveryVersion || null,
+          parked: open.checkoutParkedAttemptId === open.checkoutAttemptId,
+          actorMatches: open.checkoutActorKey === actorRuntimeController.getState().actorKey,
+          deviceMatches: open.checkoutDeviceRef === actorRuntimeController.getState().deviceRef,
+          tenantMatches: open.checkoutTenantOpaqueId === actorRuntimeController.getState().tenant?.opaqueId
+            && open.checkoutTenantDatabaseName === actorRuntimeController.getState().tenant?.databaseName
+        })),
         inMemory: orders.activeOrders.has(id),
         slots: countCommercialOrders(orders.activeOrders),
         owned: getActorCheckoutOwnerships().some((o) => o.orderId === id),
         pending: getPendingActorOperations().map((o) => o.label),
+        pendingDetails: getPendingActorOperations().map((o) => ({
+          label: o.label,
+          activitySource: o.activitySource || null,
+          intentId: o.intentId || null,
+          actorMatches: o.actorKey === actorRuntimeController.getState().actorKey
+        })),
         parked: !!row?.checkoutParkedAttemptId,
         locked: row?.isLockedForCheckout,
+        recoveryEvents: (window.__qaRecoveryEvents || []).slice(-10),
+        admissionTrace: JSON.parse(window.localStorage.getItem('__qaProjectionAdmission') || '[]').slice(-20),
+        admissionError: JSON.parse(window.localStorage.getItem('__qaProjectionAdmissionError') || 'null'),
         intent,
       };
     },
   };
+  window.__qaRecoveryEvents = [];
+  window.addEventListener('lanzo:checkout-recovery-result', event => {
+    window.__qaRecoveryEvents.push({
+      orderId: event.detail?.orderId || null,
+      attempt: event.detail?.checkoutAttemptId || null,
+      intentId: event.detail?.intentId || null,
+      code: event.detail?.code || null,
+      state: event.detail?.state || null,
+      viewConverged: event.detail?.viewConverged === true
+    });
+  });
   createRoot(document.getElementById('root')).render(<Terminal />);
 }
 start().catch((e) => {

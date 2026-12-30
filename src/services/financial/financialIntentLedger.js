@@ -25,6 +25,10 @@ import {
 } from './financialCanonicalV1';
 import { retryExistingFinancialIntentExplicitly } from './financialIntentRecovery';
 import {
+  runCheckoutProjectionWithAdmission,
+  CHECKOUT_PROJECTION_DEFERRED_PREFIX
+} from './checkoutProjectionAdmission';
+import {
   getFinancialTimeoutMs,
   withFinancialTimeout
 } from './financialTimeout';
@@ -868,7 +872,11 @@ export const runFinancialProjectionUnderLease = async ({
 
     try {
       handle.assertCurrent?.();
-      const result = await project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId });
+      const result = await runCheckoutProjectionWithAdmission({
+        intent,
+        actorHandle: handle,
+        project: () => project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId })
+      });
       handle.assertCurrent?.();
       await updateFinancialIntentForRecovery(intentId, {
         projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
@@ -885,6 +893,16 @@ export const runFinancialProjectionUnderLease = async ({
       // A lease loss/expiry is a hard fence: the stale owner must not turn
       // another owner's projection into FAILED or otherwise write the row.
       if (isRecoveryLeaseFailure(error)) throw error;
+      if (String(error?.code || '') === 'CHECKOUT_RECOVERY_DEFERRED'
+          || String(error?.code || '').startsWith(CHECKOUT_PROJECTION_DEFERRED_PREFIX)) {
+        return { intentId, outcome: 'projection_deferred', reason: error.code };
+      }
+      // A changed actor/session/tenant is an admission failure, not a failed
+      // financial projection. Keep COMPLETED receipts pending for the current
+      // authority to reconcile; a resumed projector is idempotent.
+      if (String(error?.code || '').startsWith('ACTOR_')) {
+        return { intentId, outcome: 'projection_deferred', reason: 'FINANCIAL_PROJECTION_AUTHORITY_CHANGED' };
+      }
       await updateFinancialIntentForRecovery(intentId, {
         projectionStatus: FINANCIAL_PROJECTION_STATUS.FAILED,
         projectionErrorCode: error?.code || 'FINANCIAL_RECOVERY_LOCAL_PROJECTION_FAILED',
