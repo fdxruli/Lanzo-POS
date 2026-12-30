@@ -13,20 +13,27 @@ import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_OPERATIONS } from '../sync/syncCon
 
 const CLOUD_SALE_CACHE_PREFIX = 'cloud_sale:';
 const nowIso = () => new Date().toISOString();
+const recoveryLeaseError = code => Object.assign(new Error(code), { code });
 
-const assertProjectionLease = async (transaction, lease) => {
+const assertProjectionLease = async (transaction, lease, actorHandle = null) => {
   if (!lease) return;
+  actorHandle?.assertCurrent?.('pos');
   const intent = await transaction.table(STORES.FINANCIAL_INTENTS).get(lease.intentId);
+  const leaseState = intent && classifyCheckoutLease(intent);
   if (!intent || intent.status !== 'COMPLETED' || intent.requestHash !== lease.requestHash
     || intent.idempotencyKey !== lease.idempotencyKey || intent.operationType !== lease.operationType
     || canonicalJsonV1(intent.responsePayload) !== lease.response
-    || intent.recoveryLeaseId !== lease.leaseId || classifyCheckoutLease(intent) !== 'ACTIVE') {
-    throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+    || intent.recoveryLeaseId !== lease.leaseId || leaseState !== 'ACTIVE') {
+    throw recoveryLeaseError(leaseState === 'EXPIRED'
+      ? 'FINANCIAL_RECOVERY_LEASE_EXPIRED' : 'FINANCIAL_RECOVERY_LEASE_LOST');
   }
+  lease.assertIntentCurrent?.(intent);
   const sale = await transaction.table(STORES.SALES).get(lease.orderId);
-  if (typeof lease.verifyOrder !== 'function' || !lease.verifyOrder(sale, intent)) {
-    throw new Error('FINANCIAL_RECOVERY_LEASE_LOST');
+  const verifyOrder = lease.assertOrderCurrent || lease.verifyOrder;
+  if (typeof verifyOrder !== 'function' || !verifyOrder(sale, intent)) {
+    throw recoveryLeaseError('FINANCIAL_RECOVERY_LEASE_LOST');
   }
+  actorHandle?.assertCurrent?.('pos');
 };
 
 const ensureOpen = async () => {
@@ -449,7 +456,7 @@ export const salesCloudLocalRepository = {
       [db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG), ...(projectionLease ? [db.table(STORES.FINANCIAL_INTENTS)] : [])],
       async (transaction) => {
         bindActorTransaction(transaction, actorHandle);
-        await assertProjectionLease(transaction, projectionLease);
+        await assertProjectionLease(transaction, projectionLease, actorHandle);
         const existing = await transaction.table(STORES.SALES).get(saleId);
         actorHandle?.assertCurrent();
         if (isTerminalLocalSale(existing) || existing?.sourceMode === 'shadow' || existing?.cloudShadowIdempotencyKey) {
@@ -505,7 +512,7 @@ export const salesCloudLocalRepository = {
           creditLedgerChargeId: localSnapshot.creditLedgerChargeId || null,
           creditLedgerPaymentId: localSnapshot.creditLedgerPaymentId || null
         });
-        await assertProjectionLease(transaction, projectionLease);
+        await assertProjectionLease(transaction, projectionLease, actorHandle);
         actorHandle?.assertCurrent();
       }
     );
@@ -606,7 +613,7 @@ export const salesCloudLocalRepository = {
     actorHandle?.assertCurrent?.();
     return db.transaction('rw', [STORES.SYNC_CACHE, STORES.SALES, ...(projectionLease ? [STORES.FINANCIAL_INTENTS] : [])], async (transaction) => {
       bindActorTransaction(transaction, actorHandle);
-      await assertProjectionLease(transaction, projectionLease);
+      await assertProjectionLease(transaction, projectionLease, actorHandle);
       let cached = 0;
       let patchedLocal = 0;
       actorHandle?.assertCurrent?.();
@@ -684,7 +691,7 @@ export const salesCloudLocalRepository = {
       patchedLocal += 1;
       }
 
-      await assertProjectionLease(transaction, projectionLease);
+      await assertProjectionLease(transaction, projectionLease, actorHandle);
       actorHandle?.assertCurrent?.();
       return { cached, patchedLocal };
     });

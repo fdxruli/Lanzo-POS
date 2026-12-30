@@ -23,12 +23,14 @@ vi.mock('../../db/dexie', () => ({
   },
   db: {
     table: (name) => runtime.database.table(name),
-    transaction: (...args) => runtime.database.transaction(...args)
+    transaction: (...args) => runtime.database.transaction(...args),
+    isOpen: () => runtime.database.isOpen(),
+    open: (...args) => runtime.database.open(...args)
   }
 }));
 
 vi.mock('../../auth/actorRuntimeController', () => ({
-  actorRuntimeController: { capture: () => runtime.handle }
+  actorRuntimeController: { capture: () => runtime.handle, subscribe: () => () => {} }
 }));
 
 vi.mock('../../sync/posSyncClient', () => ({
@@ -53,6 +55,7 @@ import {
 import { retryFinancialIntentProjection } from '../financialProjectionRepair';
 import { applyFinancialProjection, registerFinancialProjectionHandler } from '../financialProjectionRegistry';
 import { registerCheckoutProjectionAdmissionGuard } from '../checkoutProjectionAdmission';
+import { salesCloudLocalRepository } from '../../salesCloud/salesCloudLocalRepository';
 
 const intentId = 'intent-projection-race';
 
@@ -80,7 +83,11 @@ const makeIntent = () => ({
   dispatchAttemptCount: 1,
   projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING,
   projectionErrorCode: null,
-  responsePayload: { success: true, sale: { id: 'cloud-sale-1' } },
+  responsePayload: {
+    success: true,
+    sale: { id: 'cloud-sale-1', local_sale_id: 'sale-1', status: 'closed', source_mode: 'cloud_committed', cloud_folio: 'F-1001', total: '100' },
+    payments: [{ id: 'payment-1', sale_id: 'cloud-sale-1', amount: '100', method: 'cash' }]
+  },
   createdAt: '2026-08-30T10:00:00.000Z',
   updatedAt: '2026-08-30T10:00:00.000Z',
   recoveryLeaseId: null,
@@ -96,17 +103,29 @@ const seedIntent = async () => {
     id: 'sale-1', status: 'open', isLockedForCheckout: true,
     checkoutAttemptId: 'attempt-a', checkoutDraft: true, checkoutRecoveryVersion: 1,
     checkoutActorKey: runtime.handle.actorKey, checkoutDeviceRef: runtime.handle.deviceRef,
+    checkoutActorGeneration: runtime.handle.generation,
     checkoutTenantOpaqueId: runtime.handle.tenant.opaqueId,
     checkoutTenantDatabaseName: runtime.handle.tenant.databaseName,
-    checkoutParkedAttemptId: null
+    checkoutParkedAttemptId: null,
+    checkoutFinancialIntentId: intentId,
+    checkoutFinancialIdempotencyKey: 'projection-race-k'
   });
 };
+
+const projectCommittedSale = async ({ responsePayload, actorHandle, projectionLease }) => (
+  salesCloudLocalRepository.saveCloudCommittedSaleSnapshot({
+    localSale: { id: 'sale-1', checkoutDraft: true, isSaved: false, checkoutRecoveryVersion: 1 },
+    response: responsePayload,
+    actorHandle,
+    projectionLease
+  })
+);
 
 const openDatabase = async () => {
   const name = `lanzo-projection-race-${crypto.randomUUID()}`;
   const database = new Dexie(name);
   database.version(1).stores({
-    financial_intents: 'id, &idempotencyKey', sales: 'id, status',
+    financial_intents: 'id, &idempotencyKey', sales: 'id, status, cloudSaleId',
     transaction_log: 'id, status, timestamp', sync_cache: 'key'
   });
   await database.open();
@@ -156,6 +175,7 @@ describe('financial projection real Dexie ownership', () => {
       await expect(runFinancialProjectionUnderLease({
         intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
       })).resolves.toMatchObject({ outcome: 'projection_applied' });
+    console.log('old stale test after B', await getFinancialIntent(intentId));
       expect(handler).toHaveBeenCalledOnce();
       expect(await getFinancialIntent(intentId)).toMatchObject({
         status: FINANCIAL_INTENT_STATUS.COMPLETED,
@@ -362,8 +382,49 @@ describe('financial projection real Dexie ownership', () => {
     });
   });
 
+  it('preserves legacy sale projection without applying the direct checkout lease contract', async () => {
+    await runtime.database.table('sales').put({
+      id: 'sale-1', status: 'closed', sourceMode: 'cloud_committed', cloudSaleId: 'cloud-sale-1'
+    });
+    const handler = vi.fn(async () => ({ applied: true }));
+    const unregister = registerFinancialProjectionHandler('sale.cashier', handler);
+    try {
+      await expect(runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
+      })).resolves.toMatchObject({ outcome: 'projection_applied', result: { applied: true } });
+      expect(handler).toHaveBeenCalledOnce();
+      expect(handler.mock.calls[0][0]).not.toHaveProperty('projectionLease');
+    } finally {
+      unregister();
+    }
+  });
+
+  it('does not let incomplete direct checkout identity bypass the projection lease guard', async () => {
+    await runtime.database.table('sales').update('sale-1', {
+      checkoutActorKey: null
+    });
+    const handler = vi.fn(async () => ({ applied: true }));
+    const unregister = registerFinancialProjectionHandler('sale.cashier', handler);
+    try {
+      await expect(runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
+      })).resolves.toMatchObject({ outcome: 'projection_deferred', reason: 'CHECKOUT_PROJECTION_DEFERRED_STORAGE_UNAVAILABLE' });
+      expect(handler).not.toHaveBeenCalled();
+      expect(await runtime.database.table('sales').get('sale-1')).toMatchObject({
+        status: 'open', isLockedForCheckout: true, checkoutActorKey: null,
+        checkoutFinancialIntentId: intentId
+      });
+      expect(await getFinancialIntent(intentId)).toMatchObject({
+        projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING, recoveryLeaseId: null
+      });
+    } finally {
+      unregister();
+    }
+  });
+
   it('fails closed when a projection lease expires and another owner takes over', async () => {
     const baseTime = Date.now();
+    await runtime.database.table('financial_intents').update(intentId, { operationType: 'cash.movement' });
     let releaseStaleProjection;
     let markStaleStarted;
     const staleStarted = new Promise((resolve) => { markStaleStarted = resolve; });
@@ -384,14 +445,14 @@ describe('financial projection real Dexie ownership', () => {
     });
     await staleStarted;
 
-    await expect(runFinancialProjectionUnderLease({
+    const result = await runFinancialProjectionUnderLease({
       intentId,
       actorHandle: runtime.handle,
       leaseMs: 5000,
       currentTime: baseTime + 2000,
       project: replacementProject
-    })).resolves.toMatchObject({ outcome: 'projection_applied' });
-
+    });
+    expect(result).toMatchObject({ outcome: 'projection_applied' });
     releaseStaleProjection();
     await expect(stalePromise).rejects.toThrow('FINANCIAL_RECOVERY_LEASE_LOST');
     expect(await getFinancialIntent(intentId)).toMatchObject({
@@ -448,5 +509,95 @@ describe('financial projection real Dexie ownership', () => {
       recoveryLeaseId: 'replacement-owner-lease',
       recoveryLeaseUntil: new Date(baseTime + 60_000).toISOString()
     });
+  });
+
+  it('rejects stale owner A before the Dexie projection transaction after B takes the successor lease', async () => {
+    const baseTime = Date.now();
+    const originalTransaction = runtime.database.transaction.bind(runtime.database);
+    let markAWaiting;
+    let releaseA;
+    const aWaiting = new Promise(resolve => { markAWaiting = resolve; });
+    const aGate = new Promise(resolve => { releaseA = resolve; });
+    let heldA = false;
+    const transactionSpy = vi.spyOn(runtime.database, 'transaction').mockImplementation(function (...args) {
+      const scope = Array.isArray(args[1]) ? args[1] : [args[1]];
+      if (!heldA && scope.some(table => table?.name === 'sales')) {
+        heldA = true;
+        markAWaiting();
+        return Dexie.waitFor(aGate).then(() => originalTransaction(...args));
+      }
+      return originalTransaction(...args);
+    });
+    const project = vi.fn(projectCommittedSale);
+    const unregister = registerFinancialProjectionHandler('sale.cashier', project);
+    const ownerA = runFinancialProjectionUnderLease({
+      intentId, actorHandle: runtime.handle, leaseMs: 1000, currentTime: baseTime, project: applyFinancialProjection
+    });
+
+    try {
+      await aWaiting;
+      const replacementResult = await runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 5000, currentTime: baseTime + 2000, project: applyFinancialProjection
+      });
+      expect(replacementResult).toMatchObject({ outcome: 'projection_applied' });
+      expect(await runtime.database.table('sales').get('sale-1')).toMatchObject({
+        status: 'closed', sourceMode: 'cloud_committed', cloudSaleId: 'cloud-sale-1', folio: 'F-1001'
+      });
+      expect(await runtime.database.table('transaction_log').count()).toBe(1);
+      expect(await getFinancialIntent(intentId)).toMatchObject({
+        status: FINANCIAL_INTENT_STATUS.COMPLETED,
+        projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
+        recoveryLeaseId: null
+      });
+
+      releaseA();
+      await expect(ownerA).rejects.toMatchObject({
+        code: expect.stringMatching(/^FINANCIAL_RECOVERY_LEASE_(?:HELD|LOST|EXPIRED)$/)
+      });
+      expect(project).toHaveBeenCalledOnce();
+      expect(await runtime.database.table('sales').get('sale-1')).toMatchObject({
+        status: 'closed', sourceMode: 'cloud_committed', cloudSaleId: 'cloud-sale-1', folio: 'F-1001'
+      });
+      expect(await runtime.database.table('transaction_log').count()).toBe(1);
+      expect(await runtime.database.table('financial_intents').get(intentId)).toMatchObject({
+        projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
+        recoveryLeaseId: null,
+        dispatchAttemptCount: 1
+      });
+    } finally {
+      if (heldA) releaseA();
+      transactionSpy.mockRestore();
+      unregister();
+    }
+  });
+
+  it('rejects an expired lease inside the projection transaction and keeps the sale untouched', async () => {
+    const baseTime = Date.now();
+    const project = vi.fn(async ({ responsePayload, actorHandle, projectionLease }) => {
+      const result = await projectCommittedSale({ responsePayload, actorHandle, projectionLease });
+      vi.setSystemTime(baseTime + 2000);
+      return result;
+    });
+    const unregister = registerFinancialProjectionHandler('sale.cashier', project);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(baseTime);
+    try {
+      await expect(runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 1000, currentTime: baseTime, project: applyFinancialProjection
+      })).rejects.toMatchObject({ code: 'FINANCIAL_RECOVERY_LEASE_EXPIRED' });
+      expect(project).toHaveBeenCalledOnce();
+      expect(await runtime.database.table('sales').get('sale-1')).toMatchObject({
+        status: 'open', isLockedForCheckout: true, checkoutAttemptId: 'attempt-a'
+      });
+      expect(await runtime.database.table('transaction_log').count()).toBe(0);
+      expect(await runtime.database.table('financial_intents').get(intentId)).toMatchObject({
+        status: FINANCIAL_INTENT_STATUS.COMPLETED,
+        projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING,
+        dispatchAttemptCount: 1
+      });
+    } finally {
+      vi.useRealTimers();
+      unregister();
+    }
   });
 });

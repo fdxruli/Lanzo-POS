@@ -795,6 +795,52 @@ const assertSuppliedProjectionLease = async ({ intentId, actorHandle, recoveryLe
   return row;
 };
 
+const createProjectionLeaseProof = ({ intent, actorHandle, recoveryLeaseId }) => {
+  const orderId = intent?.requestPayload?.sale?.local_sale_id
+    || intent?.canonicalRequest?.sale?.local_sale_id
+    || null;
+  const proof = {
+    intentId: intent.id,
+    leaseId: recoveryLeaseId,
+    orderId,
+    requestHash: intent.requestHash,
+    idempotencyKey: intent.idempotencyKey,
+    operationType: intent.operationType,
+    response: canonicalJsonV1(intent.responsePayload),
+    assertIntentCurrent: row => {
+      actorHandle.assertCurrent?.('pos');
+      if (!row) throw new Error(LEASE_LOST);
+      assertFinancialIntentRecoveryAuthority(row, actorHandle, {
+        allowLegacyNullDevice: projectionStatusNeedsWork(row)
+      });
+      const sameEvidence = row.id === intent.id
+        && row.status === COMPLETED
+        && [FINANCIAL_PROJECTION_STATUS.PENDING, FINANCIAL_PROJECTION_STATUS.FAILED].includes(row.projectionStatus)
+        && row.requestHash === intent.requestHash
+        && row.idempotencyKey === intent.idempotencyKey
+        && row.operationType === intent.operationType
+        && canonicalJsonV1(row.requestPayload) === canonicalJsonV1(intent.requestPayload)
+        && canonicalJsonV1(row.canonicalRequest) === canonicalJsonV1(intent.canonicalRequest)
+        && canonicalJsonV1(row.responsePayload) === proof.response;
+      if (!sameEvidence || row.recoveryLeaseId !== recoveryLeaseId) {
+        const error = new Error(row.recoveryLeaseId && row.recoveryLeaseId !== recoveryLeaseId
+          ? LEASE_HELD : LEASE_LOST);
+        error.code = error.message;
+        throw error;
+      }
+      if (classifyCheckoutLease(row) !== 'ACTIVE') {
+        const code = classifyCheckoutLease(row) === 'EXPIRED' ? LEASE_EXPIRED : LEASE_LOST;
+        const error = new Error(code);
+        error.code = error.message;
+        throw error;
+      }
+      actorHandle.assertCurrent?.('pos');
+      return true;
+    }
+  };
+  return proof;
+};
+
 /**
  * Shared durable ownership boundary for every completed financial response
  * that still needs local projection. Synchronous checkout and background
@@ -867,15 +913,27 @@ export const runFinancialProjectionUnderLease = async ({
       intentId,
       actorHandle: handle,
       recoveryLeaseId: ownedLeaseId,
-      currentTime
+      currentTime: Date.now()
     });
 
     try {
       handle.assertCurrent?.();
+      const projectionLease = isCheckoutSaleIntent(intent)
+        ? createProjectionLeaseProof({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId })
+        : null;
       const result = await runCheckoutProjectionWithAdmission({
         intent,
         actorHandle: handle,
-        project: () => project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId })
+        projectionLease,
+        project: projectionArgs => {
+          const admittedProjectionLease = projectionArgs?.projectionLease || null;
+          return project({
+            intent,
+            actorHandle: handle,
+            recoveryLeaseId: ownedLeaseId,
+            ...(admittedProjectionLease ? { projectionLease: admittedProjectionLease } : {})
+          });
+        }
       });
       handle.assertCurrent?.();
       await updateFinancialIntentForRecovery(intentId, {
@@ -884,7 +942,7 @@ export const runFinancialProjectionUnderLease = async ({
         lastRecoveryCode: 'FINANCIAL_RECOVERY_PROJECTION_APPLIED'
       }, handle, {
         recoveryLeaseId: ownedLeaseId,
-        currentTime,
+        currentTime: Date.now(),
         expectedIntent: intent,
         expectedStatus: COMPLETED
       });
@@ -909,7 +967,7 @@ export const runFinancialProjectionUnderLease = async ({
         lastRecoveryCode: error?.code || 'FINANCIAL_RECOVERY_LOCAL_PROJECTION_FAILED'
       }, handle, {
         recoveryLeaseId: ownedLeaseId,
-        currentTime,
+        currentTime: Date.now(),
         expectedIntent: intent,
         expectedStatus: COMPLETED
       });

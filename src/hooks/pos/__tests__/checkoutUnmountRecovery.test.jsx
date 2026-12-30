@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
 import { act, renderHook, waitFor } from '@testing-library/react';
+import Dexie from 'dexie';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { grantTestActor, tenantState } from '../../../services/auth/__tests__/actorAccessTestHarness';
 
@@ -96,6 +97,40 @@ const suspendNextSalesRead = orderId => {
     started,
     release: value => releaseRead(value),
     restore: () => tableSpy.mockRestore()
+  };
+};
+const suspendNextCheckoutLockCommit = (orderId) => {
+  let releaseCommit;
+  let markCommitStarted;
+  const started = new Promise(resolve => { markCommitStarted = resolve; });
+  const gate = new Promise(resolve => { releaseCommit = resolve; });
+  const originalTransaction = db.transaction.bind(db);
+  let suspended = false;
+  let attemptId = null;
+  const transactionSpy = vi.spyOn(db, 'transaction').mockImplementation((...args) => {
+    const callback = args.at(-1);
+    const scope = args.slice(1, -1).flat();
+    if (!suspended && scope.some(table => table?.name === 'sales') && typeof callback === 'function') {
+      const wrapped = async (...callbackArgs) => {
+        const result = await callback(...callbackArgs);
+        const current = await db.table('sales').get(orderId);
+        if (current?.checkoutAttemptId && current?.isLockedForCheckout === true) {
+          suspended = true;
+          attemptId = current.checkoutAttemptId;
+          markCommitStarted();
+          await Dexie.waitFor(gate);
+        }
+        return result;
+      };
+      return originalTransaction(...args.slice(0, -1), wrapped);
+    }
+    return originalTransaction(...args);
+  });
+  return {
+    started,
+    getAttemptId: () => attemptId,
+    release: () => releaseCommit(),
+    restore: () => transactionSpy.mockRestore()
   };
 };
 beforeEach(async () => {
@@ -469,6 +504,208 @@ it('discards a checkout action when the selected target changes B→C during a D
   expect(await db.transaction_log.count()).toBe(0);
   suspended.restore();
   hook.unmount();
+});
+
+it('releases B after its durable lock commits behind a B→C selection change', async () => {
+  const orderB = { ...order, id: 'order-b', status: 'open', isSaved: false, checkoutDraft: true };
+  const orderC = { ...order, id: 'order-c', status: 'open', isSaved: false, checkoutDraft: true };
+  await db.sales.bulkPut([orderB, orderC]);
+  useActiveOrders.setState({ activeOrders: new Map([[orderB.id, orderB], [orderC.id, orderC]]),
+    currentOrderId: orderB.id, isCurrentOrderLocked: false });
+  const hook = mount(undefined, { activeOrderId: orderB.id });
+  const suspended = suspendNextCheckoutLockCommit(orderB.id);
+  let action;
+  try {
+    await act(async () => {
+      action = hook.result.current.handleInitiateCheckout({ expectedOrderId: orderB.id });
+      await suspended.started;
+    });
+    await act(async () => {
+      useActiveOrders.setState({ currentOrderId: orderC.id });
+      suspended.release();
+      await expect(action).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+    });
+    expect(suspended.getAttemptId()).toBeTruthy();
+
+    const state = useActiveOrders.getState();
+    expect(state.currentOrderId).toBe(orderC.id);
+    expect(state.isCurrentOrderLocked).toBe(false);
+    expect(state.activeOrders.get(orderC.id)).toEqual(orderC);
+    expect(state.activeOrders.get(orderB.id)).toMatchObject({
+      isLockedForCheckout: false, checkoutAttemptId: null,
+      items: orderB.items, total: orderB.total
+    });
+    expect(state.activeOrders.get(orderB.id).customer).toEqual(orderB.customer);
+    const durableB = await db.sales.get(orderB.id);
+    expect(durableB?.isLockedForCheckout).not.toBe(true);
+    expect(await db.intents.count()).toBe(0);
+    expect(await db.transaction_log.count()).toBe(0);
+    expect(await db.inventory_events.count()).toBe(0);
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+  } finally {
+    suspended.release();
+    suspended.restore();
+    hook.unmount();
+  }
+});
+
+it('uses the captured generation to reject A→B→A after the original lock commit', async () => {
+  const orderB = { ...order, id: 'order-b-cycle', status: 'open', isSaved: false, checkoutDraft: true };
+  const orderC = { ...order, id: 'order-c-cycle', status: 'open', isSaved: false, checkoutDraft: true };
+  await db.sales.bulkPut([orderB, orderC]);
+  useActiveOrders.setState({ activeOrders: new Map([[orderB.id, orderB], [orderC.id, orderC]]),
+    currentOrderId: orderB.id, isCurrentOrderLocked: false });
+  const hook = mount(undefined, { activeOrderId: orderB.id });
+  const suspended = suspendNextCheckoutLockCommit(orderB.id);
+  let action;
+  try {
+    await act(async () => {
+      action = hook.result.current.handleInitiateCheckout({ expectedOrderId: orderB.id });
+      await suspended.started;
+    });
+    await act(async () => {
+      useActiveOrders.setState({ currentOrderId: orderC.id });
+      useActiveOrders.setState({ currentOrderId: orderB.id });
+      suspended.release();
+      await expect(action).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+    });
+    expect((await db.sales.get(orderB.id))?.isLockedForCheckout).not.toBe(true);
+    expect(useActiveOrders.getState().activeOrders.get(orderB.id)).toMatchObject({
+      isLockedForCheckout: false, checkoutAttemptId: null, items: orderB.items
+    });
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+    expect(await db.intents.count()).toBe(0);
+    expect(await db.transaction_log.count()).toBe(0);
+    expect(await db.inventory_events.count()).toBe(0);
+  } finally {
+    suspended.release();
+    suspended.restore();
+    hook.unmount();
+  }
+});
+
+it.each(['actor', 'tenant'])('keeps a committed lock protected when %s changes during its commit', async change => {
+  const orderB = { ...order, id: `order-b-${change}-commit`, status: 'open', isSaved: false, checkoutDraft: true };
+  await db.sales.put(orderB);
+  useActiveOrders.setState({ activeOrders: new Map([[orderB.id, orderB]]), currentOrderId: orderB.id,
+    isCurrentOrderLocked: false });
+  const hook = mount(undefined, { activeOrderId: orderB.id });
+  const suspended = suspendNextCheckoutLockCommit(orderB.id);
+  const originalTenant = tenantState.current;
+  let action;
+  try {
+    await act(async () => {
+      action = hook.result.current.handleInitiateCheckout({ expectedOrderId: orderB.id });
+      await suspended.started;
+    });
+    if (change === 'actor') grantTestActor({ actorId: 'staff-after-commit', permissions: ['pos'] });
+    else tenantState.current = { opaqueId: 'tenant-after-commit', databaseName: 'LanzoDB_after_commit', generation: 2 };
+    suspended.release();
+    await act(async () => {
+      await expect(action).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+    });
+
+    const durable = await db.sales.get(orderB.id);
+    expect(durable).toMatchObject({ isLockedForCheckout: true, checkoutAttemptId: suspended.getAttemptId() });
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+    expect(await db.intents.count()).toBe(0);
+    expect(await db.transaction_log.count()).toBe(0);
+    expect(await db.inventory_events.count()).toBe(0);
+  } finally {
+    suspended.release();
+    suspended.restore();
+    hook.unmount();
+    tenantState.current = originalTenant;
+    grantTestActor({ actorId: 'staff-a', permissions: ['pos'] });
+  }
+});
+
+it('preserves a replacement attempt and the durable lock when the obsolete release cannot prove ownership', async () => {
+  const orderB = { ...order, id: 'order-b-replaced', status: 'open', isSaved: false, checkoutDraft: true };
+  const orderC = { ...order, id: 'order-c-replaced', status: 'open', isSaved: false, checkoutDraft: true };
+  await db.sales.bulkPut([orderB, orderC]);
+  useActiveOrders.setState({ activeOrders: new Map([[orderB.id, orderB], [orderC.id, orderC]]),
+    currentOrderId: orderB.id, isCurrentOrderLocked: false });
+  const hook = mount(undefined, { activeOrderId: orderB.id });
+  const suspended = suspendNextCheckoutLockCommit(orderB.id);
+  let action;
+  try {
+    await act(async () => {
+      action = hook.result.current.handleInitiateCheckout({ expectedOrderId: orderB.id });
+      await suspended.started;
+    });
+    await act(async () => {
+      useActiveOrders.setState(state => {
+        const activeOrders = new Map(state.activeOrders);
+        activeOrders.set(orderB.id, { ...orderB, checkoutAttemptId: 'newer-attempt', isLockedForCheckout: false });
+        return { activeOrders, currentOrderId: orderC.id };
+      });
+      suspended.release();
+      await expect(action).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+    });
+    expect(useActiveOrders.getState().activeOrders.get(orderB.id)).toMatchObject({
+      checkoutAttemptId: 'newer-attempt', isLockedForCheckout: true, items: orderB.items
+    });
+    expect((await db.sales.get(orderB.id)).isLockedForCheckout).toBe(true);
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+    expect(await db.intents.count()).toBe(0);
+    expect(await db.transaction_log.count()).toBe(0);
+  } finally {
+    suspended.release();
+    suspended.restore();
+    hook.unmount();
+  }
+});
+
+it('hands a failed obsolete-lock release to the existing automatic recovery pass', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const orderB = { ...order, id: 'order-b-release-retry', status: 'open', isSaved: false, checkoutDraft: true };
+  const orderC = { ...order, id: 'order-c-release-retry', status: 'open', isSaved: false, checkoutDraft: true };
+  await db.sales.bulkPut([orderB, orderC]);
+  useActiveOrders.setState({ activeOrders: new Map([[orderB.id, orderB], [orderC.id, orderC]]),
+    currentOrderId: orderB.id, isCurrentOrderLocked: false });
+  const hook = mount(undefined, { activeOrderId: orderB.id });
+  const suspended = suspendNextCheckoutLockCommit(orderB.id);
+  const originalUnlock = useActiveOrders.getState().unlockOrder;
+  const failedRelease = vi.fn(async () => ({ success: false, code: 'CHECKOUT_RECOVERY_PENDING' }));
+  useActiveOrders.setState({ unlockOrder: failedRelease });
+  let action;
+  try {
+    await act(async () => {
+      action = hook.result.current.handleInitiateCheckout({ expectedOrderId: orderB.id });
+      await suspended.started;
+    });
+    await act(async () => {
+      useActiveOrders.setState({ currentOrderId: orderC.id });
+      suspended.release();
+      await expect(action).resolves.toMatchObject({ success: false, ignored: true, code: 'CHECKOUT_ACTION_OBSOLETE' });
+    });
+    expect(failedRelease).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    vi.useRealTimers();
+    await waitFor(async () => {
+      expect((await db.sales.get(orderB.id))?.isLockedForCheckout).not.toBe(true);
+      expect(useActiveOrders.getState().activeOrders.get(orderB.id)?.isLockedForCheckout).toBe(false);
+    });
+    expect(useActiveOrders.getState().currentOrderId).toBe(orderC.id);
+    expect(useActiveOrders.getState().activeOrders.get(orderC.id)).toMatchObject({
+      id: orderC.id, isLockedForCheckout: false, total: orderC.total,
+      items: [expect.objectContaining({ id: 'p', quantity: 1, price: 20 })]
+    });
+    expect(useActiveOrders.getState().activeOrders.get(orderB.id)).toMatchObject({
+      isLockedForCheckout: false, checkoutAttemptId: null, items: orderB.items
+    });
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+    expect(await db.intents.count()).toBe(0);
+    expect(await db.transaction_log.count()).toBe(0);
+    expect(await db.inventory_events.count()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+    suspended.release();
+    suspended.restore();
+    useActiveOrders.setState({ unlockOrder: originalUnlock });
+    hook.unmount();
+  }
 });
 
 it('rejects actor and tenant changes while the captured checkout target is waiting on Dexie', async () => {

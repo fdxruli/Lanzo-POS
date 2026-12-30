@@ -885,6 +885,13 @@ export function usePosCheckout({
             return result?.code === 'CHECKOUT_ACTION_OBSOLETE' ? obsoleteResult(result) : result;
         } finally {
             activeCheckoutActionsRef.current.delete(actionId);
+            if (activeCheckoutActionsRef.current.size === 0 && automaticRecoveryPendingRef.current
+                && !automaticRecoveryPromiseRef.current) {
+                automaticRecoveryPendingRef.current = false;
+                queueMicrotask(() => {
+                    void recoverInterruptedCheckoutsRef.current?.({ reason: 'deferred-checkout-work-resume' }).catch(() => {});
+                });
+            }
         }
     }, [captureCheckoutActivityContext, checkoutActivityContextIsCurrent,
         checkoutActionOwnerContextIsCurrent]);
@@ -2042,6 +2049,13 @@ export function usePosCheckout({
                 summary.skipped = candidates.length;
                 return summary;
             }
+            if (activeCheckoutActionsRef.current.size > 0) {
+                // Selection changes can trigger recovery before an in-flight
+                // lock write has reached Dexie. Re-run after that writer exits.
+                automaticRecoveryPendingRef.current = true;
+                summary.skipped = candidates.length;
+                return summary;
+            }
             for (const candidate of candidates) {
                 let result;
                 try {
@@ -2142,7 +2156,7 @@ export function usePosCheckout({
             if (automaticRecoveryPromiseRef.current === run) {
                 automaticRecoveryPromiseRef.current = null;
                 automaticRecoveryContextRef.current = null;
-                if (automaticRecoveryPendingRef.current) {
+                if (automaticRecoveryPendingRef.current && activeCheckoutActionsRef.current.size === 0) {
                     automaticRecoveryPendingRef.current = false;
                     queueMicrotask(() => {
                         void recoverInterruptedCheckouts({ reason: 'deferred-checkout-work-resume' }).catch(() => {});
@@ -2320,6 +2334,29 @@ export function usePosCheckout({
         expectedOrderId = null,
         expectedOrigin = null
     } = {}, actionContext = null) => {
+        const deferRecoveryForAcquiredLock = () => {
+            automaticRecoveryPendingRef.current = true;
+            if (activeCheckoutActionsRef.current.size === 0 && !automaticRecoveryPromiseRef.current) {
+                automaticRecoveryPendingRef.current = false;
+                queueMicrotask(() => {
+                    void recoverInterruptedCheckoutsRef.current?.({ reason: 'deferred-checkout-work-resume' }).catch(() => {});
+                });
+            }
+        };
+        const releaseObsoleteAcquiredLock = async checkoutAttemptId => {
+            clearOwnedPresentation(presentationOwner);
+            try {
+                const released = await useActiveOrders.getState().unlockOrder(activeOrderId, {
+                    expectedAttemptId: checkoutAttemptId,
+                    expectedActorHandle: presentationActor
+                });
+                if (released?.success !== true) deferRecoveryForAcquiredLock();
+                return released;
+            } catch {
+                deferRecoveryForAcquiredLock();
+                return { success: false, code: 'CHECKOUT_RECOVERY_PENDING' };
+            }
+        };
         if (!checkoutActivityContextIsCurrent(actionContext)) {
             return buildObsoleteCheckoutActionResult(actionContext);
         }
@@ -2614,14 +2651,33 @@ export function usePosCheckout({
         setCheckoutPresentation({ ...presentationOwner, phase: 'preparing' });
         let preparationComplete = false;
         try {
-        const lockResult = await useActiveOrders.getState().lockOrderForCheckout(activeOrderId, { checkoutAttemptId });
+        let lockResult;
+        try {
+            lockResult = await useActiveOrders.getState().lockOrderForCheckout(activeOrderId, {
+                checkoutAttemptId, actorHandle: presentationActor
+            });
+        } catch (error) {
+            if (error?.details?.checkoutLockAcquired === true && error?.details?.orderId === activeOrderId) {
+                deferRecoveryForAcquiredLock();
+            }
+            if (!checkoutActivityContextIsCurrent(actionContext)) {
+                clearOwnedPresentation(presentationOwner);
+                return buildObsoleteCheckoutActionResult(actionContext);
+            }
+            throw error;
+        }
         if (!lockResult.success) {
+            if (!checkoutActivityContextIsCurrent(actionContext)) {
+                clearOwnedPresentation(presentationOwner);
+                return buildObsoleteCheckoutActionResult(actionContext);
+            }
             clearOwnedPresentation(presentationOwner);
             showMessageModal(`⚠️ No se puede iniciar el cobro: ${lockResult.reason}`, null, { type: 'warning' });
             return lockResult;
         }
         if (actionContext) actionContext.checkoutAttemptId = checkoutAttemptId;
         if (!checkoutActivityContextIsCurrent(actionContext)) {
+            await releaseObsoleteAcquiredLock(checkoutAttemptId);
             return buildObsoleteCheckoutActionResult(actionContext);
         }
 
@@ -2630,14 +2686,17 @@ export function usePosCheckout({
             expectedOrigin: checkoutOrigin
         });
         if (!afterLockTarget.success) {
-            await useActiveOrders.getState().unlockOrder(activeOrderId, { expectedAttemptId: checkoutAttemptId });
+            await releaseObsoleteAcquiredLock(checkoutAttemptId);
             return buildCheckoutTargetChangedResult({ expectedOrigin: checkoutOrigin });
         }
 
         const ownershipResult = await persistCheckoutAttemptOwnership(activeOrderId, checkoutAttemptId);
-        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            await releaseObsoleteAcquiredLock(checkoutAttemptId);
+            return buildObsoleteCheckoutActionResult(actionContext);
+        }
         if (!ownershipResult.success) {
-            await useActiveOrders.getState().unlockOrder(activeOrderId, { expectedAttemptId: checkoutAttemptId });
+            await releaseObsoleteAcquiredLock(checkoutAttemptId);
             showMessageModal(
                 'No se pudo asegurar la propiedad del cobro. Intenta nuevamente.',
                 null,

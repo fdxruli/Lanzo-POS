@@ -1851,7 +1851,7 @@ export const useActiveOrders = create(
      * @param {string} orderId - ID de la orden a bloquear
      * @returns {Promise<{ success: boolean, reason?: string }>}
      */
-    lockOrderForCheckout: async (orderId, { checkoutAttemptId = null } = {}) => {
+    lockOrderForCheckout: async (orderId, { checkoutAttemptId = null, actorHandle: suppliedActorHandle = null } = {}) => {
       if (!orderId) return { success: false, reason: 'ID de orden requerido.' };
 
       const state = get();
@@ -1867,8 +1867,9 @@ export const useActiveOrders = create(
           reason: `La venta ${provisionalBlock.origin} tiene prioridad provisional de estas unidades.`
         };
       }
-      const actorHandle = actorRuntimeController.getState?.()?.status === 'granted'
-        ? actorRuntimeController.capture() : null;
+      const actorHandle = suppliedActorHandle || (actorRuntimeController.getState?.()?.status === 'granted'
+        ? actorRuntimeController.capture() : null);
+      actorHandle?.assertCurrent?.('pos');
 
       if (cloud && (!checkoutAttemptId || !ownsCloudEcommercePreparation(order, actorHandle)
         || order.ecommerceCheckoutGateStatus !== 'authorized' || order.ecommerceConversionStatus !== 'validating'
@@ -1961,20 +1962,37 @@ export const useActiveOrders = create(
         }
 
         // Actualizar memoria en memoria (inmutabilidad)
-        const lockedAt = new Date().toISOString();
-        const nextOrders = new Map(state.activeOrders);
-        nextOrders.set(orderId, {
-          ...order,
-          isLockedForCheckout: true,
-          lockedAt,
-          ...lockFields
-        });
-
-        set({
-          activeOrders: nextOrders,
-          // Si la orden bloqueada es la activa, activamos el flag de UI
-          isCurrentOrderLocked: state.currentOrderId === orderId ? true : state.isCurrentOrderLocked
-        });
+        const latest = get();
+        const latestOrder = latest.activeOrders.get(orderId);
+        const replacedAttempt = latestOrder?.checkoutAttemptId
+          && latestOrder.checkoutAttemptId !== checkoutAttemptId
+          && latestOrder.checkoutAttemptId !== order.checkoutAttemptId;
+        if (latestOrder && !replacedAttempt) {
+          const nextOrders = new Map(latest.activeOrders);
+          nextOrders.set(orderId, {
+            ...latestOrder,
+            isLockedForCheckout: true,
+            lockedAt: lockFields.lockedAt || latestOrder.lockedAt || new Date().toISOString(),
+            ...lockFields
+          });
+          set({
+            activeOrders: nextOrders,
+            isCurrentOrderLocked: latest.currentOrderId === orderId ? true : latest.isCurrentOrderLocked
+          });
+        } else if (latestOrder) {
+          // Preserve the newer attempt and every newer cart field, while
+          // retaining the durable protection bit from this committed writer.
+          const nextOrders = new Map(latest.activeOrders);
+          nextOrders.set(orderId, {
+            ...latestOrder,
+            isLockedForCheckout: true,
+            lockedAt: lockFields.lockedAt || latestOrder.lockedAt || new Date().toISOString()
+          });
+          set({ activeOrders: nextOrders,
+            isCurrentOrderLocked: latest.currentOrderId === orderId ? true : latest.isCurrentOrderLocked });
+        } else if (latest.currentOrderId === orderId) {
+          set({ isCurrentOrderLocked: true });
+        }
 
         return { success: true };
       } catch (error) {
@@ -1985,6 +2003,10 @@ export const useActiveOrders = create(
           throw error;
         }
         console.error('[lockOrderForCheckout] Error al adquirir el lock:', error);
+        if (lockAcquired && transactionCommitted) {
+          error.details = { ...error.details, checkoutLockAcquired: true, orderId };
+          throw error;
+        }
         return { success: false, reason: error?.message || 'Error interno al bloquear la orden.' };
       }
     },
@@ -1997,7 +2019,7 @@ export const useActiveOrders = create(
      * @param {string} orderId - ID de la orden a desbloquear
      * @returns {Promise<{ success: boolean }>}
      */
-    unlockOrder: async (orderId, { expectedAttemptId = null } = {}) => {
+    unlockOrder: async (orderId, { expectedAttemptId = null, expectedActorHandle = null } = {}) => {
       if (!orderId) return { success: false };
 
       const state = get();
@@ -2022,7 +2044,8 @@ export const useActiveOrders = create(
             // shares the same physical stores and commit with this owner.
             if (!direct || !expectedAttemptId || draft.checkoutAttemptId !== expectedAttemptId
                 || existing?.checkoutActorGeneration !== draft.checkoutActorGeneration) return false;
-            const actorHandle = actorRuntimeController.capture('pos');
+            const actorHandle = expectedActorHandle || actorRuntimeController.capture('pos');
+            actorHandle.assertCurrent('pos');
             if (existing.checkoutActorGeneration !== actorHandle.generation) return false;
             const result = await releaseCheckoutWithoutIntent({
               db, stores: STORES, orderId, attemptId: expectedAttemptId, actorHandle

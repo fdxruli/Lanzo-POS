@@ -95,6 +95,7 @@ vi.mock('../../../services/sales/inventoryFlow', () => ({
 }));
 
 import { useActiveOrders } from '../useActiveOrders';
+import { db } from '../../../services/db/dexie';
 import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 import { getAdminUpdateCartState } from '../../../pwa/adminUpdateSafety';
 
@@ -227,6 +228,82 @@ describe('useActiveOrders checkout lock persistence', () => {
       lockedAt: expect.any(String)
     });
     expect(useActiveOrders.getState().isCurrentOrderLocked).toBe(true);
+  });
+
+  it('merges a committed lock from current Zustand state after selection changes during the Dexie write', async () => {
+    const database = new Dexie('lanzo-checkout-lock-selection-' + crypto.randomUUID());
+    database.version(1).stores({
+      sales: 'id,status', financial_intents: 'id,idempotencyKey,operationType',
+      transaction_log: '++id', menu: 'id', product_batches: 'id'
+    });
+    await database.open();
+    dbState.realDatabase = database;
+    const tenant = { opaqueId: 'tenant-lock-race', databaseName: 'db-lock-race', generation: 1 };
+    const actorHandle = {
+      actorKey: 'staff:lock-race', deviceRef: 'device-lock-race', generation: 2,
+      tenant, assertCurrent: vi.fn()
+    };
+    const stateSpy = vi.spyOn(actorRuntimeController, 'getState').mockReturnValue({
+      status: 'granted', actorKey: actorHandle.actorKey, tenant
+    });
+    const captureSpy = vi.spyOn(actorRuntimeController, 'capture').mockReturnValue(actorHandle);
+    const orderB = { ...makeOrder('order-b-race'), isSaved: false, checkoutDraft: true, status: 'open' };
+    const orderC = makeOrder('order-c-race');
+    await database.table('sales').bulkPut([orderB, { ...orderC, status: 'open' }]);
+    useActiveOrders.setState({ activeOrders: new Map([[orderB.id, orderB], [orderC.id, orderC]]),
+      currentOrderId: orderB.id, isCurrentOrderLocked: false });
+
+    let releaseCommit;
+    let markWritten;
+    const written = new Promise(resolve => { markWritten = resolve; });
+    const gate = new Promise(resolve => { releaseCommit = resolve; });
+    const originalTransaction = db.transaction.getMockImplementation();
+    const transactionSpy = vi.spyOn(db, 'transaction').mockImplementation((...args) => {
+      const callback = args.at(-1);
+      const scope = args.slice(1, -1).flat();
+      if (scope.some(table => table?.name === 'sales') && typeof callback === 'function') {
+        const wrapped = async (...callbackArgs) => {
+          const result = await callback(...callbackArgs);
+          const durable = await database.table('sales').get(orderB.id);
+          if (durable?.isLockedForCheckout === true && durable.checkoutAttemptId) {
+            markWritten();
+            await Dexie.waitFor(gate);
+          }
+          return result;
+        };
+        return originalTransaction(...args.slice(0, -1), wrapped);
+      }
+      return originalTransaction(...args);
+    });
+
+    try {
+      const lockPromise = useActiveOrders.getState().lockOrderForCheckout(orderB.id, {
+        checkoutAttemptId: 'attempt-b-race', actorHandle
+      });
+      await written;
+      useActiveOrders.setState({ currentOrderId: orderC.id, isCurrentOrderLocked: false });
+      releaseCommit();
+      await expect(lockPromise).resolves.toMatchObject({ success: true });
+
+      const state = useActiveOrders.getState();
+      expect(state.currentOrderId).toBe(orderC.id);
+      expect(state.isCurrentOrderLocked).toBe(false);
+      expect(state.activeOrders.get(orderB.id)).toMatchObject({
+        isLockedForCheckout: true, checkoutAttemptId: 'attempt-b-race', items: orderB.items, total: orderB.total
+      });
+      expect(state.activeOrders.get(orderC.id)).toEqual(orderC);
+      expect(await database.table('sales').get(orderB.id)).toMatchObject({
+        isLockedForCheckout: true, checkoutAttemptId: 'attempt-b-race'
+      });
+    } finally {
+      releaseCommit();
+      transactionSpy.mockRestore();
+      captureSpy.mockRestore();
+      stateSpy.mockRestore();
+      dbState.realDatabase = null;
+      database.close();
+      await database.delete();
+    }
   });
 
   it('rejects item additions and edits on a protected order without changing another order', async () => {

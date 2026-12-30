@@ -57,7 +57,8 @@ export const runCheckoutProjectionWithAdmission = async ({
   intent,
   actorHandle,
   project,
-  projectionArgs
+  projectionArgs,
+  projectionLease = null
 } = {}) => {
   if (typeof project !== 'function') return undefined;
   if (!isCheckoutSaleIntent(intent)) return project(projectionArgs);
@@ -84,6 +85,38 @@ export const runCheckoutProjectionWithAdmission = async ({
   const operationalAdmissions = captureOperationalAdmissions(intent, actorHandle);
   assertOperationalAdmissions(operationalAdmissions);
 
+  const leaseLost = () => Object.assign(new Error('FINANCIAL_RECOVERY_LEASE_LOST'), {
+    code: 'FINANCIAL_RECOVERY_LEASE_LOST'
+  });
+  const assertLeaseInTransaction = async transaction => {
+    if (typeof projectionLease?.assertIntentCurrent !== 'function'
+        || projectionLease.intentId !== intent.id
+        || projectionLease.orderId !== currentOrderId) throw leaseLost();
+    const durableIntent = await transaction.table(STORES.FINANCIAL_INTENTS).get(intent.id);
+    projectionLease.assertIntentCurrent(durableIntent);
+    actorHandle.assertCurrent('pos');
+    return durableIntent;
+  };
+  const isBoundOrder = (order, durableIntent) => {
+    const sameOwner = order?.checkoutActorKey === actorHandle.actorKey
+      && order?.checkoutDeviceRef === actorHandle.deviceRef
+      && order?.checkoutTenantOpaqueId === actorHandle.tenant?.opaqueId
+      && order?.checkoutTenantDatabaseName === actorHandle.tenant?.databaseName;
+    const sameFinancialBinding = order?.id === currentOrderId
+      && order?.checkoutFinancialIntentId === durableIntent?.id
+      && order?.checkoutFinancialIdempotencyKey === durableIntent?.idempotencyKey
+      && order?.checkoutActorGeneration === durableIntent?.originActorGeneration
+      && typeof order?.checkoutAttemptId === 'string' && order.checkoutAttemptId.length > 0
+      && sameOwner;
+    const active = ownsDurableCheckout(order, order?.checkoutAttemptId, actorHandle)
+      && order?.checkoutParkedAttemptId !== order.checkoutAttemptId;
+    const committed = order?.status === 'closed'
+      && order?.sourceMode === 'cloud_committed'
+      && order?.cloudSaleId === durableIntent?.responsePayload?.sale?.id;
+    return sameFinancialBinding && (active || committed);
+  };
+  projectionLease.assertOrderCurrent = (order, durableIntent) => isBoundOrder(order, durableIntent);
+
   let projectionStarted = false;
   let admission;
   try {
@@ -101,25 +134,28 @@ export const runCheckoutProjectionWithAdmission = async ({
       db.table(STORES.FINANCIAL_INTENTS)
     ], async transaction => {
       const transactionSales = transaction.table(STORES.SALES);
+      const durableIntent = await assertLeaseInTransaction(transaction);
       const currentOrder = await transactionSales.get(currentOrderId);
       actorHandle.assertCurrent('pos');
       assertOperationalAdmissions(operationalAdmissions);
-      if (!currentOrder) return { admitted: false };
-      // The sale service also projects local ids that are not direct POS
-      // checkouts. Only a durable active checkout lock needs cross-window
-      // admission; unrelated sale projections retain their existing path.
-      const activeDirectCheckout = currentOrder.status === 'open'
-        && currentOrder.isLockedForCheckout === true;
-      if (!activeDirectCheckout) return { admitted: false };
-      if (!ownsDurableCheckout(currentOrder, currentOrder.checkoutAttemptId, actorHandle)
-          || (currentOrder.checkoutFinancialIntentId
-            && currentOrder.checkoutFinancialIntentId !== intent.id)
-          || (currentOrder.checkoutFinancialIdempotencyKey
-            && currentOrder.checkoutFinancialIdempotencyKey !== intent.idempotencyKey)) {
+      const requestSale = intent?.requestPayload?.sale || intent?.canonicalRequest?.sale || {};
+      const directEvidence = currentOrder
+        ? currentOrder.checkoutRecoveryVersion === 1 || isDirectCheckoutDraft(currentOrder)
+          || currentOrder.isLockedForCheckout === true || Boolean(currentOrder.checkoutAttemptId
+            || currentOrder.checkoutFinancialIntentId || currentOrder.checkoutFinancialIdempotencyKey)
+        : requestSale.checkoutRecoveryVersion === 1 || isDirectCheckoutDraft(requestSale)
+          || requestSale.isLockedForCheckout === true || Boolean(requestSale.checkoutAttemptId
+            || requestSale.checkoutFinancialIntentId || requestSale.checkoutFinancialIdempotencyKey);
+      // Legacy and non-checkout sale projections never carried this direct
+      // checkout identity. Preserve their existing projection contract while
+      // keeping every row with a durable checkout marker behind the lease.
+      if (!directEvidence) return { admitted: false, directEvidence: false };
+      if (!currentOrder || !isBoundOrder(currentOrder, durableIntent)) {
         throw Object.assign(new Error(CHECKOUT_PROJECTION_DEFERRED_STORAGE), {
           code: CHECKOUT_PROJECTION_DEFERRED_STORAGE
         });
       }
+      if (projectionLease.assertOrderCurrent(currentOrder, durableIntent) !== true) throw leaseLost();
       let found = false;
       await transactionSales.where('status').equals('open').each(order => {
         if (isOtherActiveCheckout(order, currentOrderId, actorHandle)) {
@@ -140,14 +176,23 @@ export const runCheckoutProjectionWithAdmission = async ({
       // makes the admission read and the nested projection indivisible with
       // respect to lockOrderForCheckout's SALES write transaction.
       await transactionSales.put(currentOrder);
+      await assertLeaseInTransaction(transaction);
+      if (projectionLease.assertOrderCurrent(await transactionSales.get(currentOrderId), durableIntent) !== true) {
+        throw leaseLost();
+      }
       projectionStarted = true;
-      const result = await project(projectionArgs);
+      const result = await project({ ...(projectionArgs || {}), projectionLease });
+      await assertLeaseInTransaction(transaction);
+      if (projectionLease.assertOrderCurrent(await transactionSales.get(currentOrderId), durableIntent) !== true) {
+        throw leaseLost();
+      }
       actorHandle.assertCurrent('pos');
       assertOperationalAdmissions(operationalAdmissions);
       return { admitted: true, result };
     });
   } catch (error) {
     if (String(error?.code || '').startsWith('ACTOR_')) throw error;
+    if (String(error?.code || '').startsWith('FINANCIAL_RECOVERY_LEASE_')) throw error;
     if (String(error?.code || '').startsWith(CHECKOUT_PROJECTION_DEFERRED_PREFIX)) throw error;
     if (projectionStarted) throw error;
     throw Object.assign(new Error(CHECKOUT_PROJECTION_DEFERRED_STORAGE), {
@@ -156,7 +201,9 @@ export const runCheckoutProjectionWithAdmission = async ({
   }
   if (!admission?.admitted) {
     actorHandle?.assertCurrent?.('pos');
-    return project(projectionArgs);
+    return admission?.directEvidence === false
+      ? project(projectionArgs)
+      : project({ ...(projectionArgs || {}), projectionLease });
   }
   return admission.result;
 };
