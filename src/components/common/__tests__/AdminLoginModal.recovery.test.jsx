@@ -82,6 +82,42 @@ describe('AdminLoginModal local database recovery', () => {
     expect(storeState.logout).not.toHaveBeenCalled();
   });
 
+  it('registers account recovery as a recovery surface and restores the login signal on return', async () => {
+    const surfaces = [];
+    const original = window.lanzoSurface;
+    window.lanzoSurface = (node, kind) => {
+      if (!node) return undefined;
+      const release = vi.fn();
+      surfaces.push({ node, kind, release });
+      return release;
+    };
+    recoveryRuntime.redeem.mockResolvedValue({ success: false, code: 'RECOVERY_CODE_INVALID' });
+    let view;
+    try {
+      view = render(<AdminLoginModal />);
+      expect(surfaces.some(({ kind }) => kind === 'auth')).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: '¿Olvidaste tus datos de acceso?' }));
+      expect(await screen.findByRole('heading', { name: 'Recuperar acceso' })).toBeInTheDocument();
+      const accountSurface = surfaces.findLast(({ kind }) => kind === 'recovery');
+      expect(accountSurface?.node).toContainElement(screen.getByLabelText('Código recibido de soporte'));
+
+      fireEvent.change(screen.getByLabelText('Código recibido de soporte'), { target: { value: 'received-code' } });
+      fireEvent.change(screen.getByLabelText('Nueva contraseña'), { target: { value: 'Newpass123' } });
+      fireEvent.change(screen.getByLabelText('Confirmar nueva contraseña'), { target: { value: 'Newpass123' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar nueva contraseña' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Código incorrecto');
+      expect(accountSurface.release).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Volver al inicio de sesión' }));
+      expect(await screen.findByLabelText('Usuario')).toBeInTheDocument();
+      expect(accountSurface.release).toHaveBeenCalledOnce();
+      expect(surfaces.findLast(({ kind }) => kind === 'auth')?.node).toContainElement(screen.getByLabelText('Usuario'));
+    } finally {
+      view?.unmount();
+      if (original === undefined) delete window.lanzoSurface;
+      else window.lanzoSurface = original;
+    }
+  });
+
   it('releases Verificando when UpgradeError rejects', async () => {
     const error = new Error('Not yet support for changing primary key');
     error.name = 'UpgradeError';

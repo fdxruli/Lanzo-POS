@@ -475,6 +475,19 @@ const boot = async () => {
   bootStage = 'render_store_routes';
   renderFixture();
 
+  async function verifiedAdminUpdateTarget() {
+    const check = await requestAdminServiceWorkerUpdateCheck({ force: true });
+    const state = getAdminServiceWorkerState();
+    if (check.status === 'waiting' && check.waitingBuildId && check.waitingBuildId === state.waitingId) {
+      return check.waitingBuildId;
+    }
+    if (check.status === 'pending' && check.workerIdentityVerified && state.updateId) return state.updateId;
+    if (['available', 'uncontrolled'].includes(check.status) && !navigator.serviceWorker?.controller) {
+      return check.publishedBuild?.buildId || null;
+    }
+    return null;
+  }
+
   globalThis.loyR3POS = {
     readEvidence,
     readPrepareProbeState,
@@ -518,12 +531,22 @@ const boot = async () => {
       const { loadPosReadyRuntime } = await import('../../../../src/components/common/PosApplicationBootstrap');
       const runtime = await loadPosReadyRuntime();
       runtime.activate();
-      try { await activateAdminServiceWorkerUpdate(); return { blocked: false }; }
+      // A protected financial operation must stop the update flow before we
+      // look for a waiting worker. A missing/unidentified update target is a
+      // separate condition and must not mask the operational guard in QA.
+      if (getAdminUpdateDraftBlockReason()) {
+        return { blocked: true, code: 'ADMIN_UPDATE_OPERATION_ACTIVE' };
+      }
+      const target = await verifiedAdminUpdateTarget();
+      if (!target) return { blocked: true, code: 'ADMIN_UPDATE_IDENTITY_UNVERIFIED' };
+      try { await activateAdminServiceWorkerUpdate(target); return { blocked: false }; }
       catch (error) { return { blocked: error.code === 'ADMIN_UPDATE_OPERATION_ACTIVE', code: error.code || null }; }
     },
     checkAdminUpdate: () => requestAdminServiceWorkerUpdateCheck({ force: true }),
     async attemptAdminUpdateActivation() {
-      try { return { activated: await activateAdminServiceWorkerUpdate() }; }
+      const target = await verifiedAdminUpdateTarget();
+      if (!target) return { blocked: true, code: 'ADMIN_UPDATE_IDENTITY_UNVERIFIED' };
+      try { return { activated: await activateAdminServiceWorkerUpdate(target) }; }
       catch (error) { return { blocked: error.code === 'ADMIN_UPDATE_OPERATION_ACTIVE', code: error.code || null }; }
     },
     async readAdminUpdateState() {

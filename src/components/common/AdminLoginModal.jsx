@@ -1,3 +1,4 @@
+import { authSurface, protectedSurface, recoverySurface } from '../../pwa/bootSurface';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Copy, LogIn, ShieldCheck, WifiOff } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -524,7 +525,11 @@ export default function AdminLoginModal() {
                   : 'Tu sesión está verificada. No pudimos terminar de preparar Lanzo. Reintenta la carga para continuar sin iniciar sesión nuevamente.'}
             </div>
             {error && <div className="ui-alert ui-alert--danger" role="alert">{error}</div>}
-            <button type="button" ref={recoveryButtonRef}
+            <button type="button" ref={node => {
+                recoveryButtonRef.current = node;
+                const release = recoverySurface(node);
+                return () => { recoveryButtonRef.current = null; release?.(); };
+              }}
               className="ui-button ui-button--primary admin-auth-submit"
               onClick={retryPreparation} disabled={loading}>
               {loading
@@ -540,14 +545,18 @@ export default function AdminLoginModal() {
                 : verificationStatusMessage}
             </div>
             {error && <div className="ui-alert ui-alert--danger" role="alert">{error}</div>}
-            <button type="button" ref={recoveryButtonRef}
+            <button type="button" ref={node => {
+                recoveryButtonRef.current = node;
+                const release = recoverySurface(node);
+                return () => { recoveryButtonRef.current = null; release?.(); };
+              }}
               className="ui-button ui-button--primary admin-auth-submit"
               onClick={retryPreparation} disabled={loading}>
               {loading ? verificationLoadingLabel : verificationActionLabel}
             </button>
           </div>
         ) : takeoverRequired ? (
-          <div className="admin-auth-form" aria-busy={loading}>
+          <div ref={protectedSurface} className="admin-auth-form" aria-busy={loading}>
             <div className="ui-alert ui-alert--info" role="status">
               Actualmente hay otro dispositivo registrado como activo.
             </div>
@@ -577,12 +586,16 @@ export default function AdminLoginModal() {
             </button>
           </div>
         ) : (
-          <form onSubmit={submit} className="admin-auth-form" aria-busy={loading}>
+          <form ref={loading || !online ? protectedSurface : undefined} onSubmit={submit} className="admin-auth-form" aria-busy={loading}>
             <label className="admin-auth-field" htmlFor="admin-username">
               Usuario
               <input
                 id="admin-username"
-                ref={usernameRef}
+                ref={node => {
+                  usernameRef.current = node;
+                  const release = authSurface(node);
+                  return () => { usernameRef.current = null; release?.(); };
+                }}
                 className="form-input"
                 autoComplete="username"
                 value={username}

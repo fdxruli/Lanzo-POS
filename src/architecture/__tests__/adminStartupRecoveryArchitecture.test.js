@@ -47,11 +47,11 @@ describe('administrative startup version recovery architecture', () => {
     expect(recovery).toContain('function getSessionStorage(windowTarget)');
     expect(recovery).toContain('hasRecoveryQueryForCurrentBuild(windowTarget)');
     expect(recovery).toMatch(/Failed to fetch dynamically imported module/);
-    expect(recovery).toMatch(/SKIP_WAITING/);
+    expect(recovery).not.toMatch(/SKIP_WAITING|cacheStorage\.delete/);
     expect(recovery).toMatch(/__lanzo_recovery/);
   });
 
-  it('limits the hard reset to the root Lanzo worker and Lanzo-owned Cache Storage entries', async () => {
+  it('preserves all caches and keeps ownership checks scoped', async () => {
     const [recovery, app] = await Promise.all([
       readProjectFile('src/pwa/adminStartupRecovery.js'),
       readProjectFile('src/App.jsx'),

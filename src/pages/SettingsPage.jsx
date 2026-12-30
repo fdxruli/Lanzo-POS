@@ -1,3 +1,4 @@
+import { operationalSurface, protectedSurface } from '../pwa/bootSurface';
 import { lazy, Suspense } from 'react';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 import './SettingsPage.css';
@@ -76,6 +77,7 @@ export default function SettingsPage() {
 
       <section
         key={`${settingsAccess.actorKey}:${settingsAccess.generation}`}
+        ref={['debug','test-ventas'].includes(activeTab) ? protectedSurface : operationalSurface}
         className="ui-section settings-content"
       >
         {activeTab === 'general' && <GeneralSettings />}

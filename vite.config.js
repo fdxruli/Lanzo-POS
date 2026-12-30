@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { writeRecovery } from './scripts/build-recovery.mjs';
+import { transformWithEsbuild } from 'vite';
 import { adminStringPool } from './scripts/admin-string-pool.mjs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -115,6 +118,14 @@ const buildInfo = {
 const buildInfoPlugin = () => ({
   name: 'lanzo-build-info',
   apply: 'build',
+  async transformIndexHtml(html) {
+    if (!html.includes('<!--boot-watch-->')) return html;
+    const { code } = await transformWithEsbuild(readFileSync('scripts/boot-watch.js', 'utf8'), 'watch.js', { minify: true });
+    return html.replace('__BUILD__', buildInfo.buildId).replace('<!--boot-watch-->', () => `<script>${code}</script>`);
+  },
+  writeBundle({ dir }) {
+    writeRecovery(dir);
+  },
   generateBundle() {
     this.emitFile({ type: 'asset', fileName: 'build-info.json', source: JSON.stringify(buildInfo) });
   },

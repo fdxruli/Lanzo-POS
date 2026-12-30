@@ -1,3 +1,4 @@
+import { operationalSurface } from '../pwa/bootSurface';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/CustomersPage.jsx
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
@@ -1318,6 +1319,7 @@ export default function CustomersPage() {
         </section>
 
         <div
+          ref={activeTab === 'list' && !directoryReadError && (!loading || customers.length > 0) ? operationalSurface : undefined}
           id="customers-panel-list"
           className="customers-page__tab-panel"
           role="tabpanel"
@@ -1394,6 +1396,7 @@ export default function CustomersPage() {
         </div>
 
         <section
+          ref={activeTab === 'add' ? operationalSurface : undefined}
           id="customers-panel-add"
           className="ui-section customers-page__content customers-page__tab-panel"
           role="tabpanel"
@@ -1413,6 +1416,7 @@ export default function CustomersPage() {
         </section>
 
         <section
+          ref={activeTab === 'message-config' ? operationalSurface : undefined}
           id="customers-panel-message-config"
           className="ui-section customers-page__content customers-page__cloud-panel customers-page__tab-panel"
           role="tabpanel"
@@ -1429,6 +1433,7 @@ export default function CustomersPage() {
         </section>
 
         <section
+          ref={activeTab === 'reminders' ? operationalSurface : undefined}
           id="customers-panel-reminders"
           className="ui-section customers-page__content customers-page__cloud-panel customers-page__tab-panel"
           role="tabpanel"

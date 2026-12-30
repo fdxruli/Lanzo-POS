@@ -1,3 +1,4 @@
+import { operationalSurface, protectedSurface, recoverySurface } from '../pwa/bootSurface';
 import { registerAdminUpdateBlocker } from '../pwa/adminUpdateSafety';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/CajaPage.jsx
@@ -90,8 +91,8 @@ const getCashPresentationRuntimeKey = (runtime) => JSON.stringify([
   runtime.tenant?.generation ?? null
 ]);
 
-const CajaPageShell = ({ status, statusTone = 'info', sectionLabel = 'Contenido de Caja', cashClosePresentation = null, children }) => (
-  <main className="ui-page caja-page" aria-label="Caja">
+const CajaPageShell = ({ surface, status, statusTone = 'info', sectionLabel = 'Contenido de Caja', cashClosePresentation = null, children }) => (
+  <main ref={surface} className="ui-page caja-page" aria-label="Caja">
     <h1 className="caja-page__title" tabIndex={-1}>Caja</h1>
     {status && (
       <header className="ui-page__header caja-page__header" aria-label="Estado de caja">
@@ -2342,7 +2343,7 @@ export default function CajaPage() {
           ) : (
             <>
               <p>{error || 'No se pudo cargar el estado de caja.'}</p>
-              <button type="button" className="ui-button ui-button--primary btn btn-primary" onClick={sincronizarEstadoCaja}>
+              <button type="button" className="ui-button ui-button--primary btn btn-primary" ref={recoverySurface} onClick={sincronizarEstadoCaja}>
                 Reintentar
               </button>
             </>
@@ -2359,7 +2360,7 @@ export default function CajaPage() {
     const stationSession = aperturaPendiente?.stationOpenCashSession || null;
     return (
       <CajaPageShell
-        status={handoffRequired ? 'Pendiente de cierre' : networkUnavailable ? 'Solo consulta' : 'Operaciones protegidas'}
+        surface={protectedSurface} status={handoffRequired ? 'Pendiente de cierre' : networkUnavailable ? 'Solo consulta' : 'Operaciones protegidas'}
         statusTone={handoffRequired || networkUnavailable ? 'warning' : 'danger'}
         sectionLabel="Resolución financiera"
         cashClosePresentation={cashClosePresentation}
@@ -2452,7 +2453,7 @@ export default function CajaPage() {
 
     return (
       <CajaPageShell
-        status={openingHeaderStatus?.label}
+        surface={operationalSurface} status={openingHeaderStatus?.label}
         statusTone={openingHeaderStatus?.tone}
         sectionLabel="Gestión de Caja"
         cashClosePresentation={cashClosePresentation}
@@ -2597,7 +2598,7 @@ export default function CajaPage() {
   // RENDER PRINCIPAL (progressive disclosure)
   return (
     <CajaPageShell
-      status={isCloudCashReadOnly
+      surface={operationalSurface} status={isCloudCashReadOnly
         ? 'Solo consulta'
         : isCashMovementLocked || stateKnown === false
           ? 'Verificación pendiente'

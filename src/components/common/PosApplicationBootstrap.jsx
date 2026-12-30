@@ -1,3 +1,5 @@
+import { describeRecoveryResult } from '../../pwa/recoveryResult';
+import StartupRecoveryLink from './StartupRecoveryLink';
 import {
   getAdminParkedCheckouts,
   getAdminUpdateCartState,
@@ -15,6 +17,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore
@@ -378,6 +381,7 @@ const ReadyRuntimeLoading = ({
   copied,
   supportActionError,
   isOnline,
+  assetResult,
   assetRecoveryEnabled = true,
   canRetryStart = true
 }) => {
@@ -400,7 +404,7 @@ const ReadyRuntimeLoading = ({
         {isRecovering
           ? 'Comprobando la recuperación de Lanzo POS…'
           : error
-            ? assetFailure ? 'No pudimos cargar esta versión de Lanzo POS' : 'No pudimos iniciar Lanzo POS'
+            ? assetFailure ? assetResult === 'staged' ? 'Actualización preparada' : 'No pudimos cargar esta versión de Lanzo POS' : 'No pudimos iniciar Lanzo POS'
             : 'Preparando Lanzo POS...'}
       </h1>
       <p>
@@ -408,7 +412,7 @@ const ReadyRuntimeLoading = ({
           ? 'Estamos verificando los archivos instalados. Mantén esta pestaña abierta.'
           : error
             ? assetFailure
-              ? 'La preparación local terminó, pero los archivos de esta sección no pudieron cargarse. La actualización sólo se iniciará si la sesión, la conexión y el estado operativo lo permiten.'
+              ? 'La preparación local terminó, pero los archivos de esta sección no pudieron cargarse.'
               : 'Lanzo no pudo completar su inicio. Esta pantalla no ejecutó una limpieza de datos y no puede confirmar el estado de operaciones pendientes.'
             : 'La base local está lista. Estamos cargando el entorno administrativo.'}
       </p>
@@ -421,7 +425,7 @@ const ReadyRuntimeLoading = ({
         assetFailure ? (
           <>
             {supportActionError && <p className="ui-alert ui-alert--warning" role="status">{supportActionError}</p>}
-            <button
+            {!['staged','stale-context'].includes(assetResult) && <button
               type="button"
               className="ui-button ui-button--primary"
               onClick={onAssetRecovery}
@@ -429,7 +433,7 @@ const ReadyRuntimeLoading = ({
               aria-describedby={!assetRecoveryEnabled || !isOnline ? 'admin-asset-recovery-disabled' : undefined}
             >
               Actualizar archivos de Lanzo POS
-            </button>
+            </button>}
             {(!assetRecoveryEnabled || !isOnline) && (
               <p
                 className="app-boot-recovery__note"
@@ -463,6 +467,7 @@ const ReadyRuntimeLoading = ({
           </>
         )
       )}
+      {error && <StartupRecoveryLink />}
       {error && !isRecovering && (
         <details className="app-boot-recovery__support">
           <summary>Detalles del problema y opciones de soporte</summary>
@@ -511,9 +516,17 @@ export default function PosApplicationBootstrap({
 }) {
   const recovery = useDatabaseRecoveryState();
   const [ReadyApplication, setReadyApplication] = useState(null);
+  useLayoutEffect(() => {
+    if (!ReadyApplication || recovery.status !== DATABASE_RECOVERY_STATUS.READY) return;
+    return window.lanzoWhenUsable?.(() => {
+      completeStartupRecovery();
+    });
+  }, [ReadyApplication, completeStartupRecovery, recovery.status]);
+
   const readyRuntimeSafetyRef = useRef(null);
   const [readyRuntimeError, setReadyRuntimeError] = useState(null);
   const [isRecoveringRuntime, setIsRecoveringRuntime] = useState(false);
+  const [assetResult, setAssetResult] = useState(null);
   const [supportActionError, setSupportActionError] = useState('');
   const [copiedSupportReport, setCopiedSupportReport] = useState(false);
   const [isOnline, setIsOnline] = useState(() => globalThis.navigator?.onLine !== false);
@@ -549,6 +562,7 @@ export default function PosApplicationBootstrap({
   useEffect(() => {
     let active = true;
 
+    window.lanzoBoot?.('database');
     startInitialDatabasePreparation({
       databaseRuntime,
       cleanupDevelopmentServiceWorkers
@@ -573,7 +587,7 @@ export default function PosApplicationBootstrap({
     activatePosReadyRuntime(loadReadyRuntime)
       .then((runtime) => {
         if (!active) return;
-        completeStartupRecovery();
+        window.lanzoBoot?.('runtime');
         readyRuntimeSafetyRef.current = runtime;
         setReadyApplication(() => runtime.ReadyApplication);
         setReadyRuntimeError(null);
@@ -597,9 +611,13 @@ export default function PosApplicationBootstrap({
         try {
           const result = await recoverStartup({ error, isContextCurrent });
           if (!active) return;
-          if (result?.status !== 'reloading') setIsRecoveringRuntime(false);
+          if (result?.status !== 'reloading') {
+            setAssetResult(isContextCurrent() ? result?.status : 'stale-context');
+            setIsRecoveringRuntime(false);
+          }
         } catch (recoveryError) {
           if (!active) return;
+          setSupportActionError(describeRecoveryResult('unavailable'));
           Logger.error('[Boot] Falló la recuperación del runtime administrativo.', recoveryError);
           setIsRecoveringRuntime(false);
         }
@@ -626,14 +644,19 @@ export default function PosApplicationBootstrap({
     }
 
     setIsRecoveringRuntime(true);
+    setSupportActionError('');
     try {
       const result = await recoverStartup({
         error: readyRuntimeError,
         force: true,
         isContextCurrent
       });
-      if (result?.status !== 'reloading') setIsRecoveringRuntime(false);
+      if (result?.status !== 'reloading') {
+        setAssetResult(isContextCurrent() ? result?.status : 'stale-context');
+        setIsRecoveringRuntime(false);
+      }
     } catch (recoveryError) {
+      setSupportActionError(describeRecoveryResult('unavailable'));
       Logger.error('[Boot] No se pudo forzar la recuperación del runtime administrativo.', recoveryError);
       setIsRecoveringRuntime(false);
     }
@@ -773,9 +796,10 @@ export default function PosApplicationBootstrap({
               onSendSupport={sendSupportReport}
               onCopySupport={() => { void copySupportReport(); }}
               copied={copiedSupportReport}
-              supportActionError={supportActionError}
+              assetResult={assetResult}
+              supportActionError={supportActionError || (assetResult && describeRecoveryResult(assetResult))}
               isOnline={isOnline}
-                assetRecoveryEnabled={runtimeRecoveryContextGuardRef.current?.() !== false}
+              assetRecoveryEnabled={runtimeRecoveryContextGuardRef.current?.() !== false}
               canRetryStart={canRetryAdministrativeStart()}
             />
           )}

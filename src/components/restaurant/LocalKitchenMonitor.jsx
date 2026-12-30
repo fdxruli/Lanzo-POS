@@ -1,3 +1,4 @@
+import { operationalSurface } from '../../pwa/bootSurface';
 import { usePublishBotScreen } from '../../hooks/useBotScreenContext';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Clock, Flame, CheckCircle, History, RefreshCw, ChefHat, UtensilsCrossed, User, Store, AlertTriangle, StickyNote, X } from 'lucide-react';
@@ -215,7 +216,7 @@ export default function LocalKitchenMonitor() {
   ];
 
   return (
-    <div className="kds-container mode-local">
+    <div ref={isLoading ? undefined : operationalSurface} className="kds-container mode-local">
       <audio ref={audioPlayer} src={NOTIFICATION_SOUND} />
       <KdsCommandCenter metrics={localMetrics} tabs={localTabs} onRefresh={fetchOrders} isLoading={isLoading} />
       <ProductionSummary items={productionSummary} />

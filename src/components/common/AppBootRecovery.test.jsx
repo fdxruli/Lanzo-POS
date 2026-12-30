@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   bootstrapBusy: false,
   initialize: vi.fn(),
   check: { status: 'idle' },
-  worker: { waiting: false, reloadDeferred: false },
+  worker: { waiting: false, waitingId: null, reloadDeferred: false },
   checkListeners: new Set(),
   workerListeners: new Set(),
   requestCheck: vi.fn(),
@@ -55,7 +55,7 @@ vi.mock('../../services/support/supportContact', () => ({
 import AppBootRecovery from './AppBootRecovery';
 
 const publishCheck = status => {
-  h.check = { status };
+  h.check = typeof status === 'string' ? { status } : status;
   h.checkListeners.forEach(listener => listener());
 };
 
@@ -66,7 +66,7 @@ describe('recuperación de inicio de Lanzo POS', () => {
     h.persisted = false;
     h.bootstrapBusy = false;
     h.check = { status: 'idle' };
-    h.worker = { waiting: false, reloadDeferred: false };
+    h.worker = { waiting: false, waitingId: null, reloadDeferred: false };
     h.checkListeners.clear();
     h.workerListeners.clear();
     vi.clearAllMocks();
@@ -91,10 +91,11 @@ describe('recuperación de inicio de Lanzo POS', () => {
 
   it('permite comprobar versiones con el reinicio bloqueado sin aplicar cambios', async () => {
     h.pending = true;
-    h.worker = { waiting: true, reloadDeferred: false };
+    h.worker = { waiting: true, waitingId: 'build-b', reloadDeferred: false };
     h.requestCheck.mockImplementation(async () => {
-      publishCheck('available');
-      return { status: 'available' };
+      const result = { status: 'waiting', workerStatus: 'waiting', waitingBuildId: 'build-b', workerIdentityVerified: true };
+      publishCheck(result);
+      return result;
     });
     render(<AppBootRecovery initializeApp={h.initialize} />);
     expect(screen.getByRole('button', { name: 'Reintentar inicio' })).toBeDisabled();
@@ -104,19 +105,53 @@ describe('recuperación de inicio de Lanzo POS', () => {
     expect(h.webReload).not.toHaveBeenCalled();
   });
 
+  it('deja comprobar una espera sin identidad y no ofrece activarla', async () => {
+    h.worker = { waiting: true, waitingId: null, reloadDeferred: false };
+    h.requestCheck.mockImplementation(async () => {
+      const result = { status: 'waiting-unverified', workerStatus: 'waiting-unidentified', waitingBuildId: null, workerIdentityVerified: false };
+      publishCheck(result);
+      return result;
+    });
+    render(<AppBootRecovery initializeApp={h.initialize} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Comprobar actualización' }));
+    await waitFor(() => expect(screen.getByText(/no pudimos confirmar su identidad/i)).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Comprobar actualización' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Actualizar ahora' })).not.toBeInTheDocument();
+    expect(h.activate).not.toHaveBeenCalled();
+  });
+
+  it('finishes the verified deferred controller before a newer waiting build', async () => {
+    h.worker = { waiting: true, waitingId: 'build-c', reloadDeferred: true, updateId: 'build-b' };
+    h.requestCheck.mockImplementation(async () => {
+      const result = {
+        status: 'pending', workerStatus: 'waiting', waitingBuildId: 'build-c',
+        controllerBuildId: 'build-b', workerIdentityVerified: true,
+      };
+      publishCheck(result);
+      return result;
+    });
+    h.activate.mockResolvedValue(true);
+    render(<AppBootRecovery initializeApp={h.initialize} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Comprobar actualización' }));
+    const apply = await screen.findByRole('button', { name: 'Actualizar ahora' });
+    fireEvent.click(apply);
+    await waitFor(() => expect(h.activate).toHaveBeenCalledWith('build-b'));
+  });
+
   it('aplica una versión disponible solo por acción explícita y guard seguro', async () => {
-    h.worker = { waiting: true, reloadDeferred: false };
+    h.worker = { waiting: true, waitingId: 'build-b', reloadDeferred: false };
     h.activate.mockResolvedValue(true);
     h.requestCheck.mockImplementation(async () => {
-      publishCheck('available');
-      return { status: 'available' };
+      const result = { status: 'waiting', workerStatus: 'waiting', waitingBuildId: 'build-b', workerIdentityVerified: true };
+      publishCheck(result);
+      return result;
     });
     render(<AppBootRecovery initializeApp={h.initialize} />);
     fireEvent.click(screen.getByRole('button', { name: 'Comprobar actualización' }));
     const apply = await screen.findByRole('button', { name: 'Actualizar ahora' });
     expect(h.activate).not.toHaveBeenCalled();
     fireEvent.click(apply);
-    await waitFor(() => expect(h.activate).toHaveBeenCalledOnce());
+    await waitFor(() => expect(h.activate).toHaveBeenCalledWith('build-b'));
   });
 
   it('ofrece diagnóstico seguro y soporte aun sin acceso al POS', async () => {

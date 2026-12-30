@@ -1,3 +1,4 @@
+import { operationalSurface } from '../../pwa/bootSurface';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   getLoyaltyProgramPolicy,
@@ -992,7 +993,7 @@ export default function PharmacyWalletSettings({ licenseKey, contextKey = licens
   const budgetZone = typeof state.metrics?.budget_timezone === 'string' ? state.metrics.budget_timezone.trim() : '';
   const businessZone = typeof state.metrics?.business_timezone === 'string' ? state.metrics.business_timezone.trim() : '';
   return (
-    <section className="ui-card pharmacy-wallet-settings" aria-labelledby="pharmacy-wallet-title">
+    <section ref={operationalSurface} className="ui-card pharmacy-wallet-settings" aria-labelledby="pharmacy-wallet-title">
       <div className="pharmacy-wallet-settings__header">
         <div>
           <h3 id="pharmacy-wallet-title">Monedero de farmacia</h3>

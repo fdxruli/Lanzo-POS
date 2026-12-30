@@ -626,8 +626,13 @@ describe('ECOM.PUBLIC.SOCIAL.PREVIEW prebuilt deployment architecture', () => {
     ]);
     const adminConfig = JSON.parse(adminConfigSource);
     expect(adminConfig.rewrites).not.toContainEqual({ source: '/(.*)', destination: '/index.html' });
+    for (const [index, source] of ['/conoce-lanzo/recuperacion', '/conoce-lanzo/recuperacion/'].entries()) {
+      expect(adminConfig.rewrites[index]).toEqual({ source, destination: '/recovery.html' });
+      expect(adminConfig.headers.find(rule => rule.source === source)?.headers)
+        .toContainEqual({ key: 'Cache-Control', value: 'no-store, max-age=0' });
+    }
     expect(adminConfig.rewrites).toContainEqual({
-      source: '/((?!assets/|build-info\\.json$|sw\\.js$|workbox-[^/]+\\.js$|manifest\\.webmanifest$|registerSW\\.js$|pwa-192x192\\.png$|pwa-512x512\\.png$|logIcon\\.svg$).*)',
+      source: '/((?!assets/|recovery\\.html$|conoce-lanzo/recuperacion/?$|build-info\\.json$|sw\\.js$|workbox-[^/]+\\.js$|manifest\\.webmanifest$|registerSW\\.js$|pwa-192x192\\.png$|pwa-512x512\\.png$|logIcon\\.svg$).*)',
       destination: '/index.html',
     });
     expect(outputAudit).toContain('adminPwaPresent');

@@ -1,3 +1,4 @@
+import { authSurface, protectedSurface } from '../../pwa/bootSurface';
 import { useState } from 'react';
 import { ShieldPlus } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -146,7 +147,7 @@ export default function AdminEnrollmentModal({
           </div>
         </div>
         <p>Esta contraseña es para administrar Lanzo. No es un PIN de respaldo ni sustituye la clave de tu licencia.</p>
-        <form onSubmit={submit} className="admin-auth-form admin-auth-form--enrollment" aria-busy={loading}>
+        <form ref={embedded ? undefined : loading ? protectedSurface : authSurface} onSubmit={submit} className="admin-auth-form admin-auth-form--enrollment" aria-busy={loading}>
           {requiresInvitation && (
             <label>
               Código de primera configuración

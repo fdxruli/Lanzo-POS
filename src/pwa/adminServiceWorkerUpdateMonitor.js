@@ -8,7 +8,11 @@ let activeUpdateCheckPromise = null;
 let registrationUpdatePromise = null;
 let lastUpdateCheckAt = null;
 let stopActiveMonitor = null;
-let snapshot = { status: 'idle', publishedBuild: null, checkedAt: null };
+let snapshot = {
+  status: 'idle', publishedBuild: null, checkedAt: null,
+  documentStatus: 'unknown', workerStatus: 'unknown',
+  documentVerified: false, installationVerified: false, workerIdentityVerified: false,
+};
 const listeners = new Set();
 export const getAdminUpdateCheckState = () => snapshot;
 export const subscribeAdminUpdateCheck = (listener) => {
@@ -62,15 +66,24 @@ export function requestAdminServiceWorkerUpdateCheck({
 } = {}) {
   if (activeUpdateCheckPromise) return activeUpdateCheckPromise;
   if (navigatorTarget?.onLine === false) {
-    publish({ status: 'offline' });
-    return Promise.resolve({ status: 'offline' });
+    const result = {
+      status: 'offline', documentStatus: 'unknown', workerStatus: 'unknown',
+      documentVerified: false, installationVerified: false, workerIdentityVerified: false,
+      publishedBuild: null, checkedAt: null, waitingBuildId: null, controllerBuildId: null,
+    };
+    publish(result);
+    return Promise.resolve(result);
   }
   const checkedAt = Number(now());
   if (!force && lastUpdateCheckAt !== null && checkedAt - lastUpdateCheckAt < throttleMs) {
     return Promise.resolve({ status: 'throttled' });
   }
   lastUpdateCheckAt = checkedAt;
-  publish({ status: 'checking' });
+  publish({
+    status: 'checking', documentStatus: 'unknown', workerStatus: 'unknown',
+    documentVerified: false, installationVerified: false, workerIdentityVerified: false,
+    publishedBuild: null, checkedAt: null, waitingBuildId: null, controllerBuildId: null,
+  });
   const abort = new AbortController();
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -102,22 +115,60 @@ export function requestAdminServiceWorkerUpdateCheck({
       await waitForInstallation(registration, abort.signal);
     }
     if (abort.signal.aborted) throw new Error('check-timeout');
-    await refreshAdminServiceWorkerBuild();
+    await refreshAdminServiceWorkerBuild({ runningBuildId });
     if (abort.signal.aborted) throw new Error('check-timeout');
     setAdminPublishedBuild(build, runningBuildId);
     const worker = getAdminServiceWorkerState();
-    const status = worker.reloadDeferred ? 'pending'
-      : (registration?.waiting || build.buildId !== runningBuildId) ? 'available' : 'current';
-    let completed = false;
+    const serviceWorker = navigatorTarget?.serviceWorker;
+    const controller = serviceWorker?.controller || null;
+    const documentStatus = build.buildId === runningBuildId ? 'current' : 'outdated';
+    let workerStatus;
+    if (!serviceWorker) workerStatus = 'unsupported';
+    else if (registration?.installing?.state === 'installing' || worker.installing) workerStatus = 'installing';
+    else if (registration?.waiting || worker.waiting) workerStatus = worker.waitingId ? 'waiting' : 'waiting-unidentified';
+    else if (!controller) workerStatus = registration?.active ? 'activation-pending' : 'uncontrolled';
+    else if (!worker.controllerId) workerStatus = 'unidentified';
+    else if (worker.controllerId !== runningBuildId) workerStatus = 'different';
+    else workerStatus = 'current';
+
+    let status;
+    if (worker.reloadDeferred) status = 'pending';
+    else if (workerStatus === 'waiting') status = 'waiting';
+    else if (workerStatus === 'waiting-unidentified') status = 'waiting-unverified';
+    else if (workerStatus === 'installing') status = 'installing';
+    else if (workerStatus === 'unsupported') status = documentStatus === 'outdated' ? 'available' : 'current';
+    else if (workerStatus === 'activation-pending') status = 'activation-pending';
+    else if (workerStatus === 'uncontrolled') status = 'uncontrolled';
+    else if (workerStatus === 'unidentified') status = 'unverified';
+    else if (workerStatus === 'different') status = 'controller-different';
+    else status = documentStatus === 'outdated' ? 'available' : 'current';
+
+    let documentVerified = false;
     try {
       const storage = globalThis.window?.sessionStorage;
-      completed = status === 'current' && storage?.getItem('lanzo:update-target') === runningBuildId;
-      if (completed) storage.removeItem('lanzo:update-target');
+      documentVerified = globalThis.window?.lanzoVerifiedBuild === runningBuildId
+        && storage?.getItem('lanzo:update-target') === runningBuildId;
+      if (documentVerified) storage.removeItem('lanzo:update-target');
     } catch { /* Receipt is optional, build comparison remains authoritative. */ }
-    return { status, publishedBuild: build, checkedAt, completed };
+    return {
+      status, publishedBuild: build, checkedAt, documentStatus, workerStatus,
+      documentVerified, installationVerified: workerStatus === 'current',
+      waitingBuildId: workerStatus === 'waiting' ? worker.waitingId : null,
+      controllerBuildId: worker.controllerId || null,
+      workerIdentityVerified: workerStatus === 'waiting'
+        ? Boolean(worker.waitingId)
+        : ['current', 'different'].includes(workerStatus) && Boolean(worker.controllerId),
+    };
   };
   const promise = Promise.race([check(), timeout])
-    .catch(() => ({ status: navigatorTarget?.onLine === false ? 'offline' : 'error' }))
+    .catch(() => {
+      return ({
+      status: navigatorTarget?.onLine === false ? 'offline' : 'error',
+      documentStatus: 'unknown', workerStatus: 'unknown',
+      documentVerified: false, installationVerified: false, workerIdentityVerified: false,
+      publishedBuild: null, checkedAt: null, waitingBuildId: null, controllerBuildId: null,
+      });
+    })
     .then(result => { publish(result); return result; })
     .finally(() => { clearTimeout(timer); if (activeUpdateCheckPromise === promise) activeUpdateCheckPromise = null; });
   activeUpdateCheckPromise = promise;
@@ -170,6 +221,11 @@ export function resetAdminServiceWorkerUpdateMonitorForTests() {
   activeUpdateCheckPromise = null;
   registrationUpdatePromise = null;
   lastUpdateCheckAt = null;
-  snapshot = { status: 'idle', publishedBuild: null, checkedAt: null };
+  snapshot = {
+    status: 'idle', publishedBuild: null, checkedAt: null,
+    documentStatus: 'unknown', workerStatus: 'unknown',
+    documentVerified: false, installationVerified: false, workerIdentityVerified: false,
+    waitingBuildId: null, controllerBuildId: null,
+  };
   listeners.clear();
 }

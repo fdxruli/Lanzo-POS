@@ -1,3 +1,4 @@
+import { authSurface, protectedSurface, recoverySurface } from '../../pwa/bootSurface';
 import { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowLeft, KeyRound, LockKeyhole, LogIn, WifiOff } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -290,7 +291,7 @@ export default function StaffLoginModal() {
             )}
             <button
               type="button"
-              className="ui-button ui-button--primary staff-login-submit"
+              ref={recoverySurface} className="ui-button ui-button--primary staff-login-submit"
               onClick={retrySessionVerification}
               disabled={isLoading || isLoggingOut || !isOnline}
             >
@@ -298,11 +299,11 @@ export default function StaffLoginModal() {
             </button>
           </div>
         ) : (
-        <form onSubmit={handleSubmit} className="staff-login-form" aria-busy={isLoading || isLoggingOut}>
+        <form ref={isLoading || isLoggingOut || !isOnline ? protectedSurface : undefined} onSubmit={handleSubmit} className="staff-login-form" aria-busy={isLoading || isLoggingOut}>
           <div className="staff-login-field form-group">
             <label className="form-label" htmlFor="staff-username">Usuario</label>
             <input
-              id="staff-username"
+              ref={authSurface} id="staff-username"
               className="form-input"
               value={username}
               onChange={(event) => setUsername(event.target.value)}

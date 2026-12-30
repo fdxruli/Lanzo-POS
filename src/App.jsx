@@ -1,5 +1,6 @@
 import { startAdminResumeChecks } from './pwa/adminResumeChecks';
-import { useEffect, lazy, Suspense, useState } from 'react';
+import { useActorRuntimeSnapshot } from './services/auth/useActorRuntimeSnapshot';
+import { useLayoutEffect, useEffect, lazy, Suspense, useState } from 'react';
 import { Routes, Route, useLocation } from 'react-router-dom';
 import { useAppStore } from './store/useAppStore';
 import ErrorBoundary from './components/common/ErrorBoundary';
@@ -87,6 +88,7 @@ const lazyRetry = (importFn, componentName = 'Component') => (
             error={error}
             isContextCurrent={isContextCurrent}
             initialRecoveryStatus={staleContext ? 'blocked' : 'action_required'}
+            initialResult={recoveryResult?.status}
             initiallyOffline={offline}
             initiallyStale={staleContext}
           />
@@ -120,7 +122,7 @@ const PageLoader = () => (
 );
 
 function App() {
-  const { pathname } = useLocation();
+  const { pathname, key: routeKey } = useLocation();
   const isNotFoundRoute = isAdminNotFoundPath(pathname);
 
   if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) {
@@ -238,6 +240,22 @@ function App() {
   useEffect(() => startAdminResumeChecks({
     performHealthCheck: (reason) => useAppStore.getState().performSystemHealthCheck(reason)
   }), []);
+
+  const actor = useActorRuntimeSnapshot();
+  const backup = useAppStore(state => state.isBackupLoading);
+  useLayoutEffect(() => {
+    const current = createRecoveryContextGuard();
+    const locationAtMount = window.location.pathname;
+    window.lanzoBoot?.(appStatus === 'ready' ? 'shell' : 'pending');
+    return window.lanzoScope?.(kind => {
+      if (backup) return 'protected';
+      if (window.location.pathname !== locationAtMount || !current() ||
+          useAppStore.getState().appStatus !== appStatus) return false;
+      if (kind === 'operational') return appStatus === 'ready' && actor.status === 'granted';
+      return kind === 'auth' && ['unauthenticated','staff_login_required','admin_login_required',
+        'license_access_required','setup_required','admin_initial_setup_required','admin_enrollment_required'].includes(appStatus);
+    });
+  }, [appStatus, pathname, routeKey, actor.generation, actor.status, backup]);
 
   if (bootTimedOut && appStatus === 'loading') {
     return <AppBootRecovery initializeApp={initializeApp} />;
@@ -383,7 +401,7 @@ function App() {
       );
 
     default:
-      return <div>Error al cargar la aplicación.</div>;
+      return <div role="alert">Error al cargar la aplicación. <a href="/conoce-lanzo/recuperacion" target="_blank" rel="noopener">Abrir centro de recuperación</a></div>;
   }
 }
 

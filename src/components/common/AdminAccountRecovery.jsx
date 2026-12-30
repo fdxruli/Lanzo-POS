@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { recoverySurface } from '../../pwa/bootSurface';
 import PasswordField from './PasswordField';
 import PreloginSupportAccess from './PreloginSupportAccess';
 import { redeemPasswordRecovery, recoveryErrorMessage, validRecoveryPassword } from '../../services/auth/adminRecoveryService';
@@ -44,7 +45,7 @@ export default function AdminAccountRecovery({ licenseKey, online, onBack, onRec
   };
 
   return (
-    <section className="admin-account-recovery" aria-labelledby="account-recovery-title">
+    <section ref={recoverySurface} className="admin-account-recovery" aria-labelledby="account-recovery-title">
       <header className="admin-account-recovery__heading">
         <span className="auth-login-step">Acceso administrador</span>
         <h1 id="account-recovery-title" ref={heading} tabIndex={-1}>Recuperar acceso</h1>

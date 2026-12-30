@@ -1,4 +1,5 @@
 import { CHECKOUT_RECOVERY_RESULT_EVENT, isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
+import { operationalSurface } from '../../pwa/bootSurface';
 // src/components/pos/PosPageContent.jsx
 import PropTypes from 'prop-types';
 import ProductMenu from './ProductMenu';
@@ -350,7 +351,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                 </div>
             ))}
 
-            <div className={`pos-page-layout${hasMobileFloatingBar ? ' pos-page-layout--with-floating-bar' : ''}`}>
+            <div ref={data.isLoadingInitialCatalog ? undefined : operationalSurface} className={`pos-page-layout${hasMobileFloatingBar ? ' pos-page-layout--with-floating-bar' : ''}`}>
                 <div className="pos-grid">
                     <ProductMenu
                         products={data.menuVisual}

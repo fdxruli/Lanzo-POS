@@ -1,3 +1,4 @@
+import { protectedSurface } from '../../pwa/bootSurface';
 import { traceTenantRuntime } from '../../services/diagnostics/tenantRuntimeTrace';
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
@@ -87,7 +88,7 @@ export default function NoPermission() {
   };
 
   return (
-    <section className="permission-blocker" role={isVerifyingAccess ? 'status' : 'alert'} aria-labelledby="permission-blocker-title">
+    <section ref={isVerifyingAccess ? undefined : protectedSurface} className="permission-blocker" role={isVerifyingAccess ? 'status' : 'alert'} aria-labelledby="permission-blocker-title">
       <div className="permission-blocker__card">
         <div className="permission-blocker__icon" aria-hidden="true">
           <ShieldX size={28} />

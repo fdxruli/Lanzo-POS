@@ -1,3 +1,4 @@
+import { protectedSurface } from '../pwa/bootSurface';
 import { lazy, Suspense } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { useSettingsAccess, useSettingsActionGuard } from '../services/auth/useSettingsAccess';
@@ -71,7 +72,7 @@ export default function PharmacyLoyaltyPage() {
     return (
       <main className="ui-page pharmacy-loyalty-page" aria-labelledby="pharmacy-loyalty-title">
         <header className="ui-page__header"><h1 className="ui-page__title" id="pharmacy-loyalty-title">Fidelización</h1></header>
-        <section className="ui-card" role="status">
+        <section ref={protectedSurface} className="ui-card" role="status">
           <h2>Monedero de farmacia no disponible</h2>
           <p>Esta sección requiere una licencia Farmacia Pro Cloud vigente y sus capacidades cloud habilitadas.</p>
         </section>

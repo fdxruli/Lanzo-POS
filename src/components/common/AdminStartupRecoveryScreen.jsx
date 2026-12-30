@@ -1,3 +1,5 @@
+import { describeRecoveryResult } from '../../pwa/recoveryResult';
+import StartupRecoveryLink from './StartupRecoveryLink';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import './AdminStartupRecoveryScreen.css';
 
@@ -18,6 +20,7 @@ const SCREEN_COPY = Object.freeze({
 
 export default function AdminStartupRecoveryScreen({
   mode = 'startupError',
+  result,
   onRetry,
 }) {
   const copy = SCREEN_COPY[mode] || SCREEN_COPY.startupError;
@@ -39,9 +42,10 @@ export default function AdminStartupRecoveryScreen({
               : <AlertTriangle size={24} />}
           </span>
           <p className="admin-startup-recovery__eyebrow">Centro de recuperación</p>
-          <h1 id="admin-startup-recovery-title">{copy.title}</h1>
-          <p className="admin-startup-recovery__message">{copy.message}</p>
-          {!recovering && onRetry && (
+          <h1 id="admin-startup-recovery-title">{result === 'staged' ? 'Actualización preparada' : result === 'preserved' ? 'Archivos conservados' : copy.title}</h1>
+          <p className="admin-startup-recovery__message">{result ? describeRecoveryResult(result) : copy.message}</p>
+          <StartupRecoveryLink />
+          {!recovering && !['staged','stale-context','already-attempted'].includes(result) && onRetry && (
             <button
               type="button"
               className="ui-button ui-button--primary admin-startup-recovery__action"

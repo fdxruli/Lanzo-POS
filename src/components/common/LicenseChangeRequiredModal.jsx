@@ -1,3 +1,4 @@
+import { protectedSurface } from '../../pwa/bootSurface';
 // src/components/common/LicenseChangeRequiredModal.jsx
 import { ShieldAlert, KeyRound, MonitorX, RotateCcw } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -97,7 +98,7 @@ export default function LicenseChangeRequiredModal() {
 
   return (
     <div
-      className="license-change-screen"
+      ref={protectedSurface} className="license-change-screen"
       role="dialog"
       aria-modal="true"
       aria-labelledby="license-change-title"

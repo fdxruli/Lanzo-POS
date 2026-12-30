@@ -1,3 +1,4 @@
+import { protectedSurface } from '../../pwa/bootSurface';
 import { useState } from 'react';
 import { AlertTriangle, ShieldCheck } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -32,7 +33,7 @@ export default function LocalTenantMismatchScreen() {
   };
 
   return (
-    <main className="local-tenant-block" role="alert" aria-live="assertive">
+    <main ref={protectedSurface} className="local-tenant-block" role="alert" aria-live="assertive">
       <section className="local-tenant-block__card">
         <div className="local-tenant-block__icon" aria-hidden="true">
           {isOwnershipUnresolved ? <AlertTriangle size={38} /> : <ShieldCheck size={38} />}
