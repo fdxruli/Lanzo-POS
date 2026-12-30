@@ -341,7 +341,19 @@ try {
     activationAttemptsAfterClose += 1;
     await first.evaluate(() => window.qa.store.setState({ updateError: null }));
     await first.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' }).click();
-    await first.waitForFunction(expected => window.qa?.buildId === expected, builds.B.buildId);
+    await first.waitForFunction(expected => window.qa?.buildId === expected
+      || Boolean(window.qa?.store.getState().updateError), builds.B.buildId);
+    const deferredOutcome = await first.evaluate(() => ({
+      buildId: window.qa?.buildId || null,
+      updateError: window.qa?.store.getState().updateError || null,
+      workerState: window.qa?.worker.getAdminServiceWorkerState() || null,
+      storeState: {
+        updateAvailable: window.qa?.store.getState().updateAvailable,
+        updateId: window.qa?.store.getState().updateId
+      }
+    }));
+    assert.equal(deferredOutcome.buildId, builds.B.buildId,
+      `deferred reload did not converge: ${JSON.stringify(deferredOutcome)}`);
     appliedAfterClosingOtherWindow = true;
   }
   record('F: other window prevents activation', {
