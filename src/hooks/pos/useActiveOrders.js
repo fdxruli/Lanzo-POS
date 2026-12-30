@@ -38,7 +38,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { checkoutAttemptFields, clearedCheckoutAttempt, releaseCheckoutWithoutIntent, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
+import { hasBoundDispatchedDirectReview, ownsDurableCheckout, checkoutAttemptFields, clearedCheckoutAttempt, releaseCheckoutWithoutIntent, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -966,21 +966,53 @@ export const useActiveOrders = create(
       }
     },
 
-    reconcileParkedCloudCheckout: async ({ orderId, intentId, actorHandle }) => {
-      const matches = order => isCheckoutPendingReview(order)
-        && order.checkoutFinancialIntentId === intentId
-        && order.checkoutActorKey === actorHandle.actorKey;
-      if (!matches(get().activeOrders.get(orderId))) return false;
-      const { sale, logs } = await db.transaction('r', db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG), async () => ({
-        sale: await db.table(STORES.SALES).get(orderId),
-        logs: await db.table(STORES.TRANSACTION_LOG).filter(log => log?.saleId === orderId).toArray()
-      }));
-      actorHandle.assertCurrent('pos');
+    reconcileParkedCloudCheckout: async ({ orderId, intentId, actorHandle, checkoutAttemptId, assertCurrent }) => {
+      const order = get().activeOrders.get(orderId);
+      const detailed = Boolean(checkoutAttemptId);
+      const result = (outcome, sale) => detailed ? { outcome, sale } : outcome === 'converged';
+      const current = () => {
+        actorHandle.assertCurrent('pos');
+        assertCurrent?.();
+        const active = get().activeOrders.get(orderId);
+        return isCheckoutPendingReview(active) && active.checkoutFinancialIntentId === intentId
+          && active.checkoutActorKey === actorHandle.actorKey && active.checkoutAttemptId === order?.checkoutAttemptId
+          && (!detailed || (ownsDurableCheckout(active, checkoutAttemptId, actorHandle)
+            && active.checkoutFinancialIdempotencyKey === order.checkoutFinancialIdempotencyKey));
+      };
+      if (!current()) return result('stale');
+      const tables = [db.table(STORES.SALES), db.table(STORES.TRANSACTION_LOG)];
+      if (detailed) tables.push(db.table(STORES.FINANCIAL_INTENTS));
+      let proof;
+      try {
+        proof = await db.transaction('r', ...tables, async () => ({
+          sale: await tables[0].get(orderId),
+          logs: await tables[1].filter(log => log?.saleId === orderId).toArray(),
+          intent: await tables[2]?.get(intentId)
+        }));
+      } catch (error) {
+        if (!detailed) throw error;
+        return result(current() ? 'unreadable' : 'stale');
+      }
+      if (!current()) return result('stale');
+      const { sale, logs, intent } = proof;
+      if (detailed) {
+        if (intent?.status !== 'COMPLETED' || intent.projectionStatus !== 'APPLIED'
+          || !hasBoundDispatchedDirectReview(order, intent)
+          || (order.checkoutDirectReviewHashV1 && order.checkoutDirectReviewHashV1 !== intent.requestHash)
+          || (sale?.checkoutAttemptId && sale.checkoutAttemptId !== checkoutAttemptId)
+          || (sale?.checkoutFinancialIntentId && sale.checkoutFinancialIntentId !== intentId)) return result('unverified');
+        if (sale?.cloudSaleId && sale.cloudSaleId !== intent.responsePayload.sale.id) return result('mismatch');
+      }
       if (sale?.sourceMode !== 'cloud_committed'
-        || !hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)
-        || !matches(get().activeOrders.get(orderId))) return false;
-      await get().removeOrder(orderId);
-      return true;
+        || !hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)) return result('unreadable');
+      try {
+        const removed = await get().removeOrder(orderId);
+        actorHandle.assertCurrent('pos');
+        return result(removed?.success && !get().activeOrders.has(orderId) ? 'converged' : 'pending', sale);
+      } catch (error) {
+        if (!detailed) throw error;
+        return result(current() ? 'pending' : 'stale');
+      }
     },
 
     discardTableEditSession: async (orderId, expectedOrder) => {

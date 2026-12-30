@@ -64,7 +64,7 @@ const financialProjectionFaultTrace = {
   }
 };
 await build({
-  configFile: false, plugins: [localResponseFault, financialProjectionFaultTrace, react()], root: resolve('scripts/qa/financial-checkout'), envFile: false,
+  configFile: false, worker: { format: 'es' }, plugins: [localResponseFault, financialProjectionFaultTrace, react()], root: resolve('scripts/qa/financial-checkout'), envFile: false,
   define: { 'import.meta.env.VITE_SUPABASE_URL': JSON.stringify('http://127.0.0.1:9'),
     'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('synthetic-local-key'),
     'import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES': JSON.stringify('true') },
@@ -111,6 +111,8 @@ let browser;
 try {
   const { chromium } = await import(pathToFileURL(process.env.FINANCIAL_QA_PLAYWRIGHT).href);
   browser = await chromium.launch({ executablePath: process.env.FINANCIAL_QA_CHROMIUM });
+  await (await import('./guided-recovery.mjs')).runGuidedRecovery({ browser, origin, output });
+  if (process.env.GUIDED_ONLY !== 'true') {
   for (const [profile, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 390, height: 844 } })) {
     const context = await browser.newContext({ viewport, isMobile: profile === 'mobile', hasTouch: profile === 'mobile' });
     await context.route(url => url.origin !== origin, route => route.abort());
@@ -584,6 +586,7 @@ try {
   }
 
   if (scenarioFailures.length) throw new AggregateError(scenarioFailures.map(message => new Error(message)), scenarioFailures.join('; '));
+  }
 } finally {
   await writeFile(join(output, 'offline-browser-evidence.json'), JSON.stringify(evidence, null, 2));
   await writeFile(join(output, 'local-uncertain-checkout-evidence.json'), JSON.stringify(recovery, null, 2));

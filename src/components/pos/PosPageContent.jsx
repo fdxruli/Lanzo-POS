@@ -1,3 +1,6 @@
+import { checkoutFolio } from '../../hooks/pos/checkoutRecoveryStatus';
+import { Link } from 'react-router-dom';
+import { ADMIN_ROUTE_PATHS } from '../../router/adminRoutePaths';
 import { CHECKOUT_RECOVERY_RESULT_EVENT, isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
 import { operationalSurface } from '../../pwa/bootSurface';
 // src/components/pos/PosPageContent.jsx
@@ -41,6 +44,8 @@ const mergeCheckoutRecoveryNotice = (current, notice) => {
     const key = checkoutNoticeKey(notice);
     const prior = current.find(item => checkoutNoticeKey(item) === key);
     if (prior?.state === 'confirmed' && notice.state !== 'confirmed') return current;
+    if (prior?.financialStatus === 'COMPLETED' && notice.state !== 'confirmed'
+        && notice.financialStatus !== 'COMPLETED') return current;
     const retained = current.filter(item => checkoutNoticeKey(item) !== key);
     return [...retained, notice];
 };
@@ -136,7 +141,8 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     ));
     const [isInitializing, setIsInitializing] = useState(true);
     const [checkoutRecoveryNotices, setCheckoutRecoveryNotices] = useState([]);
-    const [checkoutRecoveryCheckingContext, setCheckoutRecoveryCheckingContext] = useState(null);
+    const reviewOrders = useActiveOrders(state => state.activeOrders);
+    const focusTarget = useRef(null);
     const [checkoutRecoveryError, setCheckoutRecoveryError] = useState(null);
     const recoverInterruptedCheckoutsRef = useRef(actions.recoverInterruptedCheckouts);
     recoverInterruptedCheckoutsRef.current = actions.recoverInterruptedCheckouts;
@@ -275,7 +281,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
             }
 
             if (!isCurrent() || typeof recoverInterruptedCheckoutsRef.current !== 'function') return;
-            setCheckoutRecoveryCheckingContext(contextIdentity);
+
             try {
                 const summary = await recoverInterruptedCheckoutsRef.current({ reason: 'pos-restore' });
                 if (!isCurrent() || !summary) return;
@@ -293,8 +299,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                         ? 'Cambió la sesión durante la verificación. La revisión permanece protegida.'
                         : 'No se pudo completar la verificación. La revisión permanece protegida; puedes volver a intentarlo.'
                 });
-            } finally {
-                if (isCurrent()) setCheckoutRecoveryCheckingContext(null);
+
             }
         };
 
@@ -316,6 +321,26 @@ const PosPageContent = ({ data, ui, actions, features }) => {
         return () => window.removeEventListener(CHECKOUT_RECOVERY_RESULT_EVENT, onCheckoutRecoveryResult);
     }, [actorContextIdentity]);
 
+    const { closeMobileCart } = ui;
+    const mobileReview = useRef(null);
+    const focusAfterClose = useRef(false);
+    useEffect(() => {
+        if (!ui.isMobileCartOpen) {
+            mobileReview.current = null;
+            if (focusAfterClose.current) focusTarget.current?.focus();
+            focusAfterClose.current = false;
+            return;
+        }
+        const target = mobileReview.current;
+        if (target && target.contextIdentity === actorContextIdentity && !reviewOrders.has(target.orderId)
+            && !ui.activeModal && checkoutRecoveryNotices.some(item =>
+                checkoutNoticeKey(item) === checkoutNoticeKey(target) && item.state === 'confirmed')) {
+            mobileReview.current = null;
+            focusAfterClose.current = true;
+            closeMobileCart();
+        }
+    }, [actorContextIdentity, checkoutRecoveryNotices, reviewOrders, ui.isMobileCartOpen, ui.activeModal, closeMobileCart]);
+
     if (isInitializing) {
         return (
             <div style={{ padding: '24px', textAlign: 'center', color: '#999' }}>
@@ -325,7 +350,16 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     }
 
     const openTablesShortcutTotal = data.activeTablesCount + data.kitchenRejectedOpenCount;
-    const hasMobileFloatingBar = (features.hasTables && openTablesShortcutTotal > 0) || data.totalItemsCount > 0;
+    const protectedCart = currentOrder?.isLockedForCheckout && isDirectCheckoutDraft(currentOrder);
+    const selected = item => item?.orderId === currentOrder?.id && item?.checkoutAttemptId === currentOrder?.checkoutAttemptId
+        && item?.contextIdentity === actorContextIdentity;
+    const checking = data.checking?.context === actorContextIdentity && data.checking.orderId === currentOrder?.id
+        && data.checking.attemptId === currentOrder?.checkoutAttemptId ? data.checking : null;
+    const recovery = { checking, notice: checkoutRecoveryNotices.find(selected) };
+    const visible = Array.from(reviewOrders.values()).filter(order =>
+        !isForeignDirectCheckoutReview(order, actorRuntimeController.getState().actorKey)
+        && (!features.hasTables || isDirectCheckoutDraft(order)));
+    const hasMobileFloatingBar = protectedCart || (features.hasTables && openTablesShortcutTotal > 0) || data.totalItemsCount > 0;
     const blockUnsupportedEcommerceAction = () => showMessageModal(
         'Este pedido online solo permite resolver inventario y cobrar.',
         null,
@@ -335,10 +369,9 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     return (
         <>
             <ActiveOrderControls directRecoveryOnly={features.hasTables} />
-            {checkoutRecoveryCheckingContext === actorContextIdentity && checkoutRecoveryNotices.every(notice => notice.contextIdentity !== actorContextIdentity)
-                && <div role="status" aria-live="polite" data-checkout-recovery-state="checking" style={{ padding: '8px 16px', color: '#7a4b00' }}>Verificando pedidos interrumpidos…</div>}
+            <div ref={focusTarget} tabIndex={-1} aria-label="Estado de los pedidos">
             {checkoutRecoveryError?.contextIdentity === actorContextIdentity && (
-                <div role="status" aria-live="polite" data-checkout-recovery-state="protected" style={{ padding: '8px 16px', color: '#7a4b00' }}>
+                <div role="status" aria-live="polite" data-checkout-recovery-state="protected" style={{ padding: '8px 16px', color: 'var(--ui-text-strong)' }}>
                     {checkoutRecoveryError.text}
                 </div>
             )}
@@ -346,10 +379,21 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                 <div key={checkoutNoticeKey(notice)} role="status" aria-live="polite"
                     data-checkout-recovery-state={notice.state} data-checkout-order-id={notice.orderId}
                     data-checkout-attempt-id={notice.checkoutAttemptId}
-                    style={{ padding: '8px 16px', color: notice.state === 'protected' ? '#7a4b00' : '#315b35' }}>
-                    {notice.message}
+                    className="pos-recovery">
+                    {notice.state === 'protected' && visible.map((order, index) =>
+                        order.id === notice.orderId && order.checkoutAttemptId === notice.checkoutAttemptId
+                            ? <strong key={order.id}>Pedido {index + 1} · {checkoutFolio(order)}</strong> : null)}
+                    <span>{notice.message}</span>
+                    {notice.state === 'confirmed' && <>
+                        {data.canReadHistory && <Link to={'/' + ADMIN_ROUTE_PATHS.sales}>Ver historial y comprobantes</Link>}
+                        <button type="button" aria-label="Cerrar confirmación" onClick={() => {
+                            focusTarget.current?.focus();
+                            setCheckoutRecoveryNotices(items => items.filter(item => item !== notice));
+                        }}>Cerrar</button>
+                    </>}
                 </div>
             ))}
+            </div>
 
             <div ref={data.isLoadingInitialCatalog ? undefined : operationalSurface} className={`pos-page-layout${hasMobileFloatingBar ? ' pos-page-layout--with-floating-bar' : ''}`}>
                 <div className="pos-grid">
@@ -382,7 +426,7 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                     />
                     <div className={`pos-summary-stack${features.hasTables ? ' pos-summary-stack--restaurant' : ''}${isEcommerceDraft ? ' pos-summary-stack--ecommerce' : ''}`}>
                         <OrderSummary
-                            checkoutPresentation={data.checkoutPresentation}
+                            recovery={recovery} checkoutPresentation={data.checkoutPresentation}
                             onOpenPayment={actions.handleInitiateCheckout}
                             onOpenSplit={isEcommerceDraft ? blockUnsupportedEcommerceAction : actions.handleOpenSplitBill}
                             onOpenLayaway={isEcommerceDraft ? blockUnsupportedEcommerceAction : actions.handleInitiateLayaway}
@@ -406,18 +450,22 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                 </div>
             </div>
 
-            <PosFloatingBar
+            <PosFloatingBar protectedCart={Boolean(protectedCart)}
                 hasTables={features.hasTables}
                 activeTablesCount={data.activeTablesCount}
                 kitchenRejectedOpenCount={data.kitchenRejectedOpenCount}
                 totalItemsCount={data.totalItemsCount}
                 total={data.total}
                 onOpenTables={() => ui.openModal('tables')}
-                onOpenCart={ui.openMobileCart}
+                onOpenCart={() => {
+                    mobileReview.current = protectedCart ? { contextIdentity: actorContextIdentity,
+                        orderId: currentOrder.id, checkoutAttemptId: currentOrder.checkoutAttemptId } : null;
+                    ui.openMobileCart();
+                }}
             />
 
             <MobilePosCart
-                checkoutPresentation={data.checkoutPresentation}
+                recovery={recovery} checkoutPresentation={data.checkoutPresentation}
                 isOpen={ui.isMobileCartOpen}
                 checkoutModalOwner={data.checkoutModalOwner}
                 onClose={ui.closeMobileCart}

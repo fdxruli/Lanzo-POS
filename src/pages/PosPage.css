@@ -407,3 +407,31 @@
     transition: none !important;
   }
 }
+
+.pos-recovery {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    padding: .5rem 1rem;
+    color: var(--ui-text-strong);
+    background: var(--ui-surface);
+    overflow-wrap: anywhere;
+}
+.pos-recovery :is(button,a) {
+    display: inline-flex;
+    align-items: center;
+    color: inherit;
+    min-height: 44px;
+    padding-inline: .75rem;
+    text-decoration: underline;
+}
+.checkout-protected-notice {
+    min-height: 0;
+    flex-shrink: 1;
+    overflow: auto;
+}
+.checkout-protected-notice summary {
+    cursor: pointer;
+    padding-block: 12px;
+}

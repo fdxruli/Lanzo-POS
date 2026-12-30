@@ -60,12 +60,12 @@ import { runTrackedActorOperationWithHandle, getActorCheckoutOwnerships, registe
 const order = { id: 'order-a', items: [{ id: 'p', quantity: 1, price: 20 }], total: 20,
   isSaved: true, createdAt: '2026-08-30T00:00:00.000Z' };
 const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false, initialActiveModal = null,
-  activeOrderId = order.id, abrirCaja, asegurarCajaAbierta } = {}) => {
+  activeOrderId = order.id, refreshOutOfStock = vi.fn(), abrirCaja, asegurarCajaAbierta } = {}) => {
   const modal = { activeModal: initialActiveModal, openModal: vi.fn(), closeModal: vi.fn() };
   return { modal, ...renderHook(() => usePosCheckout({
     pos: { activeOrderId, order: order.items, verifySessionIntegrity, abrirCaja, asegurarCajaAbierta },
     posSearch: { menuVisual: [{ id: 'p', price: 20, cost: 8, stock: 10, trackStock: false,
-      ...(hasLabFields ? { requiresPrescription: true } : {}) }], refreshOutOfStock: vi.fn() }, modal,
+      ...(hasLabFields ? { requiresPrescription: true } : {}) }], refreshOutOfStock }, modal,
     mobileCart: { closeCart: vi.fn() }, prescription: { setTempPrescriptionData: vi.fn(), setPrescriptionItems: vi.fn() },
     features: { hasLabFields }, fetchActiveTablesCount: vi.fn()
   })) };
@@ -976,12 +976,6 @@ it.each(['automatic', 'manual'])(
 
   const hook = mount();
   let firstRecovery;
-  if (recoveryMode === 'manual') {
-    await act(async () => {
-      await expect(hook.result.current.handleInitiateCheckout())
-        .resolves.toMatchObject({ success: false, code: 'CHECKOUT_BLOCKED_REQUIRES_REVIEW' });
-    });
-  }
   await act(async () => {
     firstRecovery = recoveryMode === 'automatic'
       ? hook.result.current.recoverInterruptedCheckouts({ reason: 'projection-test' })
@@ -989,6 +983,13 @@ it.each(['automatic', 'manual'])(
     await Promise.resolve();
   });
   await waitFor(() => expect(coordinated).toHaveLength(1), { timeout: 2000 });
+  if (recoveryMode === 'manual') {
+    expect(hook.result.current.handleInitiateCheckout()).toBe(firstRecovery);
+    expect(hook.result.current.checking?.attemptId).toBe(lockedA.checkoutAttemptId);
+    expect((await db.sales.get(order.id)).checkoutParkedAttemptId).toBe(lockedA.checkoutAttemptId);
+    expect((await db.intents.get(intent.id)).dispatchAttemptCount).toBe(1);
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+  }
   const receipt = { sale: { id: 'remote-sale-a', folio: 'F-REMOTE-A' } };
   await db.intents.update(intent.id, { status: 'COMPLETED', lastReceiptStatus: 'COMPLETED',
     responsePayload: receipt, projectionStatus: 'PENDING' });
@@ -1726,3 +1727,49 @@ it.each(['case22', 'orphan', 'alias', 'clean'])('R2 D01 modal cleanup %s', async
   hook.unmount();
   forgetPrepaymentCheckout(order.id, locked.checkoutAttemptId);
 });
+
+it.each(['matching', 'mismatch', 'read failure', 'refresh failure', 'missing log'])(
+  'S3 reconciles APPLIED locally with %s and never re-enters FIN01', async scenario => {
+    const actor = actorRuntimeController.capture('pos');
+    const draft = { ...order, isSaved: false, checkoutDraft: true, status: 'open', isLockedForCheckout: true };
+    const now = new Date().toISOString();
+    const parked = { ...draft, ...checkoutAttemptFields(draft, 'original', actor, now),
+      checkoutParkedAttemptId: 'original', checkoutFinancialIntentId: 'intent', checkoutFinancialIdempotencyKey: 'key' };
+    const intent = { id: 'intent', operationType: 'sale.cashier', idempotencyKey: 'key', ledgerVersion: 1,
+      requestContractVersion: 1, status: 'COMPLETED', lastReceiptStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      requestPayload: { sale: { local_sale_id: order.id } }, responsePayload: { sale: { id: 'cloud' } },
+      firstDispatchAt: now, lastDispatchAt: now, dispatchAttemptCount: 1,
+      originActorKey: actor.actorKey, originActorGeneration: actor.generation, originActorSessionId: actor.sessionId,
+      originDeviceRef: actor.deviceRef, originTenantOpaqueId: actor.tenant.opaqueId,
+      originTenantDatabaseName: actor.tenant.databaseName };
+    const sale = { ...order, status: 'closed', sourceMode: 'cloud_committed', cloudSalesSyncStatus: 'synced',
+      cloudSaleId: scenario === 'mismatch' ? 'other' : 'cloud', payments: [{amount: 20}] };
+    await db.sales.put(sale);
+    await db.intents.put(intent);
+    if (scenario !== 'missing log') await db.transaction_log.put({ id: 'log', saleId: order.id, status: 'COMPLETED',
+      type: 'CLOUD_SALE', sourceMode: 'cloud_committed', cloudSaleId: sale.cloudSaleId });
+    useActiveOrders.setState({ activeOrders: new Map([[order.id, parked]]), currentOrderId: order.id });
+    const refreshOutOfStock = vi.fn(async () => {
+      if (scenario === 'refresh failure') throw new Error('inventory unavailable');
+    });
+    const hook = mount(undefined, { refreshOutOfStock });
+    if (scenario === 'read failure') vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('storage'));
+    let result;
+    await act(async () => { result = await hook.result.current.handleInitiateCheckout(); });
+    const success = ['matching', 'refresh failure'].includes(scenario);
+    expect(result.code).toBe(success ? 'CHECKOUT_RECOVERED_COMMITTED' : scenario === 'mismatch'
+      ? 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED' : 'CHECKOUT_VIEW_PENDING');
+    if (success) expect(result.message).toContain('Venta confirmada · Folio no disponible');
+    if (scenario === 'refresh failure') expect(result.message).toContain('inventario pendiente');
+    if (scenario !== 'mismatch') expect(result.message).not.toContain('no coinciden');
+    expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(!success);
+    expect(recoveryHarness.calls).toHaveLength(0);
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+    expect(await db.intents.toArray()).toEqual([intent]);
+    expect(await db.sales.get(order.id)).toEqual(sale);
+    expect(await db.transaction_log.count()).toBe(scenario === 'missing log' ? 0 : 1);
+    expect(await db.inventory_events.count()).toBe(0);
+    expect((await db.menu.get('p')).stock).toBe(10);
+    hook.unmount();
+  }
+);

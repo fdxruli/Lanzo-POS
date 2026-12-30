@@ -261,7 +261,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
   const snap = async (tag, id) => {
     const { intent, ...local } = await state(id);
     const reviewVisible =
-      (await page.locator('.order-tab-name').filter({ hasText: 'Cobro pendiente' }).count()) > 0;
+      (await page.locator('.order-tab-name').filter({ hasText: 'En revisión' }).count()) > 0;
     const record = {
       tag,
       id,
@@ -704,7 +704,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
             && !s.pending.length;
         }, 'automatic recovery after interrupted receipt read');
         const recovered = await snap('automatic-interrupt-recovered', rejectedId);
-        await wait(() => page.getByRole('status').filter({ hasText: 'La venta quedó confirmada y su pedido se actualizó' }).count().then(count => count === 1),
+        await wait(() => page.getByRole('status').filter({ hasText: 'Venta confirmada ·' }).count().then(count => count === 1),
           'confirmed status replaces the protected notice after automatic projection');
         for (const field of ['sales', 'payments', 'cash', 'inventory', 'receipts'])
           assert.equal(recovered.effects[field], 1, field);
@@ -722,7 +722,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
             && !s.pending.length;
         }, 'passive receipt and projection recovery');
         const recovered = await snap('automatic-recovery', rejectedId);
-        await wait(() => page.getByRole('status').filter({ hasText: 'La venta quedó confirmada y su pedido se actualizó' }).count().then(count => count === 1),
+        await wait(() => page.getByRole('status').filter({ hasText: 'Venta confirmada ·' }).count().then(count => count === 1),
           'confirmed status replaces the protected notice after automatic projection');
         for (const field of ['sales', 'payments', 'cash', 'inventory', 'receipts'])
           assert.equal(recovered.effects[field], 1, field);
@@ -904,7 +904,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         visible ? true : 'FINANCIAL_RECOVERY_ORIGIN_MISMATCH',
       );
       assert.equal(
-        await page.locator('.order-tab-name').filter({ hasText: 'Cobro pendiente' }).count(),
+        await page.locator('.order-tab-name').filter({ hasText: 'En revisión' }).count(),
         visible ? 1 : 0,
       );
     };

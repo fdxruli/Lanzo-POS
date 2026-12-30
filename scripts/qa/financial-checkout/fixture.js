@@ -454,6 +454,14 @@ async function boot() {
     async retryPendingShadowSales() {
       return salesCloudShadowService.retryPendingShadowSales({ limit: 10 });
     },
+    failCartOnce() {
+      const original = state().reconcileParkedCloudCheckout;
+      useActiveOrders.setState({ reconcileParkedCloudCheckout: async () => {
+        useActiveOrders.setState({ reconcileParkedCloudCheckout: original });
+        globalThis.qaCartFailure = true;
+        throw new Error("QA view failure");
+      } });
+    },
     async cloudEvidence() {
       wrapFinancialProjectionHandlers();
       const rows = await db.table(STORES.SALES).toArray();

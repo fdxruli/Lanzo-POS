@@ -12,11 +12,7 @@ export const describeCheckoutRecoveryState = (intent, outcome = null) => {
   }
 
   if (intent.status === 'COMPLETED' && intent.projectionStatus === 'APPLIED') {
-    return {
-      kind: 'projection_mismatch',
-      code: 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED',
-      message: 'Cloud confirma el cobro, pero la venta local no coincide con el recibo. El pedido sigue protegido. Conserva la referencia y solicita conciliación autorizada; no repitas el pago ni vuelvas a aplicar una proyección marcada como aplicada.'
-    };
+    return appliedCheckoutState(outcome);
   }
 
   if (intent.status === 'PREPARED' && Number(intent.dispatchAttemptCount || 0) === 0) {
@@ -54,3 +50,24 @@ export const describeCheckoutRecoveryState = (intent, outcome = null) => {
 
   return null;
 };
+
+export function appliedCheckoutState(outcome) {
+  const mismatch = outcome === 'mismatch';
+  return {
+    kind: mismatch ? 'projection_mismatch' : 'view',
+    code: mismatch ? 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED' : 'CHECKOUT_VIEW_PENDING',
+    financialStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+    message: mismatch ? 'Cobro confirmado, pero los registros no coinciden. Solicita revisión.'
+      : outcome === 'pending' ? 'Cobro confirmado. Falta actualizar el carrito.'
+        : 'Cobro confirmado. No pudimos comprobar los datos locales. Conserva la referencia.'
+  };
+}
+
+export const checkoutFolio = sale => {
+  const folio = [sale?.posFolio, sale?.cloudFolio, sale?.folio].find(value =>
+    typeof value === 'string' && value.trim() && ![sale.id, sale.cloudSaleId, sale.checkoutAttemptId,
+      sale.checkoutFinancialIdempotencyKey].includes(value) && !/^(?:[a-f0-9-]{32,}|financial:)/i.test(value));
+  return folio || 'Folio no disponible';
+};
+
+export const confirmedCheckoutMessage = sale => 'Venta confirmada · ' + checkoutFolio(sale);

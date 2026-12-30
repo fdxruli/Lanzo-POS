@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeCheckoutRecoveryState } from '../checkoutRecoveryStatus';
+import { checkoutFolio, describeCheckoutRecoveryState } from '../checkoutRecoveryStatus';
 
 describe('protected checkout recovery status', () => {
   it.each([
@@ -20,7 +20,7 @@ describe('protected checkout recovery status', () => {
 
   it('distinguishes a completed financial receipt from an unreconciled local sale', () => {
     expect(describeCheckoutRecoveryState({ status: 'COMPLETED', projectionStatus: 'APPLIED' }))
-      .toMatchObject({ kind: 'projection_mismatch', code: 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED' });
+      .toMatchObject({ kind: 'view', code: 'CHECKOUT_VIEW_PENDING' });
   });
 
   it('does not treat an attempted missing receipt as permission to resend', () => {
@@ -32,3 +32,8 @@ describe('protected checkout recovery status', () => {
     expect(result.message).toContain('no repitas el pago');
   });
 });
+
+it.each(['sal_local', '0ddfafb8-2dcf-46bb-bf2d-789e76a2d403', 'financial:v1:private', 'a'.repeat(64), undefined])(
+  'never substitutes a technical reference (%s) for a commercial folio',
+  folio => expect(checkoutFolio({ id: 'sal_local', folio })).toBe('Folio no disponible')
+);

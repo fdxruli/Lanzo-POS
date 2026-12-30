@@ -176,7 +176,7 @@ it('shows a protected direct checkout in restaurant mode without showing table t
     ]);
     mocks.activeState.currentOrderId = 'restaurant-order';
     render(<PosPageContent data={data} ui={ui} actions={actions} features={{ hasTables: true }} />);
-    const tab = await screen.findByRole('button', { name: /Cobro pendiente/i });
+    const tab = await screen.findByRole('button', { name: /En revisión/i });
     expect(screen.queryByRole('button', { name: /Mesa de prueba/i })).toBeNull();
     fireEvent.click(tab);
     expect(mocks.activeState.switchOrder).toHaveBeenCalledWith(pending.id);
@@ -194,7 +194,7 @@ it.each([undefined, 1])('a different cashier cannot see a protected direct tab (
     mocks.activeState.currentOrderId=current.id;
     render(<PosPageContent data={data} ui={ui} actions={actions} features={{hasTables:false}}/>);
     expect(await screen.findByTestId('order-summary')).toBeInTheDocument();
-    expect(screen.queryByRole('button',{name:/Cobro pendiente/i})).toBeNull();
+    expect(screen.queryByRole('button',{name:/En revisión/i})).toBeNull();
     expect(screen.queryByText('$99.00')).toBeNull();
     expect(mocks.activeState.activeOrders.get(parked.id)).toEqual(parked);
   }finally{actor.mockRestore();}

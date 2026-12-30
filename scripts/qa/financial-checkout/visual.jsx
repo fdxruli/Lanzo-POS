@@ -92,5 +92,19 @@ function Checkout({ session, product, walletOtherProduct, scenario = 'local' }) 
 export function mountVisualCheckout({ session, product, walletOtherProduct, scenario = 'local' }) {
   const container = document.createElement('div');
   document.body.append(container);
-  createRoot(container).render(<MemoryRouter><Checkout session={session} product={product} walletOtherProduct={walletOtherProduct} scenario={scenario} /></MemoryRouter>);
+  const root = createRoot(container);
+  globalThis.mountGuidedPos = async dark => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.querySelector('#status').hidden = true;
+    document.querySelector('meta[name=viewport]')?.remove();
+    const meta = document.createElement('meta');
+    meta.name = 'viewport';
+    meta.content = 'width=device-width, initial-scale=1';
+    document.head.append(meta);
+    await Promise.all([import('../../../src/index.css'), import('../../../src/styles/design-tokens.css'),
+      import('../../../src/styles/buttons.css'), import('../../../src/styles/ui-modal.css')]);
+    const { default: PosPage } = await import('../../../src/pages/PosPage');
+    root.render(<MemoryRouter><PosPage /><GlobalToaster /></MemoryRouter>);
+  };
+  root.render(<MemoryRouter><Checkout session={session} product={product} walletOtherProduct={walletOtherProduct} scenario={scenario} /></MemoryRouter>);
 }

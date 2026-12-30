@@ -48,7 +48,7 @@ import {
   isParkedEcommerceFinancialReview,
   isPendingEcommerceFinancialReviewFence
 } from '../../services/financial/checkoutAttemptRecovery';
-import { describeCheckoutRecoveryState } from '../../hooks/pos/checkoutRecoveryStatus';
+import { checkoutFolio, describeCheckoutRecoveryState } from '../../hooks/pos/checkoutRecoveryStatus';
 import { handlePosActorAuthorityError } from '../../hooks/pos/posActorAuthorityUi';
 import { useActorRuntimeSnapshot } from '../../services/auth/useActorRuntimeSnapshot';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
@@ -99,6 +99,7 @@ const renderModifierTags = (labels = [], keyPrefix = 'modifier') => (
 );
 
 export default function OrderSummary({
+  recovery,
   checkoutPresentation = null,
   onOpenPayment,
   onOpenSplit,
@@ -184,7 +185,7 @@ export default function OrderSummary({
     } catch {
       return null;
     }
-    const intent = await db.table(STORES.FINANCIAL_INTENTS).get(checkoutIntentId);
+    const intent = await db.table(STORES.FINANCIAL_INTENTS).get(checkoutIntentId).catch(() => null);
     try {
       actorRuntimeController.assertCurrent(actorRuntime, 'pos');
     } catch {
@@ -197,7 +198,15 @@ export default function OrderSummary({
         || intent.originTenantDatabaseName !== actor.tenant.databaseName) return null;
     return { intent, generation: actor.generation };
   }, [isCheckoutLocked, checkoutIntentId, checkoutKey, currentOrderId, actorRuntime]);
-  const protectedIntent = snapshot?.generation === actorRuntime?.generation ? snapshot?.intent : null;
+  const protectedIntent = checkoutIntentId && snapshot?.generation === actorRuntime?.generation && snapshot?.intent?.id === checkoutIntentId
+    && snapshot?.intent?.idempotencyKey === checkoutKey && snapshot.intent.requestPayload?.sale?.local_sale_id === currentOrderId
+    ? snapshot.intent : null;
+  const busy = recovery?.checking;
+  const applied = protectedIntent?.status === 'COMPLETED' && protectedIntent.projectionStatus === 'APPLIED';
+  const mismatch = applied && recovery?.notice?.code === 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED';
+  const verifyLabel = busy ? (busy.slow ? 'La verificación sigue en curso' : 'Verificando el cobro…')
+    : mismatch ? 'Solicita revisión' : applied ? 'Actualizar carrito'
+      : protectedIntent?.status === 'COMPLETED' ? 'Actualizar venta' : 'Verificar estado del cobro';
   const protectedRequest = protectedIntent?.id === checkoutIntentId
     && protectedIntent?.idempotencyKey === checkoutKey && actorRuntime?.status === 'granted'
     ? protectedIntent?.requestPayload : null;
@@ -255,13 +264,15 @@ export default function OrderSummary({
       ? { title: 'Procesando el cobro', message: 'Mantén el pedido sin cambios mientras se obtiene el resultado.' }
     : protectedIntent?.status === 'COMPLETED'
       ? {
-        title: 'Cobro confirmado; recupera el recibo original',
-        message: checkoutRecovery?.message || 'El cobro ya está confirmado. Recupera el recibo original antes de continuar; no vuelvas a cobrar este pedido.'
+        title: 'Cobro confirmado',
+        message: (applied && recovery?.notice?.code?.startsWith('CHECKOUT_VIEW') && recovery.notice.message) || (mismatch && recovery.notice.message) || checkoutRecovery?.message || 'El cobro ya está confirmado. Recupera el recibo original antes de continuar; no vuelvas a cobrar este pedido.'
       }
       : ['DISPATCHING', 'PENDING_RECEIPT'].includes(protectedIntent?.status)
         ? {
           title: 'Resultado pendiente de confirmación',
-          message: checkoutRecovery?.message || 'Estamos consultando el resultado del cobro. Mantén este pedido sin cambios y no vuelvas a cobrar.'
+          message: currentOrder.checkoutParkedAttemptId === checkoutAttemptId && checkoutAttemptId
+            ? 'Pedido en revisión. Puedes continuar con otra venta. No repitas este cobro.'
+            : 'Aún no podemos confirmar el cobro. No repitas el pago.'
         }
         : ['BLOCKED', 'CONFLICT'].includes(protectedIntent?.status)
           ? {
@@ -577,7 +588,7 @@ export default function OrderSummary({
 
           {!isEditMode && (
             <p className="summary-folio">
-              Folio POS: <strong>{currentOrder?.posFolio || currentOrder?.pos_folio || 'se asigna al confirmar'}</strong>
+              Folio POS: <strong>{isCheckoutLocked && checkoutIntentId ? checkoutFolio(currentOrder) : currentOrder?.posFolio || currentOrder?.pos_folio || 'se asigna al confirmar'}</strong>
             </p>
           )}
 
@@ -659,12 +670,15 @@ export default function OrderSummary({
       {isCheckoutLocked && checkoutNotice && (
         <aside className={`checkout-protected-notice${checkoutNotice.variant === 'info' ? ' checkout-protected-notice--info' : ''}`} role="status" aria-live="polite">
           <strong>{checkoutNotice.title}</strong>
-          <p>{checkoutNotice.message}</p>
-          {checkoutAttemptId && <p>Intento de checkout <code>{checkoutAttemptId}</code></p>}
-          {checkoutIntentId && <p>Operación financiera <code>{checkoutIntentId}</code></p>}
+          <p>{busy ? verifyLabel : checkoutNotice.message}</p>
+          {(checkoutAttemptId || checkoutIntentId) && <details>
+            <summary>Referencias para soporte</summary>
+            {checkoutAttemptId && <p>Intento de checkout <code>{checkoutAttemptId}</code></p>}
+            {checkoutIntentId && <p>Operación financiera <code>{checkoutIntentId}</code></p>}
+          </details>}
           {protectedSale && (
             <div>
-              <p>Estado de la operación <strong>{protectedIntent.status}</strong></p>
+
               <p>Cliente {protectedSale.customer_name || (protectedSale.customer_id ? 'Registrado' : 'Público general')}</p>
               <ul>
                 {(protectedRequest.items || []).map(item => (
@@ -965,10 +979,11 @@ export default function OrderSummary({
                 type="button"
                 className="order-action-btn order-action-btn--primary"
                 onClick={onOpenPayment}
-                disabled={isPreparingCheckout || presentation === 'processing'}
+                aria-busy={Boolean(busy)}
+                disabled={Boolean(busy || mismatch || isPreparingCheckout || presentation === 'processing')}
               >
                 <CreditCard size={21} aria-hidden="true" />
-                <span>{isPreparingCheckout ? 'Pago en preparación' : presentation === 'processing' ? 'Procesando el cobro' : isCheckoutLocked ? 'Verificar estado del cobro' : 'Cobrar'}</span>
+                <span>{isPreparingCheckout ? 'Pago en preparación' : presentation === 'processing' ? 'Procesando el cobro' : isCheckoutLocked ? verifyLabel : 'Cobrar'}</span>
               </button>
               )}
 
