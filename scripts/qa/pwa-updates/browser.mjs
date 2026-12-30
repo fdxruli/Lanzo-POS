@@ -338,6 +338,10 @@ try {
       return workerState?.reloadDeferred === true && workerState.updateId === expected
         && storeState?.updateAvailable === true && storeState.updateId === expected;
     }, builds.B.buildId);
+    const deferredCheck = await check(first);
+    assert.equal(deferredCheck.status, 'pending');
+    assert.equal(deferredCheck.controllerBuildId, builds.B.buildId);
+    assert.equal(deferredCheck.workerIdentityVerified, true);
     activationAttemptsAfterClose += 1;
     await first.evaluate(() => window.qa.store.setState({ updateError: null }));
     await first.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' }).click();
