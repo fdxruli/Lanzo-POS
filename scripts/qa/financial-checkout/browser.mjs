@@ -26,6 +26,15 @@ const localResponseFault = {
   name: 'financial-qa-local-response-fault',
   enforce: 'pre',
   transform(source, id) {
+    if (id.endsWith('/src/hooks/pos/usePosCheckout.js')) {
+      const passive = "const recoverInterruptedCheckouts = useCallback(async ({ reason = 'restore' } = {}) => {";
+      const park = "const currentFailure = mode === 'current';";
+      const parked = 'return { order: { ...current.order, ...marker }, status: current.intent.status };';
+      for (const marker of [passive, park, parked]) assert.ok(source.includes(marker));
+      return source.replace(passive, passive + ' if (globalThis.qaManualOnly) return;')
+        .replace(park, park + ' if (globalThis.qaManualOnly && currentFailure) return false;')
+        .replace(parked, 'if (globalThis.qaManualOnly) globalThis.qaParked = checkoutAttemptId; ' + parked);
+    }
     if (!id.endsWith('/src/services/salesService.js')) return;
     const start = '    return processSaleCore(params, {';
     assert.ok(source.includes(start), 'Local sale dependency boundary changed');

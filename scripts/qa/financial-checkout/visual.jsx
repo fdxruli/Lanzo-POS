@@ -93,6 +93,19 @@ export function mountVisualCheckout({ session, product, walletOtherProduct, scen
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
+  globalThis.mountProjectedHistory = async id => {
+    const { default: SalesHistory } = await import('../../../src/components/dashboard/SalesHistory');
+    const { actorRuntimeController } = await import('../../../src/services/auth/actorRuntimeController');
+    const { buildSalesHistoryContextKey } = await import('../../../src/services/auth/salesPermissionPolicy');
+    const { salesRepository } = await import('../../../src/services/db/sales');
+    const { useAppStore } = await import('../../../src/store/useAppStore');
+    actorRuntimeController.capture('reports').assertCurrent('reports');
+    const sales = await salesRepository.getSalesByIds([id]);
+    const context = buildSalesHistoryContextKey({ authority: actorRuntimeController.getState(),
+      licenseKey: useAppStore.getState().licenseDetails.license_key });
+    root.render(<MemoryRouter><SalesHistory sales={sales} source={{ mode: 'local', final: false }}
+      salesHistoryContextKey={context} /></MemoryRouter>);
+  };
   globalThis.mountGuidedPos = async dark => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     document.querySelector('#status').hidden = true;

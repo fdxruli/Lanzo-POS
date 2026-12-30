@@ -274,6 +274,7 @@ async function boot() {
   useAppStore.setState({
     appStatus: 'ready',
     enableMultipleOrders: false,
+    companyProfile: { name: 'Comercio QA', timezone: 'UTC' },
     currentAdminUser: { id: 'qa', display_name: 'Operador QA' },
     currentDeviceRole: 'admin',
     licenseDetails: {

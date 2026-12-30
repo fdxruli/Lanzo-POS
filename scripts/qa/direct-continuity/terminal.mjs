@@ -733,6 +733,14 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         assert.equal(recovered.ledger.projectionStatus, 'APPLIED');
         assert.equal(recovered.dispatches, 1);
         assert.ok(calls.some(call => call.name.startsWith('pos_get_financial_operation_receipt')));
+        assert.equal(recovered.local.inMemory, false);
+        assert.equal(await page.getByRole('link', { name: /historial y comprobantes/i }).count(), 0);
+        recovered.restricted = await page.evaluate(id => qa.checkRestrictedReceipt(id), rejectedId);
+        assert.equal(recovered.restricted.status, 'not_authorized');
+        assert.equal(recovered.restricted.hasModel, false);
+        assert.equal(recovered.restricted.payments, 1);
+        assert.equal(recovered.restricted.folio, recovered.effects.folio);
+        assert.ok(recovered.restricted.cloudSaleId);
         console.log('PASS automatic recovery');
         return;
       }

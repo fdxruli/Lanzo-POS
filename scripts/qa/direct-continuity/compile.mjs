@@ -20,7 +20,7 @@ for (const version of ['A', 'B']) {
         name: 'terminal',
         transform(code, id) {
           if (id.endsWith('/src/services/financial/checkoutProjectionAdmission.js')) {
-            const projectionAdmissionAnchor = 'projectionStarted = true;\n      const result = await project(projectionArgs);';
+            const projectionAdmissionAnchor = 'projectionStarted = true;';
             if (!code.includes(projectionAdmissionAnchor)) {
               throw new Error('Direct continuity projection barrier anchor is missing');
             }
@@ -58,8 +58,7 @@ for (const version of ['A', 'B']) {
               `projectionStarted = true;
       try { const key = '__qaProjectionAdmission'; const events = JSON.parse(localStorage.getItem(key) || '[]');
         events.push({ stage: 'admitted' }); localStorage.setItem(key, JSON.stringify(events.slice(-30))); } catch {}
-      await Dexie.waitFor(fetch("/projection"));
-      const result = await project(projectionArgs);`,
+      await Dexie.waitFor(fetch("/projection"));`,
             ).replace(
               '} catch (error) {\n    if (String(error?.code || \'\').startsWith(\'ACTOR_\')) throw error;',
               `} catch (error) {

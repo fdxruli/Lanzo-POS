@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 export async function runGuidedRecovery({ browser, origin, output }) {
   for (const fault of [false, true]) {
+    const manual = Boolean(process.env.SHELL_QA && !fault);
     const name = fault ? 'fault' : 'probe';
     const context = await browser.newContext({ viewport: { width: fault ? 390 : 1280, height: 844 },
       isMobile: fault, hasTouch: fault, colorScheme: fault ? 'dark' : 'light' });
@@ -18,35 +19,42 @@ export async function runGuidedRecovery({ browser, origin, output }) {
         globalThis.results = [];
         window.addEventListener('lanzo:checkout-recovery-result', e => globalThis.results.push(e.detail));
       });
+      if (manual) await page.evaluate(() => { globalThis.qaManualOnly = true; });
       await click('Agregar producto QA');
       await click('Cobrar');
       await page.evaluate(() => globalThis.financialQA.armCloudResponseLoss());
       await click('Confirmar Pago');
       await page.getByText('CLOUD_COMMIT_UNCERTAIN', { exact: true }).waitFor();
       // Capture the baseline after S2 settles its first automatic receipt read.
-      await page.waitForFunction(() => globalThis.results.some(r => r.code === 'CHECKOUT_RECOVERY_PENDING'));
+      if (!manual) await page.waitForFunction(() => globalThis.results.some(r => r.code === 'CHECKOUT_RECOVERY_PENDING'));
       const before = await state();
       const [intent] = before.intents;
       assert.equal(intent.status, 'PENDING_RECEIPT');
-      assert.equal(before.activeOrders[0].checkoutParkedAttemptId, before.activeOrders[0].checkoutAttemptId);
+      assert.equal(before.activeOrders[0].checkoutParkedAttemptId, manual ? null : before.activeOrders[0].checkoutAttemptId);
+      assert.ok(before.activeOrders[0].isLockedForCheckout);
       assert.doesNotMatch(await page.locator('body').innerText(), /Estamos consultando/);
       await page.screenshot({ path: join(output, name + '-before.png'), fullPage: true });
       if (process.env.SHELL_QA) {
         await page.evaluate(dark => globalThis.mountGuidedPos(dark), fault);
         const tab = page.getByRole('button', { name: /En revisión/i });
-        await tab.waitFor();
+        if (!manual) await tab.waitFor();
         await page.screenshot({ path: join(output, name + '-shell.png'), fullPage: true });
-        await tab.click();
+        if (!manual) await tab.click();
         if (fault) await click('Revisar pedido');
         const verify = page.getByRole('button', { name: 'Verificar estado del cobro' });
         await verify.waitFor();
         await page.screenshot({ path: join(output, name + '-detail.png'), fullPage: true });
-        await page.evaluate(() => globalThis.financialQA.restoreFinancialReceipt());
-        // Selecting A may itself finish the bounded passive pass.
-        if (await verify.isVisible()) {
-          await verify.click({timeout: 3000}).catch(async error => {
-            if (!(await state()).sales.length) throw error;
-          });
+        await page.evaluate(fail => {
+          if (fail) globalThis.financialQA.failCartOnce();
+          globalThis.financialQA.restoreFinancialReceipt();
+        }, fault);
+        if (manual) {
+          await verify.click();
+          await page.waitForFunction(() => globalThis.qaParked);
+          assert.equal(await page.evaluate(() => globalThis.qaParked), before.activeOrders[0].checkoutAttemptId);
+          assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type), 'navigate');
+        } else {
+          await page.evaluate(() => globalThis.financialQA.recoverCloudWithCoordinator());
         }
       } else {
         await page.evaluate(() => globalThis.financialQA.restoreFinancialReceipt());
@@ -68,9 +76,16 @@ export async function runGuidedRecovery({ browser, origin, output }) {
         await page.screenshot({ path: join(output, name + '-success.png'), fullPage: true });
       }
       const after = await state();
+      if (manual) {
+        await page.evaluate(id => globalThis.mountProjectedHistory(id), intent.saleId);
+        await page.getByText('QA-000001', { exact: true }).first().click();
+        await click('Ver comprobante');
+        await page.getByRole('dialog').getByText(/QA-000001/).first().waitFor();
+        await page.screenshot({ path: join(output, 'authorized-history.png'), fullPage: true });
+      }
       const results = await page.evaluate(() => globalThis.results);
       await writeFile(join(output, name + '.json'), JSON.stringify({before, after, results}, null, 2));
-      if (fault && !process.env.SHELL_QA) assert.equal(await page.evaluate(() => globalThis.qaCartFailure), true);
+      if (fault) assert.equal(await page.evaluate(() => globalThis.qaCartFailure), true);
       const [applied] = after.intents;
       for (const field of ['id','idempotencyKey','requestHash','saleId','originActorKey','dispatchAttemptCount']) {
         assert.equal(applied[field], intent[field]);
@@ -79,7 +94,7 @@ export async function runGuidedRecovery({ browser, origin, output }) {
       assert.equal(applied.projectionStatus, 'APPLIED');
       assert.equal(applied.dispatchAttemptCount, 1);
       assert.equal(after.transport.dispatches.length, 1);
-      if (!process.env.SHELL_QA) assert.equal(after.transport.receipts.length, before.transport.receipts.length + 1);
+      if (!process.env.SHELL_QA || manual) assert.equal(after.transport.receipts.length, before.transport.receipts.length + 1);
       assert.equal(after.sales.length, 1);
       assert.equal(after.sales[0].posFolio, 'QA-000001');
       assert.equal(results.filter(r => r.state === 'confirmed').at(-1).message.split(' · ')[1], 'QA-000001');

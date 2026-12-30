@@ -152,6 +152,15 @@ async function start() {
         throw Error('missing parked review');
       await table.update(id, { checkoutParkedAttemptId: null, checkoutDirectReviewHashV1: null });
     },
+    async checkRestrictedReceipt(id) {
+      const { historicalReceiptService } = await import('../../../src/services/reports/historicalReceiptService');
+      const selectedSale = await db.table(STORES.SALES).get(id);
+      const { buildSalesHistoryContextKey } = await import('../../../src/services/auth/salesPermissionPolicy');
+      const contextKey = buildSalesHistoryContextKey({ licenseKey: license.license_key, authority: actorRuntimeController.getState() });
+      const result = await historicalReceiptService.resolve({ selectedSale, source: { mode: 'local' }, contextKey });
+      return { status: result.status, hasModel: Boolean(result.model), folio: selectedSale.posFolio || selectedSale.folio,
+        payments: selectedSale.payments.length, cloudSaleId: selectedSale.cloudSaleId };
+    },
     async state(id) {
       const orders = useActiveOrders.getState();
       const row = id && (await db.table(STORES.SALES).get(id));
