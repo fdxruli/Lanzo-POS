@@ -19,7 +19,14 @@ const fx = vi.hoisted(() => ({
   readClosedMovements: vi.fn(),
   useRealCaja: false,
   cashMode: null,
-  getCurrentCashSession: vi.fn()
+  getCurrentCashSession: vi.fn(),
+  showOpeningAction: false,
+  openResult: undefined,
+  openActionPromise: null,
+  showLegacyAction: false,
+  adoptionActionPromise: null,
+  showConfirmModal: vi.fn(),
+  showMessageModal: vi.fn()
 }));
 
 vi.mock('../../hooks/useCaja', async (importOriginal) => {
@@ -72,7 +79,10 @@ vi.mock('../../store/useAppStore', () => ({
     markDriveNeedsReauth: vi.fn()
   })
 }));
-vi.mock('../../services/utils', () => ({ showConfirmModal: vi.fn(), showMessageModal: vi.fn() }));
+vi.mock('../../services/utils', () => ({
+  showConfirmModal: (...args) => fx.showConfirmModal(...args),
+  showMessageModal: (...args) => fx.showMessageModal(...args)
+}));
 vi.mock('../../services/dataTransfer', () => ({
   downloadBackupSmart: vi.fn(), BACKUP_ABORT_REASON: 'aborted', BACKUP_WARNING_BLOB_PERF: 'blob',
   BACKUP_WARNING_PARTIAL_COVERAGE: 'partial'
@@ -128,8 +138,18 @@ vi.mock('../../components/caja/sections', async () => {
     CajaBusinessCashSummary,
     CajaAdminCashAuditModal: () => null,
     CajaPostDowngradeReconciliationPanel: () => null,
-    CajaOpeningPanel: () => null,
-    CajaLegacyCashTransition: () => null,
+    CajaOpeningPanel: ({ onOpen }) => fx.showOpeningAction ? (
+      <button type="button" onClick={() => {
+        fx.openActionPromise = (async () => { fx.openResult = await onOpen({ montoInicial: '0' }); })();
+      }}>Start Caja opening</button>
+    ) : null,
+    CajaLegacyCashTransition: ({ sessions = [], onAdopt, isAdopting }) => (
+      fx.showLegacyAction && sessions.length ? (
+        <button type="button" disabled={isAdopting} onClick={() => {
+          fx.adoptionActionPromise = onAdopt(sessions[0]);
+        }}>Adopt legacy Caja</button>
+      ) : null
+    ),
     FinancialDiagnosticsPanel,
     CajaSectionTabs
   };
@@ -227,6 +247,13 @@ beforeEach(() => {
   fx.useRealCaja = false;
   fx.cashMode = null;
   fx.getCurrentCashSession.mockReset();
+  fx.showOpeningAction = false;
+  fx.openResult = undefined;
+  fx.openActionPromise = null;
+  fx.showLegacyAction = false;
+  fx.adoptionActionPromise = null;
+  fx.showConfirmModal.mockReset();
+  fx.showMessageModal.mockReset();
 });
 
 afterEach(cleanup);
@@ -910,6 +937,82 @@ describe('CajaPage business navigation', () => {
     expect(screen.getByText('$385.00')).toBeVisible();
     expect(screen.getByText('$12.00')).toBeVisible();
     expect(fx.getCurrentCashSession).toHaveBeenCalledTimes(readsBeforeLateA);
+  });
+
+  it('does not surface an opening result after the Caja presentation context changes', async () => {
+    const pendingOpen = deferred();
+    fx.showOpeningAction = true;
+    fx.hook = makeState({
+      isCloudCash: true,
+      isCloudCashReadOnly: false,
+      adminContextCurrent: true,
+      estadoCaja: 'needs_opening',
+      cajaActual: null,
+      abrirCaja: vi.fn(() => pendingOpen.promise)
+    });
+    const view = renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start Caja opening' }));
+    expect(fx.openActionPromise).toBeTruthy();
+
+    fx.runtime = { ...fx.runtime, generation: 2, sessionId: 'session-admin-b' };
+    fx.hook = makeState({
+      isCloudCash: true,
+      isCloudCashReadOnly: false,
+      adminContextCurrent: true,
+      estadoCaja: 'needs_opening',
+      cajaActual: null
+    });
+    await act(async () => {
+      view.rerender(<MemoryRouter initialEntries={['/caja']}><CajaPage /></MemoryRouter>);
+      fx.runtimeListeners.forEach((listener) => listener(fx.runtime));
+    });
+
+    await act(async () => {
+      pendingOpen.resolve(true);
+      await fx.openActionPromise;
+    });
+    expect(fx.openResult).toBeUndefined();
+    expect(screen.queryByText(/No se pudo abrir la caja/)).not.toBeInTheDocument();
+  });
+
+  it('suppresses a legacy adoption prompt result after the administrator context changes', async () => {
+    const pendingConfirmation = deferred();
+    const legacySession = {
+      id: 'legacy-a', status: 'open', expected_cash_total: '30.00',
+      actor_key: 'admin:old', cash_station_id: 'station-a', responsible_name: 'Admin anterior'
+    };
+    fx.showLegacyAction = true;
+    fx.showConfirmModal.mockReturnValue(pendingConfirmation.promise);
+    const adoptA = vi.fn().mockResolvedValue({ success: false, message: 'error from actor A' });
+    fx.hook = makeState({
+      isCloudCash: true,
+      isCloudCashReadOnly: false,
+      adminContextCurrent: true,
+      legacyAdminCashSessions: [legacySession],
+      adoptarCajaLegacy: adoptA
+    });
+    const view = renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Adopt legacy Caja' }));
+    expect(fx.showConfirmModal).toHaveBeenCalledTimes(1);
+
+    fx.runtime = { ...fx.runtime, generation: 2, sessionId: 'session-admin-b' };
+    fx.hook = makeState({
+      isCloudCash: true,
+      isCloudCashReadOnly: false,
+      adminContextCurrent: true,
+      legacyAdminCashSessions: []
+    });
+    await act(async () => {
+      view.rerender(<MemoryRouter initialEntries={['/caja']}><CajaPage /></MemoryRouter>);
+      fx.runtimeListeners.forEach((listener) => listener(fx.runtime));
+    });
+
+    await act(async () => {
+      pendingConfirmation.resolve(true);
+      await fx.adoptionActionPromise;
+    });
+    expect(adoptA).not.toHaveBeenCalled();
+    expect(fx.showMessageModal).not.toHaveBeenCalled();
   });
 
   it('coordinates the diagnostic with the pending balance and the existing verification', async () => {

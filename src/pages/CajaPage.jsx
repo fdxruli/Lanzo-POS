@@ -498,8 +498,8 @@ export default function CajaPage() {
     CAJA_CONFIG
   } = useCaja({ runtimeKey });
 
-  const [isLegacyCashAdoptionInFlight, setIsLegacyCashAdoptionInFlight] = useState(false);
-  const legacyCashAdoptionInFlightRef = useRef(false);
+  const [legacyCashAdoptionContextKey, setLegacyCashAdoptionContextKey] = useState(null);
+  const legacyCashAdoptionInFlightRef = useRef(null);
 
   // ============================================================
   // ESTADO GLOBAL (useAppStore)
@@ -757,6 +757,12 @@ export default function CajaPage() {
     if (sourceSessionId && resultSessionId && sourceSessionId !== resultSessionId) return false;
     if (activeSessionId === sourceSessionId) return true;
     return Boolean(sourceSessionId && activeSessionId === null && resultSessionId === sourceSessionId);
+  };
+  const isLegacyCashAdoptionInFlight = legacyCashAdoptionContextKey === currentCashPresentationContext.contextKey;
+  const handleCajaOpening = async (openingInput) => {
+    const openingContext = captureCashPresentationContext();
+    const result = await abrirCaja(openingInput);
+    return isCurrentCashPresentationContext(openingContext) ? result : undefined;
   };
 
   const isCashMovementScopePending = Boolean(
@@ -1522,19 +1528,23 @@ export default function CajaPage() {
   ), [refreshCashMovementLock]);
 
   const handleAdoptLegacyCashSession = async (session) => {
-    if (!session || isCloudCashReadOnly || legacyCashAdoptionInFlightRef.current) return;
+    const adoptionContext = captureCashPresentationContext();
+    if (!session || isCloudCashReadOnly || !isCurrentCashPresentationContext(adoptionContext)) return;
+    if (legacyCashAdoptionInFlightRef.current?.contextKey === adoptionContext.contextKey) return;
+    const adoptionAttempt = { contextKey: adoptionContext.contextKey };
     const pending = legacyCashAdoptionRecoveries.find((item) => String(item.cashSessionId) === String(session.id));
-    legacyCashAdoptionInFlightRef.current = true;
-    setIsLegacyCashAdoptionInFlight(true);
+    legacyCashAdoptionInFlightRef.current = adoptionAttempt;
+    setLegacyCashAdoptionContextKey(adoptionContext.contextKey);
     try {
       if (!pending) {
         const confirmed = await showConfirmModal(
           buildLegacyCashAdoptionConfirmation(session),
           { title: 'Continuar caja anterior', confirmButtonText: 'Continuar esta caja', cancelButtonText: 'Cancelar' }
         );
-        if (!confirmed) return;
+        if (!isCurrentCashPresentationContext(adoptionContext) || !confirmed) return;
       }
       const result = await adoptarCajaLegacy(session.id, pending ? null : (session.server_version || null));
+      if (!isCurrentCashPresentationContext(adoptionContext) || result?.contextStale) return;
       if (result?.success) {
         showMessageModal('La caja fue vinculada a tu identidad. Las demás cajas anteriores siguen pendientes de revisión.', null, { type: 'success' });
       } else if (result?.remoteOutcome === 'confirmed' && result?.projectionPending) {
@@ -1545,8 +1555,12 @@ export default function CajaPage() {
         showMessageModal(result?.message || 'No se pudo continuar la caja anterior.', null, { type: 'error' });
       }
     } finally {
-      legacyCashAdoptionInFlightRef.current = false;
-      setIsLegacyCashAdoptionInFlight(false);
+      if (legacyCashAdoptionInFlightRef.current === adoptionAttempt) {
+        legacyCashAdoptionInFlightRef.current = null;
+        setLegacyCashAdoptionContextKey((current) => (
+          current === adoptionContext.contextKey ? null : current
+        ));
+      }
     }
   };
 
@@ -2515,7 +2529,7 @@ export default function CajaPage() {
           <div className="caja-opening-layout">
             <CajaOpeningPanel
               aperturaPendiente={aperturaPendiente}
-              onOpen={abrirCaja}
+              onOpen={handleCajaOpening}
               cashActor={cashActor}
               isCloudCash={isCloudCash}
               isReadOnly={isCloudCashReadOnly}
