@@ -7,7 +7,7 @@ import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 for (const version of ['A', 'B']) {
-  const buildId = commit + ':' + version;
+  const buildId = `${commit}:2026-12-30T00:00:0${version === 'A' ? '0' : '1'}.000Z`;
   const outDir = resolve(process.env.DIRECT_QA_OUTPUT, version);
   await build({
     configFile: false,

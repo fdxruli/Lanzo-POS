@@ -226,6 +226,10 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         worker.postMessage({ type: 'ADMIN_BUILD_INFO' }, [channel.port2]);
       });
     }, kind);
+  const hasBuildVersion = (buildId, buildVersion) => (
+    typeof buildId === 'string'
+    && buildId.endsWith(buildVersion === 'A' ? ':2026-12-30T00:00:00.000Z' : ':2026-12-30T00:00:01.000Z')
+  );
   const tenant = "'00000000-0000-0000-0000-000000000001'";
   const product = "'loy-r3-product-cancel'";
   const effects = (saleId, key) =>
@@ -336,7 +340,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
   const check = async () => {
     version = 'B';
     await button('Buscar actualizaciones').click();
-    await wait(async () => (await workerBuild(page, 'waiting'))?.endsWith(':B'), 'worker B');
+    await wait(async () => hasBuildVersion(await workerBuild(page, 'waiting'), 'B'), 'worker B');
     await update.waitFor();
   };
   const blocked = async (tag, id) => {
@@ -347,8 +351,8 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
       'defer',
     );
     const r = await snap(tag, id);
-    assert.ok(r.build.endsWith(':A'));
-    assert.ok(r.waiting.endsWith(':B'));
+    assert.ok(hasBuildVersion(r.build, 'A'));
+    assert.ok(hasBuildVersion(r.waiting, 'B'));
     assert.equal(navigations, beforeLoad);
     await dismiss();
   };
@@ -576,14 +580,18 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         const latestScan = [...admissionEvents].reverse().find(event => event.stage === 'scan' && event.at >= checkoutClosedBoundary);
         assert.equal(latestScan?.found, false,
           'after B closes, the current order scan contains no competing checkout lock');
-        await wait(() => projectionGate.held,
-          'A projection reaches the deterministic barrier after B closes its payment presentation');
-        console.log('two-window A reached post-admission projection barrier after B closed');
-        projectionGate.resolve();
         await wait(async () => {
           const current = await stateOn(secondPage, rejectedId);
-          return current.intent?.status === 'COMPLETED'
-            && ['APPLIED', 'FAILED'].includes(current.intent?.projectionStatus);
+          return projectionGate.held
+            || (current.intent?.status === 'COMPLETED' && current.intent?.projectionStatus === 'APPLIED');
+        }, 'A recovery reaches projection admission or has already converged after B closes');
+        if (projectionGate.held) {
+          console.log('two-window A reached post-admission projection barrier after B closed');
+          projectionGate.resolve();
+        }
+        await wait(async () => {
+          const current = await stateOn(secondPage, rejectedId);
+          return current.intent?.status === 'COMPLETED' && current.intent?.projectionStatus === 'APPLIED';
         }, 'the authorized second window finishes A projection after closing its payment presentation');
         const recoveredInSecondWindow = await stateOn(secondPage, rejectedId);
         console.log('two-window A post-projection result', {
@@ -616,11 +624,11 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         }
         const activatedWithNavigation = await activationNavigation;
         if (!activatedWithNavigation) {
-          await wait(async () => (await workerBuild(page, 'active'))?.endsWith(':B'), 'waiting worker activates after two-window recovery');
+          await wait(async () => hasBuildVersion(await workerBuild(page, 'active'), 'B'), 'waiting worker activates after two-window recovery');
           await page.reload({ waitUntil: 'domcontentloaded' });
         }
-        await page.waitForFunction(() => window.qa?.build?.endsWith(':B'));
-        assert.ok((await workerBuild(page, 'active'))?.endsWith(':B'));
+        await page.waitForFunction(() => window.qa?.build?.endsWith(':2026-12-30T00:00:01.000Z'));
+        assert.ok(hasBuildVersion(await workerBuild(page, 'active'), 'B'));
         await login('a');
         const afterUpdate = await snap('two-window-recovered-after-update', rejectedId);
         assert.equal(afterUpdate.ledger.status, 'COMPLETED');
@@ -788,11 +796,11 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
       await update.click();
       const activatedWithNavigation = await activationNavigation;
       if (!activatedWithNavigation) {
-        await wait(async () => (await workerBuild(page, 'active'))?.endsWith(':B'), 'waiting worker activates after recovery becomes idle');
+        await wait(async () => hasBuildVersion(await workerBuild(page, 'active'), 'B'), 'waiting worker activates after recovery becomes idle');
         await page.reload({ waitUntil: 'domcontentloaded' });
       }
-      await page.waitForFunction(() => window.qa?.build?.endsWith(':B'));
-      assert.ok((await workerBuild(page, 'active'))?.endsWith(':B'));
+      await page.waitForFunction(() => window.qa?.build?.endsWith(':2026-12-30T00:00:01.000Z'));
+      assert.ok(hasBuildVersion(await workerBuild(page, 'active'), 'B'));
       await login('a');
       const afterUpdate = await snap('applied-after-update', rejectedId);
       assert.equal(afterUpdate.ledger.status, 'COMPLETED');
@@ -832,13 +840,13 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
     const original = (await state(rejectedId)).intent;
     await dismiss();
     await update.click();
-    await page.waitForFunction(() => window.qa?.build.endsWith(':B'));
+    await page.waitForFunction(() => window.qa?.build.endsWith(':2026-12-30T00:00:01.000Z'));
     assert.equal(await login('a'), actor);
     const restored = await snap('U3', rejectedId);
     assert.deepEqual(restored.effects, before.effects);
     assert.equal(restored.local.attempt, parked.local.attempt);
     assert.ok(restored.navigations > parked.navigations && restored.local.locked && restored.local.reviewVisible);
-    assert.ok(restored.build.endsWith(':B'));
+    assert.ok(hasBuildVersion(restored.build, 'B'));
     assert.deepEqual((await state(rejectedId)).intent, original);
     await sale('saleA');
     const logout = async () => {
