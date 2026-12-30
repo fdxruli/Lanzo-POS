@@ -31,7 +31,7 @@ async function diagnose(page) {
   await page.waitForFunction(() => document.querySelector('#report')?.value);
   assert.equal(await page.locator('script[src]').count(), 0);
   const info = await report(page);
-  console.log('Controller', info.controller, 'action', info.action);
+  console.info('Controller', info.controller, 'action', info.action);
   assert.equal(info.history.length, 0);
   assert(!JSON.stringify(info).includes('SECRET'));
   assert.equal(info.published, b);
@@ -45,6 +45,7 @@ try {
   await page.waitForFunction(() => navigator.serviceWorker.controller);
   await page.evaluate(async () => {
     localStorage.setItem('synthetic','SECRET');
+    await (await caches.open('fixture-other')).put('/fixture',new Response('intact'));
     await new Promise((resolve,reject)=>{
       const req=indexedDB.open('synthetic-SECRET',1);
       req.onupgradeneeded=()=>req.result.createObjectStore('fixture').put('pending','checkout');
@@ -57,7 +58,7 @@ try {
   await page.reload();
   await page.waitForTimeout(1800);
   assert.equal((await page.locator('body').innerText()).trim(),'');
-  console.log('A: blank after missing entry');
+  console.info('A: blank after missing entry');
   await server.setRoot('dist');
   server.setOffline(false);
   const before = await diagnose(page);
@@ -87,14 +88,21 @@ try {
       };
     });
   }), 'pending');
-  console.log('B: UI and fixture intact');
+  console.info('B: UI and fixture intact');
   await damage(page);
   server.setOffline(true);
   await page.reload();
   await page.locator('#boot-help').waitFor({ timeout:35000 });
   await page.screenshot({path:'/tmp/boot-fallback.png'});
   server.setOffline(false);
-  const after = await diagnose(page);
+  const opened = context.waitForEvent('page');
+  await page.locator('#boot-help a[href="/conoce-lanzo/recuperacion"]').click();
+  const blocked = page;
+  page = await opened;
+  await page.waitForFunction(() => document.querySelector('#report')?.value);
+  assert.equal(page.url(),center);
+  await blocked.close();
+  const after = await report(page);
   assert.equal(after.controller,b);
   assert.equal(after.action,'cache');
   for (const width of [320,390,768,1280]) {
@@ -106,14 +114,15 @@ try {
   await page.click('#repair');
   await page.waitForFunction(()=>!document.querySelector('#refresh').disabled);
   const result = await report(page);
-  console.log('Same build', result.history,result.restored);
+  console.info('Same build', result.history,result.restored);
   assert(result.history.includes('checked'));
   assert.equal(result.restored,1);
+  assert.equal(await page.evaluate(async()=> (await caches.match('/fixture',{cacheName:'fixture-other'}))?.text()),'intact');
   await context.setOffline(true);
   server.setOffline(true);
   await page.goto(origin);
   await login(page);
-  console.log('B offline login OK');
+  console.info('B offline login OK');
 } finally {
   await context.close();
   await server.close();

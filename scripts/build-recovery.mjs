@@ -15,6 +15,7 @@ export function writeRecovery(dir) {
   const entry = index.match(/<script type="module"[^>]* src="([^"]+)"/)?.[1];
   if (!Object.hasOwn(critical, entry) || !index.includes(buildId)) throw Error('Missing recovery entry');
   const recovery = readFileSync('scripts/recovery.html', 'utf8')
+    .replace('__ENTRY__', JSON.stringify(entry))
     .replace('__RESOURCES__', JSON.stringify(critical)).replace('__BUILD__', buildId);
   writeFileSync(join(dir, 'recovery.html'), recovery);
 }
