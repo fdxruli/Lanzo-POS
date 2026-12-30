@@ -50,7 +50,7 @@ section p{font-size:.9rem;margin-top:.6rem}
 button,a,summary{font:600 .94rem/1.35 system-ui;cursor:pointer;min-height:44px;color:var(--mint);text-align:center}
 button,a{padding:.75rem 1rem;justify-content:center;text-decoration:none;border-radius:.8rem}
 button:hover,a:hover{border-color:var(--mint)}
-button:disabled{cursor:wait;opacity:.7}
+button:disabled,#retry[inert]{cursor:wait;opacity:.7}
 [hidden]{display:none}
 #refresh{color:inherit}
 #refresh svg{color:var(--mint)}
@@ -463,13 +463,17 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
     if (busy || (fix && !allowed)) return;
     const trigger=document.activeElement;
     if (fix && trigger===el('repair')) el('title').focus();
+    // Keep the static emergency link during diagnosis. Only a protected action
+    // can lose its lock if this page navigates before the browser effect settles.
+    const link=el('retry');
+    const destination=link.getAttribute('href');
     busy=true;
     allowed=false;
     controls();
     el('result').textContent='';
     el('report').value='';
     el('actions').classList.remove('primary');
-    el('return').append(el('retry'));
+    el('return').append(link);
     el('state').textContent=fix?'Estado antes de la acción':'Estado de la aplicación';
     if (!fix) {
       el('facts').replaceChildren();
@@ -500,6 +504,8 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
         facts();
         say(available && !allowed?'Este navegador o ventana no permite coordinar la acción de forma segura. Usa el navegador habitual o copia el informe.':'');
       } else {
+        link.removeAttribute('href');
+        link.inert=true;
         history.push('started');
         data.restored=0;
         guide(['En curso','Verificando la instalación','Mantén esta página abierta hasta obtener el resultado.',[]]);
@@ -531,6 +537,10 @@ LANZO POS <span>Centro de recuperación</span><b id="network" role="status">Red 
         (error===occupied?'Espera a que termine la otra revisión.':error===timeout || error?.name==='TimeoutError'?'Se agotó el tiempo de espera.':'Comprueba la conexión y si hay cambios de versión.'),[review,retry]],'caution');
       say('');
     } finally {
+      if (fix) {
+        link.setAttribute('href',destination);
+        link.inert=false;
+      }
       if (history.length>8) history.splice(0,history.length-8);
       if (fix) facts();
       display();

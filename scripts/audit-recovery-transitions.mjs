@@ -15,7 +15,7 @@ export async function transitions(browser, html, build, assets, origin) {
     await ready(page);
   }
   async function check(name, test) {
-    const context=await browser.newContext();
+    const context=await browser.newContext({hasTouch:name.startsWith('D01')});
     const page=await context.newPage();
     let document=index, publication=build;
     const fixture={
@@ -26,6 +26,7 @@ export async function transitions(browser, html, build, assets, origin) {
       await context.route('**/*',route=>{
         const {pathname,origin:host}=new URL(route.request().url());
         assert.equal(host,origin);
+        if(pathname==='/') return route.fulfill({contentType:'text/html',body:'POS'});
         if(pathname==='/build-info.json') return route.fulfill({json:{app:'lanzo-pos',buildId:publication}});
         if(pathname==='/index.html') return route.fulfill({contentType:'text/html',body:document});
         if(assets.includes(pathname)) return route.request().method()==='HEAD'
@@ -85,7 +86,36 @@ export async function transitions(browser, html, build, assets, origin) {
       console.error('FAIL',name,error.message.slice(0,240));
     } finally { await context.close(); }
   }
-  for(const [kind,reject] of [['put',false],['put',true],['update',false],['open',true]]) {
+  async function restored(page) {
+    const retry=page.getByRole('link',{name:/Reintentar inicio/});
+    assert(await retry.isVisible());
+    assert(await retry.isEnabled());
+    assert.equal(await retry.getAttribute('href'),'/');
+    await retry.focus();
+    assert(await retry.evaluate(node=>document.activeElement===node));
+  }
+  async function pending(page,available,touch) {
+    const retry=page.locator('#retry');
+    await retry.scrollIntoViewIfNeeded();
+    const {x,y,width,height}=await retry.boundingBox();
+    const point=[x+width/2,y+height/2];
+    if(touch) await page.touchscreen.tap(...point);
+    else await page.mouse.click(...point);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    assert.deepEqual([page.url(),await available()],[origin+'/conoce-lanzo/recuperacion',false]);
+    await page.mouse.click(...point,{button:'middle'});
+    await retry.evaluate(node=>{node.focus();node.click()});
+    assert.equal(await retry.getAttribute('href'),null);
+    assert.equal(await retry.evaluate(node=>document.activeElement===node),false);
+    assert.equal(await page.getByRole('link',{name:/Reintentar inicio/}).count(),0);
+    await page.focus('#support summary');
+    await page.keyboard.press('Tab');
+    assert.equal(await retry.evaluate(node=>document.activeElement===node),false);
+    assert.equal(page.context().pages().length,2);
+    assert.equal(page.url(),origin+'/conoce-lanzo/recuperacion');
+    assert.equal(await available(),false);
+  }
+  for(const [kind,reject] of [['put',false],['put',true],['update',false],['update',true],['open',true]]) {
     await check('D01 '+kind+(reject?' reject':' resolve'),async page=>{
       const peer=await page.context().newPage();
       await peer.goto(origin+'/peer');
@@ -95,15 +125,19 @@ export async function transitions(browser, html, build, assets, origin) {
       await page.click('#repair');
       await page.waitForFunction(()=>!!window.finish);
       assert.equal(await available(),false);
+      if(reject) await pending(page,available,true);
       await page.waitForFunction(()=>/agotó/i.test(document.querySelector('article').innerText));
       assert.equal(await available(),false,'lock released before settlement');
       assert(await page.isDisabled('#refresh'));
       assert.match(await page.innerText('article'),/pendiente/i);
+      await pending(page,available,!reject);
+      await pending(page,available,reject);
       await page.evaluate(()=>window.changeController());
       assert.equal(await available(),false);
       await page.evaluate(reject=>window.finish(reject),reject);
       await ready(page);
       assert.equal(await available(),true);
+      await restored(page);
       assert.deepEqual((await read(page)).history,['started','blocked']);
       assert.doesNotMatch(await page.innerText('#title'),/verificados|solicitada/i);
       assert.deepEqual(await page.evaluate(()=>window.calls),[
@@ -117,7 +151,24 @@ export async function transitions(browser, html, build, assets, origin) {
       await ready(page);
       assert.equal((await read(page)).history.at(-1),kind==='update'?'check':'checked');
       assert.equal(await available(),true);
+      await restored(page);
+      await page.keyboard.press('Enter');
+      await page.waitForURL(origin+'/');
     });
+  }
+  for(const javaScriptEnabled of [false,true]) {
+    const page=await browser.newPage({javaScriptEnabled});
+    try {
+      await page.route('**/*',route=>route.fulfill({contentType:'text/html',
+        body:route.request().url()===origin+'/'?'POS':html}));
+      if(javaScriptEnabled) await page.addInitScript(()=>{window.matchMedia=()=>{throw Error()}});
+      await page.goto(origin+'/conoce-lanzo/recuperacion');
+      if(javaScriptEnabled) await page.getByText('No se completó la revisión',{exact:true}).waitFor();
+      await restored(page);
+      await page.click('#retry');
+      await page.waitForURL(origin+'/');
+      console.info('PASS emergency',javaScriptEnabled?'diagnosis failed':'no JS');
+    } finally { await page.close(); }
   }
   for(const [name,doc] of Object.entries({
     unknown:index.replace(entry,'/unknown.js'),absent:index.replace(entry,''),critical:index.replace(entry,other),
