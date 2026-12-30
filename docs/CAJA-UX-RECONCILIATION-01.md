@@ -32,3 +32,35 @@ FIN01 conserva su revisión independiente. Para anunciar operaciones al día se 
 - Para reproducir el build completo se requieren las variables sintéticas de `.github/workflows/pwa-update-validation.yml`. Después de `npm run build` corresponden las suites de arquitectura adminPwaArchitecture y adminLazyRouteRecoveryArchitecture.
 
 ![Chromium a 390 px con total completo, parcial y verificación demorada](qa/CAJA-UX-RECONCILIATION-01.webp)
+
+## R1 — Hallazgos posteriores a auditoría
+
+R1 continúa el PR #771 desde el HEAD auditado `a5e83719bbae2179044485535e55948f527bfe8a`; la BASE vigente comprobada sigue en `2eeb635202848d005f346dacfb40ac5510a36052`.
+
+### R1-D01 — Propiedad de lecturas por contexto
+
+La causa era que una apertura o callback guardaba el `runtimeKey` anterior, pero podía iniciar una lectura usando el actor actual. El resultado terminaba aplicándose bajo una propiedad de runtime anterior. El hook ahora identifica cada ciclo con `runtimeKey`, `executionScope`, generación/identidad vigente del actor y alcance de autoridad de Caja. Cada lectura valida la propiedad antes de iniciar y tras resolver; la aplicación, secuencias, estados de carga y mensajes solo cambian si ese mismo contexto continúa vigente. Aperturas y demás operaciones ya confirmadas conservan su resultado, sin sincronizar desde callbacks obsoletos. Las lecturas de historial y auditoría también retiran sus filas si el contexto cambia durante la espera.
+
+**RED:** con las pruebas diferidas copiadas sobre el HEAD auditado, una sincronización/reintento de A volvió a llamar el repositorio tras verificar B; una apertura de A provocó otra lectura; y una lectura histórica de A devolvió filas después del cambio. **GREEN:** las mismas pruebas pasan con el guard de contexto vigente; B mantiene sesión, saldo, cobertura y autoridad, los contadores de lectura no aumentan por callbacks antiguos y la carga/reintento finaliza. Se cubren también el cambio de generación con actor/negocio iguales, actor, tenant, estación, desmontaje, apertura tardía con éxito/rechazo y una verificación B legítima posterior.
+
+### R1-D02 — Integridad de la cobertura administrativa
+
+La longitud de filas no bastaba: una fila con estado desconocido podía sobrevivir como administrativa mientras el resumen omitía su importe y acreditaba solo el subtotal restante. El hook conserva las filas originales de `response.admin_open_sessions` y verifica antes de filtrar identidad, actor, estación, licencia opcional, estado abierto, borrado e importe. Compara un multiconjunto de identidades y evidencia de snapshot entre origen y proyección; las permutaciones no cambian el resultado. Los duplicados se resuelven por `server_version` solo cuando la identidad coincide y la versión decide la precedencia. La sesión actual se coteja con el listado sin contarse dos veces. Sesiones distintas de una estación compartida permanecen independientes.
+
+Una respuesta vacía solo acredita cero si la consulta y el estado son conocidos. Un fallback vacío, una fila descartada, un importe desconocido o un conflicto bloquean el total. Los detalles identificables que sí son confiables permanecen visibles; las identidades contradictorias se ocultan. Los valores negativos y la precisión decimal se conservan con `Money`. El contrato de la consulta ya está acotado a la licencia y no incluye un denominador independiente; el frontend no puede descubrir una sesión que el servidor omita silenciosamente mientras entrega una lista aparentemente completa.
+
+**RED:** sobre el HEAD auditado, una respuesta conocida con propietario y una fila Staff de estado desconocido daba `adminCoverage=true`. **GREEN:** la prueba del hook real ahora retiene solo el detalle confiable y no acredita cobertura; la integración de `CajaPage` muestra el saldo del propietario y «Total no disponible», sin publicar una suma parcial. La aceptación válida de propietario `$385` + Staff `$12` continúa mostrando `$397`; los `$15` de ventas Staff no participan.
+
+### R1-D03 — Prueba de recuperación PWA
+
+La causa está en la aserción de aceptación, no en el producto de Caja. El monitor devuelve `waiting` cuando hay un worker waiting identificado; `available` describe una actualización publicada sin worker esperando y no es el estado de esta etapa del fixture. La BASE intacta conserva la aserción antigua y la corrida de #771 `52664988649` registró `expected 'available', actual 'waiting'` en `browser.mjs:2754`. El PR #766 añadió el commit compartido `39155f8` (“expect waiting PWA update status”); #771 integra ese cambio como `6c6fa595` y exige además `workerStatus`, identidad verificada, `waitingBuildId` y build publicado exactamente igual a B en ambas pestañas. Se mantienen las aserciones posteriores de FIN01 activo, bloqueo de actualización, recuperación, recibos, persistencia y ausencia de duplicados. La ejecución del navegador/fixture se informa por separado del build local y de las pruebas DOM.
+
+### Evidencias R1
+
+- La suite focalizada de Caja pasó **127 pruebas en 4 archivos**. La regresión de navegación, cierre, auditoría, movimientos, recuperación de red e historial pasó **364 pruebas en 14 archivos**. La suite de arquitectura y recuperación PWA pasó **58 pruebas en 4 archivos**.
+- `npm run build` y `npm run build:store` terminaron correctamente. El build principal generó 43 entradas de precache (6,535.65 KiB); las auditorías postbuild verificaron 31 assets de arranque, 4 assets de bot y 30 dependencias estáticas. No se agregó ninguna dependencia. Persisten los avisos existentes de imports mixtos y chunks grandes.
+- ESLint sobre todos los JavaScript/JSX/MJS modificados pasó. `npm run lint` global terminó con 162 errores y 159 avisos en archivos fuera del diff de esta intervención; los errores incluyen reglas `no-undef`, igualdad y refs en otros módulos.
+- RED independiente ejecutada contra `a5e8371`: callbacks de sincronización/apertura tardíos y lectura histórica de contexto anterior; cobertura administrativa falsa positiva para estado desconocido.
+- Free Local no monta Negocio ni solicita datos administrativos; Staff no recibe importes empresariales; el propietario Pro Cloud conserva el resumen y la auditoría. La integración sintética verifica el acceso y el total desde la ruta de Caja.
+- La evidencia visual de 42 combinaciones de Caja documentada arriba corresponde a R0. En R1 no se volvió a ejecutar Chromium visual; el cambio visual nuevo se limita a una nota de identidad contradictoria. No se usa DOM como sustituto de validación visual.
+- No se cambiaron presupuestos PWA, dependencias, backend, datos ni flujos de checkout. La suite `local-integration` y `browser-offline-acceptance` del commit compartido de #766 terminó satisfactoriamente; el fixture postgres y suites observacionales seguían en ejecución al consultar el PR. Los checks de CI/Vercel del HEAD final de #771 se actualizarán después de publicar este commit y se reportarán con su estado real.

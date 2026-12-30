@@ -256,4 +256,20 @@ describe('CajaBusinessCashSummary progressive disclosure', () => {
     expect(card).not.toHaveTextContent('$7.00');
     expect(card).not.toHaveTextContent('$0.00');
   });
+
+  it('withholds session details when duplicate identities contradict each other', () => {
+    render(<CajaBusinessCashSummary
+      coverage
+      adminOpenSessions={[
+        { id: 'duplicate-session', status: 'open', actor_key: 'admin:first', cash_station_id: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000', responsible_name: 'Primera identidad', expected_cash_total: '12' },
+        { id: 'duplicate-session', status: 'open', actor_key: 'staff:second', cash_station_id: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000', responsible_name: 'Segunda identidad', expected_cash_total: '12' }
+      ]}
+    />);
+
+    expect(screen.getByText('Total no disponible')).toBeVisible();
+    expect(screen.getByText(/turno quedó oculto por una identidad contradictoria/)).toBeVisible();
+    expect(screen.queryByText('Primera identidad')).not.toBeInTheDocument();
+    expect(screen.queryByText('Segunda identidad')).not.toBeInTheDocument();
+    expect(screen.queryByText('$12.00')).not.toBeInTheDocument();
+  });
 });

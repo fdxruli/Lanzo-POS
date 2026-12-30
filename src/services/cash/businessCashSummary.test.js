@@ -4,6 +4,7 @@ import {
   canShowBusinessCashSummary,
   getCashSessionAge,
   getCashSessionStationLabel,
+  hasCompleteBusinessCashCoverage,
   getUniqueOpenBusinessCashSessions
 } from './businessCashSummary';
 
@@ -201,7 +202,10 @@ describe('canShowBusinessCashSummary', () => {
 
 it('requires identifiable sessions and preserves exact signed amounts on shared stations', () => {
   const rows = ['385.10', '12', '-0.10'].map((amount, index) =>
-    session(String(index), amount, { cash_station_id: 'shared', sales_total: '15' }));
+    session(String(index), amount, {
+      cash_station_id: 'cash_station_device_550e8400-e29b-41d4-a716-446655440000',
+      sales_total: '15'
+    }));
   expect(buildBusinessCashSummary(rows, rows[0])).toMatchObject({ openCount: 3, expectedCashTotal: '397' });
   for (const invalid of [null, session('', 0), session(' ', 9), session('x', 1, { cash_session_id: 'y' })]) {
     expect(buildBusinessCashSummary([...rows, invalid]).expectedCashTotal).toBeNull();
@@ -210,4 +214,107 @@ it('requires identifiable sessions and preserves exact signed amounts on shared 
   expect(buildBusinessCashSummary([]).expectedCashTotal).toBe('0');
   expect(buildBusinessCashSummary([session('valid', 1, { cash_sales_total: 'invalid' })]))
     .toMatchObject({ expectedCashTotal: '1', cashSalesTotal: null });
+});
+
+describe('administrative coverage integrity', () => {
+  const station = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
+  const owner = session('owner-session', '385.00', {
+    actor_key: 'admin:owner', cash_station_id: station, license_id: 'business-a'
+  });
+  const staff = session('staff-session', '12.00', {
+    actor_key: 'staff:staff-1', staff_user_id: 'staff-1', device_role: 'staff',
+    cash_station_id: station, license_id: 'business-a', sales_total: '15.00'
+  });
+  const covered = (rows, current = null, projected = rows) => (
+    hasCompleteBusinessCashCoverage(rows, projected, current, 'business-a')
+  );
+
+  it('confirms the expected cash, not sales, and deduplicates the current owner session', () => {
+    expect(covered([owner, staff], owner)).toBe(true);
+    expect(buildBusinessCashSummary([owner, staff], owner)).toMatchObject({
+      openCount: 2,
+      expectedCashTotal: '397',
+      staffTotal: '12'
+    });
+  });
+
+  it.each([
+    ['unknown status', { status: 'unknown' }],
+    ['missing amount', { expected_cash_total: null }],
+    ['invalid amount', { expected_cash_total: 'not-money' }],
+    ['deleted row', { is_deleted: true }],
+    ['foreign business', { license_id: 'business-b' }],
+    ['missing actor identity', { actor_key: null, actorKey: null, staff_user_id: null }],
+    ['missing station identity', { cash_station_id: null }]
+  ])('does not accredit coverage for %s', (_label, patch) => {
+    const row = { ...staff, ...patch };
+    expect(covered([owner, row], owner)).toBe(false);
+  });
+
+  it('rejects records discarded by repository normalization and distinguishes an empty result', () => {
+    expect(covered([owner, staff], owner, [owner])).toBe(false);
+    expect(covered([], null, [])).toBe(true);
+    expect(covered(null, [], null)).toBe(false);
+  });
+
+  it.each([
+    ['actor', { ...staff, actor_key: 'admin:other' }],
+    ['station', { ...staff, cash_station_id: 'cash_station_device_650e8400-e29b-41d4-a716-446655440001' }],
+    ['license', { ...staff, license_id: 'business-b' }]
+  ])('rejects same-ID %s conflicts regardless of row order', (_label, conflicting) => {
+    const sameId = { ...owner, id: 'shared-session' };
+    const conflict = { ...conflicting, id: 'shared-session' };
+    expect(covered([sameId, conflict], null)).toBe(false);
+    expect(covered([conflict, sameId], null)).toBe(false);
+    expect(buildBusinessCashSummary([sameId, conflict]).expectedCashTotal).toBeNull();
+    expect(buildBusinessCashSummary([conflict, sameId]).expectedCashTotal).toBeNull();
+  });
+
+  it.each([
+    ['session ID', { cash_session_id: 'other-id' }],
+    ['actor', { actorKey: 'admin:other' }],
+    ['station', { cashStationId: 'cash_station_device_650e8400-e29b-41d4-a716-446655440001' }]
+  ])('rejects contradictory identity aliases for %s', (_label, patch) => {
+    expect(covered([{ ...staff, ...patch }])).toBe(false);
+  });
+
+  it('accepts the highest comparable server version and rejects unresolved amount conflicts', () => {
+    const older = { ...owner, id: 'versioned', server_version: 4, expected_cash_total: '380.00' };
+    const newer = { ...owner, id: 'versioned', server_version: 5, expected_cash_total: '385.00' };
+    expect(covered([older, newer])).toBe(true);
+    expect(buildBusinessCashSummary([older, newer]).expectedCashTotal).toBe('385');
+
+    const unresolved = { ...owner, id: 'versioned', expected_cash_total: '381.00' };
+    expect(covered([older, unresolved])).toBe(false);
+    expect(covered([unresolved, older])).toBe(false);
+  });
+
+  it('lets a newer comparable snapshot resolve an unavailable older amount', () => {
+    const olderWithoutAmount = {
+      ...owner, server_version: 4, expected_cash_total: null, total_teorico_cloud: null
+    };
+    const newer = { ...owner, server_version: 5, expected_cash_total: '385.00', total_teorico_cloud: '385.00' };
+
+    expect(covered([olderWithoutAmount, newer], olderWithoutAmount)).toBe(true);
+    expect(buildBusinessCashSummary([olderWithoutAmount, newer], olderWithoutAmount))
+      .toMatchObject({ expectedCashStatus: 'confirmed', expectedCashTotal: '385' });
+  });
+
+  it('keeps different sessions on one canonical station and exact signed money', () => {
+    const sameStation = [
+      { ...owner, expected_cash_total: '0.10' },
+      { ...staff, id: 'staff-session-2', expected_cash_total: '-0.01' }
+    ];
+    expect(covered(sameStation)).toBe(true);
+    expect(buildBusinessCashSummary(sameStation).expectedCashTotal).toBe('0.09');
+  });
+
+  it('keeps valid individual details while withholding an incomplete total', () => {
+    const partialStaff = { ...staff, expected_cash_total: null };
+    const summary = buildBusinessCashSummary([owner, partialStaff]);
+    expect(covered([owner, partialStaff])).toBe(false);
+    expect(summary).toMatchObject({ expectedCashTotal: null, expectedCashUnavailableCount: 1 });
+    expect(summary.sessions[0]).toMatchObject({ expected_cash_total: '385.00' });
+    expect(summary.sessions[1]).toMatchObject({ expected_cash_total: null });
+  });
 });

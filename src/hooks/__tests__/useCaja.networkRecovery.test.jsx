@@ -4,6 +4,18 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runtime = vi.hoisted(() => ({
+  actorRuntime: {
+    generation: 1,
+    status: 'granted',
+    sessionId: 'session-admin-one',
+    actorType: 'admin',
+    actorId: 'one',
+    actorKey: 'admin:one',
+    deviceRef: 'device-a',
+    permissions: [],
+    tenant: { opaqueId: 'business-a', databaseName: 'business_a', generation: 1 }
+  },
+  actorListeners: new Set(),
   mode: {
     cloudEnabled: true,
     online: true,
@@ -20,6 +32,10 @@ const runtime = vi.hoisted(() => ({
   close: vi.fn(),
   movement: vi.fn(),
   adminClose: vi.fn(),
+  readHistory: vi.fn(),
+  readClosed: vi.fn(),
+  listAudit: vi.fn(),
+  readAuditDetail: vi.fn(),
   message: vi.fn()
 }));
 
@@ -38,9 +54,20 @@ vi.mock('../../services/cash/cashRepository', () => ({
     adjustInitialFund: vi.fn(),
     closeCashSession: (...args) => runtime.close(...args),
     adminCloseCashSession: (...args) => runtime.adminClose(...args),
-    adoptLegacyCashSession: vi.fn(),
-    listCashSessionsForAudit: vi.fn(),
-    getCashSessionDetailForAudit: vi.fn()
+    readCashHistory: (...args) => runtime.readHistory(...args),
+    readClosedMovements: (...args) => runtime.readClosed(...args),
+    listCashSessionsForAudit: (...args) => runtime.listAudit(...args),
+    getCashSessionDetailForAudit: (...args) => runtime.readAuditDetail(...args),
+    adoptLegacyCashSession: vi.fn()
+  }
+}));
+vi.mock('../../services/auth/actorRuntimeController', () => ({
+  actorRuntimeController: {
+    getState: () => runtime.actorRuntime,
+    subscribe: (listener) => {
+      runtime.actorListeners.add(listener);
+      return () => runtime.actorListeners.delete(listener);
+    }
   }
 }));
 vi.mock('../../services/utils', () => ({
@@ -120,6 +147,34 @@ const validResult = () => ({
   mode: { ...runtime.mode, stateKnown: true }
 });
 
+const resultForSession = (session, mode = runtime.mode) => ({
+  ...validResult(),
+  cashSession: session,
+  cashSessions: session ? [session] : [],
+  actor: mode.actor,
+  cashStationId: STATION_A,
+  mode: { ...mode, stateKnown: true },
+  response: { admin_open_sessions: session ? [session] : [] },
+  adminOpenSessions: session ? [session] : []
+});
+
+const administrativeSession = {
+  ...cachedSession,
+  license_id: 'license-test',
+  expected_cash_total: '100',
+  total_teorico_cloud: '100'
+};
+
+const deferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+};
+
 const flush = async () => {
   await act(async () => {
     await Promise.resolve();
@@ -129,6 +184,27 @@ const flush = async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  runtime.actorListeners.clear();
+  runtime.actorRuntime = {
+    generation: 1,
+    status: 'granted',
+    sessionId: 'session-admin-one',
+    actorType: 'admin',
+    actorId: 'one',
+    actorKey: 'admin:one',
+    deviceRef: 'device-a',
+    permissions: [],
+    tenant: { opaqueId: 'business-a', databaseName: 'business_a', generation: 1 }
+  };
+  runtime.mode = {
+    cloudEnabled: true,
+    online: true,
+    readOnly: false,
+    stateKnown: false,
+    networkUnavailable: false,
+    licenseKey: 'license-test',
+    actor: { actorKey: 'admin:one', isStaff: false, responsibleName: 'Admin' }
+  };
   delete runtime.mode.authority;
   runtime.mode.cloudEnabled = true;
   runtime.mode.online = true;
@@ -142,6 +218,10 @@ beforeEach(() => {
   runtime.close.mockReset();
   runtime.movement.mockReset();
   runtime.adminClose.mockReset();
+  runtime.readHistory.mockReset();
+  runtime.readClosed.mockReset();
+  runtime.listAudit.mockReset();
+  runtime.readAuditDetail.mockReset();
 });
 
 afterEach(() => {
@@ -840,17 +920,18 @@ it('rejects late administrative results across runtime generations and detects f
   await flush();
   expect(view.result.current.adminContextCurrent).toBe(true);
   expect(view.result.current.adminCoverage).toBe(false);
-  await act(async () => finish({ ...validResult(), response: { admin_open_sessions: [cachedSession] }, adminOpenSessions: [cachedSession] }));
+  await act(async () => finish({ ...validResult(), response: { admin_open_sessions: [administrativeSession] }, adminOpenSessions: [administrativeSession] }));
   expect(view.result.current.adminCashSessions).toEqual([]);
   await act(async () => view.result.current.sincronizarEstadoCaja({ force: true }));
   expect(view.result.current.adminCoverage).toBe(true);
 });
 
 it('does not certify a fallback or expose a row with a foreign license', async () => {
-  const foreign = { ...cachedSession, license_id: 'other' };
+  const foreign = { ...administrativeSession, license_id: 'other' };
   runtime.getCurrent.mockResolvedValueOnce({ ...validResult(), adminOpenSessions: [] })
     .mockResolvedValueOnce({ ...validResult(), response: { admin_open_sessions: [foreign] }, adminOpenSessions: [foreign] })
-    .mockResolvedValueOnce({ ...validResult(), response: { admin_open_sessions: [cachedSession] }, adminOpenSessions: [cachedSession] });
+    .mockResolvedValueOnce({ ...validResult(), cashSession: administrativeSession, cashSessions: [administrativeSession],
+      response: { admin_open_sessions: [administrativeSession] }, adminOpenSessions: [administrativeSession] });
   const { result } = renderHook(() => useCaja({ runtimeKey: 'tenant' }));
   await flush();
   expect(result.current.adminCoverage).toBe(false);
@@ -859,4 +940,250 @@ it('does not certify a fallback or expose a row with a foreign license', async (
   expect(result.current.adminCoverage).toBe(false);
   await act(async () => result.current.sincronizarEstadoCaja({ force: true }));
   expect(result.current.adminCoverage).toBe(true);
+});
+
+it('does not accredit administrative coverage when the query state is unknown', async () => {
+  runtime.getCurrent.mockResolvedValueOnce({
+    ...validResult(),
+    stateKnown: false,
+    readOnly: true,
+    mode: { ...runtime.mode, stateKnown: false, readOnly: true },
+    response: { admin_open_sessions: [administrativeSession] },
+    adminOpenSessions: [administrativeSession]
+  });
+
+  const { result } = renderHook(() => useCaja({ runtimeKey: 'unknown-coverage' }));
+  await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+  expect(result.current.adminCoverage).toBe(false);
+  expect(result.current.adminCashSessions).toEqual([administrativeSession]);
+});
+
+it('keeps an unknown-status source row from validating a partial business total', async () => {
+  runtime.mode = { ...runtime.mode, licenseDetails: { license_id: 'license-test' } };
+  const unknownStaff = {
+    ...administrativeSession,
+    id: 'staff-unknown-status',
+    status: 'unknown',
+    actorKey: 'staff:qa',
+    actor_key: 'staff:qa',
+    deviceRole: 'staff',
+    device_role: 'staff',
+    staffUserId: 'qa',
+    staff_user_id: 'qa',
+    expected_cash_total: '12',
+    total_teorico_cloud: '12'
+  };
+  runtime.getCurrent.mockResolvedValueOnce({
+    ...validResult(),
+    response: { admin_open_sessions: [administrativeSession, unknownStaff] },
+    adminOpenSessions: [administrativeSession, unknownStaff]
+  });
+
+  const { result } = renderHook(() => useCaja({ runtimeKey: 'partial-business-coverage' }));
+  await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+  expect(result.current.adminCoverage).toBe(false);
+  expect(result.current.adminCashSessions.map((row) => row.id)).toEqual([administrativeSession.id]);
+});
+
+describe('useCaja context ownership', () => {
+  const bSession = {
+    ...cachedSession,
+    id: 'cash-context-b',
+    expected_cash_total: '220',
+    total_teorico_cloud: '220'
+  };
+  const sessionForModeB = (mode) => ({
+    ...bSession,
+    actorKey: mode.actor.actorKey,
+    actor_key: mode.actor.actorKey,
+    license_id: mode.licenseKey
+  });
+
+  it.each(['generation', 'actor', 'tenant', 'station'])(
+    'keeps B verified after a deferred A read resolves late when the %s changes',
+    async (change) => {
+      const pendingA = deferred();
+      const aMode = { ...runtime.mode, actor: { ...runtime.mode.actor } };
+      const aSession = { ...administrativeSession, id: 'cash-context-a' };
+      const resultA = resultForSession(aSession, aMode);
+      runtime.getCurrent.mockReturnValueOnce(pendingA.promise);
+      const runtimeKey = change === 'generation' ? 'generation-a' : 'same-runtime';
+      const view = renderHook((key) => useCaja({ runtimeKey: key }), { initialProps: runtimeKey });
+      const staleSync = view.result.current.sincronizarEstadoCaja;
+      const staleRetry = view.result.current.reintentarVerificacion;
+
+      if (change === 'actor') {
+        runtime.mode = { ...runtime.mode, actor: { ...runtime.mode.actor, actorKey: 'admin:b' } };
+        runtime.actorRuntime = { ...runtime.actorRuntime, actorId: 'b', actorKey: 'admin:b', sessionId: 'session-admin-b' };
+      } else if (change === 'tenant') {
+        runtime.mode = { ...runtime.mode, licenseKey: 'license-b' };
+        runtime.actorRuntime = {
+          ...runtime.actorRuntime,
+          tenant: { opaqueId: 'business-b', databaseName: 'business_b', generation: 2 }
+        };
+      } else if (change === 'station') {
+        runtime.actorRuntime = { ...runtime.actorRuntime, deviceRef: 'device-b' };
+      } else if (change === 'generation') {
+        runtime.actorRuntime = { ...runtime.actorRuntime, generation: 2 };
+      }
+      const nextKey = change === 'generation' ? 'generation-b' : runtimeKey;
+      const currentBSession = {
+        ...sessionForModeB(runtime.mode),
+        ...(change === 'station' ? { cashStationId: STATION_B, cash_station_id: STATION_B } : {})
+      };
+      const currentBResult = {
+        ...resultForSession(currentBSession, runtime.mode),
+        cashStationId: change === 'station' ? STATION_B : STATION_A,
+        response: { admin_open_sessions: [{
+          ...currentBSession,
+          ...(change === 'station' ? { cashStationId: STATION_B, cash_station_id: STATION_B } : {})
+        }] },
+        adminOpenSessions: [{
+          ...currentBSession,
+          ...(change === 'station' ? { cashStationId: STATION_B, cash_station_id: STATION_B } : {})
+        }]
+      };
+      runtime.getCurrent.mockResolvedValueOnce(currentBResult);
+      view.rerender(nextKey);
+
+      await waitFor(() => {
+        expect(view.result.current.cajaActual?.id).toBe(currentBSession.id);
+        expect(view.result.current.adminContextCurrent).toBe(true);
+        expect(view.result.current.isLoading).toBe(false);
+      });
+      const callsAfterB = runtime.getCurrent.mock.calls.length;
+      await act(async () => {
+        await staleSync({ force: true });
+        await staleRetry();
+      });
+      expect(runtime.getCurrent).toHaveBeenCalledTimes(callsAfterB);
+      runtime.getCurrent.mockResolvedValueOnce(currentBResult);
+      await act(async () => view.result.current.sincronizarEstadoCaja({ force: true }));
+      expect(view.result.current.cajaActual?.id).toBe(currentBSession.id);
+
+      await act(async () => pendingA.resolve(resultA));
+      await flush();
+      expect(view.result.current.cajaActual?.id).toBe(currentBSession.id);
+      expect(view.result.current.adminCashSessions.map((item) => item.id)).toEqual([currentBSession.id]);
+      expect(view.result.current.adminCoverage).toBe(true);
+      expect(view.result.current.adminContextCurrent).toBe(true);
+      expect(view.result.current.estadoCaja).toBe('open');
+      expect(view.result.current.isLoading).toBe(false);
+      expect(view.result.current.isRetrying).toBe(false);
+      expect(view.result.current.error).toBeNull();
+      view.unmount();
+    }
+  );
+
+  it('restarts verification from the actor runtime subscription when no runtimeKey is supplied', async () => {
+    const pendingA = deferred();
+    runtime.getCurrent.mockReturnValueOnce(pendingA.promise);
+    const view = renderHook(() => useCaja());
+    const staleSync = view.result.current.sincronizarEstadoCaja;
+    const currentBSession = { ...bSession, id: 'cash-context-without-runtime-key' };
+    runtime.getCurrent.mockResolvedValueOnce(resultForSession(currentBSession));
+
+    act(() => {
+      runtime.actorRuntime = { ...runtime.actorRuntime, generation: 2, sessionId: 'session-admin-two' };
+      runtime.actorListeners.forEach((listener) => listener());
+    });
+    await waitFor(() => {
+      expect(view.result.current.cajaActual?.id).toBe(currentBSession.id);
+      expect(view.result.current.adminContextCurrent).toBe(true);
+      expect(view.result.current.isLoading).toBe(false);
+    });
+    const callsAfterB = runtime.getCurrent.mock.calls.length;
+
+    await act(async () => { await staleSync({ force: true }); });
+    expect(runtime.getCurrent).toHaveBeenCalledTimes(callsAfterB);
+    await act(async () => pendingA.resolve(resultForSession({ ...bSession, id: 'stale-context-without-runtime-key' })));
+    expect(view.result.current.cajaActual?.id).toBe(currentBSession.id);
+    expect(view.result.current.adminContextCurrent).toBe(true);
+    expect(view.result.current.isLoading).toBe(false);
+    view.unmount();
+  });
+
+  it('discards a late opening success and rejection without syncing or showing A errors', async () => {
+    for (const outcome of ['resolve', 'reject']) {
+      const pendingOpen = deferred();
+      runtime.open.mockReset();
+      runtime.mode = {
+        cloudEnabled: true,
+        online: true,
+        readOnly: false,
+        stateKnown: false,
+        networkUnavailable: false,
+        licenseKey: 'license-test',
+        actor: { actorKey: 'admin:one', isStaff: false, responsibleName: 'Admin' }
+      };
+      runtime.open.mockReturnValueOnce(pendingOpen.promise);
+      runtime.getCurrent.mockResolvedValueOnce(resultForSession(null));
+      const view = renderHook((key) => useCaja({ runtimeKey: key }), { initialProps: 'open-a' });
+      await waitFor(() => expect(view.result.current.estadoCaja).toBe('needs_opening'));
+      let openPromise;
+      await act(async () => { openPromise = view.result.current.abrirCaja({ montoInicial: '0' }); });
+
+      const modeB = {
+        ...runtime.mode,
+        licenseKey: 'license-b',
+        actor: { ...runtime.mode.actor, actorKey: 'admin:b' }
+      };
+      const currentBSession = sessionForModeB(modeB);
+      runtime.mode = modeB;
+      runtime.getCurrent.mockResolvedValueOnce(resultForSession(currentBSession, modeB));
+      view.rerender('open-b');
+      await waitFor(() => {
+        expect(view.result.current.cajaActual?.id).toBe(currentBSession.id);
+        expect(view.result.current.adminContextCurrent).toBe(true);
+      });
+      const callsAfterB = runtime.getCurrent.mock.calls.length;
+
+      await act(async () => {
+        if (outcome === 'resolve') pendingOpen.resolve({ success: true, cashSession: { id: 'cash-open-a' } });
+        else pendingOpen.reject(new Error('error de A'));
+        await openPromise;
+      });
+      expect(runtime.getCurrent).toHaveBeenCalledTimes(callsAfterB);
+      expect(view.result.current.cajaActual?.id).toBe(currentBSession.id);
+      expect(view.result.current.adminContextCurrent).toBe(true);
+      expect(view.result.current.isLoading).toBe(false);
+      expect(view.result.current.isRetrying).toBe(false);
+      expect(runtime.message).not.toHaveBeenCalledWith('error de A', null, { type: 'error' });
+      expect(runtime.open).toHaveBeenCalledTimes(1);
+      view.unmount();
+    }
+  });
+
+  it('does not apply a pending read after unmount', async () => {
+    const pending = deferred();
+    runtime.getCurrent.mockReturnValueOnce(pending.promise);
+    const view = renderHook(() => useCaja({ runtimeKey: 'unmount-a' }));
+    view.unmount();
+    await act(async () => pending.resolve(resultForSession({ ...cachedSession, id: 'late-after-unmount' })));
+    expect(runtime.getCurrent).toHaveBeenCalledTimes(1);
+  });
+
+it('does not return historical rows or an error from a superseded hook context', async () => {
+  const pendingHistory = deferred();
+  runtime.getCurrent.mockResolvedValueOnce(validResult()).mockResolvedValueOnce(validResult());
+  runtime.readHistory.mockReturnValueOnce(pendingHistory.promise);
+  const view = renderHook((runtimeKey) => useCaja({ runtimeKey }), { initialProps: 'history-a' });
+  await waitFor(() => expect(view.result.current.stateKnown).toBe(true));
+
+  let historyPromise;
+  act(() => { historyPromise = view.result.current.readCashHistory({ includeMovements: true }); });
+  view.rerender('history-b');
+  await waitFor(() => expect(view.result.current.isLoading).toBe(false));
+
+  let historyResponse;
+  await act(async () => {
+    pendingHistory.resolve({ success: true, cashSessions: [{ id: 'private-history-a' }] });
+    historyResponse = await historyPromise;
+  });
+  expect(historyResponse).toMatchObject({ success: false, code: 'ACTOR_CONTEXT_STALE', cashSessions: [] });
+  expect(historyResponse.cashSessions).toEqual([]);
+  expect(view.result.current.cajaActual?.id).toBe(cachedSession.id);
+});
 });

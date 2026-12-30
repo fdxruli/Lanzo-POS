@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { showConfirmModal, showMessageModal } from '../services/utils';
 import Logger from '../services/Logger';
 import { Money } from '../utils/moneyMath';
@@ -8,6 +8,7 @@ import {
   FINANCIAL_DATA_AUTHORITY,
   isSameFinancialAuthorityScope
 } from '../services/auth/financialDataAuthority';
+import { actorRuntimeController } from '../services/auth/actorRuntimeController';
 import { CASH_CLOUD_OFFLINE_MESSAGE } from '../services/cash/cashActor';
 import {
   CASH_NETWORK_UNAVAILABLE_CODE,
@@ -23,7 +24,11 @@ import {
   commercialTicketSummaryFromAggregate,
   resolveCashSessionAmounts
 } from '../services/cajaProjection';
-import { getCashSessionStationLabel } from '../services/cash/businessCashSummary';
+import {
+  getCashSessionStationLabel,
+  hasCompleteBusinessCashCoverage,
+  isReliableBusinessCashSessionIdentity
+} from '../services/cash/businessCashSummary';
 import {
   createCashReportFilename,
   formatCashReportAmount,
@@ -57,6 +62,44 @@ const matchesCashScope = (left, right) => left?.licenseKey === right?.licenseKey
     === (right?.authority || (right?.cloudEnabled ? 'cloud' : 'local'))
   && (!left?.authoritySnapshot || !right?.authoritySnapshot
     || isSameFinancialAuthorityScope(left.authoritySnapshot, right.authoritySnapshot));
+
+const getActorRuntimeIdentity = (runtime = {}) => JSON.stringify([
+  runtime.generation ?? null,
+  runtime.status || null,
+  runtime.sessionId || null,
+  runtime.actorType || null,
+  runtime.actorId || null,
+  runtime.actorKey || null,
+  runtime.deviceRef || null,
+  JSON.stringify(runtime.permissions || []),
+  runtime.tenant?.opaqueId || null,
+  runtime.tenant?.databaseName || null,
+  runtime.tenant?.generation ?? null
+]);
+const getActorRuntimeIdentitySnapshot = () => getActorRuntimeIdentity(actorRuntimeController.getState());
+
+const getCashAuthorityIdentity = (mode = {}) => JSON.stringify([
+  mode.licenseKey || null,
+  mode.actor?.actorKey || null,
+  mode.actor?.actorType || null,
+  mode.actor?.actorId || null,
+  mode.actor?.deviceRole || null,
+  mode.actor?.staffUserId || null,
+  mode.actor?.adminUserId || null,
+  Boolean(mode.actor?.isStaff),
+  Boolean(mode.cloudEnabled),
+  mode.authority || (mode.cloudEnabled ? 'cloud' : 'local'),
+  mode.authoritySnapshot?.dataAuthority || null,
+  mode.authoritySnapshot?.scope?.licenseKey || null,
+  mode.authoritySnapshot?.scope?.actorKey || null,
+  mode.authoritySnapshot?.scope?.actorType || null,
+  mode.authoritySnapshot?.scope?.actorId || null,
+  mode.authoritySnapshot?.scope?.planCode || null,
+  mode.authoritySnapshot?.scope?.tenant?.opaqueId || null,
+  mode.authoritySnapshot?.scope?.tenant?.databaseName || null,
+  mode.authoritySnapshot?.scope?.tenant?.generation ?? null,
+  JSON.stringify(mode.authoritySnapshot?.scope?.capabilities || {})
+]);
 
 const isOpenCashSession = (cashSession) => (
   cashSession?.estado === 'abierta' || cashSession?.status === 'open'
@@ -169,20 +212,18 @@ const hasPreviousShiftFundReference = (cashSession) => {
 
 const normalizeRepositoryResult = (result = {}) => {
   const mode = result.mode || cashRepository.getMode();
-  // The repository filters malformed rows. Only the original RPC can certify coverage.
+  // Keep the original RPC rows available to the integrity check before the repository projection drops malformed records.
   const raw = result.response?.admin_open_sessions ?? result.admin_open_sessions;
-  const license = mode.licenseDetails?.license_id || mode.licenseDetails?.id;
+  const license = mode.licenseDetails?.license_id || mode.licenseDetails?.id || mode.licenseKey;
   const belongsToBusiness = (row) => {
     const id = row?.license_id ?? row?.licenseId;
-    return row && (id === undefined || id === null || id === license);
+    return row && (id === undefined || id === null || !license || id === license);
   };
   const rows = result.adminOpenSessions ?? result.admin_open_sessions;
-  const administrative = Array.isArray(rows) ? rows.filter(belongsToBusiness) : [];
+  const administrative = Array.isArray(rows)
+    ? rows.filter((row) => belongsToBusiness(row) && isReliableBusinessCashSessionIdentity(row, license))
+    : [];
   const ownSession = result.cashSession ?? result.cash_session;
-  const adminCoverage = Array.isArray(raw) && Array.isArray(rows)
-    && raw.length === administrative.length && raw.every(belongsToBusiness)
-    && (!isOpenCashSession(ownSession) || administrative.some((row) => row.id === ownSession.id))
-    && result.stateKnown === true;
   const financialState = result.financialState || result.financial_state || null;
   const networkUnavailable = Boolean(
     result.networkUnavailable
@@ -191,6 +232,14 @@ const normalizeRepositoryResult = (result = {}) => {
     || financialState?.code === CASH_NETWORK_UNAVAILABLE_CODE
   );
   const stateKnown = result.stateKnown !== false && financialState?.stateKnown !== false;
+  const adminCoverage = Boolean(
+    mode.cloudEnabled
+    && result.success !== false
+    && !result.readOnly
+    && !networkUnavailable
+    && stateKnown
+    && hasCompleteBusinessCashCoverage(raw, rows, ownSession, license)
+  );
 
   return {
     cashSession: result.cashSession || result.cash_session || null,
@@ -249,6 +298,36 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
   const legacyCashAdoptionInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const readLifecycleRef = useRef(null);
+  const actorRuntimeIdentity = useSyncExternalStore(
+    actorRuntimeController.subscribe,
+    getActorRuntimeIdentitySnapshot,
+    getActorRuntimeIdentitySnapshot
+  );
+  const cashAuthorityIdentity = getCashAuthorityIdentity(cashRepository.getMode());
+  const hookContext = useMemo(() => ({
+    runtimeKey,
+    executionScope,
+    actorRuntimeIdentity,
+    cashAuthorityIdentity
+  }), [runtimeKey, executionScope, actorRuntimeIdentity, cashAuthorityIdentity]);
+  const hookContextRef = useRef(hookContext);
+  hookContextRef.current = hookContext;
+  const isHookContextCurrent = useCallback(() => (
+    mountedRef.current
+    && hookContextRef.current === hookContext
+    && getActorRuntimeIdentity(actorRuntimeController.getState()) === hookContext.actorRuntimeIdentity
+    && getCashAuthorityIdentity(cashRepository.getMode()) === hookContext.cashAuthorityIdentity
+  ), [hookContext]);
+  const assertHookContextCurrent = useCallback(() => {
+    if (!isHookContextCurrent()) {
+      throw Object.assign(new Error('La sesión de Caja cambió durante la operación.'), {
+        code: 'ACTOR_CONTEXT_STALE'
+      });
+    }
+  }, [isHookContextCurrent]);
+  const isHookContextApplied = useCallback(() => (
+    isHookContextCurrent() && cashMode.hookContext === hookContext
+  ), [cashMode.hookContext, hookContext, isHookContextCurrent]);
   const networkUnavailableRef = useRef(Boolean(cashMode.networkUnavailable));
   const lastCashStateRef = useRef({
     cashSession: null,
@@ -274,17 +353,19 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
   );
 
   const refreshLegacyCashAdoptionRecoveries = useCallback(async () => {
+    if (!isHookContextApplied()) return [];
     if (typeof cashRepository.listLegacyCashAdoptionRecoveries !== 'function') return legacyCashAdoptionRecoveries;
     try {
       const recoveries = await cashRepository.listLegacyCashAdoptionRecoveries();
-      if (mountedRef.current) setLegacyCashAdoptionRecoveries(recoveries || []);
+      if (isHookContextApplied()) setLegacyCashAdoptionRecoveries(recoveries || []);
       return recoveries || [];
     } catch {
       return legacyCashAdoptionRecoveries;
     }
-  }, [legacyCashAdoptionRecoveries]);
+  }, [isHookContextApplied, legacyCashAdoptionRecoveries]);
 
   useEffect(() => {
+    if (!isHookContextApplied()) return undefined;
     if (!isCloudCash) {
       setLegacyCashAdoptionRecoveries([]);
       return undefined;
@@ -292,17 +373,19 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     if (typeof cashRepository.listLegacyCashAdoptionRecoveries !== 'function') return undefined;
     let active = true;
     cashRepository.listLegacyCashAdoptionRecoveries().then((recoveries) => {
-      if (active && mountedRef.current) setLegacyCashAdoptionRecoveries(recoveries || []);
+      if (active && isHookContextApplied()) setLegacyCashAdoptionRecoveries(recoveries || []);
     }).catch(() => {});
     return () => { active = false; };
-  }, [isCloudCash, cashActor?.actorKey, legacyAdminCashSessions]);
+  }, [isCloudCash, cashActor?.actorKey, legacyAdminCashSessions, isHookContextApplied, hookContext]);
 
   const applyCashState = useCallback((rawResult = {}) => {
-    if (!mountedRef.current) return;
+    if (!isHookContextCurrent()) return false;
 
     const result = normalizeRepositoryResult(rawResult);
     const currentMode = cashRepository.getMode();
-    const previous = matchesCashScope(lastCashStateRef.current.mode, currentMode)
+    if (!matchesCashScope(result.mode, currentMode)) return false;
+    const previous = lastCashStateRef.current.mode?.hookContext === hookContext
+      && matchesCashScope(lastCashStateRef.current.mode, currentMode)
       ? lastCashStateRef.current : null;
     const isNetworkUnavailable = result.networkUnavailable;
     const displayResult = isNetworkUnavailable && previous
@@ -349,6 +432,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       ...(displayResult.mode || {}),
       adminCoverage: displayResult.adminCoverage,
       runtimeKey,
+      hookContext,
       readOnly: nextReadOnly,
       stateKnown: displayResult.stateKnown,
       networkUnavailable: displayResult.networkUnavailable,
@@ -421,7 +505,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
           ? 'financial_handoff_required'
           : 'needs_opening'
       );
-      return;
+      return true;
     }
 
     setCajaActual(current);
@@ -437,11 +521,14 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
           : 'open'
     );
     totalesCacheRef.current = { teoricoTimestamp: 0, teoricoData: null, teoricoCajaId: null, totalesTurnoKey: null };
-  }, [runtimeKey]);
+    return true;
+  }, [hookContext, runtimeKey, isHookContextCurrent]);
 
   const buildNetworkFallbackResult = useCallback(() => {
+    if (!isHookContextCurrent()) return null;
     const mode = cashRepository.getMode();
-    const previous = matchesCashScope(lastCashStateRef.current.mode, mode)
+    const previous = lastCashStateRef.current.mode?.hookContext === hookContext
+      && matchesCashScope(lastCashStateRef.current.mode, mode)
       ? lastCashStateRef.current : {};
     return {
       success: true,
@@ -468,13 +555,15 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       },
       warning: CASH_NETWORK_UNAVAILABLE_MESSAGE
     };
-  }, []);
+  }, [hookContext, isHookContextCurrent]);
 
   const cargarEstadoCaja = useCallback(({ showLoading = true, force = false } = {}) => {
     const readOwner = readLifecycleRef.current;
-    const isReadCurrent = () => readOwner
-      ? readOwner.active && readOwner === readLifecycleRef.current && (!readOwner.route || readOwner.route.isCurrent())
-      : readLifecycleRef.current === null;
+    const isReadCurrent = () => isHookContextCurrent() && (readOwner
+      ? readOwner.active && readOwner === readLifecycleRef.current
+        && readOwner.context === hookContext
+        && (!readOwner.route || readOwner.route.isCurrent())
+      : readLifecycleRef.current === null);
     if (!isReadCurrent()) return Promise.resolve(null);
     const currentVerification = verificationInFlightRef.current;
     if (currentVerification && currentVerification.readOwner === readOwner && (!force || currentVerification.force)) {
@@ -511,9 +600,9 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
         const isStale = sequence < lastAppliedSequenceRef.current
           || (normalized.networkUnavailable && lastSuccessfulSequenceRef.current > sequence);
         if (!isStale) {
-          lastAppliedSequenceRef.current = sequence;
-          applyCashState(result);
-          if (!normalized.networkUnavailable && normalized.stateKnown) {
+          const applied = applyCashState(result);
+          if (applied) lastAppliedSequenceRef.current = sequence;
+          if (applied && !normalized.networkUnavailable && normalized.stateKnown) {
             lastSuccessfulSequenceRef.current = sequence;
           }
         }
@@ -522,10 +611,9 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
         if (!isReadCurrent()) return null;
         if (isCashNetworkUnavailableError(loadError)) {
           const networkResult = buildNetworkFallbackResult();
-          if (sequence >= lastAppliedSequenceRef.current
+          if (networkResult && sequence >= lastAppliedSequenceRef.current
             && lastSuccessfulSequenceRef.current <= sequence) {
-            lastAppliedSequenceRef.current = sequence;
-            applyCashState(networkResult);
+            if (applyCashState(networkResult)) lastAppliedSequenceRef.current = sequence;
           }
           return networkResult;
         }
@@ -556,29 +644,39 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     };
     request.then(settleVerification, settleVerification);
     return request;
-  }, [applyCashState, buildNetworkFallbackResult]);
+  }, [applyCashState, buildNetworkFallbackResult, hookContext, isHookContextCurrent]);
 
   useEffect(() => {
     mountedRef.current = true;
-    const owner = { active: true, route: executionScope ? getCancellationCashRefreshRoute(executionScope) : null };
+    const owner = {
+      active: true,
+      context: hookContext,
+      route: executionScope ? getCancellationCashRefreshRoute(executionScope) : null
+    };
     readLifecycleRef.current = owner;
-    return () => { owner.active = false; };
-  }, [executionScope, runtimeKey]);
+    return () => {
+      owner.active = false;
+      if (readLifecycleRef.current === owner) readLifecycleRef.current = null;
+    };
+  }, [hookContext, executionScope]);
 
   useEffect(() => {
     cargarEstadoCaja();
-  }, [cargarEstadoCaja, executionScope]);
+  }, [cargarEstadoCaja]);
 
   useEffect(() => {
     let refreshTimer = null;
     const scheduleRefresh = ({ allowWhenUnavailable = false } = {}) => {
+      if (!isHookContextCurrent()) return;
       if (refreshTimer || (networkUnavailableRef.current && !allowWhenUnavailable)) return;
       refreshTimer = window.setTimeout(() => {
         refreshTimer = null;
+        if (!isHookContextCurrent()) return;
         cargarEstadoCaja({ showLoading: false });
       }, 0);
     };
     const refreshOnline = () => {
+      if (!isHookContextCurrent()) return;
       if (refreshTimer) {
         window.clearTimeout(refreshTimer);
         refreshTimer = null;
@@ -586,6 +684,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       cargarEstadoCaja({ showLoading: false, force: true });
     };
     const refreshOffline = () => {
+      if (!isHookContextCurrent()) return;
       const mode = cashRepository.getMode();
       if (isLocalCashMode(mode) || mode.authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
         networkUnavailableRef.current = false;
@@ -600,13 +699,16 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       verificationInFlightRef.current = null;
       setIsLoading(false);
       setIsRetrying(false);
-      applyCashState(buildNetworkFallbackResult());
+      const networkResult = buildNetworkFallbackResult();
+      if (networkResult) applyCashState(networkResult);
     };
     const refresh = event => {
+      if (!isHookContextCurrent()) return;
       if (isCancellationCashEventForScope(event, executionScope)) scheduleRefresh();
     };
-    const cashSubscription = executionScope
-      ? readLifecycleRef.current.route.subscribe(
+    const owner = readLifecycleRef.current;
+    const cashSubscription = executionScope && owner?.context === hookContext && owner.route
+      ? owner.route.subscribe(
         () => cargarEstadoCaja({ showLoading: false }),
         () => !networkUnavailableRef.current
       ) : null;
@@ -624,22 +726,25 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       window.removeEventListener('offline', refreshOffline);
       window.removeEventListener('storage', refresh);
     };
-  }, [applyCashState, buildNetworkFallbackResult, cargarEstadoCaja, executionScope]);
+  }, [applyCashState, buildNetworkFallbackResult, cargarEstadoCaja, executionScope, hookContext, isHookContextCurrent]);
 
   const sincronizarEstadoCaja = useCallback(async ({ force = false } = {}) => (
     cargarEstadoCaja({ showLoading: false, force })
   ), [cargarEstadoCaja]);
 
   const reintentarVerificacion = useCallback(() => {
+    const owner = readLifecycleRef.current;
+    if (!isHookContextCurrent() || !owner?.active || owner.context !== hookContext) return Promise.resolve(null);
     setIsRetrying(true);
     return cargarEstadoCaja({ showLoading: false, force: true });
-  }, [cargarEstadoCaja]);
+  }, [cargarEstadoCaja, hookContext, isHookContextCurrent]);
 
   useEffect(() => () => {
     mountedRef.current = false;
   }, []);
 
   const ensureMutableCloudCash = useCallback(() => {
+    if (!isHookContextApplied()) return false;
     const mode = cashRepository.getMode();
     setCashActor(mode.actor);
     if (mode.authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE) {
@@ -668,9 +773,10 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       return false;
     }
     return true;
-  }, [cashMode]);
+  }, [cashMode, isHookContextApplied]);
 
   const calcularTotalTeorico = useCallback(async (forceRefresh = false) => {
+    if (!isHookContextApplied()) return null;
     if (!cajaActual) return '0';
 
     const now = Date.now();
@@ -705,9 +811,10 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     };
 
     return result;
-  }, [cajaActual, isCloudCash, totalesTurno]);
+  }, [cajaActual, isCloudCash, totalesTurno, isHookContextApplied]);
 
   const abrirCaja = useCallback(async (openingInput = {}) => {
+    if (!isHookContextCurrent()) return false;
     if (!ensureMutableCloudCash()) return false;
 
     try {
@@ -722,6 +829,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
 
       const openingData = buildManualOpeningData(openingPayload, suggestedAmount);
       const response = await cashRepository.openCashSession(openingData);
+      if (!isHookContextCurrent()) return response?.success === true;
 
       if (response?.success === false) {
         showMessageModal(response.message || 'No se pudo abrir la caja.', null, { type: 'error' });
@@ -730,16 +838,19 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       }
 
       await sincronizarEstadoCaja();
+      if (!isHookContextCurrent()) return response?.success !== false;
       return true;
     } catch (openError) {
+      if (!isHookContextCurrent()) return false;
       Logger.error('Error abriendo caja:', openError);
       showMessageModal(openError.message || 'No se pudo abrir la caja.', null, { type: 'error' });
       await sincronizarEstadoCaja();
       return false;
     }
-  }, [aperturaPendiente, ensureMutableCloudCash, sincronizarEstadoCaja]);
+  }, [aperturaPendiente, ensureMutableCloudCash, isHookContextCurrent, sincronizarEstadoCaja]);
 
   const asegurarCajaAbierta = useCallback(async ({ requireExplicitOpening = false } = {}) => {
+    assertHookContextCurrent();
     const mode = cashRepository.getMode();
     setCashMode(mode);
     setCashActor(mode.actor);
@@ -757,6 +868,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       }
 
       const result = await cashRepository.getCurrentCashSession({ force: true });
+      assertHookContextCurrent();
 
       if (result?.success === false) {
         const error = new Error(result.message || 'No se pudo verificar la caja cloud.');
@@ -812,6 +924,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     }
 
     const localState = await cashRepository.getCurrentCashSession({ force: true });
+    assertHookContextCurrent();
     if (localState?.success === false) {
       const error = new Error(localState.message || 'No se pudo verificar la caja local.');
       error.code = localState.code || 'CASH_CURRENT_FAILED';
@@ -876,23 +989,28 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
           cancelButtonText: 'No, abrir manualmente'
         }
       );
+      assertHookContextCurrent();
 
       if (!confirmed) {
         switchCashOpeningToManual();
         showMessageModal('Cambiamos la caja a apertura manual para que confirmes el efectivo real.', null, { type: 'warning' });
         await sincronizarEstadoCaja();
+        assertHookContextCurrent();
         throw createCajaNeedsOpeningError('La caja requiere apertura manual. Confirma el fondo, el conteo y el empleado responsable.');
       }
     }
 
     const autoOpening = buildAutomaticOpeningData(suggestedAmount, 'operation_requires_cash');
     const response = await cashRepository.openCashSession(autoOpening);
+    assertHookContextCurrent();
     await sincronizarEstadoCaja();
+    assertHookContextCurrent();
     if (response?.success === false) throw new Error(response.message || 'No se pudo abrir caja automaticamente.');
     return response.cashSession || null;
-  }, [aperturaPendiente, applyCashState, sincronizarEstadoCaja]);
+  }, [aperturaPendiente, applyCashState, assertHookContextCurrent, sincronizarEstadoCaja]);
 
   const registrarMovimiento = useCallback(async (tipo, monto, concepto, { idempotencyKey = null } = {}) => {
+    if (!isHookContextCurrent()) return { success: false, code: 'ACTOR_CONTEXT_STALE', definitive: true };
     if (!cajaActual) {
       return { success: false, definitive: true, code: 'CASH_SESSION_REQUIRED', message: 'No hay una caja activa para registrar movimientos.' };
     }
@@ -927,6 +1045,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       const isExit = tipo === MOVIMIENTO_TIPOS.SALIDA || tipo === MOVIMIENTO_TIPOS.AJUSTE_SALIDA;
       if (isExit) {
         const totalActualSafe = Money.init(await calcularTotalTeorico(true));
+        if (!isHookContextCurrent()) return { success: false, code: 'ACTOR_CONTEXT_STALE', definitive: true };
         const postExitSafe = Money.subtract(totalActualSafe, montoSafe);
         if (postExitSafe.lt(0)) {
           return {
@@ -940,6 +1059,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     }
 
     try {
+      assertHookContextCurrent();
       const response = await cashRepository.registerMovement({
         cashSessionId: cajaActual.id,
         type: tipo,
@@ -947,6 +1067,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
         concept: conceptoLimpio,
         idempotencyKey
       });
+      if (!isHookContextCurrent()) return { ...response, success: response?.success === true, contextStale: true };
 
       if (response?.success === false) {
         const operationError = response.error || response.response?.error || null;
@@ -1010,6 +1131,14 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       }
       return { ...response, success: true };
     } catch (movementError) {
+      if (!isHookContextCurrent()) {
+        return {
+          success: movementError?.financialStatus === 'COMPLETED' || movementError?.confirmed === true,
+          contextStale: true,
+          financialIntentId: movementError?.financialIntentId || null,
+          financialIdempotencyKey: movementError?.financialIdempotencyKey || movementError?.idempotencyKey || idempotencyKey
+        };
+      }
       Logger.error('Error registrando movimiento de caja', movementError);
       const ambiguous = Boolean(
         movementError?.isFinancialOperationAmbiguous
@@ -1034,9 +1163,10 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
         definitive: movementError?.definitive === true || isLocalCashMode(cashRepository.getMode())
       };
     }
-  }, [cajaActual, calcularTotalTeorico, ensureMutableCloudCash, sincronizarEstadoCaja]);
+  }, [cajaActual, calcularTotalTeorico, ensureMutableCloudCash, isHookContextCurrent, assertHookContextCurrent, sincronizarEstadoCaja]);
 
   const ajustarMontoInicial = useCallback(async (nuevoMonto, motivo = '') => {
+    if (!isHookContextCurrent()) return false;
     if (!cajaActual) return false;
     if (!ensureMutableCloudCash()) return false;
 
@@ -1047,12 +1177,14 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     }
 
     try {
+      assertHookContextCurrent();
       const response = await cashRepository.adjustInitialFund({
         cashSessionId: cajaActual.id,
         newAmount: nuevoMonto,
         reason: motivoLimpio,
         expectedVersion: cajaActual.serverVersion || null
       });
+      if (!isHookContextCurrent()) return response?.success === true;
 
       if (response?.success === false) {
         showMessageModal(response.message || 'No se pudo ajustar el fondo inicial.', null, { type: 'error' });
@@ -1063,14 +1195,16 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       await sincronizarEstadoCaja();
       return true;
     } catch (adjustError) {
+      if (!isHookContextCurrent()) return false;
       Logger.error('Error ajustando monto inicial', adjustError);
       showMessageModal(adjustError.message || 'No se pudo ajustar el fondo inicial.', null, { type: 'error' });
       await sincronizarEstadoCaja();
       return false;
     }
-  }, [cajaActual, ensureMutableCloudCash, sincronizarEstadoCaja]);
+  }, [cajaActual, ensureMutableCloudCash, isHookContextCurrent, assertHookContextCurrent, sincronizarEstadoCaja]);
 
   const realizarAuditoriaYCerrar = useCallback(async (montoFisicoTotal, montoFondoSiguienteTurno, comentarios = '') => {
+    if (!isHookContextCurrent()) return { success: false, code: 'ACTOR_CONTEXT_STALE' };
     if (!cajaActual) return { success: false, error: new Error('No hay caja activa.') };
     if (!ensureMutableCloudCash()) return { success: false, error: new Error(CASH_CLOUD_OFFLINE_MESSAGE) };
 
@@ -1084,6 +1218,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       const montoFisicoSafe = Money.init(montoFisicoTotal);
       const fondoSiguienteSafe = Money.init(montoFondoSiguienteTurno);
       const rawTotalTeoricoBeforeClose = await calcularTotalTeorico(true);
+      assertHookContextCurrent();
       let totalTeoricoBeforeClose = null;
       if (rawTotalTeoricoBeforeClose !== null
         && rawTotalTeoricoBeforeClose !== undefined
@@ -1115,6 +1250,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       }
 
       const mode = cashRepository.getMode();
+      assertHookContextCurrent();
       const response = await cashRepository.closeCashSession({
         cashSessionId: cajaActual.id,
         countedAmount: Money.toExactString(montoFisicoSafe),
@@ -1122,6 +1258,11 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
         comments: comentarios,
         expectedVersion: cajaActual.serverVersion || null
       });
+      if (!isHookContextCurrent()) {
+        return response?.success === true
+          ? { success: true, cashSessionId: cajaActual.id, contextStale: true, syncPending: true }
+          : { success: false, code: 'ACTOR_CONTEXT_STALE' };
+      }
 
       if (response?.success !== true) {
         return { success: false, error: new Error(response?.message || 'No se pudo confirmar el cierre de caja.') };
@@ -1190,7 +1331,8 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
 
       try {
         const syncResult = await sincronizarEstadoCaja();
-        syncPending = !syncResult
+        syncPending = !isHookContextCurrent()
+          || !syncResult
           || syncResult.success === false
           || syncResult.networkUnavailable === true
           || syncResult.stateKnown === false;
@@ -1223,12 +1365,16 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
           syncErrorCode: auditError?.code || 'CASH_SYNC_PENDING'
         };
       }
+      if (!isHookContextCurrent()) return { success: false, code: 'ACTOR_CONTEXT_STALE' };
       Logger.error('Error en cierre de caja', auditError);
       return { success: false, error: auditError };
     }
-  }, [cajaActual, calcularTotalTeorico, ensureMutableCloudCash, isCloudCash, sincronizarEstadoCaja, totalesTurno]);
+  }, [cajaActual, calcularTotalTeorico, ensureMutableCloudCash, isCloudCash, isHookContextCurrent, assertHookContextCurrent, sincronizarEstadoCaja, totalesTurno]);
 
   const registrarAjusteCaja = useCallback(async (montoFisicoReal, comentario, { idempotencyKey = null } = {}) => {
+    if (!isHookContextApplied()) {
+      return { success: false, definitive: true, code: 'ACTOR_CONTEXT_STALE' };
+    }
     if (!cajaActual) {
       const error = new Error('No hay caja activa para ajustar.');
       error.code = 'CASH_SESSION_REQUIRED';
@@ -1247,6 +1393,9 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       }
 
       const rawTotalTeorico = await calcularTotalTeorico(true);
+      if (!isHookContextApplied()) {
+        return { success: false, definitive: true, code: 'ACTOR_CONTEXT_STALE' };
+      }
       if (rawTotalTeorico === null || rawTotalTeorico === undefined || rawTotalTeorico === '') {
         const error = new Error('No hay un efectivo esperado verificable para calcular el ajuste.');
         error.code = 'CASH_EXPECTED_AMOUNT_UNAVAILABLE';
@@ -1291,6 +1440,9 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
         monto_ajuste: Money.toExactString(montoAjusteSafe)
       };
     } catch (adjustError) {
+      if (!isHookContextCurrent()) {
+        return { success: false, definitive: true, code: 'ACTOR_CONTEXT_STALE' };
+      }
       Logger.error('Error registrando ajuste de caja', adjustError);
       return {
         success: false,
@@ -1299,9 +1451,10 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
         error: adjustError
       };
     }
-  }, [cajaActual, calcularTotalTeorico, registrarMovimiento]);
+  }, [cajaActual, calcularTotalTeorico, isHookContextApplied, isHookContextCurrent, registrarMovimiento]);
 
   const obtenerResumenEstadistico = useCallback(async () => {
+    if (!isHookContextApplied()) return null;
     if (!cajaActual) return null;
 
     const amounts = resolveCashSessionAmounts(cajaActual, totalesTurno, { isCloudCash });
@@ -1354,13 +1507,15 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
         salidasSignificativas: Money.init(amounts.salidasEfectivo).gt(Money.multiply(totalIngresos, 0.3))
       }
     };
-  }, [cajaActual, cashMode.networkUnavailable, cashMode.stateKnown, isCloudCash, movimientosCaja, totalesTurno]);
+  }, [cajaActual, cashMode.networkUnavailable, cashMode.stateKnown, isCloudCash, isHookContextApplied, movimientosCaja, totalesTurno]);
 
   const exportarReporteCajaCSV = useCallback(async () => {
+    if (!isHookContextApplied()) return { success: false, error: 'ACTOR_CONTEXT_STALE' };
     if (!cajaActual) return { success: false, error: 'No hay caja activa para exportar' };
 
     try {
       const resumen = await obtenerResumenEstadistico();
+      if (!isHookContextApplied() || !resumen) return { success: false, error: 'ACTOR_CONTEXT_STALE' };
       const totalTeoricoLabel = resumen.totalTeorico === null || resumen.totalTeorico === undefined
         ? resumen.expectedCashStatus === 'conflicting' ? 'Dato contradictorio' : 'Dato no disponible'
         : formatCashReportAmount(resumen.totalTeorico);
@@ -1454,10 +1609,11 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       Logger.error('Error exportando reporte de caja', exportError);
       return { success: false, error: exportError.message };
     }
-  }, [businessTimezone, cajaActual, cashMode.networkUnavailable, cashMode.stateKnown, isCloudCash, movimientosCaja, obtenerResumenEstadistico]);
+  }, [businessTimezone, cajaActual, cashMode.networkUnavailable, cashMode.stateKnown, isCloudCash, isHookContextApplied, movimientosCaja, obtenerResumenEstadistico]);
 
   const descargarReporteCaja = useCallback(async () => {
     const resultado = await exportarReporteCajaCSV();
+    if (!isHookContextApplied()) return;
     if (!resultado.success) {
       showMessageModal(`Error al exportar: ${resultado.error}`, null, { type: 'error' });
       return;
@@ -1471,7 +1627,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
     showMessageModal('Reporte de caja exportado correctamente.');
-  }, [exportarReporteCajaCSV]);
+  }, [exportarReporteCajaCSV, isHookContextApplied]);
 
   const verificarExcesoLiquidez = useCallback(async () => {
     if (!cajaActual) return false;
@@ -1481,16 +1637,45 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     return totalTeorico.gt(CAJA_CONFIG.MAX_CASH_THRESHOLD);
   }, [cajaActual, calcularTotalTeorico]);
 
-  const readCashHistory = useCallback(options => cashRepository.readCashHistory(options), []);
+  const runReadInHookContext = useCallback(async (read, staleResult) => {
+    if (!isHookContextApplied()) return staleResult;
+    try {
+      const response = await read();
+      return isHookContextApplied() ? response : staleResult;
+    } catch (readError) {
+      if (!isHookContextApplied()) return staleResult;
+      throw readError;
+    }
+  }, [isHookContextApplied]);
 
-  const listCashSessionsForAudit = useCallback((filters = {}) => cashRepository.listCashSessionsForAudit(filters), []);
+  const readCashHistory = useCallback((options = {}) => runReadInHookContext(
+    () => cashRepository.readCashHistory(options),
+    { success: false, code: 'ACTOR_CONTEXT_STALE', cashSessions: [], historyCoverage: { complete: false } }
+  ), [runReadInHookContext]);
 
-  const getCashSessionDetailForAudit = useCallback((cashSessionId, options = {}) => (
-    cashRepository.getCashSessionDetailForAudit({ cashSessionId, ...options })
-  ), []);
+  const readClosedMovements = useCallback((...args) => (
+    typeof cashRepository.readClosedMovements === 'function'
+      ? runReadInHookContext(
+        () => cashRepository.readClosedMovements(...args),
+        { success: false, code: 'ACTOR_CONTEXT_STALE', movements: [], sessions: [], historyCoverage: { complete: false } }
+      )
+      : Promise.resolve({ success: false, code: 'ACTOR_CONTEXT_STALE', movements: [], sessions: [] })
+  ), [runReadInHookContext]);
+
+  const listCashSessionsForAudit = useCallback((filters = {}) => runReadInHookContext(
+    () => cashRepository.listCashSessionsForAudit(filters),
+    { success: false, code: 'ACTOR_CONTEXT_STALE', cashSessions: [], historyCoverage: { complete: false } }
+  ), [runReadInHookContext]);
+
+  const getCashSessionDetailForAudit = useCallback((cashSessionId, options = {}) => runReadInHookContext(
+    () => cashRepository.getCashSessionDetailForAudit({ cashSessionId, ...options }),
+    { success: false, code: 'ACTOR_CONTEXT_STALE', cashSession: null, movements: [] }
+  ), [runReadInHookContext]);
 
   const cerrarCajaAdministrativamente = useCallback(async (input = {}) => {
+    if (!isHookContextCurrent()) return { success: false, code: 'ACTOR_CONTEXT_STALE' };
     const response = await cashRepository.adminCloseCashSession(input);
+    if (!isHookContextCurrent()) return { ...response, contextStale: true, syncPending: response?.success === true };
     if (response?.success) {
       try {
         const syncResult = await withFinancialTimeout(
@@ -1524,10 +1709,14 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       }
     }
     return response;
-  }, [sincronizarEstadoCaja]);
+  }, [isHookContextCurrent, sincronizarEstadoCaja]);
 
   const adoptarCajaLegacy = useCallback(async (cashSessionId, expectedVersion = null) => {
-    if (legacyCashAdoptionInFlightRef.current) {
+    if (!isHookContextApplied()) {
+      return { success: false, code: 'ACTOR_CONTEXT_STALE', cashSessionId };
+    }
+    const operation = { context: hookContext };
+    if (legacyCashAdoptionInFlightRef.current?.context === hookContext) {
       return {
         success: false,
         code: 'CASH_LEGACY_ADOPTION_RECOVERY_LOCKED',
@@ -1537,51 +1726,65 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
         cashSessionId
       };
     }
-    legacyCashAdoptionInFlightRef.current = true;
+    legacyCashAdoptionInFlightRef.current = operation;
     try {
       const response = await cashRepository.adoptLegacyCashSession({ cashSessionId, expectedVersion });
+      if (!isHookContextCurrent()) return { ...response, contextStale: true };
       if (response?.success) await sincronizarEstadoCaja();
       await refreshLegacyCashAdoptionRecoveries();
       return response;
     } finally {
-      legacyCashAdoptionInFlightRef.current = false;
+      if (legacyCashAdoptionInFlightRef.current === operation) legacyCashAdoptionInFlightRef.current = null;
     }
-  }, [refreshLegacyCashAdoptionRecoveries, sincronizarEstadoCaja]);
+  }, [hookContext, isHookContextApplied, isHookContextCurrent, refreshLegacyCashAdoptionRecoveries, sincronizarEstadoCaja]);
 
+  const contextApplied = cashMode.hookContext === hookContext;
+  const displayCashMode = contextApplied ? cashMode : cashRepository.getMode();
+  const displayIsCloudCash = Boolean(displayCashMode.cloudEnabled);
+  const displayCashActor = contextApplied ? cashActor : displayCashMode.actor;
+  const displayIsCloudCashReadOnly = contextApplied
+    ? isCloudCashReadOnly
+    : Boolean(displayCashMode.authority === FINANCIAL_DATA_AUTHORITY.UNAVAILABLE
+      || (displayCashMode.cloudEnabled && (
+        !displayCashMode.online
+        || displayCashMode.readOnly
+        || displayCashMode.stateKnown === false
+        || displayCashMode.networkUnavailable
+      )));
   const modeSnapshot = useMemo(() => ({
-    cashMode,
-    isCloudCash,
-    isCloudCashReadOnly,
-    stateKnown: cashMode.stateKnown !== false,
-    networkUnavailable: Boolean(cashMode.networkUnavailable),
-    financialCode: cashMode.financialCode || null,
-    isRetrying,
-    cashActor,
-    cashHistoryPreferenceScope: isCloudCash && cashMode.licenseKey && cashActor?.actorKey
+    cashMode: displayCashMode,
+    isCloudCash: displayIsCloudCash,
+    isCloudCashReadOnly: displayIsCloudCashReadOnly,
+    stateKnown: contextApplied && cashMode.stateKnown !== false,
+    networkUnavailable: contextApplied && Boolean(cashMode.networkUnavailable),
+    financialCode: contextApplied ? cashMode.financialCode || null : null,
+    isRetrying: contextApplied && isRetrying,
+    cashActor: displayCashActor,
+    cashHistoryPreferenceScope: displayIsCloudCash && displayCashMode.licenseKey && displayCashActor?.actorKey
       ? JSON.stringify([
-        cashMode.licenseKey,
-        cashActor.deviceRole || (cashActor.isStaff ? 'staff' : 'admin'),
-        cashActor.staffUserId || cashActor.adminUserId || null,
-        cashActor.actorKey
+        displayCashMode.licenseKey,
+        displayCashActor.deviceRole || (displayCashActor.isStaff ? 'staff' : 'admin'),
+        displayCashActor.staffUserId || displayCashActor.adminUserId || null,
+        displayCashActor.actorKey
       ])
       : null,
-    adminContextCurrent: isCloudCash && cashMode.runtimeKey === runtimeKey
+    adminContextCurrent: contextApplied && displayIsCloudCash && cashMode.runtimeKey === runtimeKey
       && matchesCashScope(cashMode, cashRepository.getMode()),
-    adminCoverage: cashMode.adminCoverage === true,
-    adminCashSessions,
-    legacyAdminCashSessions,
-    legacyCashAdoptionRecoveries
-  }), [runtimeKey, adminCashSessions, cashActor, cashMode, isCloudCash, isCloudCashReadOnly, isRetrying, legacyAdminCashSessions, legacyCashAdoptionRecoveries]);
+    adminCoverage: contextApplied && cashMode.adminCoverage === true,
+    adminCashSessions: contextApplied ? adminCashSessions : [],
+    legacyAdminCashSessions: contextApplied ? legacyAdminCashSessions : [],
+    legacyCashAdoptionRecoveries: contextApplied ? legacyCashAdoptionRecoveries : []
+  }), [contextApplied, displayCashActor, displayCashMode, displayIsCloudCash, displayIsCloudCashReadOnly, runtimeKey, adminCashSessions, cashMode, isRetrying, legacyAdminCashSessions, legacyCashAdoptionRecoveries]);
 
   return {
-    cajaActual,
-    historialCajas,
-    movimientosCaja,
-    error,
-    isLoading: isLoading || (runtimeKey !== null && cashMode.runtimeKey !== runtimeKey && estadoCaja !== 'error'),
-    estadoCaja,
-    aperturaPendiente,
-    totalesTurno,
+    cajaActual: contextApplied ? cajaActual : null,
+    historialCajas: contextApplied ? historialCajas : [],
+    movimientosCaja: contextApplied ? movimientosCaja : [],
+    error: contextApplied ? error : null,
+    isLoading: isLoading || !contextApplied,
+    estadoCaja: contextApplied ? estadoCaja : 'loading',
+    aperturaPendiente: contextApplied ? aperturaPendiente : null,
+    totalesTurno: contextApplied ? totalesTurno : zeroTotals,
     ajustarMontoInicial,
     abrirCaja,
     asegurarCajaAbierta,
@@ -1596,7 +1799,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     descargarReporteCaja,
     verificarExcesoLiquidez,
     readCashHistory,
-    readClosedMovements: cashRepository.readClosedMovements,
+    readClosedMovements,
     listCashSessionsForAudit,
     getCashSessionDetailForAudit,
     cerrarCajaAdministrativamente,

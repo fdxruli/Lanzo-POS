@@ -160,10 +160,12 @@ const CajaBusinessCashSummary = ({
 }) => {
   const { sessions, openCount, otherAdminCount, expectedCashTotal, expectedCashStatus } =
     buildBusinessCashSummary(adminOpenSessions, cajaActual);
+  const trustedSessions = sessions.filter((session) => !session.cashIdentityConflict);
+  const withheldIdentityCount = sessions.length - trustedSessions.length;
   const complete = coverage && !isReadOnly && expectedCashStatus === 'confirmed';
   const currentSessionId = getSessionId(cajaActual || {});
   const currentActorSession = currentSessionId
-    ? sessions.find((session) => String(getSessionId(session)) === String(currentSessionId)) || null
+    ? trustedSessions.find((session) => String(getSessionId(session)) === String(currentSessionId)) || null
     : null;
   const activeStationId = currentStationId || getStationIdentity(currentActorSession || cajaActual || {});
   const activeStationVerified = Boolean(
@@ -174,11 +176,11 @@ const CajaBusinessCashSummary = ({
     )
   );
   const currentActorSessionId = getSessionId(currentActorSession || {});
-  const visibleSessions = sessions.filter((session) => (
+  const visibleSessions = trustedSessions.filter((session) => (
     !currentActorSessionId || String(getSessionId(session)) !== String(currentActorSessionId)
   ));
   const sessionsAtStation = activeStationId
-    ? sessions.filter((session) => (
+    ? trustedSessions.filter((session) => (
       getStationIdentity(session)
       && areCashStationsEquivalent(getStationIdentity(session), activeStationId)
     ))
@@ -208,6 +210,13 @@ const CajaBusinessCashSummary = ({
           : expectedCashStatus === 'conflicting' ? 'Datos contradictorios entre consultas.'
             : 'Información incompleta o pendiente de verificación. Solo se muestran los turnos recibidos.'}</small>
       </div>
+
+      {withheldIdentityCount > 0 && (
+        <div className="cash-opening-notice cash-opening-notice--warning" role="status">
+          <AlertTriangle size={18} aria-hidden="true" />
+          <p>{withheldIdentityCount} turno{withheldIdentityCount === 1 ? '' : 's'} quedó{withheldIdentityCount === 1 ? '' : 'ron'} oculto por una identidad contradictoria.</p>
+        </div>
+      )}
 
       {otherAdminCount > 0 && (
         <div className="cash-opening-notice cash-opening-notice--warning" role="status">

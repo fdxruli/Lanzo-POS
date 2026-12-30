@@ -1,7 +1,7 @@
 import { Money } from '../../utils/moneyMath';
 import { getBusinessInstantStatus } from '../../utils/businessTime';
 import { resolveExpectedCashAmount } from '../cajaProjection';
-import { isCanonicalCashStation, isLocalStationKey } from './cashStation';
+import { areCashStationsEquivalent, isCanonicalCashStation, isLocalStationKey } from './cashStation';
 
 const OPEN_STATUSES = new Set(['open', 'abierta']);
 const HOUR_MS = 60 * 60 * 1000;
@@ -67,7 +67,9 @@ export const isOpenBusinessCashSession = (session = {}) => (
   Boolean(session) &&
   OPEN_STATUSES.has(String(session.status ?? session.estado ?? '').toLowerCase()) &&
   !session.deleted_at &&
-  !session.deletedAt
+  !session.deletedAt &&
+  session.is_deleted !== true &&
+  session.isDeleted !== true
 );
 
 export const isStaffCashSession = (session = {}) => (
@@ -77,6 +79,163 @@ export const isStaffCashSession = (session = {}) => (
 );
 
 const sessionKey = (session, index) => String(session?.id || session?.cash_session_id || `unidentified-${index}`);
+const presentAliasValues = (session, keys) => keys
+  .map((key) => session?.[key])
+  .filter((value) => value !== null && value !== undefined && String(value).trim() !== '')
+  .map((value) => String(value).trim());
+const aliasesAgree = (session, keys, equivalent = (left, right) => left === right) => {
+  const values = presentAliasValues(session, keys);
+  return values.every((value) => equivalent(values[0], value));
+};
+const canonicalSessionId = (session) => {
+  const id = presentAliasValues(session, ['id', 'cash_session_id']);
+  return id.length > 0 && id.every((value) => value === id[0]) && id[0] ? id[0] : null;
+};
+const sessionStationAliases = (session = {}) => [
+  session.cash_station_id,
+  session.cashStationId,
+  session.resolved_cash_station_id,
+  session.resolvedCashStationId,
+  session.cash_station?.id,
+  session.cashStation?.id,
+  session.metadata?.cash_station_id,
+  session.metadata?.cashStationId,
+  session.metadata?.resolved_cash_station_id,
+  session.metadata?.resolvedCashStationId,
+  session.metadata?.cash_station?.id,
+  session.metadata?.cashStation?.id
+].filter((value) => value !== null && value !== undefined && String(value).trim() !== '')
+  .map((value) => String(value).trim());
+const sessionActorKey = (session = {}) => (
+  session.actor_key ?? session.actorKey ?? session.staff_user_id ?? session.staffUserId ?? null
+);
+const sessionStationId = (session = {}) => sessionStationAliases(session)[0] ?? null;
+const stationAliasesAgree = (session = {}) => {
+  const stations = sessionStationAliases(session);
+  return stations.length > 0
+    && stations.every((station) => isCanonicalCashStation(station)
+      && areCashStationsEquivalent(stations[0], station));
+};
+const normalizedSessionStatus = (value) => {
+  const status = String(value ?? '').trim().toLowerCase();
+  if (['open', 'abierta'].includes(status)) return 'open';
+  if (['closed', 'cerrada'].includes(status)) return 'closed';
+  if (['cancelled', 'canceled', 'cancelada', 'cancelado'].includes(status)) return 'cancelled';
+  return status || null;
+};
+const hasExplicitIdentityConflict = (session = {}) => {
+  const status = presentAliasValues(session, ['status', 'estado']).map(normalizedSessionStatus);
+  const actor = presentAliasValues(session, ['actor_key', 'actorKey']);
+  const station = sessionStationAliases(session);
+  const license = presentAliasValues(session, ['license_id', 'licenseId']);
+  const role = presentAliasValues(session, ['device_role', 'deviceRole']).map((value) => value.toLowerCase());
+  const explicitActorKey = session.actor_key ?? session.actorKey ?? null;
+  const staffIds = presentAliasValues(session, ['staff_user_id', 'staffUserId']);
+  const staffRoleContradiction = role.some((value) => ['staff', 'admin', 'owner'].includes(value))
+    && explicitActorKey
+    && role.some((value) => value === 'staff') !== String(explicitActorKey).startsWith('staff:');
+  const actorStaffIdContradiction = String(explicitActorKey || '').startsWith('staff:')
+    && staffIds.some((staffId) => staffId !== String(explicitActorKey).slice('staff:'.length));
+  return !aliasesAgree(session, ['id', 'cash_session_id'])
+    || !aliasesAgree(session, ['status', 'estado'], (left, right) => normalizedSessionStatus(left) === normalizedSessionStatus(right))
+    || !aliasesAgree(session, ['actor_key', 'actorKey'])
+    || (station.length > 0 && !stationAliasesAgree(session))
+    || !aliasesAgree(session, ['license_id', 'licenseId'])
+    || !aliasesAgree(session, ['device_role', 'deviceRole'], (left, right) => left.toLowerCase() === right.toLowerCase())
+    || status.length > 1 && status.some((value) => value !== status[0])
+    || actor.length > 1 && actor.some((value) => value !== actor[0])
+    || station.length > 1 && station.some((value) => !areCashStationsEquivalent(station[0], value))
+    || license.length > 1 && license.some((value) => value !== license[0])
+    || staffIds.length > 1 && staffIds.some((value) => value !== staffIds[0])
+    || staffRoleContradiction
+    || actorStaffIdContradiction;
+};
+
+const hasIdentityContradiction = (left = {}, right = {}) => (
+  hasExplicitIdentityConflict(left)
+  || hasExplicitIdentityConflict(right)
+  || (canonicalSessionId(left) && canonicalSessionId(right)
+    && canonicalSessionId(left) !== canonicalSessionId(right))
+  || (sessionActorKey(left) && sessionActorKey(right) && sessionActorKey(left) !== sessionActorKey(right))
+  || (sessionStationId(left) && sessionStationId(right)
+    && sessionStationId(left) !== sessionStationId(right)
+    && !areCashStationsEquivalent(sessionStationId(left), sessionStationId(right)))
+  || ((left.license_id ?? left.licenseId) && (right.license_id ?? right.licenseId)
+    && (left.license_id ?? left.licenseId) !== (right.license_id ?? right.licenseId))
+);
+
+const integrityIdentity = (session = {}) => {
+  const id = canonicalSessionId(session);
+  const actorKey = sessionActorKey(session);
+  const stationId = sessionStationId(session);
+  const licenseId = session.license_id ?? session.licenseId ?? null;
+  const status = normalizedSessionStatus(session.status ?? session.estado);
+  const expectedCash = resolveExpectedCashAmount(session);
+  const deleted = Boolean(session.deleted_at || session.deletedAt || session.is_deleted === true || session.isDeleted === true);
+  const identityValid = Boolean(id && actorKey && stationId && stationAliasesAgree(session)
+    && status === 'open' && !deleted && !hasExplicitIdentityConflict(session));
+  return {
+    valid: identityValid && expectedCash.status === 'available',
+    identityValid,
+    id,
+    actorKey: actorKey ? String(actorKey) : null,
+    stationId: stationId ? String(stationId) : null,
+    licenseId: licenseId ? String(licenseId) : null,
+    status,
+    expectedCash
+  };
+};
+
+export const isReliableBusinessCashSessionIdentity = (session, licenseId = null) => {
+  const identity = integrityIdentity(session);
+  return identity.identityValid
+    && (!licenseId || !identity.licenseId || identity.licenseId === String(licenseId));
+};
+
+/** Validate the original administrative rows before the repository projection can hide a row. */
+export const hasCompleteBusinessCashCoverage = (rawSessions, projectedSessions, currentCashSession = null, licenseId = null) => {
+  if (!Array.isArray(rawSessions) || !Array.isArray(projectedSessions)) return false;
+  if (rawSessions.length !== projectedSessions.length) return false;
+  const rawIdentities = [];
+  const snapshotsById = new Map();
+  for (const session of rawSessions) {
+    const identity = integrityIdentity(session);
+    if (!identity.identityValid || (licenseId && identity.licenseId && identity.licenseId !== String(licenseId))) return false;
+    const existing = snapshotsById.get(identity.id);
+    if (existing && hasIdentityContradiction(existing, session)) return false;
+    snapshotsById.set(identity.id, existing ? chooseCashSessionSnapshot(existing, session) : session);
+    const amountEvidence = identity.expectedCash.status === 'available'
+      ? Money.toExactString(identity.expectedCash.amount)
+      : '';
+    rawIdentities.push(`${identity.id}\u001f${identity.actorKey}\u001f${identity.stationId}\u001f${identity.licenseId || ''}\u001f${sessionServerVersion(session) ?? ''}\u001f${identity.expectedCash.status}\u001f${amountEvidence}`);
+  }
+  if ([...snapshotsById.values()].some((session) => resolveExpectedCashAmount(session).status !== 'available')) return false;
+  const projectedIdentities = [];
+  for (const session of projectedSessions) {
+    const identity = integrityIdentity(session);
+    if (!identity.identityValid || (licenseId && identity.licenseId && identity.licenseId !== String(licenseId))) return false;
+    const amountEvidence = identity.expectedCash.status === 'available'
+      ? Money.toExactString(identity.expectedCash.amount)
+      : '';
+    projectedIdentities.push(`${identity.id}\u001f${identity.actorKey}\u001f${identity.stationId}\u001f${identity.licenseId || ''}\u001f${sessionServerVersion(session) ?? ''}\u001f${identity.expectedCash.status}\u001f${amountEvidence}`);
+  }
+  const counts = new Map();
+  for (const signature of rawIdentities) counts.set(signature, (counts.get(signature) || 0) + 1);
+  for (const signature of projectedIdentities) {
+    const count = counts.get(signature) || 0;
+    if (!count) return false;
+    counts.set(signature, count - 1);
+  }
+  if ([...counts.values()].some((count) => count !== 0)) return false;
+  if (isOpenBusinessCashSession(currentCashSession)) {
+    const current = integrityIdentity(currentCashSession);
+    const listed = snapshotsById.get(current.id);
+    if (!current.identityValid || !listed || hasIdentityContradiction(currentCashSession, listed)) return false;
+    if (resolveExpectedCashAmount(chooseCashSessionSnapshot(listed, currentCashSession)).status !== 'available') return false;
+  }
+  return true;
+};
+
 const sessionServerVersion = (session = {}) => {
   const value = session.server_version ?? session.serverVersion;
   if (value === null || value === undefined || value === '') return null;
@@ -84,14 +243,16 @@ const sessionServerVersion = (session = {}) => {
   return Number.isSafeInteger(version) && version >= 0 ? version : null;
 };
 
-const conflictingCashSnapshot = (session) => ({
+const conflictingCashSnapshot = (session, { identityConflict = false } = {}) => ({
   ...session,
   expected_cash_total: null,
   total_teorico_cloud: null,
-  expectedCashStatus: 'conflicting'
+  expectedCashStatus: 'conflicting',
+  cashIdentityConflict: identityConflict || Boolean(session?.cashIdentityConflict)
 });
 
 export const chooseCashSessionSnapshot = (current, incoming) => {
+  if (hasIdentityContradiction(current, incoming)) return conflictingCashSnapshot(current, { identityConflict: true });
   const currentVersion = sessionServerVersion(current);
   const incomingVersion = sessionServerVersion(incoming);
   if (currentVersion !== null && incomingVersion !== null && currentVersion !== incomingVersion) {
@@ -140,7 +301,12 @@ const addAmount = (summary, field, value) => {
 
 export const buildBusinessCashSummary = (openSessions, currentCashSession = null) => {
   const sessions = getUniqueOpenBusinessCashSessions(openSessions, currentCashSession);
-  const incomplete = !Array.isArray(openSessions) || openSessions.some((row) => !row)
+  const incomplete = !Array.isArray(openSessions) || openSessions.some((row) => !row
+    || hasExplicitIdentityConflict(row)
+    || (row && !['open', 'abierta', 'closed', 'cerrada', 'cancelled', 'canceled', 'cancelada', 'cancelado']
+      .includes(String(row.status ?? row.estado ?? '').trim().toLowerCase()))
+    || Boolean(row?.deleted_at || row?.deletedAt || row?.is_deleted === true || row?.isDeleted === true))
+    || (isOpenBusinessCashSession(currentCashSession) && hasExplicitIdentityConflict(currentCashSession))
     || sessions.some((row) => {
       const id = row.id ?? row.cash_session_id;
       return typeof id !== 'string' || !id.trim() || id.trim() !== id
@@ -194,7 +360,7 @@ export const buildBusinessCashSummary = (openSessions, currentCashSession = null
     addAmount(summary, 'entriesTotal', amountOf(session, 'cash_entries_total', 'entradas_efectivo'));
     addAmount(summary, 'exitsTotal', amountOf(session, 'cash_exits_total', 'salidas_efectivo'));
 
-    if (group === groupTotals.otherAdmin) {
+    if (group === groupTotals.otherAdmin && !session.cashIdentityConflict) {
       summary.otherAdminCount += 1;
     }
   });
