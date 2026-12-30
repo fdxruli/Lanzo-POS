@@ -55,6 +55,7 @@ import {
     ownsCheckoutSnapshot,
     resolveCheckoutTarget
 } from './checkoutTargetIdentity';
+import { applyFinancialProjection } from '../../services/financial/financialProjectionRegistry';
 import { registerCheckoutProjectionAdmissionGuard } from '../../services/financial/checkoutProjectionAdmission';
 
 const runPosCheckoutOperation = (action, ...args) => runPosActorUiOperation('checkout', (...params) => {
@@ -676,6 +677,7 @@ export function usePosCheckout({
     const automaticRecoveryRetryRef = useRef(new Map());
     const automaticRecoveryTimersRef = useRef(new Map());
     const automaticRecoveryPendingRef = useRef(false);
+    const checkoutWriterResumeTimerRef = useRef(null);
     const activeCheckoutRecoveryIntentCountsRef = useRef(new Map());
     const activeCheckoutActionsRef = useRef(new Map());
     const checkoutInteractionGenerationRef = useRef(0);
@@ -699,7 +701,8 @@ export function usePosCheckout({
     const deferredRecoveryError = () => Object.assign(new Error('CHECKOUT_RECOVERY_DEFERRED'), {
         code: 'CHECKOUT_RECOVERY_DEFERRED'
     });
-    const runRecoveryMutation = useCallback(async (actorHandle, recoveryGeneration, mutate, verificationId = null) => {
+    const runRecoveryMutation = useCallback(async (actorHandle, recoveryGeneration, mutate, verificationId = null,
+        { deferIfMutationInFlight = false } = {}) => {
         actorHandle.assertCurrent('pos');
         if (recoveryGeneration !== checkoutInteractionGenerationRef.current
             || processInFlightRef.current
@@ -708,6 +711,7 @@ export function usePosCheckout({
             return { admitted: false };
         }
         if (recoveryMutationPromiseRef.current) {
+            if (deferIfMutationInFlight) return { admitted: false };
             await recoveryMutationPromiseRef.current;
             actorHandle.assertCurrent('pos');
             if (recoveryGeneration !== checkoutInteractionGenerationRef.current
@@ -1873,9 +1877,8 @@ export function usePosCheckout({
                     if (mode.cloudEnabled && mode.licenseKey) {
                         const project = async projectArgs => {
                             const admission = await runRecoveryMutation(actorHandle, admissionGeneration, async () => {
-                                const { applyFinancialProjection } = await import('../../services/financial/financialProjectionRegistry');
                                 return applyFinancialProjection(projectArgs);
-                            }, id);
+                            }, id, { deferIfMutationInFlight: true });
                             if (!admission.admitted) throw deferredRecoveryError();
                             return admission.value;
                         };
@@ -2152,6 +2155,7 @@ export function usePosCheckout({
     recoverInterruptedCheckoutsRef.current = recoverInterruptedCheckouts;
 
     useEffect(() => () => {
+        if (checkoutWriterResumeTimerRef.current) clearTimeout(checkoutWriterResumeTimerRef.current);
         for (const timer of automaticRecoveryTimersRef.current.values()) clearTimeout(timer);
         automaticRecoveryTimersRef.current.clear();
     }, []);
@@ -3515,6 +3519,18 @@ export function usePosCheckout({
             } else if (matchesExpectedOwner && owner) {
                 clearOwnedPresentation(owner);
             }
+            // A successful writer may close its payment modal while this
+            // operation is still marked in flight. The modal transition then
+            // correctly defers recovery, so retry once the UI has committed
+            // the close and the writer fence has dropped.
+            if (checkoutWriterResumeTimerRef.current) clearTimeout(checkoutWriterResumeTimerRef.current);
+            checkoutWriterResumeTimerRef.current = setTimeout(() => {
+                checkoutWriterResumeTimerRef.current = null;
+                try { actionContext.actorHandle.assertCurrent('pos'); } catch { return; }
+                if (processInFlightRef.current
+                    || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) return;
+                void recoverInterruptedCheckoutsRef.current?.({ reason: 'checkout-writer-finished' }).catch(() => {});
+            }, 0);
         }
     }, [canPresentPrepayment, captureCheckoutActivityContext, checkoutActivityContextIsCurrent,
         clearOwnedPresentation, handleProcessOrder]);

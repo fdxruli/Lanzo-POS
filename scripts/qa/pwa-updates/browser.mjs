@@ -51,6 +51,18 @@ try {
 } finally {
   execFileSync('git', ['worktree', 'remove', '--force', baselineRoot], { stdio: 'ignore' });
 }
+for (const label of ['A', 'B']) {
+  const workerPath = resolve(output, label, 'sw.js');
+  const workerSource = await readFile(workerPath, 'utf8');
+  assert.ok(workerSource.includes('ADMIN_BUILD_INFO'), `${label} Service Worker build identity handler missing`);
+  await writeFile(workerPath, `${workerSource}\nself.addEventListener('message', event => {
+  if (event.data?.type !== 'QA_COUNT_ADMIN_WINDOWS') return;
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(windows => {
+    const count = windows.filter(client => new URL(client.url).origin === self.location.origin).length;
+    event.ports?.[0]?.postMessage({ count });
+  }));
+});\n`, 'utf8');
+}
 const builds = {};
 for (const label of ['A', 'B']) {
   builds[label] = JSON.parse(await readFile(resolve(output, label, 'build-info.json'), 'utf8'));
@@ -121,6 +133,16 @@ const open = async context => {
   await page.waitForFunction(() => window.qa && document.querySelector('.update-controls'));
   return page;
 };
+const pollPageForState = async (page, probe, label, timeoutMs = 10_000) => {
+  const deadline = Date.now() + timeoutMs;
+  let latest = null;
+  while (Date.now() < deadline) {
+    latest = await page.evaluate(probe);
+    if (latest?.done) return latest;
+    await new Promise(resolvePoll => setTimeout(resolvePoll, 50));
+  }
+  throw new Error(`${label}: condición no alcanzada; última muestra ${JSON.stringify(latest)}`);
+};
 const check = page => page.evaluate(() => window.qa.monitor.requestAdminServiceWorkerUpdateCheck({ force: true }));
 const workerBuilds = page => page.evaluate(async () => {
   const registration = await navigator.serviceWorker.getRegistration('/');
@@ -161,7 +183,10 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('qa-auth-session')), browserSession);
 
   deployed = 'B';
-  assert.equal((await check(page)).status, 'available');
+  const waitingCheck = await check(page);
+  assert.equal(waitingCheck.status, 'waiting');
+  assert.equal(waitingCheck.workerIdentityVerified, true);
+  assert.equal(waitingCheck.waitingBuildId, builds.B.buildId);
   const beforeApplyBuilds = await workerBuilds(page);
   assert.equal(beforeApplyBuilds.runningBundle, builds.A.buildId);
   assert.equal(beforeApplyBuilds.activeServiceWorker, builds.A.buildId);
@@ -269,15 +294,40 @@ try {
   const second = await open(multi);
   await second.evaluate(() => { window.qa.protected = true; });
   deployed = 'B';
-  assert.equal((await check(first)).status, 'available');
+  const secondWindowWaitingCheck = await check(first);
+  assert.equal(secondWindowWaitingCheck.status, 'waiting');
+  assert.equal(secondWindowWaitingCheck.workerIdentityVerified, true);
+  assert.equal(secondWindowWaitingCheck.waitingBuildId, builds.B.buildId);
   await first.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' }).click();
   await first.waitForFunction(() => window.qa.store.getState().updateError?.includes('otras pestañas'));
   assert.equal(await second.evaluate(() => window.qa.buildId), builds.A.buildId);
   assert.equal(await second.evaluate(() => window.qa.protected), true);
   await second.close();
+  const singleAdminClient = await pollPageForState(first, async () => {
+    const registration = await navigator.serviceWorker.getRegistration('/');
+    const worker = registration?.waiting || navigator.serviceWorker.controller || registration?.active;
+    if (!worker || !window.MessageChannel) return { done: false, count: null };
+    const count = await new Promise(resolve => {
+      const channel = new MessageChannel();
+      const timer = setTimeout(() => { channel.port1.close(); resolve(null); }, 2000);
+      channel.port1.onmessage = event => {
+        clearTimeout(timer);
+        channel.port1.close();
+        resolve(Number.isInteger(event.data?.count) ? event.data.count : null);
+      };
+      worker.postMessage({ type: 'QA_COUNT_ADMIN_WINDOWS' }, [channel.port2]);
+    });
+    return { done: count === 1, count };
+  }, 'Service Worker observes the other client closing');
+  await first.evaluate(() => window.qa.store.setState({ updateError: null }));
   await first.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' }).click();
   await first.waitForFunction(expected => window.qa?.buildId === expected, builds.B.buildId);
-  record('F: other window prevents activation', { otherWindowStayedOnA: true, appliedAfterClosingOtherWindow: true });
+  const appliedAfterClosingOtherWindow = true;
+  record('F: other window prevents activation', {
+    otherWindowStayedOnA: true,
+    appliedAfterClosingOtherWindow,
+    serviceWorkerObservedClientCountAfterClose: singleAdminClient.count
+  });
   await multi.close();
 
   deployed = 'A';
@@ -285,7 +335,10 @@ try {
   let window = await open(reopened);
   await window.waitForFunction(() => navigator.serviceWorker.controller);
   deployed = 'B';
-  assert.equal((await check(window)).status, 'available');
+  const reopenedWaitingCheck = await check(window);
+  assert.equal(reopenedWaitingCheck.status, 'waiting');
+  assert.equal(reopenedWaitingCheck.workerIdentityVerified, true);
+  assert.equal(reopenedWaitingCheck.waitingBuildId, builds.B.buildId);
   await window.getByRole('button', { name: 'Más tarde' }).click();
   await window.close();
   window = await open(reopened);
