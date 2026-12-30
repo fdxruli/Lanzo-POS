@@ -81,6 +81,8 @@ const recoverInvalidatedCurrentEntry = (state = window.history.state) => {
   const token = state?.[HISTORY_LAYER_KEY];
   if (
     !token
+    // The next modal must claim this marker before orphan cleanup can strip it.
+    || pendingHistoryLayerHandoff?.sourceToken === token
     || !invalidatedLayerTokens.has(token)
     || activeLayerTokens.has(token)
     || window.history.state?.[HISTORY_LAYER_KEY] !== token
