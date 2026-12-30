@@ -756,9 +756,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
     const result = await initiateCheckout(hook.result);
 
     expect(result).toMatchObject({ success: true });
-    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith('order-a', {
-      checkoutAttemptId: expect.any(String)
-    });
+    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith('order-a', expect.objectContaining({
+      checkoutAttemptId: expect.any(String),
+      actorHandle: expect.objectContaining({ actorKey: expect.any(String) })
+    }));
     expect(deps.modal.openModal).toHaveBeenCalledWith('payment');
     expect(mocks.processSale).not.toHaveBeenCalled();
     expect(deps.pos.asegurarCajaAbierta).not.toHaveBeenCalled();
@@ -1298,9 +1299,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       });
     });
 
-    await waitFor(() => expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderA.id, {
-      checkoutAttemptId: expect.any(String)
-    }));
+    await waitFor(() => expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderA.id, expect.objectContaining({
+      checkoutAttemptId: expect.any(String),
+      actorHandle: expect.objectContaining({ actorKey: expect.any(String) })
+    })));
     switchToOrder(orderB);
     fefo.resolve({ blocked: false, warnings: [] });
 
@@ -1407,9 +1409,10 @@ describe('usePosCheckout ecommerce and stale lock ownership', () => {
       checkoutAttemptId: startedB.checkoutAttemptId
     });
     expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledTimes(1);
-    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderB.id, {
-      checkoutAttemptId: startedB.checkoutAttemptId
-    });
+    expect(mocks.activeState.lockOrderForCheckout).toHaveBeenCalledWith(orderB.id, expect.objectContaining({
+      checkoutAttemptId: startedB.checkoutAttemptId,
+      actorHandle: expect.objectContaining({ actorKey: expect.any(String) })
+    }));
     expect(mocks.activeState.unlockOrder).not.toHaveBeenCalled();
     expect(mocks.activeState.activeOrders.get(orderB.id).isLockedForCheckout).toBe(true);
     expect(mocks.activeState.activeOrders.get(orderA.id).isLockedForCheckout).toBe(false);

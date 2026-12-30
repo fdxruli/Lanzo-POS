@@ -108,12 +108,14 @@ export const runCheckoutProjectionWithAdmission = async ({
       && order?.checkoutActorGeneration === durableIntent?.originActorGeneration
       && typeof order?.checkoutAttemptId === 'string' && order.checkoutAttemptId.length > 0
       && sameOwner;
-    const active = ownsDurableCheckout(order, order?.checkoutAttemptId, actorHandle)
-      && order?.checkoutParkedAttemptId !== order.checkoutAttemptId;
+    // A parked review still owns this same durable checkout and can receive
+    // its already-confirmed receipt projection. Parking blocks a new payment;
+    // it must not strand the original receipt after its exact lease is held.
+    const durablyOwned = ownsDurableCheckout(order, order?.checkoutAttemptId, actorHandle);
     const committed = order?.status === 'closed'
       && order?.sourceMode === 'cloud_committed'
       && order?.cloudSaleId === durableIntent?.responsePayload?.sale?.id;
-    return sameFinancialBinding && (active || committed);
+    return sameFinancialBinding && (durablyOwned || committed);
   };
   projectionLease.assertOrderCurrent = (order, durableIntent) => isBoundOrder(order, durableIntent);
 

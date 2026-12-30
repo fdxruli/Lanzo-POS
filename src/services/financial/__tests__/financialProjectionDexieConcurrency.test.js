@@ -175,7 +175,6 @@ describe('financial projection real Dexie ownership', () => {
       await expect(runFinancialProjectionUnderLease({
         intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
       })).resolves.toMatchObject({ outcome: 'projection_applied' });
-    console.log('old stale test after B', await getFinancialIntent(intentId));
       expect(handler).toHaveBeenCalledOnce();
       expect(await getFinancialIntent(intentId)).toMatchObject({
         status: FINANCIAL_INTENT_STATUS.COMPLETED,
@@ -250,6 +249,31 @@ describe('financial projection real Dexie ownership', () => {
         intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
       })).resolves.toMatchObject({ outcome: 'projection_applied' });
       expect(handler).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('projects the original receipt for its still-owned parked checkout', async () => {
+    await runtime.database.table('sales').update('sale-1', {
+      checkoutParkedAttemptId: 'attempt-a'
+    });
+    const handler = vi.fn(projectCommittedSale);
+    const unregister = registerFinancialProjectionHandler('sale.cashier', handler);
+    try {
+      await expect(runFinancialProjectionUnderLease({
+        intentId, actorHandle: runtime.handle, leaseMs: 5000, project: applyFinancialProjection
+      })).resolves.toMatchObject({ outcome: 'projection_applied' });
+
+      expect(handler).toHaveBeenCalledOnce();
+      expect(await runtime.database.table('sales').get('sale-1')).toMatchObject({
+        status: 'closed', sourceMode: 'cloud_committed', cloudSaleId: 'cloud-sale-1'
+      });
+      expect(await getFinancialIntent(intentId)).toMatchObject({
+        status: FINANCIAL_INTENT_STATUS.COMPLETED,
+        projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
+        recoveryLeaseId: null
+      });
     } finally {
       unregister();
     }
