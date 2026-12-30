@@ -1,0 +1,168 @@
+[
+  {
+    "width": 320,
+    "viewport": 600,
+    "minStock": {
+      "top": 409.328125,
+      "bottom": 453.328125,
+      "left": 12,
+      "right": 242,
+      "visible": true
+    },
+    "scrollHost": {
+      "host": 573,
+      "height": 474
+    },
+    "actions": [
+      {
+        "name": "Guardar producto",
+        "top": 268.515625,
+        "bottom": 312.515625,
+        "left": 12,
+        "right": 308,
+        "inViewport": true
+      },
+      {
+        "name": "Guardar y agregar otro",
+        "top": 320.515625,
+        "bottom": 370.890625,
+        "left": 164,
+        "right": 308,
+        "inViewport": true
+      },
+      {
+        "name": "Cancelar",
+        "top": 320.515625,
+        "bottom": 370.890625,
+        "left": 12,
+        "right": 156,
+        "inViewport": true
+      }
+    ],
+    "fixed": [
+      {
+        "tag": "NAV",
+        "cls": "mobile-bottom-nav",
+        "top": 535,
+        "bottom": 600,
+        "left": 0,
+        "right": 320,
+        "width": 320,
+        "height": 65
+      },
+      {
+        "tag": "BUTTON",
+        "cls": "mobile-drawer-overlay ",
+        "top": 0,
+        "bottom": 600,
+        "left": 0,
+        "right": 320,
+        "width": 320,
+        "height": 600
+      },
+      {
+        "tag": "DIV",
+        "cls": "mobile-drawer",
+        "top": 624,
+        "bottom": 837,
+        "left": 0,
+        "right": 320,
+        "width": 320,
+        "height": 213
+      },
+      {
+        "tag": "DIV",
+        "cls": "lanzo-bot-container closed   ",
+        "top": 465,
+        "bottom": 519,
+        "left": 254,
+        "right": 308,
+        "width": 54,
+        "height": 54
+      }
+    ]
+  },
+  {
+    "width": 390,
+    "viewport": 600,
+    "minStock": {
+      "top": 263.625,
+      "bottom": 307.625,
+      "left": 167,
+      "right": 312,
+      "visible": true
+    },
+    "scrollHost": {
+      "host": 516,
+      "height": 474
+    },
+    "actions": [
+      {
+        "name": "Guardar producto",
+        "top": 265.4375,
+        "bottom": 309.4375,
+        "left": 12,
+        "right": 378,
+        "inViewport": true
+      },
+      {
+        "name": "Guardar y agregar otro",
+        "top": 317.4375,
+        "bottom": 370.625,
+        "left": 199,
+        "right": 378,
+        "inViewport": true
+      },
+      {
+        "name": "Cancelar",
+        "top": 317.4375,
+        "bottom": 370.625,
+        "left": 12,
+        "right": 191,
+        "inViewport": true
+      }
+    ],
+    "fixed": [
+      {
+        "tag": "NAV",
+        "cls": "mobile-bottom-nav",
+        "top": 535,
+        "bottom": 600,
+        "left": 0,
+        "right": 390,
+        "width": 390,
+        "height": 65
+      },
+      {
+        "tag": "BUTTON",
+        "cls": "mobile-drawer-overlay ",
+        "top": 0,
+        "bottom": 600,
+        "left": 0,
+        "right": 390,
+        "width": 390,
+        "height": 600
+      },
+      {
+        "tag": "DIV",
+        "cls": "mobile-drawer",
+        "top": 624,
+        "bottom": 837,
+        "left": 0,
+        "right": 390,
+        "width": 390,
+        "height": 213
+      },
+      {
+        "tag": "DIV",
+        "cls": "lanzo-bot-container closed   ",
+        "top": 465,
+        "bottom": 519,
+        "left": 324,
+        "right": 378,
+        "width": 54,
+        "height": 54
+      }
+    ]
+  }
+]

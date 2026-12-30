@@ -1,0 +1,313 @@
+[
+  {
+    "width": 320,
+    "formHeight": 4029,
+    "pricingTop": 3123,
+    "inventoryTop": 3402,
+    "scrollHost": "app-layout",
+    "scrollClientHeight": 900,
+    "scrollHeight": 4291,
+    "visibleFields": 4,
+    "visibleInteractive": 7,
+    "mountedInteractive": 37,
+    "commercialInputs": {
+      "cost": {
+        "top": 3308,
+        "bottom": 3352,
+        "left": 12,
+        "right": 308,
+        "width": 296,
+        "height": 44
+      },
+      "price": {
+        "top": 3389,
+        "bottom": 3433,
+        "left": 12,
+        "right": 308,
+        "width": 296,
+        "height": 44
+      },
+      "margin": {
+        "top": 3469,
+        "bottom": 3513,
+        "left": 12,
+        "right": 274,
+        "width": 262,
+        "height": 44
+      },
+      "stock": {
+        "top": 3728,
+        "bottom": 3772,
+        "left": 12,
+        "right": 308,
+        "width": 296,
+        "height": 44
+      },
+      "minStock": {
+        "top": 3892,
+        "bottom": 3936,
+        "left": 12,
+        "right": 308,
+        "width": 296,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 2598,
+    "fieldFabOverlaps": [
+      "product-v2-laboratory-search"
+    ],
+    "fieldNavbarOverlaps": [
+      "product-v2-laboratory"
+    ],
+    "horizontalOverflow": false,
+    "flow": null
+  },
+  {
+    "width": 390,
+    "formHeight": 3511,
+    "pricingTop": 2753,
+    "inventoryTop": 2973,
+    "scrollHost": "app-layout",
+    "scrollClientHeight": 900,
+    "scrollHeight": 3773,
+    "visibleFields": 4,
+    "visibleInteractive": 7,
+    "mountedInteractive": 37,
+    "commercialInputs": {
+      "cost": {
+        "top": 2960,
+        "bottom": 3004,
+        "left": 12,
+        "right": 190,
+        "width": 178,
+        "height": 44
+      },
+      "price": {
+        "top": 2960,
+        "bottom": 3004,
+        "left": 200,
+        "right": 378,
+        "width": 178,
+        "height": 44
+      },
+      "margin": {
+        "top": 3040,
+        "bottom": 3084,
+        "left": 12,
+        "right": 156,
+        "width": 144,
+        "height": 44
+      },
+      "stock": {
+        "top": 3284,
+        "bottom": 3328,
+        "left": 12,
+        "right": 190,
+        "width": 178,
+        "height": 44
+      },
+      "minStock": {
+        "top": 3284,
+        "bottom": 3328,
+        "left": 200,
+        "right": 378,
+        "width": 178,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 2169,
+    "fieldFabOverlaps": [
+      "product-v2-laboratory-search"
+    ],
+    "fieldNavbarOverlaps": [
+      "product-v2-laboratory"
+    ],
+    "horizontalOverflow": false,
+    "flow": null
+  },
+  {
+    "width": 430,
+    "formHeight": 3409,
+    "pricingTop": 2691,
+    "inventoryTop": 2888,
+    "scrollHost": "app-layout",
+    "scrollClientHeight": 900,
+    "scrollHeight": 3671,
+    "visibleFields": 4,
+    "visibleInteractive": 7,
+    "mountedInteractive": 37,
+    "commercialInputs": {
+      "cost": {
+        "top": 2875,
+        "bottom": 2919,
+        "left": 12,
+        "right": 210,
+        "width": 198,
+        "height": 44
+      },
+      "price": {
+        "top": 2875,
+        "bottom": 2919,
+        "left": 220,
+        "right": 418,
+        "width": 198,
+        "height": 44
+      },
+      "margin": {
+        "top": 2955,
+        "bottom": 2999,
+        "left": 12,
+        "right": 176,
+        "width": 164,
+        "height": 44
+      },
+      "stock": {
+        "top": 3199,
+        "bottom": 3243,
+        "left": 12,
+        "right": 210,
+        "width": 198,
+        "height": 44
+      },
+      "minStock": {
+        "top": 3199,
+        "bottom": 3243,
+        "left": 220,
+        "right": 418,
+        "width": 198,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 2084,
+    "fieldFabOverlaps": [
+      "product-v2-laboratory-search"
+    ],
+    "fieldNavbarOverlaps": [
+      "product-v2-laboratory"
+    ],
+    "horizontalOverflow": false,
+    "flow": null
+  },
+  {
+    "width": 768,
+    "formHeight": 3164,
+    "pricingTop": 2517,
+    "inventoryTop": 2715,
+    "scrollHost": "app-layout",
+    "scrollClientHeight": 900,
+    "scrollHeight": 3460,
+    "visibleFields": 4,
+    "visibleInteractive": 7,
+    "mountedInteractive": 37,
+    "commercialInputs": {
+      "cost": {
+        "top": 2720,
+        "bottom": 2763,
+        "left": 40,
+        "right": 379,
+        "width": 339,
+        "height": 44
+      },
+      "price": {
+        "top": 2720,
+        "bottom": 2763,
+        "left": 389,
+        "right": 728,
+        "width": 339,
+        "height": 44
+      },
+      "margin": {
+        "top": 2800,
+        "bottom": 2844,
+        "left": 40,
+        "right": 345,
+        "width": 305,
+        "height": 44
+      },
+      "stock": {
+        "top": 3043,
+        "bottom": 3087,
+        "left": 40,
+        "right": 379,
+        "width": 339,
+        "height": 44
+      },
+      "minStock": {
+        "top": 3043,
+        "bottom": 3087,
+        "left": 389,
+        "right": 728,
+        "width": 339,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 1928,
+    "fieldFabOverlaps": [
+      "product-v2-laboratory-search"
+    ],
+    "fieldNavbarOverlaps": [
+      "product-v2-laboratory"
+    ],
+    "horizontalOverflow": false,
+    "flow": null
+  },
+  {
+    "width": 1280,
+    "formHeight": 2682,
+    "pricingTop": 2162,
+    "inventoryTop": 2278,
+    "scrollHost": "content-wrapper",
+    "scrollClientHeight": 900,
+    "scrollHeight": 2866,
+    "visibleFields": 7,
+    "visibleInteractive": 9,
+    "mountedInteractive": 37,
+    "commercialInputs": {
+      "cost": {
+        "top": 2350,
+        "bottom": 2394,
+        "left": 314,
+        "right": 607,
+        "width": 293,
+        "height": 44
+      },
+      "price": {
+        "top": 2350,
+        "bottom": 2394,
+        "left": 933,
+        "right": 1226,
+        "width": 293,
+        "height": 44
+      },
+      "margin": {
+        "top": 2316,
+        "bottom": 2360,
+        "left": 623,
+        "right": 883,
+        "width": 259,
+        "height": 44
+      },
+      "stock": {
+        "top": 2560,
+        "bottom": 2604,
+        "left": 314,
+        "right": 659,
+        "width": 345,
+        "height": 44
+      },
+      "minStock": {
+        "top": 2560,
+        "bottom": 2604,
+        "left": 669,
+        "right": 1014,
+        "width": 345,
+        "height": 44
+      }
+    },
+    "pricingScrollNeeded": 1494,
+    "fieldFabOverlaps": [],
+    "fieldNavbarOverlaps": [],
+    "horizontalOverflow": false,
+    "flow": null
+  }
+]

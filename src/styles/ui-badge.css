@@ -1,0 +1,86 @@
+.ui-badge,
+.badge,
+.status-badge {
+  min-height: 24px;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 800;
+  line-height: 1;
+  text-transform: uppercase;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.ui-badge--neutral,
+.status-badge.neutral,
+.badge-neutral {
+  background-color: var(--ui-bg-muted);
+  color: var(--ui-text-muted);
+  border-color: var(--ui-border-color);
+}
+
+.ui-badge--success,
+.status-badge.success,
+.status-badge.active,
+.badge-success {
+  background-color: var(--ui-bg-success-soft);
+  color: var(--ui-text-success);
+  border-color: var(--ui-border-success);
+}
+
+.ui-badge--warning,
+.status-badge.warning,
+.status-badge.pending,
+.badge-warning {
+  background-color: var(--ui-bg-warning-soft);
+  color: var(--ui-text-warning);
+  border-color: var(--ui-border-warning);
+}
+
+.ui-badge--danger,
+.ui-badge--error,
+.status-badge.error,
+.status-badge.danger,
+.status-badge.inactive,
+.badge-danger,
+.badge-error {
+  background-color: var(--ui-bg-danger-soft);
+  color: var(--ui-text-danger);
+  border-color: var(--ui-border-danger);
+}
+
+.ui-badge--info,
+.badge-info {
+  background-color: var(--ui-bg-info-soft);
+  color: var(--ui-text-info);
+  border-color: var(--ui-border-info);
+}
+
+.ui-badge--sm {
+  min-height: 20px;
+  padding: 0.2rem 0.5rem;
+  font-size: 0.68rem;
+}
+
+[data-theme="dark"] .ui-badge--warning,
+[data-theme="dark"] .status-badge.warning,
+[data-theme="dark"] .status-badge.pending,
+[data-theme="dark"] .badge-warning {
+  color: var(--ui-text-warning-on-dark);
+}
+
+[data-theme="dark"] .ui-badge--danger,
+[data-theme="dark"] .ui-badge--error,
+[data-theme="dark"] .status-badge.error,
+[data-theme="dark"] .status-badge.danger,
+[data-theme="dark"] .status-badge.inactive,
+[data-theme="dark"] .badge-danger,
+[data-theme="dark"] .badge-error {
+  color: var(--ui-text-danger-on-dark);
+}

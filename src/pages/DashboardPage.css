@@ -1,0 +1,229 @@
+/* src/pages/DashboardPage.css */
+
+/* ======================================================
+   LAYOUT PRINCIPAL
+   ====================================================== */
+
+/* Grid para las tarjetas de estadísticas superiores */
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--spacing-lg);
+  margin-bottom: var(--spacing-xl);
+}
+
+.dashboard-tabs-section {
+  margin-bottom: var(--ui-space-lg);
+}
+
+.dashboard-section {
+  min-width: 0;
+}
+
+.dashboard-tab-danger.active {
+  color: var(--error-color);
+  border-bottom-color: var(--error-color);
+}
+
+/* Contenedor de carga centrado */
+.loading-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 4rem;
+  min-height: 50vh;
+  text-align: center;
+}
+
+.loading-container p {
+  margin-top: var(--spacing-md);
+  color: var(--text-light);
+  font-size: 1.1rem;
+}
+
+/* Historial y Papelera: dos vistas, una superficie sin tarjetas anidadas. */
+.dashboard-section--history { min-width: 0; }
+.sales-workspace-header { margin-bottom: 18px; }
+.sales-workspace-header h2 {
+  margin: 0 0 5px;
+  font-size: clamp(1.3rem,3vw,1.65rem);
+  font-weight: 700;
+  color: var(--text-dark);
+}
+.sales-workspace-header p {
+  margin: 0;
+  color: var(--text-light);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+.sales-workspace-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  min-width: 0;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--ui-border-color, var(--border-color));
+}
+.sales-workspace-tabs button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  border-radius: 0;
+  padding: 12px 10px;
+  margin: 0;
+  font: inherit;
+  font-size: 0.87rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text-light);
+  cursor: pointer;
+}
+.sales-workspace-tabs button.is-active {
+  color: var(--ui-text-brand, var(--secondary-color));
+  border-bottom-color: var(--ui-action-primary-bg, var(--secondary-color));
+}
+.sales-workspace-tabs button:focus-visible {
+  outline: 2px solid var(--ui-action-primary-bg, var(--secondary-color));
+  outline-offset: -2px;
+}
+@media (min-width: 600px) {
+  .sales-workspace-tabs { gap: 14px; }
+  .sales-workspace-tabs button { padding: 12px 20px; }
+}
+
+/* ======================================================
+   BANNER DE ADVERTENCIA (DATA WARNING)
+   ====================================================== */
+
+.data-warning-banner {
+  background-color: var(--ui-bg-warning-soft);
+  border: 1px solid var(--ui-border-warning);
+  border-left: 5px solid var(--ui-color-warning);
+  color: var(--ui-text-warning);
+  
+  padding: var(--spacing-md);
+  border-radius: var(--border-radius-sm);
+  margin-bottom: var(--spacing-lg);
+  
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-md);
+  
+  font-size: 0.95rem;
+  line-height: 1.5;
+  box-shadow: 0 2px 4px rgba(249, 115, 22, 0.1);
+  animation: fadeIn 0.4s ease-out;
+}
+
+.data-warning-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0; /* Evita que el SVG se aplaste si el texto es muy largo */
+  color: var(--ui-text-warning);
+}
+
+.data-warning-banner strong {
+  color: var(--ui-text-warning);
+  font-weight: 700;
+  display: block;
+  margin-bottom: 4px;
+}
+
+/* Botón de enlace dentro del banner */
+.link-button {
+  background: none;
+  border: none;
+  text-decoration: underline;
+  color: var(--ui-text-warning);
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+  margin-left: 4px;
+  font-size: inherit;
+  transition: opacity 0.2s;
+}
+
+.data-warning-banner .link-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  margin-left: 4px;
+  vertical-align: baseline;
+}
+
+.link-button:hover {
+  opacity: 0.8;
+}
+
+/* --- Adaptación a MODO OSCURO del Banner --- */
+[data-theme="dark"] .data-warning-banner {
+  background-color: var(--ui-bg-warning-soft);
+  border-color: var(--ui-border-warning);
+  border-left-color: var(--ui-color-warning);
+  color: var(--ui-text-warning-on-dark);
+}
+
+[data-theme="dark"] .data-warning-banner strong,
+[data-theme="dark"] .link-button {
+  color: var(--ui-text-warning-on-dark);
+}
+
+[data-theme="dark"] .panel-header {
+  background-color: rgba(255, 255, 255, 0.03); /* Ligero tinte claro en dark mode */
+}
+
+/* ======================================================
+   UTILIDADES Y ANIMACIONES
+   ====================================================== */
+
+.fade-in {
+  animation: fadeIn 0.3s ease-in-out forwards;
+}
+
+@keyframes fadeIn {
+  from { 
+    opacity: 0; 
+    transform: translateY(10px); 
+  }
+  to { 
+    opacity: 1; 
+    transform: translateY(0); 
+  }
+}
+
+/* UI.6 mobile/PWA hardening */
+.dashboard-page,
+.dashboard-grid,
+.dashboard-section,
+.dashboard-panel,
+.data-warning-banner {
+  min-width: 0;
+}
+
+.panel-body {
+  -webkit-overflow-scrolling: touch;
+}
+
+.data-warning-banner strong {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .data-warning-banner {
+    gap: var(--spacing-sm);
+  }
+}

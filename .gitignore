@@ -1,0 +1,26 @@
+node_modules/
+dist/
+dist-store/
+store/dist/
+store/generated/storeHtmlTemplate.js
+.vercel/
+.env
+.env.*
+!.env.example
+*.tgz
+*.tmp
+*.temp
+.tmp/social-preview-1.7-evidence.json
+.tmp/social-preview-1.8-release-readiness.json
+
+# Deterministic OSS source exports and validation runs
+.oss-release/
+
+# Local operational backups
+src/RESPALDO_LANZO_*.jsonl
+RESPALDO_LANZO_*.jsonl
+/dist/
+
+# Local visual captures and browser evidence
+/artifacts/*.png
+docs/reports/ecom-public-arch-0/*.png

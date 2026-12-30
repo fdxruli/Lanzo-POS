@@ -1,0 +1,388 @@
+/* src/components/customers/PurchaseHistoryModal.css */
+.purchase-history-modal-overlay {
+  position: fixed; /* Fija el elemento a la ventana del navegador */
+  inset: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  background-color: rgba(0, 0, 0, 0.5); /* Fondo oscuro semitransparente */
+  display: flex;
+  justify-content: center; /* Centra horizontalmente */
+  align-items: center;     /* Centra verticalmente */
+  backdrop-filter: blur(2px); /* Opcional: efecto borroso en el fondo */
+  z-index: var(--z-modal-high);
+  padding:
+    max(var(--ui-space-sm), var(--safe-area-top))
+    max(var(--ui-space-sm), var(--safe-area-right))
+    max(var(--ui-space-sm), var(--safe-area-bottom))
+    max(var(--ui-space-sm), var(--safe-area-left));
+  overflow: hidden;
+}
+
+.history-chevron {
+  display: inline-block;
+  transition: transform 0.2s;
+}
+
+.history-chevron--expanded {
+  transform: rotate(180deg);
+}
+
+.history-modal-content {
+  background-color: var(--card-background-color); 
+  color: var(--text-color);
+  max-width: 650px !important;
+  width: min(90%, calc(100vw - 1rem));
+  min-width: 0;
+  padding: 0 !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: 85vh;
+  height: min(85vh, calc(100dvh - 1rem));
+  border-radius: var(--border-radius);
+  box-shadow: var(--box-shadow-lg);
+  border: 1px solid var(--border-color);
+}
+
+/* --- Header --- */
+.purchase-history-modal-header {
+  padding: 20px 24px;
+  background-color: var(--card-background-color); /* Se adapta al modo oscuro */
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.purchase-history-modal-title {
+  font-size: 1.25rem;
+  font-weight: 700;
+  margin: 0;
+  color: var(--text-dark); /* Texto principal */
+}
+
+.purchase-history-modal-subtitle {
+  margin: 4px 0 0 0;
+  color: var(--text-light); /* Texto secundario */
+  font-size: 0.95rem;
+}
+
+.purchase-history-close-button {
+  background: none;
+  border: none;
+  font-size: 1.5rem;
+  cursor: pointer;
+  color: var(--text-light);
+  line-height: 1;
+  transition: color 0.2s;
+}
+
+.purchase-history-close-button:hover {
+  color: var(--error-color);
+}
+
+/* --- Stats Grid --- */
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px 24px;
+  /* Fondo ligeramente diferente para contraste (gris claro en light, gris oscuro en dark) */
+  background-color: var(--background-color); 
+  border-bottom: 1px solid var(--border-color);
+}
+
+.stat-card {
+  background: var(--card-background-color);
+  padding: 12px;
+  border-radius: var(--border-radius-sm);
+  box-shadow: var(--box-shadow);
+  border: 1px solid var(--border-color); /* Borde sutil */
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.stat-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  color: var(--text-light);
+  letter-spacing: 0.5px;
+  margin-bottom: 4px;
+}
+
+.stat-value {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--text-dark);
+  overflow-wrap: anywhere;
+}
+
+/* Bordes de estado */
+.stat-card.debt-warning {
+  border-left: 4px solid var(--error-color);
+}
+.stat-card.debt-warning .stat-value { color: var(--error-color); }
+
+.stat-card.debt-clean { 
+  border-left: 4px solid var(--success-color); 
+}
+.stat-card.debt-clean .stat-value { color: var(--success-color); }
+
+/* --- Toolbar / Filters --- */
+.history-toolbar {
+  padding: 12px 24px;
+  background: var(--card-background-color);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.history-ledger-toolbar {
+  align-items: stretch;
+}
+
+.history-ledger-content {
+  width: 100%;
+}
+
+.history-ledger-title {
+  display: block;
+  margin-bottom: 0.5rem;
+}
+
+.history-ledger-empty {
+  margin: 0;
+  color: var(--text-light);
+}
+
+.history-ledger-list {
+  display: grid;
+  gap: 0.5rem;
+  max-height: min(30vh, 18rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+  outline-offset: 2px;
+}
+
+.history-ledger-row {
+  padding: 0.5rem 0;
+}
+
+.filter-group {
+  display: flex;
+  gap: 8px;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.filter-chip {
+  padding: 6px 14px;
+  border-radius: 20px;
+  border: 1px solid var(--border-color);
+  background: var(--card-background-color);
+  color: var(--text-light);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.filter-chip:hover {
+  background: var(--light-background);
+  color: var(--text-dark);
+}
+
+.filter-chip.active {
+  background: var(--text-dark); 
+  color: var(--card-background-color); /* Texto invertido para contraste */
+  border-color: var(--text-dark);
+}
+
+/* --- List Container --- */
+.history-list-container {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 0;
+  background-color: var(--background-color); /* Fondo de la lista */
+}
+
+/* --- History Item (The Card) --- */
+.history-item {
+  background: var(--card-background-color);
+  border-bottom: 1px solid var(--border-color);
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.history-item:hover {
+  background-color: var(--light-background); /* Hover adaptativo */
+}
+
+.history-item-header {
+  padding: 16px 24px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* Columna Fecha */
+.date-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 40px;
+  background: var(--light-background); /* Gris suave adaptativo */
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--text-dark);
+}
+
+.date-col .day { font-weight: 700; font-size: 1.1rem; line-height: 1; }
+.date-col .month { font-size: 0.7rem; text-transform: uppercase; color: var(--text-light); }
+
+/* Columna Info */
+.info-col { flex: 1; min-width: 0; }
+.info-top { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.sale-id { font-weight: 600; color: var(--text-dark); overflow-wrap: anywhere; }
+.info-sub { font-size: 0.85rem; color: var(--text-light); overflow-wrap: anywhere; }
+
+/* Badges con transparencia para que se vean bien en dark mode */
+.badge {
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+}
+.badge-paid { 
+  background-color: rgba(0, 196, 140, 0.15); /* --success-color con opacidad */
+  color: var(--success-color); 
+} 
+.badge-fiado { 
+  background-color: rgba(255, 59, 92, 0.15); /* --error-color con opacidad */
+  color: var(--error-color); 
+}
+
+/* Columna Monto */
+.amount-col {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  color: var(--text-dark);
+  min-width: 0;
+}
+.amount-col .amount { font-weight: 700; font-size: 1rem; }
+
+/* --- Detalles Expandidos --- */
+.history-item-details {
+  background-color: var(--light-background); /* Fondo ligeramente diferente al de la tarjeta */
+  padding: 0 24px 16px 24px;
+  border-top: 1px dashed var(--border-color);
+  animation: slideDown 0.2s ease-out;
+}
+
+@keyframes slideDown {
+  from { opacity: 0; transform: translateY(-5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.details-divider { height: 12px; }
+
+.item-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px 0;
+}
+
+.detail-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.9rem;
+  color: var(--text-light); /* Texto secundario */
+  padding: 4px 0;
+  border-bottom: 1px solid transparent;
+}
+.detail-row:hover {
+  color: var(--text-dark);
+}
+
+.fiado-breakdown {
+  background: var(--card-background-color);
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  margin-top: 8px;
+}
+.breakdown-row { display: flex; justify-content: space-between; font-size: 0.9rem; color: var(--text-color); }
+.total-debt { 
+  font-weight: 700; 
+  color: var(--error-color); 
+  margin-top: 4px; 
+  border-top: 1px solid var(--border-color); 
+  padding-top: 4px; 
+}
+
+.details-actions {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+}
+.transaction-hash { font-size: 0.7rem; color: var(--text-light); font-family: monospace; }
+
+@media (max-width: 640px) {
+  .history-modal-content {
+    width: min(100%, calc(100vw - 1rem));
+    height: calc(100dvh - 1rem);
+  }
+
+  .purchase-history-modal-header,
+  .stats-grid,
+  .history-toolbar,
+  .history-item-header {
+    padding-inline: 16px;
+  }
+
+  .stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .history-item-header {
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .amount-col {
+    flex: 0 1 auto;
+  }
+
+  .detail-row,
+  .breakdown-row {
+    gap: 8px;
+  }
+}
+
+/* Keep focus rings inside scroll containers and visible in both themes. */
+.history-item-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.purchase-history-modal :is(button, [tabindex="0"]):focus-visible {
+  outline: 3px solid var(--brand-accent-text);
+  outline-offset: -3px;
+}

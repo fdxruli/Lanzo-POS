@@ -1,0 +1,221 @@
+.staff-login-panel {
+  width: 100%;
+  min-width: 0;
+  color: var(--ui-text);
+}
+
+.staff-login-topline {
+  margin-bottom: 1rem;
+}
+
+.staff-login-role {
+  color: var(--ui-text-brand);
+}
+
+.staff-login-brand {
+  display: flex;
+  align-items: flex-start;
+  gap: .85rem;
+  margin-bottom: .6rem;
+}
+
+.staff-login-brand > div {
+  min-width: 0;
+}
+
+.staff-login-brand h1 {
+  margin: 0 0 .4rem;
+  color: var(--ui-text-strong);
+  font-size: clamp(1.55rem, 5vw, 2.15rem);
+  font-weight: 720;
+  letter-spacing: -.04em;
+  line-height: 1.1;
+}
+
+.staff-login-brand p,
+.staff-login-license__label {
+  margin: 0;
+  color: var(--ui-text-muted);
+  font-size: .94rem;
+  line-height: 1.5;
+}
+
+.staff-login-icon {
+  display: inline-flex;
+  width: 2.9rem;
+  height: 2.9rem;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--ui-color-primary) 28%, var(--ui-border-color));
+  border-radius: .9rem;
+  background: color-mix(in srgb, var(--ui-color-primary) 10%, var(--ui-bg-surface));
+  color: var(--ui-color-primary);
+}
+
+.staff-login-helper {
+  max-width: 38rem;
+  margin: .4rem 0 1.1rem;
+  color: var(--ui-text-muted);
+  font-size: .9rem;
+  line-height: 1.45;
+}
+
+.staff-login-form {
+  display: grid;
+  width: 100%;
+  max-width: 30rem;
+  gap: .9rem;
+  margin-block: 1.2rem;
+}
+
+.staff-login-field {
+  display: grid;
+  gap: .4rem;
+  margin: 0;
+  color: var(--ui-text-strong);
+  font-size: .9rem;
+  font-weight: 650;
+}
+
+.staff-login-field .form-input {
+  width: 100%;
+  min-height: 3.1rem;
+}
+
+.staff-login-submit {
+  width: 100%;
+  min-height: 3.1rem;
+  margin-top: .15rem;
+}
+
+.staff-login-alert,
+.staff-login-note,
+.staff-login-error {
+  align-items: flex-start;
+  margin: 0;
+  font-size: .9rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.staff-login-warning {
+  display: block;
+  margin: 1rem 0;
+}
+
+.staff-login-warning-header {
+  display: flex;
+  align-items: flex-start;
+  gap: .55rem;
+  font-size: .92rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.staff-login-warning-header svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--ui-color-warning);
+}
+
+.staff-login-warning-device {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+  margin-top: .7rem;
+  color: var(--ui-text);
+  font-size: .9rem;
+}
+
+.staff-login-warning-device strong {
+  overflow-wrap: anywhere;
+}
+
+.staff-login-warning p {
+  margin: .7rem 0 0;
+  color: var(--ui-text-muted);
+  font-size: .88rem;
+  line-height: 1.45;
+}
+
+.staff-admin-recovery {
+  width: 100%;
+  max-width: 30rem;
+  margin-top: 1.5rem;
+  padding-top: 1.15rem;
+  border-top: 1px solid var(--ui-border-color);
+}
+
+.staff-admin-recovery__trigger {
+  display: inline-flex;
+  min-height: 2.8rem;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  padding: .55rem .85rem;
+  border: 1px solid var(--ui-border-color);
+  border-radius: .7rem;
+  background: var(--ui-bg-surface);
+  color: var(--ui-text-strong);
+  font: inherit;
+  font-size: .9rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.staff-admin-recovery__trigger:hover:not(:disabled) {
+  border-color: var(--ui-color-primary);
+  color: var(--ui-text-brand);
+}
+
+.staff-admin-recovery__trigger:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--ui-color-primary) 35%, transparent);
+  outline-offset: 2px;
+}
+
+.staff-admin-recovery__form {
+  display: grid;
+  width: 100%;
+  gap: .85rem;
+}
+
+.staff-admin-recovery__form h2 {
+  margin: 0 0 .35rem;
+  color: var(--ui-text-strong);
+  font-size: 1.05rem;
+}
+
+.staff-admin-recovery__form p {
+  margin: 0;
+  color: var(--ui-text-muted);
+  font-size: .88rem;
+  line-height: 1.5;
+}
+
+.staff-admin-recovery__form .ui-alert {
+  display: flex;
+  gap: .5rem;
+}
+
+.staff-admin-recovery__form .ui-alert svg {
+  flex: 0 0 auto;
+}
+
+.staff-admin-recovery__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem;
+}
+
+.staff-admin-recovery__actions .ui-button {
+  flex: 1 1 9rem;
+  min-height: 2.9rem;
+}
+
+@media (min-width: 700px) {
+  .staff-login-form {
+    gap: 1rem;
+    margin-block: 1.4rem;
+  }
+}

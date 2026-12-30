@@ -1,0 +1,376 @@
+/* src/components/layout/Layout.css */
+
+/* ==========================================================================
+   1. ESTILOS BASE (MOBILE FIRST) - Aplica a Móviles y Tablets (0px en adelante)
+   ========================================================================== */
+
+.app-layout {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    height: 100dvh;
+    background-color: var(--background-color);
+    overflow-x: hidden;
+}
+
+.content-wrapper {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-height: 0;
+}
+
+.global-shell-tool-feedback {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 12px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--card-background-color);
+    color: var(--text-color);
+    font-size: 0.875rem;
+}
+
+.global-shell-tool-feedback .ui-button {
+    min-height: 44px;
+}
+
+.business-timezone-notice {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
+    width: calc(100% - 24px);
+    max-width: 1040px;
+    margin: 8px auto 0;
+    padding: 6px 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--ui-border-warning);
+    border-radius: 10px;
+    background: var(--ui-bg-warning-soft);
+    color: var(--ui-text-warning);
+    font-size: 0.9rem;
+}
+
+.business-timezone-notice__copy {
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+.business-timezone-notice__copy h2 {
+    margin: 0;
+    color: inherit;
+    font-size: 0.94rem;
+}
+
+.business-timezone-notice__copy p {
+    margin: 3px 0 0;
+    line-height: 1.45;
+}
+
+.business-timezone-notice__actions {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.business-timezone-notice .ui-button {
+    min-height: 44px;
+}
+
+.business-timezone-notice__dismiss {
+    width: 44px;
+    padding: 0;
+}
+
+/* CORRECCIÓN IMPORTANTE: 
+   Usamos .page-container porque es la clase que envuelve al <Outlet /> en tu Layout.jsx.
+   Antes se intentaba aplicar a .main-content que no existía en el JSX.
+*/
+.page-container {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    padding: 16px;
+    padding-bottom: var(--mobile-navigation-clearance);
+    box-sizing: border-box;
+    animation: fadeIn 0.3s ease-out;
+}
+
+/* A direct .ui-page owns mobile nav clearance; legacy pages keep the
+   .page-container fallback above. Specialized POS layout remains padding-free. */
+.page-container:has(> .ui-page) {
+    padding-bottom: 0;
+}
+
+.page-container-pos {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+    max-width: none;
+    margin: 0;
+    padding-top: 0;
+    padding-left: 0;
+    padding-right: 0;
+    padding-bottom: 0;
+    overflow: hidden;
+}
+
+.page-container-customers {
+    padding: 0;
+}
+
+@media (max-width: 640px) {
+    .page-container {
+        padding-inline: 0;
+    }
+}
+
+@media (max-width: 1023px) {
+    .content-wrapper--pos .notification-ticker-container {
+        margin-bottom: 8px;
+    }
+}
+
+/* Animación de entrada suave para todas las páginas */
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+
+/* ==========================================================================
+   2. ESTILOS DE ESCRITORIO (DESKTOP) - Aplica desde 1024px en adelante
+   ========================================================================== */
+
+@media (min-width: 1024px) {
+    .app-layout {
+        flex-direction: row;
+        height: auto;
+        /* Cambiamos a disposición horizontal (Sidebar + Contenido) */
+        background-color: #f3f4f6;
+        /* Fondo gris suave para contraste en escritorio */
+    }
+
+    /* Ajuste específico para modo oscuro en escritorio */
+    [data-theme="dark"] .app-layout {
+        background-color: #0f172a;
+    }
+
+    .content-wrapper {
+        flex: 1;
+        height: 100vh;
+        /* Ocupa toda la altura de la ventana */
+        overflow-y: auto;
+        /* El scroll ocurre aquí dentro, no en el body */
+        position: relative;
+        scroll-behavior: smooth;
+    }
+
+    .content-wrapper--pos {
+        overflow: hidden;
+    }
+
+    .page-container {
+        padding: 30px;
+        padding-bottom: 24px;
+        max-width: 1600px;
+        margin: 0 auto;
+    }
+
+    .page-container:has(> .ui-page) {
+        padding-bottom: 0;
+    }
+
+    .page-container-pos {
+        max-width: none;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+    }
+
+    .page-container-customers {
+        max-width: none;
+        margin: 0;
+        padding: 0;
+        padding-bottom: 0;
+    }
+
+    /* --- Scrollbar Personalizado (Estético para Desktop) --- */
+    .content-wrapper::-webkit-scrollbar {
+        width: 10px;
+    }
+
+    .content-wrapper::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+    }
+
+    .content-wrapper::-webkit-scrollbar-thumb {
+        background-color: var(--scrollbar-thumb);
+        border-radius: 999px;
+        border: 2px solid var(--scrollbar-track);
+        background-clip: content-box;
+    }
+
+    .content-wrapper::-webkit-scrollbar-thumb:hover {
+        background-color: var(--scrollbar-thumb-hover);
+    }
+}
+
+
+/* Compact, one-time owner notice for historical cash after a downgrade. */
+.post-downgrade-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: calc(100% - 24px);
+    max-width: 1040px;
+    margin: 8px auto 0;
+    padding: 8px 10px;
+    border: 1px solid var(--ui-border-warning, var(--border-color));
+    border-radius: 10px;
+    color: var(--text-color);
+    background: var(--ui-bg-warning-soft, var(--card-background-color, var(--background-color)));
+    box-sizing: border-box;
+}
+
+.post-downgrade-banner__icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    color: var(--ui-text-warning, var(--warning-color));
+}
+
+.post-downgrade-banner__content {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.post-downgrade-banner__content strong {
+    display: block;
+    line-height: 1.25;
+}
+
+.post-downgrade-banner__content p {
+    margin: 2px 0 0;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+}
+
+.post-downgrade-banner__hint {
+    font-size: 0.84rem;
+    color: var(--text-light);
+}
+
+.post-downgrade-banner__actions {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.post-downgrade-banner__actions .ui-button {
+    min-height: 44px;
+}
+
+@media (max-width: 640px) {
+    .post-downgrade-banner {
+        width: calc(100% - 20px);
+        padding: 9px 10px;
+        flex-wrap: wrap;
+        align-items: flex-start;
+    }
+
+    .post-downgrade-banner__content {
+        flex: 1 1 calc(100% - 36px);
+    }
+
+    .post-downgrade-banner__actions {
+        width: 100%;
+        padding-left: 28px;
+    }
+
+    .post-downgrade-banner__actions .ui-button {
+        min-height: 44px;
+        flex: 1 1 auto;
+        max-width: 100%;
+        white-space: normal;
+    }
+}
+
+@media (max-width: 360px) {
+    .post-downgrade-banner__actions {
+        padding-left: 0;
+    }
+
+    .post-downgrade-banner__actions .ui-button {
+        padding-inline: 8px;
+        font-size: 0.88rem;
+    }
+}
+
+
+/* The 404 keeps Layout and its operational runtimes mounted while taking the
+   available viewport for its standalone content. */
+.app-layout--not-found {
+    min-height: 100dvh;
+    height: auto;
+    background-color: var(--background-color);
+}
+
+.content-wrapper--not-found {
+    min-height: 100dvh;
+    height: auto;
+    overflow: visible;
+}
+
+.page-container--not-found {
+    display: flex;
+    flex: 1 0 auto;
+    width: 100%;
+    min-width: 0;
+    min-height: 100dvh;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    overflow: visible;
+    animation: none;
+}
+
+@media (min-width: 1024px) {
+    .app-layout--not-found {
+        height: 100dvh;
+        min-height: 100dvh;
+    }
+
+    .content-wrapper--not-found {
+        height: 100dvh;
+        min-height: 100dvh;
+        overflow-x: hidden;
+        overflow-y: auto;
+    }
+
+    .page-container--not-found {
+        min-height: 100dvh;
+        padding: 0;
+    }
+}

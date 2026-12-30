@@ -1,0 +1,53 @@
+/* CajaActionsCard - Estilos específicos */
+
+/* Keyboard shortcuts */
+.shortcuts-help {
+  margin-top: 1rem;
+  padding: 0.75rem;
+  background-color: var(--light-background);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  font-size: 0.7rem;
+}
+
+.shortcuts-help p {
+  font-weight: 700;
+  margin-bottom: 0.5rem;
+  color: var(--text-color);
+}
+
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.375rem;
+  color: var(--text-light);
+}
+
+.shortcuts-grid kbd {
+  padding: 0.125rem 0.375rem;
+  color: var(--text-color);
+  background-color: var(--card-background-color);
+  border: 1px solid var(--border-color);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font-size: 0.65rem;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  margin-right: 0.25rem;
+}
+
+/* Dark mode */
+[data-theme="dark"] .shortcuts-help {
+  background-color: var(--light-background);
+}
+
+[data-theme="dark"] .shortcuts-help p {
+  color: var(--text-color);
+}
+
+[data-theme="dark"] .shortcuts-grid {
+  color: var(--text-light);
+}
+
+[data-theme="dark"] .shortcuts-grid kbd {
+  background-color: var(--card-background-color);
+}

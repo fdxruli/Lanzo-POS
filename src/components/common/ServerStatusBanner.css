@@ -1,0 +1,104 @@
+.server-status-banner {
+    position: fixed;
+    right: 20px;
+    bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+    width: min(400px, calc(100vw - 40px));
+    padding: 16px 42px 16px 16px;
+    border-radius: 10px;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+    z-index: var(--z-toast);
+    animation: serverStatusSlideIn 0.25s ease-out;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    pointer-events: auto;
+}
+
+.server-status-banner.degraded {
+    background-color: #fff8e1;
+    border-left: 5px solid #ffc107;
+    color: #5a4100;
+}
+
+.server-status-banner.down {
+    background-color: #e3f2fd;
+    border-left: 5px solid #2196f3;
+    color: #0d47a1;
+}
+
+.status-icon {
+    flex: 0 0 auto;
+    font-size: 24px;
+    line-height: 1;
+    margin-top: 2px;
+}
+
+.status-content {
+    min-width: 0;
+}
+
+.status-content strong {
+    display: block;
+    font-size: 14px;
+    margin-bottom: 4px;
+}
+
+.status-content p {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.status-content small {
+    display: block;
+    margin-top: 6px;
+    font-size: 11px;
+    line-height: 1.35;
+    opacity: 0.8;
+    font-style: italic;
+}
+
+.banner-close-btn {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    background: transparent;
+    border: none;
+    font-size: 18px;
+    cursor: pointer;
+    color: inherit;
+    opacity: 0.65;
+    width: 30px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    transition: opacity 0.2s ease, background-color 0.2s ease;
+}
+
+.banner-close-btn:hover {
+    opacity: 1;
+    background-color: rgba(0, 0, 0, 0.06);
+}
+
+@keyframes serverStatusSlideIn {
+    from {
+        transform: translateY(16px);
+        opacity: 0;
+    }
+
+    to {
+        transform: translateY(0);
+        opacity: 1;
+    }
+}
+
+@media (max-width: 520px) {
+    .server-status-banner {
+        right: 12px;
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        width: calc(100vw - 24px);
+    }
+}

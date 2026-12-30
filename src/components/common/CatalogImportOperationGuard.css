@@ -1,0 +1,5 @@
+@media (prefers-reduced-motion: reduce) {
+  .catalog-import-guard__spinner {
+    animation: none;
+  }
+}

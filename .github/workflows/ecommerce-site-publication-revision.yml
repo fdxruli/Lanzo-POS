@@ -1,0 +1,56 @@
+name: Ecommerce Site Publication Revision
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'supabase/migrations/20261216231530_ecommerce_site_publish_expected_revision.sql'
+      - 'supabase/tests/fixtures/ecommerce-site-expected-revision-pg.sql'
+      - '.github/workflows/ecommerce-site-publication-revision.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publication-revision-rpc:
+    name: Expected-revision publication RPC
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ecommerce_site_revision
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ecommerce_site_revision"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+
+      - name: Set up PostgreSQL client
+        shell: bash
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y postgresql-client
+          fi
+          psql --version
+
+      - name: Apply candidate RPC and run synthetic integration checks
+        env:
+          PGPASSWORD: postgres
+        run: >-
+          psql --host 127.0.0.1 --username postgres
+          --dbname ecommerce_site_revision
+          --set ON_ERROR_STOP=on
+          --file supabase/tests/fixtures/ecommerce-site-expected-revision-pg.sql

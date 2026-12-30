@@ -1,0 +1,48 @@
+name: POS boot in Chromium
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      VITE_SUPABASE_URL: https://qa.invalid
+      VITE_SUPABASE_PUBLISHABLE_KEY: synthetic-qa
+      LANZO_ADMIN_PWA_BUILD_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --no-audit --no-fund
+      - run: |
+          python -m pip install playwright==1.56.0
+          python -m playwright install --with-deps chromium
+      - name: Cold development boot
+        run: |
+          npm run dev -- --host 127.0.0.1 --port 5182 --strictPort &
+          trap 'kill "$!" || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:5182/ >/dev/null
+          python scripts/pos-boot-qa.py
+      - run: npm run build
+      - run: npm run build:store
+      - run: npm test -- --run adminPwaArchitecture adminStartupPrecacheAudit tenantRuntimeRouter productCatalogQueryService productCatalogPagination --maxWorkers=2
+      - name: Production bundle and cold offline navigation
+        run: |
+          node_modules/.bin/vite preview --host 127.0.0.1 --port 4182 --strictPort &
+          trap 'kill "$!" || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4182/ >/dev/null
+          python scripts/pos-boot-qa.py --preview --port 4182

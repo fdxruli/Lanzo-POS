@@ -1,0 +1,85 @@
+.category-modal {
+  padding:
+    max(var(--ui-space-sm), var(--safe-area-top))
+    max(var(--ui-space-sm), var(--safe-area-right))
+    max(var(--ui-space-sm), var(--safe-area-bottom))
+    max(var(--ui-space-sm), var(--safe-area-left));
+}
+
+.category-modal__content {
+  display: block;
+  width: min(100%, 1120px);
+  max-width: 1120px;
+  max-height: calc(100vh - 1rem);
+  max-height: calc(100dvh - 1rem);
+  padding: 1.1rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  container-name: category-workspace;
+  container-type: inline-size;
+}
+
+.category-modal__header {
+  min-width: 0;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--ui-border-color);
+}
+
+.category-modal .modal-title {
+  margin: 0;
+  color: var(--ui-text-strong);
+  font-size: 1.15rem;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.category-modal__header p {
+  margin: 0.25rem 0 0;
+  color: var(--ui-text-muted);
+  font-size: 0.82rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.category-modal__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-height: 44px;
+  margin: 0.7rem 0 0;
+  color: var(--ui-text-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.category-modal__layout { margin-top: 0.55rem; }
+.category-modal .category-editor-panel { position: static; }
+
+@container category-workspace (min-width: 561px) {
+  .category-modal__toolbar { display: none; }
+}
+
+.category-modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.85rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--ui-border-color);
+}
+
+.category-modal__actions button { min-width: 88px; min-height: 44px; }
+
+@container category-workspace (min-width: 860px) {
+  .category-modal .category-manager-layout {
+    grid-template-columns: minmax(270px, 320px) minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 460px) {
+  .category-modal__content { padding: 0.85rem; }
+  .category-modal__toolbar { align-items: flex-start; }
+}

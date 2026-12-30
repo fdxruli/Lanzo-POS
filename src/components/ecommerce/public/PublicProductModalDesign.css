@@ -1,0 +1,73 @@
+
+.public-product-detail, .public-product-config {
+  animation: public-product-enter 220ms ease-out both;
+}
+@keyframes public-product-enter {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.public-product-modal__actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.public-product-modal__actions .public-icon-button { min-width: 44px; min-height: 44px; }
+.public-product-detail__header > div:first-child,
+.public-product-config__header > div:first-child { min-width: 0; }
+.public-product-detail__header h2, .public-product-config__header h2 { font-size: clamp(1.1rem, 3vw, 1.4rem); }
+.public-product-detail__price-block { margin: 0 0 12px; justify-content: space-between; }
+.public-product-detail__price-block > strong, .public-product-config__hero > div > strong { font-size: 1.65rem; line-height: 1.25; }
+.public-product-detail__image, .public-product-config__image { object-fit: contain; object-position: center; }
+.public-product-config__image.public-safe-image--fallback { display: grid; place-items: center; }
+.public-product-detail__pharmacy > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--store-border, #e2e8f0); }
+.public-product-detail__pharmacy dd { text-align: right; }
+.public-product-detail__pharmacy dt { color: var(--store-text-muted, #64748b); font-size: .85rem; }
+.public-product-detail__footer, .public-product-config__footer { gap: 10px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.public-product-detail__add { flex: 1 1 140px; min-width: 0; white-space: normal; }
+.public-product-detail__quantity { flex: 0 0 auto; }
+.public-product-detail__quantity > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.public-product-detail .public-quantity-control button { width: 40px; }
+.public-product-detail .public-quantity-control input { width: 36px; }
+.public-product-config__hero { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.public-product-config__image { width: 100%; height: clamp(180px, 34dvh, 320px); }
+.public-product-config__hero .public-product-config__description { margin-top: 12px; }
+.public-product-config__option:has(input:checked), .public-product-config__chip.is-selected { background: color-mix(in srgb, var(--store-primary, #2563eb) 9%, var(--store-surface, #fff)); }
+@media (max-width: 719px) {
+  .public-product-detail__content { padding-top: 16px; }
+}
+@media (min-width: 720px) {
+  .public-product-config__hero { grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); align-items: start; gap: 22px; }
+  .public-product-config__image { height: auto; aspect-ratio: 1; max-height: 380px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .public-product-detail, .public-product-config { animation: none; }
+}
+
+/* Dialog headings must use the same foreground as the product price. */
+.public-product-detail .public-product-detail__header h2,
+.public-product-config .public-product-config__header h2 {
+  color: var(--store-text-strong, var(--public-text, #172033));
+  opacity: 1;
+}
+
+/* Fit the image element itself to its intrinsic proportions, not a fixed frame. */
+.public-product-detail img.public-product-detail__image,
+.public-product-config img.public-product-config__image {
+  display: block;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  max-width: 100%;
+  max-height: min(52vh, 380px);
+  max-height: min(52dvh, 380px);
+  aspect-ratio: auto;
+  margin-inline: auto;
+  justify-self: center;
+  background: transparent;
+  object-fit: contain;
+}
+.public-product-detail__image.public-safe-image--fallback,
+.public-product-config__image.public-safe-image--fallback {
+  display: grid;
+  place-items: center;
+}
+.public-product-detail-modal__backdrop,
+.public-product-config-modal__backdrop { touch-action: none; }
+.public-product-detail__body,
+.public-product-config__body { overscroll-behavior: contain; }

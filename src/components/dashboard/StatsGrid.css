@@ -1,0 +1,675 @@
+/* src/components/dashboard/StatsGrid.css */
+
+/* === CONTENEDOR WRAPPER === */
+.stats-container-wrapper {
+  min-width: 0;
+  margin-bottom: var(--spacing-xl);
+  animation: fadeIn 0.4s ease-out;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* === HEADER Y CONTROLES === */
+.stats-header-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  margin-bottom: var(--spacing-lg);
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.stats-controls-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.stats-header-title h3 {
+  margin: 0;
+  font-size: 1.1rem;
+  color: var(--text-dark);
+}
+
+.stats-subtitle {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-light);
+  /* Ajustes para icono de Lucide */
+  display: flex;
+  align-items: center;
+  gap: 0.375rem; 
+}
+
+/* Selector de Tiempo (Pastilla) - Mobile first: scroll horizontal */
+.time-filter-scroll {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 4px;
+  scrollbar-width: none; /* Firefox */
+}
+
+.time-filter-scroll::-webkit-scrollbar {
+  display: none; /* Chrome, Safari */
+}
+
+.metric-filter-scroll {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.metric-filter-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.chart-metric-controls {
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0.5rem;
+  padding-top: 0.75rem;
+}
+
+.chart-metric-label {
+  color: var(--ui-text-muted);
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.filter-pill {
+  border: none;
+  background: transparent;
+  padding: 8px 14px;
+  min-height: 44px;
+  border-radius: 20px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-light);
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.filter-pill:focus-visible, .metric-pill:focus-visible, .recalc-report-button:focus-visible {
+  outline: 2px solid var(--ui-color-primary);
+  outline-offset: 2px;
+}
+
+.filter-pill:hover {
+  color: var(--text-dark);
+  background-color: var(--light-background);
+}
+
+.filter-pill.active {
+  background-color: var(--ui-bg-selected);
+  border: 1px solid var(--ui-border-selected);
+  color: var(--ui-text-brand);
+  box-shadow: none;
+}
+
+.metric-pill {
+  border: 1px solid var(--border-color);
+  background: var(--card-background-color);
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-light);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.metric-pill.active {
+  background-color: var(--ui-bg-selected);
+  border-color: var(--ui-border-selected);
+  color: var(--ui-text-brand);
+}
+
+.recalc-report-button {
+  align-items: center;
+  align-self: flex-start;
+  background: var(--card-background-color);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  color: var(--text-dark);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 0.78rem;
+  font-weight: 700;
+  gap: 0.45rem;
+  min-height: 36px;
+  padding: 0 0.75rem;
+}
+
+.recalc-report-button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* === GRID LAYOUT (BENTO BOX) === */
+.stats-grid-modern {
+  display: grid;
+  gap: 0.8rem;
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: 1.2rem;
+}
+
+/* === TARJETA DE EVOLUCIÓN === */
+.stats-evolution-card {
+  background-color: var(--card-background-color);
+  border-radius: 16px;
+  padding: 1.25rem;
+  margin-bottom: 1.2rem;
+  border: 1px solid var(--border-color);
+  box-shadow: var(--box-shadow);
+  min-height: 280px;
+}
+
+.evolution-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+.evolution-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-dark);
+}
+
+.evolution-metric-value {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-weight: 800;
+}
+
+.evolution-trend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.evolution-trend.positive {
+  background-color: var(--ui-bg-success-soft);
+  color: var(--ui-text-success);
+}
+
+.evolution-trend.negative {
+  background-color: var(--ui-bg-danger-soft);
+  color: var(--ui-text-danger);
+}
+
+/* === SECCIÓN DE INSIGHTS === */
+.stats-insights-section {
+  margin-top: 1.5rem;
+  display: grid;
+  gap: 1.2rem;
+  grid-template-columns: 1fr;
+}
+
+.stats-insights-section--top {
+  align-items: flex-start;
+}
+
+.stats-insight-card {
+  background-color: var(--card-background-color);
+  border-radius: 16px;
+  padding: 1.25rem;
+  border: 1px solid var(--border-color);
+  box-shadow: var(--box-shadow);
+  min-height: 220px;
+}
+
+.stats-insight-card--full {
+  width: 100%;
+}
+
+.stats-chart-block {
+  margin-top: 10px;
+}
+
+.insight-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 1rem;
+}
+
+.insight-header h4 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-dark);
+}
+
+/* === TARJETAS MODERNAS (BASE) === */
+.stat-card-modern {
+  background-color: var(--card-background-color);
+  border-radius: 14px;
+  padding: clamp(0.9rem, 2vw, 1.3rem);
+  min-width: 0;
+  box-shadow: var(--box-shadow);
+  border: 1px solid rgba(0,0,0,0.03);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.stats-primary-card { border-color: var(--ui-border-selected); }
+
+.stat-card-modern:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--box-shadow-lg);
+}
+
+.card-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-light);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 0.5rem;
+  display: block;
+}
+
+/* ICONOS */
+.card-icon-wrapper {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 1rem;
+}
+
+.card-icon-wrapper.green {
+  background-color: var(--ui-bg-success-soft);
+  color: var(--ui-text-success);
+}
+
+.card-icon-wrapper.purple {
+  background-color: var(--ui-bg-info-soft);
+  color: var(--ui-text-info);
+}
+
+.icon-muted {
+  color: var(--ui-text-muted);
+}
+
+.icon-primary {
+  color: var(--ui-color-primary);
+}
+
+/* VALORES PRINCIPALES */
+.card-value-main {
+  font-size: clamp(1.55rem, 4.4vw, 2rem);
+  font-weight: 800;
+  color: var(--text-dark);
+  margin: 0.5rem 0;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+/* MINI STATS & TRENDS */
+.card-trend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.card-trend.positive {
+  color: var(--success-color);
+}
+
+.card-mini-stats {
+  margin-top: 0.5rem;
+}
+
+.card-mini-stats--inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.mini-stat-pill {
+  background-color: var(--ui-bg-info-soft);
+  color: var(--ui-text-info);
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 0.8rem;
+}
+
+/* TARJETAS PEQUEÑAS */
+.card-header-small {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+
+.card-header-small .card-label {
+  margin-bottom: 0;
+}
+
+.card-value-small {
+  font-size: clamp(1.3rem, 3.8vw, 1.5rem);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--text-dark);
+}
+
+.text-gray { color: #9ca3af; }
+.text-muted { color: var(--ui-text-muted); font-size: 0.8rem; }
+
+/* INVENTORY CARD (Estilo especial) */
+.inventory-card {
+  background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+  color: var(--ui-text-on-primary);
+}
+
+.inventory-content {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 1rem;
+}
+
+.inventory-card .card-label {
+  color: rgba(255,255,255,0.7);
+}
+
+.inventory-value {
+  color: var(--ui-text-on-primary);
+  font-size: 1.8rem;
+  font-weight: 700;
+  margin: 0.2rem 0;
+}
+
+.inventory-icon {
+  opacity: 0.5;
+}
+
+.inventory-bar-container {
+  height: 6px;
+  background-color: rgba(255,255,255,0.1);
+  border-radius: 3px;
+  margin-bottom: 0.5rem;
+  overflow: hidden;
+}
+
+.inventory-bar {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, var(--primary-color), var(--secondary-color));
+  border-radius: 3px;
+}
+
+.text-muted-light {
+  font-size: 0.8rem;
+  color: rgba(255,255,255,0.5);
+}
+
+/* DECORACIÓN DE FONDO PARA INGRESOS */
+.card-bg-decoration {
+  position: absolute;
+  bottom: -20px;
+  right: -20px;
+  width: 120px;
+  height: 120px;
+  background: radial-gradient(circle, var(--ui-bg-success-soft) 0%, transparent 70%);
+  border-radius: 50%;
+  z-index: 0;
+}
+
+/* =========================================
+   ESTADOS DE ERROR (Para validaciones de costo)
+   ========================================= */
+.card-error-state {
+  border-color: #ef4444 !important;
+  background-color: #fef2f2 !important;
+}
+
+.card-warning-state {
+  border-color: #f59e0b !important;
+  background-color: #fffbeb !important;
+}
+
+.financial-quality-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  color: #b45309;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-top: 0.5rem;
+}
+
+.financial-quality-warning--compact {
+  margin-bottom: 0.75rem;
+}
+
+.financial-quality-text {
+  display: block;
+  color: var(--ui-text-muted);
+  font-size: 0.75rem;
+  line-height: 1.25;
+  margin-top: 0.5rem;
+}
+
+.reliability-meter {
+  background: rgba(107, 114, 128, 0.18);
+  border-radius: 999px;
+  height: 7px;
+  margin: 0.45rem 0;
+  overflow: hidden;
+  width: 100%;
+}
+
+.reliability-meter-fill {
+  background: var(--ui-color-success);
+  height: 100%;
+}
+
+.reliability-meter-fill.warning {
+  background: #f59e0b;
+}
+
+.reliability-meter-fill.blocked {
+  background: #ef4444;
+}
+
+.error-message-inline {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.25rem;
+  color: #ef4444;
+  font-size: 0.75rem;
+  font-weight: 700;
+  margin-top: 0.25rem;
+}
+
+.error-message-inline.small {
+  align-items: center;
+  font-weight: 600;
+}
+
+.error-icon-shrink {
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+}
+
+.error-text {
+  color: var(--ui-text-danger) !important;
+}
+
+.error-text-light {
+  color: #f87171 !important;
+}
+
+.icon-error {
+  color: #f87171 !important;
+}
+
+.inventory-error-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+}
+
+/* =========================================
+   RESPONSIVE MEDIA QUERIES
+   ========================================= */
+
+@media (max-width: 599px) {
+  .stats-header-controls { align-items: stretch; }
+  .stats-controls-stack, .time-filter-scroll, .metric-filter-scroll { width: 100%; min-width: 0; }
+}
+
+/* Tablet (>= 600px) */
+@media (min-width: 600px) {
+  .stats-grid-modern {
+    /* 2 columnas */
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* Inventory ocupa las 2 columnas en tablet */
+  .inventory-card {
+    grid-column: 1 / -1;
+  }
+
+  /* Insights en 2 columnas */
+  .stats-insights-section {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* Escritorio (>= 1024px) */
+@media (min-width: 1024px) {
+  .stats-controls-stack {
+    align-items: flex-end;
+  }
+
+  .chart-metric-controls {
+    align-items: center;
+    flex-direction: row;
+    justify-content: space-between;
+  }
+
+  .stats-grid-modern {
+    /* 4 columnas (12 unidades de grid visual) */
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: auto auto;
+  }
+
+  /* Revenue y Profit son más grandes (ocupan 2 espacios) */
+  .revenue-card {
+    grid-column: span 2;
+    grid-row: span 1;
+  }
+
+  .profit-card {
+    grid-column: span 2;
+    grid-row: span 1;
+  }
+
+  /* Las tarjetas pequeñas ocupan 1 espacio cada una (fila 2) */
+  .small-card {
+    grid-column: span 1;
+  }
+
+  /* Inventario ocupa 1 espacio al final */
+  .inventory-card {
+    grid-column: span 1;
+  }
+
+  /* Insights layout en desktop */
+  .stats-insights-section {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+/* MODO OSCURO AJUSTES */
+[data-theme="dark"] .filter-pill.active {
+  background-color: var(--ui-bg-selected);
+  border-color: var(--ui-border-selected);
+  color: var(--ui-text-brand);
+}
+
+[data-theme="dark"] .metric-pill.active {
+  background-color: var(--ui-bg-selected);
+  border-color: var(--ui-border-selected);
+  color: var(--ui-text-brand);
+}
+
+[data-theme="dark"] .stat-card-modern {
+  background-color: #1e293b;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .card-icon-wrapper.green {
+  background-color: rgba(5, 150, 105, 0.2);
+}
+
+[data-theme="dark"] .card-icon-wrapper.purple {
+  background-color: var(--ui-bg-info-soft);
+}
+
+/* Adaptación del error state para modo oscuro */
+[data-theme="dark"] .card-error-state {
+  background-color: rgba(239, 68, 68, 0.1) !important;
+  border-color: var(--ui-border-danger) !important;
+}
+
+[data-theme="dark"] .card-warning-state {
+  background-color: rgba(245, 158, 11, 0.12) !important;
+  border-color: var(--ui-border-warning) !important;
+}
+
+[data-theme="dark"] .financial-quality-warning {
+  color: var(--ui-text-warning-on-dark);
+}
+
+/* El origen se informa en el encabezado, no se repite en cada tarjeta. */
+.stats-grid-modern .card-mini-stats--inline { display: none; }

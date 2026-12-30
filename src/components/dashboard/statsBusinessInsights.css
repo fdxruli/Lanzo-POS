@@ -1,0 +1,26 @@
+.stats-cloud-comparison {
+  align-items: center;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 1rem;
+  margin: 0.25rem 0 0.75rem;
+}
+
+.stats-cloud-comparison strong.positive {
+  color: var(--ui-text-success);
+}
+
+.stats-cloud-comparison strong.negative {
+  color: var(--ui-text-danger);
+}
+
+@media (min-width: 1024px) {
+  .stats-insights-section--top {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stats-insights-section--top > .stats-insight-card:first-child {
+    grid-column: 1 / -1;
+  }
+}

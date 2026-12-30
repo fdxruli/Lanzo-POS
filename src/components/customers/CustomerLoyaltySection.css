@@ -1,0 +1,31 @@
+/* Wallet movements: keep the concept separate from the available balance. */
+.wallet-movement-note {
+  color: var(--text-light);
+  font-size: 0.85rem;
+  margin: 0 0 0.5rem;
+}
+
+.wallet-movement-row .info-top {
+  flex-wrap: wrap;
+}
+
+.wallet-movement-kind {
+  background-color: var(--light-background);
+  color: var(--text-dark);
+  overflow-wrap: anywhere;
+}
+
+.wallet-movement-amount {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.wallet-movement-row .wallet-movement-amount--in {
+  color: var(--ui-text-success);
+}
+
+.wallet-movement-row .wallet-movement-reference {
+  color: var(--text-dark);
+  font-weight: 600;
+}
