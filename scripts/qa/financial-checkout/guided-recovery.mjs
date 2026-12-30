@@ -23,6 +23,8 @@ export async function runGuidedRecovery({ browser, origin, output }) {
       await page.evaluate(() => globalThis.financialQA.armCloudResponseLoss());
       await click('Confirmar Pago');
       await page.getByText('CLOUD_COMMIT_UNCERTAIN', { exact: true }).waitFor();
+      // Capture the baseline after S2 settles its first automatic receipt read.
+      await page.waitForFunction(() => globalThis.results.some(r => r.code === 'CHECKOUT_RECOVERY_PENDING'));
       const before = await state();
       const [intent] = before.intents;
       assert.equal(intent.status, 'PENDING_RECEIPT');
