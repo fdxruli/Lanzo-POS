@@ -111,7 +111,7 @@ const createFinancialQaTransport = ({ walletScenario = false } = {}) => {
         local_sale_id: localSaleId,
         status: 'closed',
         source_mode: 'cloud_committed',
-        pos_folio: `QA-${localSaleId}`,
+        pos_folio: `QA-${String(remoteFinancial.size + 1).padStart(6, "0")}`,
         effects_status: 'payment_recorded',
         inventory_effect_status: 'not_applied',
         cash_session_id: request.cash_session_id || cloudCashSession.id,

@@ -79,6 +79,8 @@ export async function runGuidedRecovery({ browser, origin, output }) {
       assert.equal(after.transport.dispatches.length, 1);
       if (!process.env.SHELL_QA) assert.equal(after.transport.receipts.length, before.transport.receipts.length + 1);
       assert.equal(after.sales.length, 1);
+      assert.equal(after.sales[0].posFolio, 'QA-000001');
+      assert.equal(results.filter(r => r.state === 'confirmed').at(-1).message.split(' · ')[1], 'QA-000001');
       assert.equal(after.sales[0].cloudSaleId, applied.responseSaleId);
       assert.equal(after.sales[0].payments.length, 1);
       assert.equal(after.transactionLogs.filter(log => log.saleId === intent.saleId && log.status === 'COMPLETED').length, 1);

@@ -415,7 +415,7 @@
     gap: .5rem;
     padding: .5rem 1rem;
     color: var(--ui-text-strong);
-    background: var(--ui-surface);
+    background: var(--ui-bg-surface);
     overflow-wrap: anywhere;
 }
 .pos-recovery :is(button,a) {
@@ -434,4 +434,11 @@
 .checkout-protected-notice summary {
     cursor: pointer;
     padding-block: 12px;
+}
+.pos-recovery button {
+    background: transparent;
+    border: 1px solid currentColor;
+}
+.checkout-protected-notice ul {
+    padding-inline-start: 1rem;
 }
