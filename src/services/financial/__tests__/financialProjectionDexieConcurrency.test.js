@@ -624,4 +624,89 @@ describe('financial projection real Dexie ownership', () => {
       unregister();
     }
   });
+
+  it.each(['before projector', 'after projector before transaction return'])(
+    'revalidates the recovery lease after the final SALES read %s', async phase => {
+      const baseTime = Date.now();
+      let projectionFinished = false;
+      let leaseExpiredAtSalesRead = false;
+      const handler = vi.fn(async args => {
+        const result = await projectCommittedSale(args);
+        projectionFinished = true;
+        return result;
+      });
+      const unregister = registerFinancialProjectionHandler('sale.cashier', handler);
+      const originalTransaction = runtime.database.transaction.bind(runtime.database);
+      const transactionSpy = vi.spyOn(runtime.database, 'transaction').mockImplementation(function (...args) {
+        const callback = args.at(-1);
+        if (typeof callback !== 'function') return originalTransaction(...args);
+        return originalTransaction(...args.slice(0, -1), async transaction => {
+          const transactionSales = transaction.table('sales');
+          const originalGet = transactionSales.get.bind(transactionSales);
+          let salesReads = 0;
+          transactionSales.get = async (...getArgs) => {
+            const result = await originalGet(...getArgs);
+            salesReads += 1;
+            const isLastPreProjectionRead = phase === 'before projector' && salesReads === 2;
+            const isLastPostProjectionRead = phase === 'after projector before transaction return' && projectionFinished;
+            if (!leaseExpiredAtSalesRead && (isLastPreProjectionRead || isLastPostProjectionRead)) {
+              leaseExpiredAtSalesRead = true;
+              vi.setSystemTime(baseTime + 2000);
+            }
+            return result;
+          };
+          return callback(transaction);
+        });
+      });
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(baseTime);
+      try {
+        await expect(runFinancialProjectionUnderLease({
+          intentId,
+          actorHandle: runtime.handle,
+          leaseMs: 1000,
+          currentTime: baseTime,
+          project: applyFinancialProjection
+        })).rejects.toMatchObject({ code: 'FINANCIAL_RECOVERY_LEASE_EXPIRED' });
+
+        expect(leaseExpiredAtSalesRead).toBe(true);
+        if (phase === 'before projector') expect(handler).not.toHaveBeenCalled();
+        else expect(handler).toHaveBeenCalledOnce();
+        expect(await runtime.database.table('sales').get('sale-1')).toMatchObject({
+          status: 'open', isLockedForCheckout: true, checkoutAttemptId: 'attempt-a'
+        });
+        expect(await runtime.database.table('transaction_log').count()).toBe(0);
+        expect(await runtime.database.table('financial_intents').get(intentId)).toMatchObject({
+          status: FINANCIAL_INTENT_STATUS.COMPLETED,
+          projectionStatus: FINANCIAL_PROJECTION_STATUS.PENDING,
+          dispatchAttemptCount: 1,
+          recoveryLeaseId: null
+        });
+
+        await expect(runFinancialProjectionUnderLease({
+          intentId,
+          actorHandle: runtime.handle,
+          leaseMs: 5000,
+          currentTime: Date.now(),
+          project: applyFinancialProjection
+        })).resolves.toMatchObject({ outcome: 'projection_applied' });
+        expect(handler).toHaveBeenCalledTimes(phase === 'before projector' ? 1 : 2);
+        expect(await runtime.database.table('sales').get('sale-1')).toMatchObject({
+          status: 'closed', sourceMode: 'cloud_committed', cloudSaleId: 'cloud-sale-1', folio: 'F-1001'
+        });
+        expect(await runtime.database.table('transaction_log').count()).toBe(1);
+        expect(await runtime.database.table('financial_intents').get(intentId)).toMatchObject({
+          status: FINANCIAL_INTENT_STATUS.COMPLETED,
+          projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
+          dispatchAttemptCount: 1,
+          recoveryLeaseId: null
+        });
+      } finally {
+        transactionSpy.mockRestore();
+        vi.useRealTimers();
+        unregister();
+      }
+    }
+  );
 });

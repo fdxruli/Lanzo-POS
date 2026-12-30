@@ -1,1 +1,0 @@
-export const PRICE_DRIFT_TOLERANCE = 0.05;

@@ -97,6 +97,12 @@ export const runCheckoutProjectionWithAdmission = async ({
     actorHandle.assertCurrent('pos');
     return durableIntent;
   };
+  const assertProjectionAdmissionCurrent = (order, durableIntent) => {
+    projectionLease.assertIntentCurrent(durableIntent);
+    actorHandle.assertCurrent('pos');
+    assertOperationalAdmissions(operationalAdmissions);
+    if (projectionLease.assertOrderCurrent(order, durableIntent) !== true) throw leaseLost();
+  };
   const isBoundOrder = (order, durableIntent) => {
     const sameOwner = order?.checkoutActorKey === actorHandle.actorKey
       && order?.checkoutDeviceRef === actorHandle.deviceRef
@@ -179,17 +185,13 @@ export const runCheckoutProjectionWithAdmission = async ({
       // respect to lockOrderForCheckout's SALES write transaction.
       await transactionSales.put(currentOrder);
       await assertLeaseInTransaction(transaction);
-      if (projectionLease.assertOrderCurrent(await transactionSales.get(currentOrderId), durableIntent) !== true) {
-        throw leaseLost();
-      }
+      const orderBeforeProjection = await transactionSales.get(currentOrderId);
+      assertProjectionAdmissionCurrent(orderBeforeProjection, durableIntent);
       projectionStarted = true;
       const result = await project({ ...(projectionArgs || {}), projectionLease });
       await assertLeaseInTransaction(transaction);
-      if (projectionLease.assertOrderCurrent(await transactionSales.get(currentOrderId), durableIntent) !== true) {
-        throw leaseLost();
-      }
-      actorHandle.assertCurrent('pos');
-      assertOperationalAdmissions(operationalAdmissions);
+      const orderBeforeCommit = await transactionSales.get(currentOrderId);
+      assertProjectionAdmissionCurrent(orderBeforeCommit, durableIntent);
       return { admitted: true, result };
     });
   } catch (error) {
