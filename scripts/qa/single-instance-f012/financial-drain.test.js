@@ -112,7 +112,16 @@ describe('F01-2 current-contract boundary probes; counterexamples remain failed 
   });
 
   it('CE-INVENTORY-01: legacy recovery query cannot establish whole-tenant absence', async () => {
-    const common = { originActorKey: fixture.handle.actorKey, status: 'PENDING_RECEIPT', projectionStatus: 'PENDING' };
+    const common = {
+      originActorKey: fixture.handle.actorKey,
+      originActorType: fixture.handle.actorType,
+      originActorId: fixture.handle.actorId,
+      originTenantOpaqueId: fixture.handle.tenant.opaqueId,
+      originTenantDatabaseName: fixture.handle.tenant.databaseName,
+      originDeviceRef: fixture.handle.deviceRef,
+      status: 'PENDING_RECEIPT',
+      projectionStatus: 'PENDING'
+    };
     const rows = Array.from({ length: 60 }, (_, i) => ({ ...common, id: `row-${i}`, idempotencyKey: `key-${i}`, createdAt: new Date(1000 + i).toISOString() }));
     rows.push({ ...common, id: 'blocked', idempotencyKey: 'blocked', status: 'BLOCKED' });
     rows.push({ ...common, id: 'conflict', idempotencyKey: 'conflict', status: 'CONFLICT' });

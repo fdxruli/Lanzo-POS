@@ -60,6 +60,8 @@ vi.mock('../PosFloatingBar', () => ({ default: () => <div data-testid="floating-
 vi.mock('../OrderTabs', () => ({ default: () => <div data-testid="order-tabs" /> }));
 
 import PosPageContent from '../PosPageContent';
+import { CHECKOUT_RECOVERY_RESULT_EVENT } from '../../../services/financial/checkoutAttemptRecovery';
+import { actorRuntimeController } from '../../../services/auth/actorRuntimeController';
 
 const data = {
   activeTablesCount: 0,
@@ -99,7 +101,8 @@ const actions = {
   handleLoadOpenOrder: vi.fn(),
   handleQuickTableAction: vi.fn(),
   fetchActiveTablesCount: vi.fn(),
-  handleAnnulKitchenRejectedOrder: vi.fn()
+  handleAnnulKitchenRejectedOrder: vi.fn(),
+  recoverInterruptedCheckouts: vi.fn()
 };
 
 const makeUi = (overrides = {}) => ({
@@ -117,6 +120,11 @@ const makeUi = (overrides = {}) => ({
 const renderPos = (ui = makeUi()) => render(
   <PosPageContent data={data} ui={ui} actions={actions} features={{ hasTables: false }} />
 );
+const currentContextIdentity = () => {
+  const state = actorRuntimeController.getState();
+  return [state.status, state.actorKey, state.sessionId, state.generation, state.deviceRef,
+    state.tenant?.opaqueId, state.tenant?.databaseName, state.tenant?.generation].join('|');
+};
 
 const waitForPosReady = async () => {
   await screen.findByTestId('order-summary');
@@ -149,6 +157,7 @@ beforeEach(() => {
     loadOrdersFromDB: vi.fn().mockResolvedValue(undefined),
     addMultipleScannedProducts: vi.fn(() => ({ success: true, addedCount: 1, incrementedCount: 0, failedCount: 0 }))
   };
+  actions.recoverInterruptedCheckouts.mockResolvedValue({ scanned: 0 });
   mocks.resolveWithCacheResult.mockResolvedValue({ status: 'RESOLVED', product: { id: 'product-1', name: 'Producto', price: 12 } });
 });
 
@@ -156,6 +165,87 @@ afterEach(() => {
   cleanup();
   document.body.innerHTML = '';
   vi.restoreAllMocks();
+});
+
+it('starts passive checkout recovery after durable order restoration and reports an editable recovery', async () => {
+  let ordersRestored = false;
+  let finishRecovery;
+  mocks.activeState.loadOrdersFromDB.mockImplementation(async () => { ordersRestored = true; });
+  actions.recoverInterruptedCheckouts.mockImplementation(() => {
+    expect(ordersRestored).toBe(true);
+    return new Promise(resolve => { finishRecovery = resolve; });
+  });
+
+  renderPos();
+  await waitFor(() => expect(actions.recoverInterruptedCheckouts).toHaveBeenCalledWith({ reason: 'pos-restore' }));
+  expect(screen.getByRole('status')).toHaveTextContent('Verificando pedidos interrumpidos');
+  await act(async () => finishRecovery({ scanned: 1, recoveredEditable: 1, confirmed: 0, parked: 0, protected: 0,
+    results: [{ orderId: 'order-a', checkoutAttemptId: 'attempt-a', contextIdentity: currentContextIdentity(),
+      state: 'recovered', viewConverged: true,
+      message: 'Borrador recuperado. Lanzo no confirmó esta venta. Antes de volver a cobrar, verifica si hubo un pago externo' }] }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Borrador recuperado. Lanzo no confirmó esta venta');
+});
+
+it('keeps one protected attempt visible while another attempt confirms and converges', async () => {
+  const order = {
+    id: 'active-order',
+    items: [{ id: 'product-1', quantity: 1, price: 12 }],
+    isLockedForCheckout: true,
+    checkoutRecoveryVersion: 1,
+    checkoutAttemptId: 'attempt-1',
+    checkoutFinancialIntentId: 'intent-1',
+    checkoutParkedAttemptId: 'attempt-1'
+  };
+  mocks.activeState.activeOrders = new Map([[order.id, order]]);
+  mocks.activeState.currentOrderId = order.id;
+  actions.recoverInterruptedCheckouts.mockResolvedValue({
+    scanned: 2, recoveredEditable: 0, confirmed: 0, parked: 1, protected: 1, skipped: 0,
+    results: [
+      { orderId: 'active-order', checkoutAttemptId: 'attempt-1', intentId: 'intent-1',
+        contextIdentity: currentContextIdentity(), state: 'protected', viewConverged: false,
+        message: 'Hay una venta protegida para revisión. No repitas el cobro.' },
+      { orderId: 'other-order', checkoutAttemptId: 'attempt-3', intentId: 'intent-3',
+        contextIdentity: currentContextIdentity(), state: 'protected', viewConverged: false,
+        message: 'La otra revisión también permanece protegida.' }
+    ]
+  });
+
+  renderPos();
+  await waitFor(() => expect(screen.getAllByRole('status')).toHaveLength(2));
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, {
+      detail: { orderId: 'other-order', intentId: 'intent-3', checkoutAttemptId: 'attempt-3',
+        contextIdentity: currentContextIdentity(), state: 'confirmed', viewConverged: true,
+        message: 'La venta quedó confirmada y se actualizó el pedido.' }
+    }));
+  });
+  expect(screen.getAllByRole('status')).toHaveLength(2);
+  expect(screen.getByText('Hay una venta protegida para revisión. No repitas el cobro.')).toBeInTheDocument();
+  expect(screen.getByText('La venta quedó confirmada y se actualizó el pedido.')).toBeInTheDocument();
+});
+
+it('hides prior-context recovery data and ignores its delayed notification after an actor change', async () => {
+  const oldContext = currentContextIdentity();
+  actions.recoverInterruptedCheckouts.mockResolvedValue({ scanned: 1, recoveredEditable: 0, confirmed: 0,
+    parked: 0, protected: 1, results: [{ orderId: 'active-order', checkoutAttemptId: 'attempt-old',
+      contextIdentity: oldContext, state: 'protected', viewConverged: false,
+      message: 'La revisión anterior sigue protegida.' }] });
+  const renderPosView = renderPos();
+  expect(await screen.findByText('La revisión anterior sigue protegida.')).toBeInTheDocument();
+
+  const originalState = actorRuntimeController.getState();
+  vi.spyOn(actorRuntimeController, 'getState').mockReturnValue({ ...originalState,
+    actorKey: 'staff:staff-b', actorId: 'staff-b', sessionId: 'staff-b-session', generation: originalState.generation + 1 });
+  renderPosView.rerender(<PosPageContent data={data} ui={makeUi()} actions={actions} features={{ hasTables: false }} />);
+  await waitFor(() => expect(currentContextIdentity()).not.toBe(oldContext));
+  await waitFor(() => expect(screen.queryByText('La revisión anterior sigue protegida.')).not.toBeInTheDocument());
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, {
+      detail: { orderId: 'active-order', checkoutAttemptId: 'attempt-old', contextIdentity: oldContext,
+        state: 'confirmed', viewConverged: true, message: 'La venta quedó confirmada y se actualizó el pedido.' }
+    }));
+  });
+  expect(screen.queryByText('La venta quedó confirmada y se actualizó el pedido.')).not.toBeInTheDocument();
 });
 
 describe('POS physical scanner integration', () => {

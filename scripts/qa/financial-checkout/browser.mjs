@@ -10,6 +10,16 @@ import react from '@vitejs/plugin-react';
 const output = resolve(process.env.FINANCIAL_QA_OUTPUT || '/tmp/lanzo-financial-browser');
 const dist = join(output, 'site');
 await mkdir(output, { recursive: true });
+const pollPageForState = async (page, probe, arg, label, timeoutMs = 15_000) => {
+  const deadline = Date.now() + timeoutMs;
+  let latest = null;
+  while (Date.now() < deadline) {
+    latest = await page.evaluate(probe, arg);
+    if (latest?.done) return latest;
+    await new Promise(resolvePoll => setTimeout(resolvePoll, 50));
+  }
+  throw new Error(`${label}: condición no alcanzada; última muestra ${JSON.stringify(latest)}`);
+};
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 if (process.env.CANDIDATE) assert.equal(sha, process.env.CANDIDATE);
 const localResponseFault = {
@@ -39,8 +49,22 @@ const localResponseFault = {
         loadMultipleData,`);
   }
 };
+const financialProjectionFaultTrace = {
+  name: 'financial-qa-projection-fault-trace',
+  enforce: 'pre',
+  transform(source, id) {
+    if (!id.endsWith('/src/services/financial/financialIntentLedger.js')) return;
+    const marker = '    } catch (error) {\n      // A lease loss/expiry is a hard fence:';
+    assert.ok(source.includes(marker), 'Financial projection catch boundary changed');
+    return source.replace(marker, `    } catch (error) {
+      globalThis.qaProjectionStageErrors ||= [];
+      globalThis.qaProjectionStageErrors.push({ name: String(error?.name || 'Error').slice(0, 40),
+        code: String(error?.code || '').slice(0, 80), message: String(error?.message || '').slice(0, 180) });
+      // A lease loss/expiry is a hard fence:`);
+  }
+};
 await build({
-  configFile: false, plugins: [localResponseFault, react()], root: resolve('scripts/qa/financial-checkout'), envFile: false,
+  configFile: false, plugins: [localResponseFault, financialProjectionFaultTrace, react()], root: resolve('scripts/qa/financial-checkout'), envFile: false,
   define: { 'import.meta.env.VITE_SUPABASE_URL': JSON.stringify('http://127.0.0.1:9'),
     'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('synthetic-local-key'),
     'import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES': JSON.stringify('true') },
@@ -160,8 +184,10 @@ try {
         recoveryProfile.shadowAfterCommit);
       await page.evaluate(() => globalThis.financialQA.enableShadow());
       recoveryProfile.next = await page.evaluate(() => globalThis.financialQA.sell(1));
-      await page.waitForFunction(async id => (await globalThis.financialQA.shadowState(id)).outbox.length === 1,
-        recoveryProfile.next.id);
+      await pollPageForState(page, async id => {
+        const state = await globalThis.financialQA.shadowState(id);
+        return { done: state.outbox.length === 1, outboxLength: state.outbox.length };
+      }, recoveryProfile.next.id, 'ordinary Shadow outbox');
       recoveryProfile.ordinaryShadow = await page.evaluate(id => globalThis.financialQA.shadowState(id), recoveryProfile.next.id);
       assert.match(recoveryProfile.ordinaryShadow.outbox[0].idempotencyKey, /^sales\.shadow_upsert:/);
       await page.reload();
@@ -277,12 +303,16 @@ try {
     await cloudPage.getByText('ORDER_B_READY', { exact: true }).waitFor();
     await cloudPage.getByRole('button', { name: 'Cobrar', exact: true }).click();
     await cloudPage.getByRole('button', { name: 'Confirmar Pago' }).waitFor({ state: 'visible', timeout: 10000 });
-    await cloudPage.waitForFunction(async () => {
+    await pollPageForState(cloudPage, async () => {
       const state = await globalThis.financialQA.cloudEvidence();
       const order = state.activeOrders.find(row => row.id === state.currentOrderId);
-      return state.checkoutUi?.paymentModalVisible === true
-        && order?.checkoutAttemptId && order.isLockedForCheckout === true;
-    }, undefined, { timeout: 10000 });
+      return {
+        done: state.checkoutUi?.paymentModalVisible === true
+          && Boolean(order?.checkoutAttemptId) && order.isLockedForCheckout === true,
+        paymentModalVisible: state.checkoutUi?.paymentModalVisible === true,
+        currentOrderLocked: order?.isLockedForCheckout === true
+      };
+    }, undefined, 'B durable checkout lock');
     const businessSnapshot = state => ({
       id: state.id,
       items: state.items,
@@ -309,22 +339,43 @@ try {
     await cloudPage.evaluate(() => globalThis.financialQA.restoreFinancialReceipt());
     await cloudContext.setOffline(false);
     cloudVisual.coordinatorRecovery = await cloudPage.evaluate(() => globalThis.financialQA.recoverCloudWithCoordinator());
-    await cloudPage.waitForFunction(async id => (await globalThis.financialQA.cloudEvidence()).sales.some(sale => sale.id === id), orderA.id);
     cloudVisual.afterRecoveryBState = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
     const afterB = cloudVisual.afterRecoveryBState.activeOrders.find(order => order.id === orderB.id);
     assert.deepEqual(businessSnapshot(afterB), cloudVisual.beforeRecoveryB);
     assert.equal(cloudVisual.afterRecoveryBState.currentOrderId, orderB.id);
     assert.equal(cloudVisual.afterRecoveryBState.checkoutUi?.paymentModalVisible, true);
-    assert.equal(cloudVisual.afterRecoveryBState.sales.length, 1);
-    assert.equal(cloudVisual.afterRecoveryBState.intents.find(intent => intent.saleId === orderA.id)?.projectionStatus, 'APPLIED');
+    assert.equal(cloudVisual.afterRecoveryBState.sales.length, 0,
+      'the recovered receipt must not project into the POS while B still owns the payment UI');
+    const recoveredAWhileBPresented = cloudVisual.afterRecoveryBState.intents.find(intent => intent.saleId === orderA.id);
+    assert.equal(recoveredAWhileBPresented?.status, 'COMPLETED',
+      'the positive receipt remains durable in FIN01 while its commercial projection is deferred');
+    assert.equal(recoveredAWhileBPresented?.projectionStatus, 'PENDING');
     await cloudPage.screenshot({ path: join(output, 'cloud-b-payment-after-a-recovery.png') });
 
     cloudVisual.repeatedRecovery = await cloudPage.evaluate(() => globalThis.financialQA.recoverCloudWithCoordinator());
     cloudVisual.afterRepeatedRecovery = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
     assert.equal(cloudVisual.afterRepeatedRecovery.transport.dispatches.length, 1);
     assert.deepEqual(businessSnapshot(cloudVisual.afterRepeatedRecovery.activeOrders.find(order => order.id === orderB.id)), cloudVisual.beforeRecoveryB);
+    assert.equal(cloudVisual.afterRepeatedRecovery.sales.length, 0,
+      'a repeated recovery cannot project while the incompatible checkout remains active');
+    assert.equal(cloudVisual.afterRepeatedRecovery.intents.find(intent => intent.saleId === orderA.id)?.projectionStatus, 'PENDING');
     await cloudPage.getByRole('button', { name: 'Confirmar Pago' }).click();
     await cloudPage.getByText('SALE_CONFIRMED', { exact: true }).waitFor();
+    cloudVisual.recoveredAAfterB = await pollPageForState(cloudPage, async saleId => {
+      const state = await globalThis.financialQA.cloudEvidence();
+      const intent = state.intents.find(row => row.saleId === saleId);
+      return {
+        done: state.sales.some(sale => sale.id === saleId) && intent?.projectionStatus === 'APPLIED',
+        saleId,
+        sales: state.sales.map(sale => sale.id),
+        status: intent?.status || null,
+        projectionStatus: intent?.projectionStatus || null,
+        projectionErrorCode: intent?.projectionErrorCode || null,
+        projectionStageErrors: state.projectionStageErrors,
+        projectionFailures: state.projectionFailures,
+        paymentModalVisible: state.checkoutUi?.paymentModalVisible === true
+      };
+    }, orderA.id, 'A projection after B checkout');
     cloudVisual.final = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
     assert.equal(cloudVisual.final.sales.length, 2);
     assert.equal(cloudVisual.final.transport.dispatches.length, 2);
@@ -339,7 +390,10 @@ try {
     await cloudPage.getByRole('button', { name: 'Confirmar Pago' }).click();
     await cloudPage.getByLabel('Resultado QA').filter({ hasText: /^DISCOUNT_REASON_REQUIRED$/ }).waitFor({ timeout: 10000 });
     cloudVisual.discountRejected = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
-    const rejected = cloudVisual.discountRejected.intents.find(intent => intent.status === 'BLOCKED');
+    const rejected = cloudVisual.discountRejected.intents.find(intent => intent.status === 'ABORTED'
+      && intent.lastProtocolCode === 'DISCOUNT_REASON_REQUIRED');
+    assert.ok(rejected, 'a credited discount rollback remains ABORTED with its original reason');
+    assert.equal(rejected.lastReceiptStatus, 'SERVER_ROLLBACK');
     assert.equal(rejected.dispatchAttemptCount, 1);
     assert.equal(cloudVisual.discountRejected.sales.length, 2);
     assert.equal(cloudVisual.discountRejected.transport.dispatches.length, 3);
@@ -348,11 +402,23 @@ try {
     await cloudPage.waitForFunction(() => globalThis.financialQA || globalThis.financialQAError);
     assert.equal(await cloudPage.evaluate(() => globalThis.financialQAError), undefined);
     await cloudPage.evaluate(id => globalThis.financialQA.loadProtectedOrder(id), rejected.saleId);
-    await cloudPage.getByText('Total protegido').waitFor();
-    assert.match(await cloudPage.getByText('Total protegido').textContent(), /90/);
-    await cloudPage.getByRole('button', { name: 'Verificar estado del cobro' }).click();
-    await cloudPage.getByLabel('Resultado QA').filter({ hasText: /^CHECKOUT_RECOVERED_DISCOUNT_REJECTED$/ }).waitFor();
-    cloudVisual.discountReleased = await cloudPage.evaluate(() => globalThis.financialQA.cloudEvidence());
+    cloudVisual.discountReleased = await cloudPage.evaluate(async ({ saleId, intentId }) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        const state = await globalThis.financialQA.cloudEvidence();
+        const order = state.activeOrders.find(candidate => candidate.id === saleId);
+        const intent = state.intents.find(candidate => candidate.id === intentId);
+        if (order?.isLockedForCheckout === false && order.checkoutAttemptId === null && intent?.status === 'ABORTED') return state;
+        await new Promise(resolveFrame => requestAnimationFrame(resolveFrame));
+      }
+      throw new Error('The rejected checkout did not converge to a released editable order');
+    }, { saleId: rejected.saleId, intentId: rejected.id });
+    const releasedDiscountOrder = cloudVisual.discountReleased.activeOrders.find(order => order.id === rejected.saleId);
+    assert.ok(releasedDiscountOrder, 'the rejected checkout order remains available after reload');
+    assert.equal(releasedDiscountOrder.isLockedForCheckout, false);
+    assert.equal(releasedDiscountOrder.checkoutAttemptId, null);
+    assert.equal(releasedDiscountOrder.total, 90);
+    assert.equal(releasedDiscountOrder.saleDiscount?.amount, 10);
     assert.equal(cloudVisual.discountReleased.intents.find(intent => intent.id === rejected.id).status, 'ABORTED');
     assert.equal(cloudVisual.discountReleased.transport.dispatches.length, 0);
     assert.equal(cloudVisual.discountReleased.sales.length, 2);
@@ -439,13 +505,15 @@ try {
     // the same durable claim on reconnect. The return counter belongs only
     // to the caller; require both actual first attempts and durable backoffs.
     const shadowSaleIds = [shadowRetry.saleAAfterLostResponse.sale.id, shadowRetry.saleBBeforeReconnect.sale.id];
-    await shadowPage.waitForFunction(async ids => {
+    await pollPageForState(shadowPage, async ids => {
       const states = await Promise.all(ids.map(id => globalThis.financialQA.shadowDetails(id)));
-      return states.every(state => state.sale?.cloudSalesSyncStatus === 'pending'
+      const done = states.every(state => state.sale?.cloudSalesSyncStatus === 'pending'
         && state.outbox.length === 1 && state.outbox[0].status === 'pending'
         && state.outbox[0].attempts === 1 && state.outbox[0].nextRetryAt
         && state.transport.shadowAttempts[state.outbox[0].idempotencyKey] === 1);
-    }, shadowSaleIds, { timeout: 10000 });
+      return { done, sales: states.length,
+        attempts: states.map(state => state.outbox[0]?.attempts || 0) };
+    }, shadowSaleIds, 'Shadow retries settled');
     [shadowRetry.afterDirectRetryA, shadowRetry.afterDirectRetryB] = await shadowPage.evaluate(ids =>
       Promise.all(ids.map(id => globalThis.financialQA.shadowDetails(id))), shadowSaleIds);
     assert.equal(shadowRetry.directPendingRetry.success, true);

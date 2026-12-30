@@ -492,9 +492,9 @@ ${databaseMerge}`);
     }
     if (file.endsWith('/src/services/financial/financialIntentLedger.js')) {
       if (project) {
-        const projection = 'const result = await project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId });';
-        assert.ok(source.includes(projection));
-        source = source.replace(projection, `
+        const projection = '        project: projectionArgs => {';
+        assert.ok(source.includes(projection), 'Recovery harness must hold the actual projection callback');
+        source = source.replace(projection, `        project: async projectionArgs => {
           if (globalThis.__holdLegacyProjection && intent.operationType === 'sale.cashier_inventory') {
             throw new Error('QA_INTERRUPT_BEFORE_LOCAL_PROJECTION');
           }
@@ -502,7 +502,7 @@ ${databaseMerge}`);
             globalThis.__z737ProjectionHeld = true;
             await new Promise(resolve => { globalThis.__z737ReleaseProjection = resolve; });
           }
-          ${projection}`);
+`);
       }
       assert.match(source, /const persistPreparedFinancialIntent = async/);
       return `${source}\nexport { persistPreparedFinancialIntent as __qaPersistPreparedFinancialIntent };\n`;
@@ -2232,31 +2232,29 @@ const runDirectBlockedContinuityProbe = async (browser, conflict = false) => {
     }
     // Keep the genuine ledger and lock. Simulate the missing commercial marker
     // after a storage failure; the R1 conflict retains the prospective version.
+    const writersBeforePassiveRecovery=financialCalls().length;
     await directPage.evaluate(([id,future]) => globalThis.loyR3POS.simulatePrePatchDirectBlockedMarker(id,future),[rejectedId,conflict]);
     await directPage.reload();
     await waitForFixtureBoot(directPage,'direct historical reload');
     await waitFor(async () => {
       const history=await readLocal(rejectedId);
-      return history.durableLocked && history.commercialCount===1 && history.selectedOrderId===rejectedId;
-    }, 'old protected draft occupies the only commercial slot');
+      return history.durableLocked && history.durableParked && history.activeParked && history.commercialCount===0;
+    }, 'passive recovery parks the old protected draft and frees the commercial slot');
     const legacy=await readLocal(rejectedId);
-    assert.equal(legacy.durableParked,false);
-    assert.equal(legacy.activeParked,false);
+    assert.equal(legacy.durableParked,true);
+    assert.equal(legacy.activeParked,true);
     assert.equal(legacy.intentFingerprint,parked.intentFingerprint);
     assert.equal(legacy.orderFingerprint,parked.orderFingerprint);
     assert.equal(legacy.multipleOrdersEnabled,false);
-    const beforeVerifyWriters=financialCalls().length;
-    await directPage.getByRole('button',{name:'Verificar estado del cobro'}).click();
-    await waitFor(async () => (await readLocal(rejectedId)).activeParked,'explicit verification parks the old draft');
-    const verified=await readLocal(rejectedId);
-    assert.equal(verified.commercialCount,0);
-    assert.equal(verified.durableLocked,true);
-    assert.equal(verified.durableParked,true);
-    assert.equal(verified.intentFingerprint,legacy.intentFingerprint);
-    assert.equal(verified.orderFingerprint,legacy.orderFingerprint);
-    assert.equal(financialCalls().length,beforeVerifyWriters,'verification must never dispatch a payment');
+    const recovered=await readLocal(rejectedId);
+    assert.equal(recovered.commercialCount,0);
+    assert.equal(recovered.durableLocked,true);
+    assert.equal(recovered.durableParked,true);
+    assert.equal(recovered.intentFingerprint,legacy.intentFingerprint);
+    assert.equal(recovered.orderFingerprint,legacy.orderFingerprint);
+    assert.equal(financialCalls().length,writersBeforePassiveRecovery,'passive recovery must never dispatch a payment');
     assert.deepEqual(effects(rejectedId,parked.idempotencyKey),before);
-    await directPage.screenshot({path:join(output,tag+'-verified.png'),fullPage:true});
+    await directPage.screenshot({path:join(output,tag+'-recovered.png'),fullPage:true});
     await directPage.getByRole('button',{name:'Crear nueva orden'}).click();
     await directPage.locator('.order-tab-form button[type=submit]').click();
     await waitFor(() => directPage.evaluate(id => globalThis.loyR3POS.getCurrentOrder()?.id !== id,rejectedId),
@@ -2299,10 +2297,10 @@ const runDirectBlockedContinuityProbe = async (browser, conflict = false) => {
     assert.equal(financialCalls().slice(writersBefore).filter(call=>call.saleId===rejectedId).length,1);
     await directPage.screenshot({path:join(output,tag+'-reloaded.png'),fullPage:true});
     evidence.steps.push({
-      name:conflict?'Direct prospective CONFLICT FIN01: genuine SQL rejection, reload, verification and independent sale':'Direct historical BLOCKED FIN01: genuine SQL rejection, verification, independent sale and reload',
+      name:conflict?'Direct prospective CONFLICT FIN01: genuine SQL rejection, passive recovery, independent sale and reload':'Direct historical BLOCKED FIN01: genuine SQL rejection, passive recovery, independent sale and reload',
       status:'PASS',fault:'P0001 '+rejectionMessage+' without rollback detail; disposable scoped trigger',
       ...(conflict?{actorHandoffGuardVerified:true,pwaCartAndOwnershipGuardsVerified:true}:{}),
-      oldSlot:legacy.commercialCount,verifiedSlot:verified.commercialCount,reloadedSlot:final.commercialCount,
+      recoveredSlot:recovered.commercialCount,reloadedSlot:final.commercialCount,
       historicalLedgerAndOrderUnchanged:true,rejectedSaleEffects:rejectedAfter,independentSale:sold
     });
   } catch (error) {
@@ -2751,9 +2749,9 @@ try {
 
           await control({ action: 'deployBuild', build: 'B' });
           const updateCheck = await page.evaluate(() => globalThis.loyR3POS.checkAdminUpdate());
-          assert.equal(updateCheck.status, 'available');
+          assert.equal(updateCheck.status, 'waiting');
           const controlUpdateCheck = await financialControlPage.evaluate(() => globalThis.loyR3POS.checkAdminUpdate());
-          assert.equal(controlUpdateCheck.status, 'available');
+          assert.equal(controlUpdateCheck.status, 'waiting');
           const buildBId = pwaBuildInfo.B.buildId;
           await waitFor(async () => (await financialControlPage.evaluate(() => globalThis.loyR3POS.readAdminUpdateState())).waitingBuildId === buildBId,
             'candidate B is waiting while actual FIN01 dispatch is active');

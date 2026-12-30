@@ -1,5 +1,5 @@
+import { CHECKOUT_RECOVERY_RESULT_EVENT, isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
 import { operationalSurface } from '../../pwa/bootSurface';
-import { isCommerciallyParkedCheckout, countCommercialOrders, isDirectCheckoutDraft, isForeignDirectCheckoutReview } from '../../services/financial/checkoutAttemptRecovery';
 // src/components/pos/PosPageContent.jsx
 import PropTypes from 'prop-types';
 import ProductMenu from './ProductMenu';
@@ -30,6 +30,20 @@ const hasBlockingScannerDialog = () => Boolean(
     document.querySelector('[role="dialog"], [aria-modal="true"], .ui-modal, .modal')
 );
 const isPosSearchCaptureTarget = (target) => target?.dataset?.posPhysicalCapture === 'true';
+const getPosActorContextIdentity = () => {
+    const state = actorRuntimeController.getState();
+    return [state.status, state.actorKey, state.sessionId, state.generation, state.deviceRef,
+        state.tenant?.opaqueId, state.tenant?.databaseName, state.tenant?.generation].join('|');
+};
+const checkoutNoticeKey = notice => [notice.contextIdentity, notice.orderId, notice.checkoutAttemptId].join('|');
+const mergeCheckoutRecoveryNotice = (current, notice) => {
+    if (!notice?.contextIdentity || !notice.orderId || !notice.checkoutAttemptId) return current;
+    const key = checkoutNoticeKey(notice);
+    const prior = current.find(item => checkoutNoticeKey(item) === key);
+    if (prior?.state === 'confirmed' && notice.state !== 'confirmed') return current;
+    const retained = current.filter(item => checkoutNoticeKey(item) !== key);
+    return [...retained, notice];
+};
 
 const ActiveOrderControls = ({ directRecoveryOnly }) => {
     const activeOrders = useActiveOrders((state) => state.activeOrders);
@@ -109,6 +123,8 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     const paymentModalOwner = data.paymentModalOwner;
     const licenseDetails = useAppStore(state => state.licenseDetails);
     const online = useSyncExternalStore(subscribeToConnectivity, getOnlineStatus, getOnlineStatus);
+    const actorContextIdentity = useSyncExternalStore(actorRuntimeController.subscribe,
+        getPosActorContextIdentity, getPosActorContextIdentity);
     const createOrder = useActiveOrders((state) => state.createOrder);
     const loadOrdersFromDB = useActiveOrders((state) => state.loadOrdersFromDB);
     const addMultipleScannedProducts = useActiveOrders((state) => state.addMultipleScannedProducts);
@@ -119,6 +135,11 @@ const PosPageContent = ({ data, ui, actions, features }) => {
             : null
     ));
     const [isInitializing, setIsInitializing] = useState(true);
+    const [checkoutRecoveryNotices, setCheckoutRecoveryNotices] = useState([]);
+    const [checkoutRecoveryCheckingContext, setCheckoutRecoveryCheckingContext] = useState(null);
+    const [checkoutRecoveryError, setCheckoutRecoveryError] = useState(null);
+    const recoverInterruptedCheckoutsRef = useRef(actions.recoverInterruptedCheckouts);
+    recoverInterruptedCheckoutsRef.current = actions.recoverInterruptedCheckouts;
     const isEcommerceDraft = currentOrder?.origin === 'ecommerce';
     const isRemoteTableReview = isRestaurantCloudTableShadow(currentOrder);
     const allowMixed = features?.isPharmacyBusiness
@@ -239,6 +260,9 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     }, [currentOrder?.id, resetPhysicalScanner]);
 
     useEffect(() => {
+        let mounted = true;
+        const contextIdentity = actorContextIdentity;
+        const isCurrent = () => mounted && getPosActorContextIdentity() === contextIdentity;
         const initializeOrders = async () => {
             try {
                 setIsInitializing(true);
@@ -247,12 +271,50 @@ const PosPageContent = ({ data, ui, actions, features }) => {
                 console.error('Error en inicialización de órdenes:', error);
                 createOrder();
             } finally {
-                setIsInitializing(false);
+                if (isCurrent()) setIsInitializing(false);
+            }
+
+            if (!isCurrent() || typeof recoverInterruptedCheckoutsRef.current !== 'function') return;
+            setCheckoutRecoveryCheckingContext(contextIdentity);
+            try {
+                const summary = await recoverInterruptedCheckoutsRef.current({ reason: 'pos-restore' });
+                if (!isCurrent() || !summary) return;
+                for (const result of summary.results || []) {
+                    if (result.contextIdentity !== contextIdentity) continue;
+                    setCheckoutRecoveryNotices(current => mergeCheckoutRecoveryNotice(current, result));
+                }
+                setCheckoutRecoveryError(null);
+            } catch (error) {
+                if (!isCurrent()) return;
+                const code = String(error?.code || '');
+                setCheckoutRecoveryError({
+                    contextIdentity,
+                    text: code.startsWith('ACTOR_')
+                        ? 'Cambió la sesión durante la verificación. La revisión permanece protegida.'
+                        : 'No se pudo completar la verificación. La revisión permanece protegida; puedes volver a intentarlo.'
+                });
+            } finally {
+                if (isCurrent()) setCheckoutRecoveryCheckingContext(null);
             }
         };
 
-        initializeOrders();
-    }, [createOrder, loadOrdersFromDB]);
+        void initializeOrders();
+        return () => { mounted = false; };
+    }, [actorContextIdentity, createOrder, loadOrdersFromDB]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const contextIdentity = actorContextIdentity;
+        const onCheckoutRecoveryResult = event => {
+            if (getPosActorContextIdentity() !== contextIdentity) return;
+            const detail = event?.detail || {};
+            if (detail.contextIdentity !== contextIdentity || !detail.orderId || !detail.checkoutAttemptId) return;
+            if (detail.state === 'confirmed' && detail.viewConverged !== true) return;
+            setCheckoutRecoveryNotices(current => mergeCheckoutRecoveryNotice(current, detail));
+        };
+        window.addEventListener(CHECKOUT_RECOVERY_RESULT_EVENT, onCheckoutRecoveryResult);
+        return () => window.removeEventListener(CHECKOUT_RECOVERY_RESULT_EVENT, onCheckoutRecoveryResult);
+    }, [actorContextIdentity]);
 
     if (isInitializing) {
         return (
@@ -273,6 +335,21 @@ const PosPageContent = ({ data, ui, actions, features }) => {
     return (
         <>
             <ActiveOrderControls directRecoveryOnly={features.hasTables} />
+            {checkoutRecoveryCheckingContext === actorContextIdentity && checkoutRecoveryNotices.every(notice => notice.contextIdentity !== actorContextIdentity)
+                && <div role="status" aria-live="polite" data-checkout-recovery-state="checking" style={{ padding: '8px 16px', color: '#7a4b00' }}>Verificando pedidos interrumpidos…</div>}
+            {checkoutRecoveryError?.contextIdentity === actorContextIdentity && (
+                <div role="status" aria-live="polite" data-checkout-recovery-state="protected" style={{ padding: '8px 16px', color: '#7a4b00' }}>
+                    {checkoutRecoveryError.text}
+                </div>
+            )}
+            {checkoutRecoveryNotices.filter(notice => notice.contextIdentity === actorContextIdentity).map(notice => (
+                <div key={checkoutNoticeKey(notice)} role="status" aria-live="polite"
+                    data-checkout-recovery-state={notice.state} data-checkout-order-id={notice.orderId}
+                    data-checkout-attempt-id={notice.checkoutAttemptId}
+                    style={{ padding: '8px 16px', color: notice.state === 'protected' ? '#7a4b00' : '#315b35' }}>
+                    {notice.message}
+                </div>
+            ))}
 
             <div ref={data.isLoadingInitialCatalog ? undefined : operationalSurface} className={`pos-page-layout${hasMobileFloatingBar ? ' pos-page-layout--with-floating-bar' : ''}`}>
                 <div className="pos-grid">

@@ -115,6 +115,7 @@ export function usePos() {
 
         actions: {
             handleInitiateCheckout: checkout.handleInitiateCheckout,
+            recoverInterruptedCheckouts: checkout.recoverInterruptedCheckouts,
             handleProcessOrder: (paymentData, paymentModalOwner = null) => canonicalCheckout.isCurrentPaymentAttempt(paymentModalOwner)
                 ? checkout.handleProcessOrder(paymentData, paymentModalOwner)
                 : buildStaleCheckoutAttemptResult(),

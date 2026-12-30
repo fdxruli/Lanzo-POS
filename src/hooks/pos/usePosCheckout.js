@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
 import { canCreateCreditSale } from '../../services/auth/salesPermissionPolicy';
-import { rememberPrepaymentCheckout, forgetPrepaymentCheckout, recoverPrepaymentCheckout, refreshPersistedActorCheckoutOwnership, getPendingActorOperations, runTrackedActorOperationWithHandle } from '../../services/auth/actorOperationalHandoff';
+import { rememberPrepaymentCheckout, forgetPrepaymentCheckout, recoverPrepaymentCheckout, refreshPersistedActorCheckoutOwnership, getPendingActorOperations, subscribeActorOperationalActivity, runTrackedActorOperationWithHandle } from '../../services/auth/actorOperationalHandoff';
 import { getEcommercePosContextIdentity } from '../../services/ecommerce/ecommercePosDraftService';
 import { useAppStore } from '../../store/useAppStore';
 import { broadcastDBChange } from '../../services/products/productCatalogEvents';
@@ -11,7 +11,7 @@ import { db, STORES } from '../../services/db/dexie';
 import { SALE_STATUS } from '../../services/sales/financialStats';
 import { normalizeCartItems } from '../../utils/cartLineIdentity';
 import { resolveImmutableOrderCreatedAt } from '../../services/sales/stableSaleTimestamp';
-import { CHECKOUT_PROJECTION_APPLIED_EVENT, checkoutLeaseAllowsParking, checkoutIntentsForOrder, hasBoundDispatchedDirectReview, isCheckoutSaleIntent, isDirectCheckoutDraft, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
+import { CHECKOUT_PROJECTION_APPLIED_EVENT, CHECKOUT_RECOVERY_RESULT_EVENT, checkoutLeaseAllowsParking, checkoutIntentsForOrder, hasBoundDispatchedDirectReview, isCheckoutSaleIntent, isDirectCheckoutDraft, isCommerciallyParkedCheckout, isParkedEcommerceFinancialReview, ownsDurableCheckout, releaseCheckoutWithoutIntent } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt, reconcileCommittedCheckoutLocks } from '../../services/auth/committedCheckoutLockReconciliation';
 import { salesCloudShadowService } from '../../services/salesCloud/salesCloudShadowService';
 import { useActiveOrders } from './useActiveOrders';
@@ -55,6 +55,8 @@ import {
     ownsCheckoutSnapshot,
     resolveCheckoutTarget
 } from './checkoutTargetIdentity';
+import { applyFinancialProjection } from '../../services/financial/financialProjectionRegistry';
+import { registerCheckoutProjectionAdmissionGuard } from '../../services/financial/checkoutProjectionAdmission';
 
 const runPosCheckoutOperation = (action, ...args) => runPosActorUiOperation('checkout', (...params) => {
     actorRuntimeController.capture('pos');
@@ -71,6 +73,14 @@ const samePresentationOwner = (a, b) => Boolean(a && b && [
     'orderId', 'attemptId', 'actorKey', 'actorGeneration', 'actorSessionId',
     'deviceRef', 'tenantId', 'tenantDatabase', 'tenantGeneration'
 ].every(key => a[key] === b[key]));
+const buildObsoleteCheckoutActionResult = context => ({
+    success: false,
+    ignored: true,
+    staleAttempt: true,
+    code: 'CHECKOUT_ACTION_OBSOLETE',
+    orderId: context?.orderId || null,
+    checkoutAttemptId: context?.checkoutAttemptId || null
+});
 
 const hasDirectEvidenceMismatch = (order, intents, handle) => {
     if (!isDirectCheckoutDraft(order) || !order.isLockedForCheckout) return false;
@@ -95,10 +105,36 @@ const directReviewMessage = status => {
     return outcome + ' El pedido está apartado y protegido. No repitas el cobro. Puedes iniciar otra venta independiente.';
 };
 
+const checkoutReleaseTokenKey = (handle, orderId, attemptId) => [handle.tenant?.opaqueId,
+    handle.tenant?.databaseName, handle.actorKey, handle.deviceRef, orderId, attemptId].join(':');
+
+const releasedCheckoutOutcome = reason => {
+    if (reason === 'discount_rollback') return {
+        code: 'CHECKOUT_RECOVERED_DISCOUNT_REJECTED',
+        message: 'Cloud rechazó el motivo del descuento y no confirmó la venta. Corrige el descuento antes de confirmar un nuevo cobro. Verifica cualquier pago externo.'
+    };
+    if (reason === 'loyalty_eligibility_rollback') return {
+        code: 'CHECKOUT_RECOVERED_LOYALTY_REJECTED',
+        message: 'Cloud rechazó el canje y confirmó la reversión transaccional. El pedido quedó liberado; verifica cualquier pago externo y corrige el medio de pago antes de confirmar un nuevo cobro.'
+    };
+    if (reason === 'customer_rollback') return {
+        code: 'CHECKOUT_RECOVERED_CUSTOMER_REJECTED',
+        message: 'Cloud rechazó al cliente seleccionado y no confirmó la venta. Actualiza el directorio o selecciona otro cliente. Verifica cualquier pago externo antes de continuar.'
+    };
+    return {
+        code: 'CHECKOUT_RECOVERED_UNSENT',
+        message: 'Borrador recuperado. Lanzo no confirmó esta venta. Antes de volver a cobrar, verifica si hubo un pago externo'
+    };
+};
+
 const hasCheckoutWriter = (actorHandle, verificationId) => getPendingActorOperations().some(operation =>
     operation.id !== verificationId && operation.actorKey === actorHandle.actorKey
     && operation.tenantOpaqueId === actorHandle.tenant?.opaqueId
     && ['sales.processSale', 'activeOrders.lockOrderForCheckout', 'checkout.verify', 'financialIntent.recover'].includes(operation.label));
+const hasIncompatibleCheckoutWriter = (actorHandle, verificationId = null) => getPendingActorOperations().some(operation =>
+    operation.id !== verificationId && operation.actorKey === actorHandle.actorKey
+    && operation.tenantOpaqueId === actorHandle.tenant?.opaqueId
+    && ['sales.processSale', 'activeOrders.lockOrderForCheckout', 'checkout.verify'].includes(operation.label));
 
 const parkDurablePendingCloudCheckout = async (snapshot, result, mode, verificationId) => {
     const historical = mode === 'historical';
@@ -636,12 +672,96 @@ export function usePosCheckout({
     const handleProcessOrderRef = useRef(null);
     const processInFlightRef = useRef(false);
     const cashOpeningRef = useRef(null);
+    const automaticRecoveryPromiseRef = useRef(null);
+    const automaticRecoveryContextRef = useRef(null);
+    const automaticRecoveryRetryRef = useRef(new Map());
+    const automaticRecoveryTimersRef = useRef(new Map());
+    const automaticRecoveryPendingRef = useRef(false);
+    const checkoutWriterResumeTimerRef = useRef(null);
+    const activeCheckoutRecoveryIntentCountsRef = useRef(new Map());
+    const activeCheckoutActionsRef = useRef(new Map());
+    const checkoutInteractionGenerationRef = useRef(0);
+    const recoverInterruptedCheckoutsRef = useRef(null);
+    const recoveryMutationPromiseRef = useRef(null);
+    const durableReleasedAttemptsRef = useRef(new Map());
     const activeModalRef = useRef(modal.activeModal);
     activeModalRef.current = modal.activeModal;
     // Presentation evidence is deliberately ephemeral: after a reload an
     // unexplained lock must remain eligible for financial recovery.
     const [checkoutPresentation, setCheckoutPresentation] = useState(null);
 
+    const recoveryRetryKey = (handle, orderId, attemptId) => [handle.tenant?.opaqueId,
+        handle.tenant?.databaseName, handle.actorKey, handle.sessionId, handle.generation,
+        handle.deviceRef, orderId, attemptId].join(':');
+    const actorContextIdentity = handle => {
+        const state = actorRuntimeController.getState();
+        return [state.status, handle.actorKey, handle.sessionId, handle.generation, handle.deviceRef,
+            handle.tenant?.opaqueId, handle.tenant?.databaseName, handle.tenant?.generation].join('|');
+    };
+    const deferredRecoveryError = () => Object.assign(new Error('CHECKOUT_RECOVERY_DEFERRED'), {
+        code: 'CHECKOUT_RECOVERY_DEFERRED'
+    });
+    const runRecoveryMutation = useCallback(async (actorHandle, recoveryGeneration, mutate, verificationId = null,
+        { deferIfMutationInFlight = false } = {}) => {
+        actorHandle.assertCurrent('pos');
+        if (recoveryGeneration !== checkoutInteractionGenerationRef.current
+            || processInFlightRef.current
+            || hasIncompatibleCheckoutWriter(actorHandle, verificationId)
+            || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
+            return { admitted: false };
+        }
+        if (recoveryMutationPromiseRef.current) {
+            if (deferIfMutationInFlight) return { admitted: false };
+            await recoveryMutationPromiseRef.current;
+            actorHandle.assertCurrent('pos');
+            if (recoveryGeneration !== checkoutInteractionGenerationRef.current
+                || processInFlightRef.current
+                || hasIncompatibleCheckoutWriter(actorHandle, verificationId)
+                || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
+                return { admitted: false };
+            }
+        }
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        recoveryMutationPromiseRef.current = gate;
+        try {
+            actorHandle.assertCurrent('pos');
+            // No await occurs between the final check and gate ownership. A
+            // new presentation waits for this durable write and its local
+            // reconciliation instead of racing the last admission check.
+            if (recoveryGeneration !== checkoutInteractionGenerationRef.current) return { admitted: false };
+            return { admitted: true, value: await mutate() };
+        } finally {
+            if (recoveryMutationPromiseRef.current === gate) recoveryMutationPromiseRef.current = null;
+            release();
+        }
+    }, []);
+    const reconcileDurablyReleasedCheckout = useCallback(async ({ orderId, attemptId, actorHandle,
+        recoveryGeneration }) => {
+        const key = checkoutReleaseTokenKey(actorHandle, orderId, attemptId);
+        const proof = durableReleasedAttemptsRef.current.get(key);
+        if (!proof) return { handled: false };
+        actorHandle.assertCurrent('pos');
+        if (proof.orderId !== orderId || proof.attemptId !== attemptId
+            || proof.actorKey !== actorHandle.actorKey
+            || proof.actorGeneration !== actorHandle.generation
+            || proof.actorSessionId !== actorHandle.sessionId
+            || proof.deviceRef !== actorHandle.deviceRef
+            || proof.tenantOpaqueId !== actorHandle.tenant?.opaqueId
+            || proof.tenantDatabaseName !== actorHandle.tenant?.databaseName) {
+            return { handled: true, success: false, code: 'CHECKOUT_RELEASE_CONTEXT_MISMATCH' };
+        }
+        const admission = await runRecoveryMutation(actorHandle, recoveryGeneration, () =>
+            useActiveOrders.getState().reconcileReleasedCheckoutInMemory({ orderId, attemptId, actorHandle }));
+        if (!admission.admitted) return { handled: true, success: false, code: 'CHECKOUT_RECOVERY_DEFERRED' };
+        if (!admission.value?.success) {
+            return { handled: true, success: false, code: admission.value?.code || 'CHECKOUT_RELEASE_DURABLE_MISMATCH' };
+        }
+        durableReleasedAttemptsRef.current.delete(key);
+        const outcome = releasedCheckoutOutcome(proof.reason);
+        return { handled: true, success: true, orderId, attemptId,
+            reason: proof.reason || null, code: outcome.code, message: outcome.message };
+    }, [runRecoveryMutation]);
     const getLiveCheckoutTarget = useCallback(({
         expectedOrderId = null,
         expectedOrigin = null
@@ -654,6 +774,166 @@ export function usePosCheckout({
             expectedOrigin
         });
     }, [pos.activeOrderId]);
+
+    const captureCheckoutActivityContext = useCallback((args = [], overrides = {}) => {
+        const actorHandle = actorRuntimeController.capture('pos');
+        const options = args[0] && typeof args[0] === 'object' ? args[0] : {};
+        const state = useActiveOrders.getState();
+        const requestedOrderId = overrides.expectedOrderId
+            ?? options.expectedOrderId
+            ?? options.expectedOwner?.expectedOrderId
+            ?? null;
+        const orderId = requestedOrderId || state.currentOrderId || pos.activeOrderId || null;
+        const order = orderId ? state.activeOrders.get(orderId) || null : null;
+        const presentationSnapshot = overrides.presentationSnapshot
+            || (checkoutSnapshotRef.current?.orderId === orderId ? checkoutSnapshotRef.current : null);
+        return {
+            actorHandle,
+            interactionGeneration: null,
+            selectedOrderId: state.currentOrderId || pos.activeOrderId || null,
+            orderId,
+            origin: overrides.expectedOrigin ?? options.expectedOrigin ?? order?.origin ?? null,
+            checkoutAttemptId: overrides.expectedCheckoutAttemptId
+                ?? options.expectedCheckoutAttemptId
+                ?? options.expectedOwner?.expectedCheckoutAttemptId
+                ?? presentationSnapshot?.checkoutAttemptId
+                ?? order?.checkoutAttemptId
+                ?? null,
+            presentationSnapshot,
+            presentationOwner: presentationSnapshot?.presentationOwner || null
+        };
+    }, [pos.activeOrderId]);
+
+    const checkoutActionOwnerContextIsCurrent = useCallback((context, {
+        allowClearedSnapshot = false, allowCompletedOrderCleared = false
+    } = {}) => {
+        if (!context) return true;
+        try {
+            context.actorHandle.assertCurrent('pos');
+        } catch {
+            return false;
+        }
+        const state = useActiveOrders.getState();
+        const selectedOrder = state.currentOrderId ? state.activeOrders.get(state.currentOrderId) : null;
+        const completedOrderCleared = allowCompletedOrderCleared
+            && Boolean(selectedOrder)
+            && state.currentOrderId !== context.orderId
+            && selectedOrder.isSaved !== true
+            && selectedOrder.isLockedForCheckout !== true
+            && !selectedOrder.checkoutAttemptId
+            && !selectedOrder.origin
+            && !selectedOrder.ecommerceOrderId
+            && Array.isArray(selectedOrder.items) && selectedOrder.items.length === 0
+            && checkoutSnapshotRef.current === null;
+        if (context.interactionGeneration !== checkoutInteractionGenerationRef.current && !completedOrderCleared) return false;
+        const selectedOrderId = state.currentOrderId || pos.activeOrderId || null;
+        if (!context.orderId) return selectedOrderId === null && !context.presentationSnapshot;
+        if (selectedOrderId !== context.orderId && !completedOrderCleared) return false;
+        if (context.presentationSnapshot && checkoutSnapshotRef.current !== context.presentationSnapshot) {
+            if (!allowClearedSnapshot || checkoutSnapshotRef.current) return false;
+        }
+        if (context.presentationSnapshot && checkoutSnapshotRef.current
+            && context.presentationOwner
+            && !samePresentationOwner(checkoutSnapshotRef.current.presentationOwner, context.presentationOwner)) return false;
+        return true;
+    }, [pos.activeOrderId]);
+
+    const checkoutActivityContextIsCurrent = useCallback(context => {
+        if (!checkoutActionOwnerContextIsCurrent(context)) return false;
+        if (!context) return true;
+        const state = useActiveOrders.getState();
+        if (!context.orderId) return true;
+        const order = context.orderId ? state.activeOrders.get(context.orderId) : null;
+        if (!order || (order.origin ?? null) !== (context.origin ?? null)) return false;
+        if (context.checkoutAttemptId
+            ? order.checkoutAttemptId !== context.checkoutAttemptId
+            : Boolean(order.checkoutAttemptId)) return false;
+        return true;
+    }, [checkoutActionOwnerContextIsCurrent]);
+
+    const runCheckoutActivity = useCallback(async (action, args, contextOverrides = {}) => {
+        let context;
+        try {
+            context = captureCheckoutActivityContext(args, contextOverrides);
+        } catch (error) {
+            return handlePosActorAuthorityError(error, 'checkout') || { success: false, code: 'CHECKOUT_ACTION_OBSOLETE' };
+        }
+        const obsoleteResult = result => {
+            if (context.presentationOwner) {
+                setCheckoutPresentation(current => samePresentationOwner(current, context.presentationOwner) ? null : current);
+            }
+            return result?.code === 'CHECKOUT_ACTION_OBSOLETE'
+                ? result : buildObsoleteCheckoutActionResult(context);
+        };
+        checkoutInteractionGenerationRef.current += 1;
+        context.interactionGeneration = checkoutInteractionGenerationRef.current;
+        const actionId = Symbol('checkout-action');
+        activeCheckoutActionsRef.current.set(actionId, context);
+        try {
+            const pendingMutation = recoveryMutationPromiseRef.current;
+            if (pendingMutation) await pendingMutation;
+            if (!checkoutActivityContextIsCurrent(context)) return obsoleteResult();
+            const result = await runPosCheckoutOperation(action, ...args, context);
+            if (result?.code === 'CHECKOUT_RELEASE_PROJECTION_PENDING') {
+                queueMicrotask(() => {
+                    if (checkoutActionOwnerContextIsCurrent(context)
+                        && !['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
+                        void recoverInterruptedCheckoutsRef.current?.({ reason: 'released-checkout-view-retry' }).catch(() => {});
+                    }
+                });
+            }
+            return result?.code === 'CHECKOUT_ACTION_OBSOLETE' ? obsoleteResult(result) : result;
+        } finally {
+            activeCheckoutActionsRef.current.delete(actionId);
+            if (activeCheckoutActionsRef.current.size === 0 && automaticRecoveryPendingRef.current
+                && !automaticRecoveryPromiseRef.current) {
+                automaticRecoveryPendingRef.current = false;
+                queueMicrotask(() => {
+                    void recoverInterruptedCheckoutsRef.current?.({ reason: 'deferred-checkout-work-resume' }).catch(() => {});
+                });
+            }
+        }
+    }, [captureCheckoutActivityContext, checkoutActivityContextIsCurrent,
+        checkoutActionOwnerContextIsCurrent]);
+
+    useEffect(() => registerCheckoutProjectionAdmissionGuard({
+        capture: ({ actorHandle, intent }) => {
+            actorHandle.assertCurrent('pos');
+            return {
+                actorHandle,
+                orderId: intent?.requestPayload?.sale?.local_sale_id || null,
+                interactionGeneration: checkoutInteractionGenerationRef.current,
+                tenantGeneration: actorHandle.tenant?.generation ?? null
+            };
+        },
+        isCurrent: token => {
+            try { token.actorHandle.assertCurrent('pos'); } catch { return false; }
+            if (token.interactionGeneration !== checkoutInteractionGenerationRef.current
+                || token.tenantGeneration !== (token.actorHandle.tenant?.generation ?? null)) return false;
+            const snapshot = checkoutSnapshotRef.current;
+            if (processInFlightRef.current && snapshot?.orderId !== token.orderId) return false;
+            if (['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)
+                && !processInFlightRef.current) return false;
+            for (const actionContext of activeCheckoutActionsRef.current.values()) {
+                try { actionContext.actorHandle.assertCurrent('pos'); } catch { continue; }
+                if (actionContext.orderId !== token.orderId) return false;
+            }
+            return true;
+        }
+    }), []);
+
+    useEffect(() => {
+        if (typeof useActiveOrders.subscribe !== 'function') return undefined;
+        return useActiveOrders.subscribe((state, previous) => {
+            if (state.currentOrderId !== previous.currentOrderId) {
+                checkoutInteractionGenerationRef.current += 1;
+                queueMicrotask(() => {
+                    const recovery = recoverInterruptedCheckoutsRef.current?.({ reason: 'checkout-target-changed' });
+                    recovery?.catch(() => {});
+                });
+            }
+        });
+    }, []);
 
     const setCheckoutAttemptOwnerInMemory = useCallback((orderId, checkoutAttemptId) => {
         const state = useActiveOrders.getState();
@@ -1046,18 +1326,20 @@ export function usePosCheckout({
         expectedOrigin,
         snapshot = null,
         releaseOwnedLock = false,
-        showNormalMessage = false
+        showNormalMessage = false,
+        actionContext = null
     }) => {
         const target = getLiveCheckoutTarget({ expectedOrderId, expectedOrigin });
+        const actionContextCurrent = checkoutActivityContextIsCurrent(actionContext);
         const snapshotOwned = !snapshot || ownsCheckoutSnapshot({
             snapshot: checkoutSnapshotRef.current,
             expectedOrderId: snapshot.orderId,
             expectedCheckoutAttemptId: snapshot.checkoutAttemptId
         });
 
-        if (target.success && snapshotOwned) return null;
+        if (target.success && snapshotOwned && actionContextCurrent) return null;
 
-        if (snapshot && releaseOwnedLock) {
+        if (snapshot && releaseOwnedLock && actionContextCurrent) {
             await invalidateCheckoutSnapshot(snapshot, {
                 releaseLock: true,
                 reason: 'checkout_target_changed',
@@ -1074,10 +1356,12 @@ export function usePosCheckout({
             return showStaleSnapshotBlocked();
         }
 
-        return buildCheckoutTargetChangedResult({ expectedOrigin });
-    }, [getLiveCheckoutTarget, invalidateCheckoutSnapshot, showStaleSnapshotBlocked]);
+        return actionContext && !actionContextCurrent
+            ? buildObsoleteCheckoutActionResult(actionContext)
+            : buildCheckoutTargetChangedResult({ expectedOrigin });
+    }, [checkoutActivityContextIsCurrent, getLiveCheckoutTarget, invalidateCheckoutSnapshot, showStaleSnapshotBlocked]);
 
-    const validateLiveCheckoutSnapshot = useCallback(async (snapshot) => {
+    const validateLiveCheckoutSnapshot = useCallback(async (snapshot, actionContext = null) => {
         if (!snapshot) return getPosCheckoutSnapshotStaleResult();
 
         if (!currentSnapshotIsOwned(snapshot)) {
@@ -1089,8 +1373,12 @@ export function usePosCheckout({
             expectedOrigin: snapshot.origin || null,
             snapshot,
             releaseOwnedLock: true,
-            showNormalMessage: snapshot.origin !== 'ecommerce'
+            showNormalMessage: snapshot.origin !== 'ecommerce',
+            actionContext
         });
+        if (actionContext && !checkoutActivityContextIsCurrent(actionContext)) {
+            return buildObsoleteCheckoutActionResult(actionContext);
+        }
         if (targetError) return targetError;
 
         const activeOrder = useActiveOrders.getState().activeOrders.get(snapshot.orderId) || null;
@@ -1111,6 +1399,7 @@ export function usePosCheckout({
         return null;
     }, [
         currentSnapshotIsOwned,
+        checkoutActivityContextIsCurrent,
         invalidateCheckoutSnapshot,
         revalidateCheckoutTarget,
         showEcommerceCheckoutBlocked,
@@ -1204,7 +1493,8 @@ export function usePosCheckout({
         expectedOrderId = null,
         expectedCheckoutAttemptId = null,
         modalName = 'payment'
-    } = {}) => {
+    } = {}, actionContext = null) => {
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         if (!['payment', 'prescription'].includes(modalName)) {
             return { success: false, code: 'CHECKOUT_MODAL_CLOSE_NOT_ALLOWED' };
         }
@@ -1232,6 +1522,7 @@ export function usePosCheckout({
                 requireCurrentSnapshot: strictOwner
             });
             if (releaseResult.staleAttempt) return releaseResult;
+            if (!checkoutActionOwnerContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
             if (!releaseResult.success) {
                 clearOwnedPresentation(snapshot.presentationOwner);
                 return releaseResult;
@@ -1241,7 +1532,6 @@ export function usePosCheckout({
             if (!rotationResult.success && rotationResult.code !== 'ACTIVE_ORDER_NOT_FOUND') {
                 return rotationResult;
             }
-
             clearCheckoutSnapshotIfResolved(snapshot);
         }
 
@@ -1265,12 +1555,14 @@ export function usePosCheckout({
                 ? useActiveOrders.getState().activeOrders.has(snapshot.orderId) === false
                 : false
         };
-    }, [clearCheckoutSnapshotIfResolved, clearOwnedPresentation, modal, releaseCheckoutSnapshotLock]);
+    }, [checkoutActionOwnerContextIsCurrent, checkoutActivityContextIsCurrent, clearCheckoutSnapshotIfResolved,
+        clearOwnedPresentation, modal, releaseCheckoutSnapshotLock]);
 
     const handleQuickCajaClose = useCallback(async ({
         expectedOrderId = null,
         expectedCheckoutAttemptId = null
-    } = {}) => {
+    } = {}, actionContext = null) => {
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         const snapshot = checkoutSnapshotRef.current;
         const strictOwner = Boolean(expectedOrderId || expectedCheckoutAttemptId);
 
@@ -1290,6 +1582,7 @@ export function usePosCheckout({
                 requireCurrentSnapshot: strictOwner
             });
             if (releaseResult.staleAttempt) return releaseResult;
+            if (!checkoutActionOwnerContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
             if (!releaseResult.success) {
                 clearOwnedPresentation(snapshot.presentationOwner);
                 return releaseResult;
@@ -1319,14 +1612,25 @@ export function usePosCheckout({
             );
         }
         return { success: true, closed: true };
-    }, [clearCheckoutSnapshotIfResolved, clearOwnedPresentation, modal, releaseCheckoutSnapshotLock]);
+    }, [checkoutActionOwnerContextIsCurrent, checkoutActivityContextIsCurrent, clearCheckoutSnapshotIfResolved,
+        clearOwnedPresentation, modal, releaseCheckoutSnapshotLock]);
 
     useEffect(() => {
         if (typeof window === 'undefined') return undefined;
         const onProjectionApplied = async ({ detail }) => {
             try {
                 const actorHandle = actorRuntimeController.capture('pos');
-                await useActiveOrders.getState().reconcileParkedCloudCheckout({ ...detail, actorHandle });
+                const activeOrder = useActiveOrders.getState().activeOrders.get(detail?.orderId);
+                const reconciled = await useActiveOrders.getState().reconcileParkedCloudCheckout({ ...detail, actorHandle });
+                actorHandle.assertCurrent('pos');
+                if (reconciled && typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, {
+                        detail: { orderId: detail.orderId, intentId: detail.intentId,
+                            checkoutAttemptId: detail.checkoutAttemptId || activeOrder?.checkoutAttemptId || null,
+                            contextIdentity: actorContextIdentity(actorHandle), state: 'confirmed',
+                            viewConverged: true, message: 'La venta quedó confirmada y se actualizó el pedido.' }
+                    }));
+                }
             } catch (error) {
                 console.warn('[Checkout recovery] No se pudo actualizar el pedido protegido:', error?.code || error?.message);
             }
@@ -1335,19 +1639,41 @@ export function usePosCheckout({
         return () => window.removeEventListener(CHECKOUT_PROJECTION_APPLIED_EVENT, onProjectionApplied);
     }, []);
 
-    const verifyLockedCheckout = useCallback(async (orderId, durableOrder) => {
+    const verifyLockedCheckout = useCallback(async (orderId, durableOrder, { automatic = false, recoveryGeneration = null } = {}) => {
+        const notify = (...args) => { if (!automatic) showMessageModal(...args); };
         const actorHandle = actorRuntimeController.capture('pos');
+        const admissionGeneration = recoveryGeneration ?? checkoutInteractionGenerationRef.current;
+        const assertPassiveCurrent = () => {
+            actorHandle.assertCurrent('pos');
+            const incompatibleWriter = hasIncompatibleCheckoutWriter(actorHandle, verificationId);
+            if (admissionGeneration !== checkoutInteractionGenerationRef.current
+                || processInFlightRef.current
+                || incompatibleWriter
+                || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
+                throw deferredRecoveryError();
+            }
+        };
+        // Explicit verification and passive startup recovery share the same
+        // admission fence. A presentation that begins during a read must not
+        // let an older manual verification release or park another order.
+        const performRecoveryMutation = mutate => runRecoveryMutation(
+            actorHandle, admissionGeneration, mutate, verificationId
+        );
+        let resultIntentId = durableOrder?.checkoutFinancialIntentId || null;
+        let verificationId = null;
         if (hasCheckoutWriter(actorHandle) || processInFlightRef.current) {
-            showMessageModal('El cobro sigue en curso. Espera su resultado antes de modificar el pedido.', null, { type: 'warning' });
+            notify('El cobro sigue en curso. Espera su resultado antes de modificar el pedido.', null, { type: 'warning' });
             return { success: false, code: 'CHECKOUT_PROCESSING' };
         }
         return runTrackedActorOperationWithHandle(actorHandle, 'checkout.verify', async ({ id }) => {
+        verificationId = id;
         const refreshOwnership = () => refreshPersistedActorCheckoutOwnership({
             tenant: actorHandle.tenant, verificationId: id, assertCurrent: () => actorHandle.assertCurrent('pos')
         });
-        const complete = async (sale) => {
-            actorHandle.assertCurrent('pos');
+        const complete = async (sale, intentId = durableOrder?.checkoutFinancialIntentId) => {
+            assertPassiveCurrent();
             const logs = await db.table(STORES.TRANSACTION_LOG).filter(log => log?.saleId === orderId).toArray();
+            assertPassiveCurrent();
             if (!hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)) return null;
             if (sale.cloudShadowMessageContractVersion === 1) {
                 try {
@@ -1359,19 +1685,35 @@ export function usePosCheckout({
                     console.warn('[Checkout recovery] Venta Local confirmada; no se pudo conservar el mensaje Shadow.', error?.code || error?.message);
                 }
             }
-            await reconcileCommittedCheckoutLocks({ db, saleId: orderId, assertCurrent: () => actorHandle.assertCurrent('pos') });
-            await refreshOwnership();
-            actorHandle.assertCurrent('pos');
-            await useActiveOrders.getState().removeOrder(orderId);
+            const completion = await performRecoveryMutation(async () => {
+                await reconcileCommittedCheckoutLocks({ db, saleId: orderId, assertCurrent: () => actorHandle.assertCurrent('pos') });
+                await refreshOwnership();
+                actorHandle.assertCurrent('pos');
+                await useActiveOrders.getState().removeOrder(orderId);
+                actorHandle.assertCurrent('pos');
+            });
+            if (!completion.admitted) return null;
             if (checkoutSnapshotRef.current?.orderId === orderId) checkoutSnapshotRef.current = null;
-            showMessageModal('Venta confirmada: ' + (sale.folio || sale.posFolio || orderId), null, { type: 'success' });
+            if (intentId && typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent(CHECKOUT_PROJECTION_APPLIED_EVENT, {
+                    detail: { orderId, intentId, checkoutAttemptId: durableOrder?.checkoutAttemptId || null }
+                }));
+                window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, {
+                    detail: { orderId, intentId, checkoutAttemptId: durableOrder?.checkoutAttemptId || null,
+                        contextIdentity: actorContextIdentity(actorHandle), state: 'confirmed', viewConverged: true,
+                        message: 'La venta quedó confirmada y se actualizó el pedido.' }
+                }));
+            }
+            notify('Venta confirmada: ' + (sale.folio || sale.posFolio || orderId), null, { type: 'success' });
             broadcastDBChange({ action: 'sale-completed', saleId: orderId });
             await posSearch.refreshOutOfStock();
-            return { success: true, code: 'CHECKOUT_RECOVERED_COMMITTED', saleId: orderId, folio: sale.folio };
+            return { success: true, code: 'CHECKOUT_RECOVERED_COMMITTED', saleId: orderId, orderId,
+                checkoutAttemptId: durableOrder?.checkoutAttemptId || null, intentId, viewConverged: true, folio: sale.folio };
         };
         try {
+            assertPassiveCurrent();
             if (durableOrder?.checkoutActorKey && durableOrder.checkoutActorKey !== actorHandle.actorKey) {
-                showMessageModal('El intento pertenece a otro operador. Solo su operador autorizado puede recuperarlo.', null, { type: 'warning' });
+                notify('El intento pertenece a otro operador. Solo su operador autorizado puede recuperarlo.', null, { type: 'warning' });
                 return { success: false, code: 'CHECKOUT_OWNER_MISMATCH' };
             }
             if (durableOrder?.status === 'closed' && durableOrder.localCommitBinding?.actorKey === actorHandle.actorKey) {
@@ -1379,23 +1721,58 @@ export function usePosCheckout({
                 if (result) return result;
             }
             if (durableOrder?.isLockedForCheckout && durableOrder.checkoutAttemptId) {
-                const released = await releaseCheckoutWithoutIntent({
-                    db, stores: STORES, orderId, attemptId: durableOrder.checkoutAttemptId, actorHandle
-                });
-                if (released.outcome === 'released') {
+                assertPassiveCurrent();
+                const attemptId = durableOrder.checkoutAttemptId;
+                const release = await performRecoveryMutation(async () => {
+                    const result = await releaseCheckoutWithoutIntent({
+                        db, stores: STORES, orderId, attemptId, actorHandle
+                    });
+                    if (result.outcome !== 'released') return { release: result };
+                    const token = checkoutReleaseTokenKey(actorHandle, orderId, attemptId);
+                    durableReleasedAttemptsRef.current.set(token, { orderId, attemptId,
+                        actorGeneration: actorHandle.generation, actorSessionId: actorHandle.sessionId,
+                        deviceRef: actorHandle.deviceRef,
+                        actorKey: actorHandle.actorKey, tenantOpaqueId: actorHandle.tenant?.opaqueId,
+                        tenantDatabaseName: actorHandle.tenant?.databaseName,
+                        reason: null });
                     actorHandle.assertCurrent('pos');
                     await refreshOwnership();
                     if (checkoutSnapshotRef.current?.orderId === orderId) checkoutSnapshotRef.current = null;
-                    await useActiveOrders.getState().loadOrdersFromDB();
-                    showMessageModal('El intento no llegó a registrarse. El pedido se recuperó. Antes de cobrar nuevamente, verifica cualquier pago externo.', null, { type: 'success' });
-                    return { success: true, code: 'CHECKOUT_RECOVERED_UNSENT' };
+                    try {
+                        await useActiveOrders.getState().loadOrdersFromDB();
+                        actorHandle.assertCurrent('pos');
+                        const projectedOrder = useActiveOrders.getState().activeOrders.get(orderId);
+                        if (!projectedOrder || projectedOrder.isLockedForCheckout
+                            || projectedOrder.checkoutAttemptId === attemptId) {
+                            return { release: result, projected: false };
+                        }
+                        durableReleasedAttemptsRef.current.delete(token);
+                        return { release: result, projected: true };
+                    } catch (error) {
+                        return { release: result, projected: false, projectionError: error };
+                    }
+                });
+                if (!release.admitted) throw deferredRecoveryError();
+                const released = release.value?.release;
+                if (released?.outcome === 'released') {
+                    if (!release.value.projected) {
+                        return { success: false, code: 'CHECKOUT_RELEASE_PROJECTION_PENDING', orderId,
+                            checkoutAttemptId: attemptId, durableReleased: true,
+                            message: 'El intento se liberó de forma segura; la vista del pedido sigue pendiente de sincronización.' };
+                    }
+                    const outcome = releasedCheckoutOutcome(null);
+                    const message = outcome.message;
+                    notify(message, null, { type: 'success' });
+                    return { success: true, code: outcome.code, orderId,
+                        checkoutAttemptId: attemptId, viewConverged: true, message };
                 }
             }
             const intents = await checkoutIntentsForOrder(db.table(STORES.FINANCIAL_INTENTS), orderId, durableOrder, actorHandle);
-            actorHandle.assertCurrent('pos');
+            assertPassiveCurrent();
             const intent = intents.length === 1 ? intents[0] : null;
+            resultIntentId = intent?.id || resultIntentId;
             if (hasDirectEvidenceMismatch(durableOrder, intents, actorHandle)) {
-                showMessageModal('La identidad o la evidencia del intento no coincide. Conserva la referencia para revisión con soporte. No repitas el cobro.', null, { type: 'warning' });
+                notify('La identidad o la evidencia del intento no coincide. Conserva la referencia para revisión con soporte. No repitas el cobro.', null, { type: 'warning' });
                 return { success: false, code: 'CHECKOUT_EVIDENCE_MISMATCH' };
             }
             let recoveryIntent = intent;
@@ -1405,54 +1782,93 @@ export function usePosCheckout({
                 && durableOrder.checkoutFinancialIdempotencyKey === intent.idempotencyKey
                 && (intent.status === 'PREPARED' || intent.lastReceiptStatus === 'SERVER_ROLLBACK')) {
                 const { releaseUnsentCheckoutFinancialIntent } = await import('../../services/financial/financialIntentLedger');
-                const unsent = await releaseUnsentCheckoutFinancialIntent({
-                    intentId: intent.id,
-                    orderId,
-                    attemptId: durableOrder.checkoutAttemptId,
-                    actorHandle
-                });
-                if (unsent.outcome === 'released') {
+                assertPassiveCurrent();
+                const attemptId = durableOrder.checkoutAttemptId;
+                const unsentAdmission = await performRecoveryMutation(async () => {
+                    const unsentResult = await releaseUnsentCheckoutFinancialIntent({
+                        intentId: intent.id, orderId, attemptId, actorHandle
+                    });
+                    if (unsentResult.outcome !== 'released') return { unsent: unsentResult };
+                    const token = checkoutReleaseTokenKey(actorHandle, orderId, attemptId);
+                    durableReleasedAttemptsRef.current.set(token, { orderId, attemptId,
+                        actorGeneration: actorHandle.generation, actorSessionId: actorHandle.sessionId,
+                        deviceRef: actorHandle.deviceRef,
+                        actorKey: actorHandle.actorKey, tenantOpaqueId: actorHandle.tenant?.opaqueId,
+                        tenantDatabaseName: actorHandle.tenant?.databaseName,
+                        reason: unsentResult.reason || null });
                     actorHandle.assertCurrent('pos');
                     await refreshOwnership();
                     if (checkoutSnapshotRef.current?.orderId === orderId) checkoutSnapshotRef.current = null;
-                    await useActiveOrders.getState().loadOrdersFromDB();
-                    if (unsent.reason === 'discount_rollback') {
-                        showMessageModal('Cloud rechazó el motivo del descuento y no confirmó la venta. Corrige el descuento antes de confirmar un nuevo cobro. Verifica cualquier pago externo.', null, { type: 'warning' });
-                        return { success: true, code: 'CHECKOUT_RECOVERED_DISCOUNT_REJECTED' };
+                    try {
+                        await useActiveOrders.getState().loadOrdersFromDB();
+                        actorHandle.assertCurrent('pos');
+                        const projectedOrder = useActiveOrders.getState().activeOrders.get(orderId);
+                        if (!projectedOrder || projectedOrder.isLockedForCheckout
+                            || projectedOrder.checkoutAttemptId === attemptId) {
+                            return { unsent: unsentResult, projected: false };
+                        }
+                        durableReleasedAttemptsRef.current.delete(token);
+                        return { unsent: unsentResult, projected: true };
+                    } catch (error) {
+                        return { unsent: unsentResult, projected: false, projectionError: error };
                     }
-                    if (unsent.reason === 'loyalty_eligibility_rollback') {
-                        showMessageModal('Cloud rechazó el canje y confirmó la reversión transaccional. El pedido quedó liberado; verifica cualquier pago externo y corrige el medio de pago antes de confirmar un nuevo cobro.', null, { type: 'warning' });
-                        return { success: true, code: 'CHECKOUT_RECOVERED_LOYALTY_REJECTED' };
+                });
+                if (!unsentAdmission.admitted) throw deferredRecoveryError();
+                const unsent = unsentAdmission.value.unsent;
+                if (unsent.outcome === 'released') {
+                    if (!unsentAdmission.value.projected) {
+                        const rollbackMessage = unsent.reason === 'discount_rollback'
+                            ? 'Cloud rechazó el motivo del descuento y confirmó la reversión; la vista del pedido sigue pendiente de sincronización.'
+                            : unsent.reason === 'loyalty_eligibility_rollback'
+                                ? 'Cloud rechazó el canje y confirmó la reversión; la vista del pedido sigue pendiente de sincronización.'
+                                : unsent.reason === 'customer_rollback'
+                                    ? 'Cloud rechazó al cliente y confirmó la reversión; la vista del pedido sigue pendiente de sincronización.'
+                                    : 'La reversión quedó confirmada; la vista del pedido sigue pendiente de sincronización.';
+                        return { success: false, code: 'CHECKOUT_RELEASE_PROJECTION_PENDING', orderId,
+                            checkoutAttemptId: attemptId, durableReleased: true,
+                            message: rollbackMessage };
                     }
-                    if (unsent.reason === 'customer_rollback') {
-                        showMessageModal('Cloud rechazó al cliente seleccionado y no confirmó la venta. Actualiza el directorio o selecciona otro cliente. Verifica cualquier pago externo antes de continuar.', null, { type: 'warning' });
-                        return { success: true, code: 'CHECKOUT_RECOVERED_CUSTOMER_REJECTED' };
-                    }
-                    showMessageModal('El intento preparado no llegó a enviarse. Se liberó el pedido; verifica el medio de pago antes de iniciar un nuevo cobro.', null, { type: 'success' });
-                    return { success: true, code: 'CHECKOUT_RECOVERED_UNSENT' };
+                    const outcome = releasedCheckoutOutcome(unsent.reason);
+                    const message = outcome.message;
+                    notify(message, null, { type: unsent.reason ? 'warning' : 'success' });
+                    return { success: true, code: outcome.code, orderId,
+                        checkoutAttemptId: attemptId, viewConverged: true, message };
                 }
                 if (unsent.reason === 'lease_held') {
-                    showMessageModal('El intento todavía está bajo revisión en esta terminal. El pedido sigue protegido; verifica de nuevo cuando termine.', null, { type: 'warning' });
+                    notify('El intento todavía está bajo revisión en esta terminal. El pedido sigue protegido; verifica de nuevo cuando termine.', null, { type: 'warning' });
                     return { success: false, code: 'CHECKOUT_PROCESSING' };
                 }
             }
             const prospective = durableOrder?.checkoutContinuityVersion === 1;
             if (intent && (prospective ? !durableOrder.checkoutParkedAttemptId
                 : intent.status === 'BLOCKED' && intent.lastReceiptStatus === 'BLOCKED')) {
-                const { order: parked, status: parkedStatus } = await parkDurablePendingCloudCheckout({
-                    orderId, checkoutAttemptId: durableOrder?.checkoutAttemptId, origin: durableOrder?.origin
-                }, null, prospective ? 'prospective' : 'historical', id) || {};
-                if (parked) {
-                    actorHandle.assertCurrent('pos');
-                    const snapshot = checkoutSnapshotRef.current;
-                    if (snapshot?.orderId === orderId && snapshot.checkoutAttemptId === parked.checkoutAttemptId) {
-                        forgetPrepaymentCheckout(orderId, parked.checkoutAttemptId);
-                        checkoutSnapshotRef.current = null;
+                assertPassiveCurrent();
+                const parking = await performRecoveryMutation(async () => {
+                    const result = await parkDurablePendingCloudCheckout({
+                        orderId, checkoutAttemptId: durableOrder?.checkoutAttemptId, origin: durableOrder?.origin
+                    }, null, prospective ? 'prospective' : 'historical', id) || {};
+                    if (result.order) {
+                        actorHandle.assertCurrent('pos');
+                        const snapshot = checkoutSnapshotRef.current;
+                        if (snapshot?.orderId === orderId && snapshot.checkoutAttemptId === result.order.checkoutAttemptId) {
+                            forgetPrepaymentCheckout(orderId, result.order.checkoutAttemptId);
+                            checkoutSnapshotRef.current = null;
+                        }
+                        reflectDirectCheckoutParking(result.order);
+                        await refreshOwnership();
                     }
-                    reflectDirectCheckoutParking(parked);
-                    await refreshOwnership();
-                    showMessageModal(directReviewMessage(parkedStatus), null, { type: 'warning' });
-                    return { success: false, code: 'CHECKOUT_BLOCKED_REQUIRES_REVIEW', financialStatus: intent.status, commerciallyParked: true };
+                    return result;
+                });
+                if (!parking.admitted) throw deferredRecoveryError();
+                const { order: parked, status: parkedStatus } = parking.value || {};
+                if (parked) {
+                    if (!automatic) {
+                        notify(directReviewMessage(parkedStatus), null, { type: 'warning' });
+                        return { success: false, code: 'CHECKOUT_BLOCKED_REQUIRES_REVIEW', financialStatus: intent.status,
+                            commerciallyParked: true, orderId, checkoutAttemptId: parked.checkoutAttemptId,
+                            message: directReviewMessage(parkedStatus) };
+                    }
+                    durableOrder = parked;
                 }
             }
             if (intent && (!durableOrder?.checkoutFinancialIntentId || durableOrder.checkoutFinancialIntentId === intent.id)) {
@@ -1461,24 +1877,44 @@ export function usePosCheckout({
                 // Verification is receipt-only. PREPARED and BLOCKED do not
                 // authorize a new payment or automatic dispatch here.
                 if (['DISPATCHING', 'PENDING_RECEIPT', 'COMPLETED'].includes(intent.status)) {
-                    const { recoverFinancialIntent } = await import('../../services/financial/financialIntentRecovery');
                     const { getCashMode } = await import('../../services/cash/cashActor');
+                    const { recoverFinancialIntentCoordinated } = await import('../../services/financial/financialIntentRecoveryCoordinator');
+                    assertPassiveCurrent();
                     const mode = getCashMode();
                     if (mode.cloudEnabled && mode.licenseKey) {
-                        const recovery = await recoverFinancialIntent({ intentId: intent.id, licenseKey: mode.licenseKey, actorHandle });
+                        const project = async projectArgs => {
+                            const admission = await runRecoveryMutation(actorHandle, admissionGeneration, async () => {
+                                return applyFinancialProjection(projectArgs);
+                            }, id, { deferIfMutationInFlight: true });
+                            if (!admission.admitted) throw deferredRecoveryError();
+                            return admission.value;
+                        };
+                        const activeRecoveryCount = activeCheckoutRecoveryIntentCountsRef.current.get(intent.id) || 0;
+                        activeCheckoutRecoveryIntentCountsRef.current.set(intent.id, activeRecoveryCount + 1);
+                        let recovery;
+                        try {
+                            recovery = await recoverFinancialIntentCoordinated({ intentId: intent.id,
+                                licenseKey: mode.licenseKey, actorHandle, project,
+                                activitySource: 'pos-checkout-recovery' });
+                        } finally {
+                            const remaining = (activeCheckoutRecoveryIntentCountsRef.current.get(intent.id) || 1) - 1;
+                            if (remaining > 0) activeCheckoutRecoveryIntentCountsRef.current.set(intent.id, remaining);
+                            else activeCheckoutRecoveryIntentCountsRef.current.delete(intent.id);
+                        }
                         const current = await getFinancialIntent(intent.id);
                         recoveryIntent = current || intent;
+                        resultIntentId = recoveryIntent?.id || resultIntentId;
                         recoveryOutcome = recovery.outcome || null;
                         const sale = await db.table(STORES.SALES).get(orderId);
-                        actorHandle.assertCurrent('pos');
+                        assertPassiveCurrent();
                         if (current?.status === 'COMPLETED' && current.projectionStatus === 'APPLIED'
                             && sale?.status === 'closed' && sale.sourceMode === 'cloud_committed'
                             && sale.cloudSaleId && sale.cloudSaleId === current.responsePayload?.sale?.id) {
-                            const result = await complete(sale);
+                            const result = await complete(sale, intent.id);
                             if (result) return result;
                         }
                         if (recovery.outcome === 'receipt_processing' || recovery.outcome === 'lease_held') {
-                            showMessageModal('La operación todavía se está procesando. Verifica nuevamente cuando termine.', null, { type: 'warning' });
+                            notify('La operación todavía se está procesando. Verifica nuevamente cuando termine.', null, { type: 'warning' });
                             return { success: false, code: 'CHECKOUT_PROCESSING' };
                         }
                     }
@@ -1486,43 +1922,325 @@ export function usePosCheckout({
             }
             const recoveryState = describeCheckoutRecoveryState(recoveryIntent, recoveryOutcome);
             if (recoveryState) {
-                showMessageModal(recoveryState.message, null, { type: 'warning' });
+                notify(recoveryState.message, null, { type: 'warning' });
                 return {
                     success: false,
                     code: recoveryState.code,
                     financialStatus: recoveryIntent?.status || null,
-                    projectionStatus: recoveryIntent?.projectionStatus || null
+                    projectionStatus: recoveryIntent?.projectionStatus || null,
+                    orderId, checkoutAttemptId: durableOrder?.checkoutAttemptId || null,
+                    intentId: recoveryIntent?.id || intent?.id || null,
+                    message: recoveryState.message
                 };
             }
         } catch (error) {
             if (String(error?.code || '').startsWith('ACTOR_')) throw error;
             console.warn('[Checkout recovery] No se pudo confirmar el resultado:', error?.code || error?.message);
         }
-        showMessageModal('El resultado del cobro todavía no está confirmado. No repitas el pago ni modifiques este pedido. Puedes verificar su estado nuevamente.', null, { type: 'warning' });
-        return { success: false, code: 'CHECKOUT_RECOVERY_PENDING' };
+        notify('El resultado del cobro todavía no está confirmado. No repitas el pago ni modifiques este pedido. Puedes verificar su estado nuevamente.', null, { type: 'warning' });
+        return { success: false, code: 'CHECKOUT_RECOVERY_PENDING', orderId,
+            checkoutAttemptId: durableOrder?.checkoutAttemptId || null,
+            intentId: resultIntentId,
+            message: 'No se pudo acreditar el resultado de un cobro. El pedido sigue protegido; no repitas el cobro.' };
         });
-    }, [posSearch]);
+    }, [posSearch, runRecoveryMutation]);
+
+    const recoverInterruptedCheckouts = useCallback(async ({ reason = 'restore' } = {}) => {
+        const actorHandle = actorRuntimeController.capture('pos');
+        const contextKey = [actorHandle.tenant?.opaqueId, actorHandle.tenant?.databaseName,
+            actorHandle.actorKey, actorHandle.sessionId, actorHandle.generation, actorHandle.deviceRef].join(':');
+        if (automaticRecoveryPromiseRef.current) {
+            const activeRun = automaticRecoveryPromiseRef.current;
+            if (automaticRecoveryContextRef.current === contextKey) {
+                if (['checkout-presentation-closed', 'checkout-writer-finished', 'connectivity-restored',
+                    'checkout-target-changed', 'bounded-storage-retry', 'bounded-passive-retry'].includes(reason)) {
+                    automaticRecoveryPendingRef.current = true;
+                }
+                return activeRun;
+            }
+            await activeRun.catch(() => {});
+            actorHandle.assertCurrent('pos');
+            return recoverInterruptedCheckouts({ reason: 'context-changed-during-recovery' });
+        }
+        const recoveryGeneration = checkoutInteractionGenerationRef.current;
+        automaticRecoveryContextRef.current = contextKey;
+        const run = (async () => {
+            const candidates = Array.from(useActiveOrders.getState().activeOrders.values()).filter(order =>
+                isDirectCheckoutDraft(order) && order.isLockedForCheckout === true
+                && order.checkoutRecoveryVersion === 1 && order.checkoutAttemptId
+                && order.checkoutActorKey === actorHandle.actorKey
+                && order.checkoutDeviceRef === actorHandle.deviceRef
+                && order.checkoutTenantOpaqueId === actorHandle.tenant?.opaqueId
+                && order.checkoutTenantDatabaseName === actorHandle.tenant?.databaseName
+                && !order.ecommerceCloudAuthorityGeneration
+            );
+            const summary = { reason, scanned: candidates.length, recoveredEditable: 0, confirmed: 0, parked: 0, protected: 0, skipped: 0, results: [] };
+            const publish = result => {
+                const normalized = {
+                    code: result?.code || null,
+                    orderId: result?.orderId || result?.saleId || null,
+                    checkoutAttemptId: result?.checkoutAttemptId || null,
+                    intentId: result?.intentId || null,
+                    contextIdentity: actorContextIdentity(actorHandle),
+                    state: result?.code === 'CHECKOUT_RECOVERED_COMMITTED' && result?.viewConverged
+                        ? 'confirmed'
+                        : result?.success === true && result?.viewConverged ? 'recovered' : 'protected',
+                    viewConverged: result?.viewConverged === true,
+                    message: result?.message || (result?.code === 'CHECKOUT_RECOVERED_COMMITTED'
+                        ? 'La venta quedó confirmada y se actualizó el pedido.'
+                        : result?.success === true && result?.viewConverged
+                            ? 'Borrador recuperado. Lanzo no confirmó esta venta. Antes de volver a cobrar, verifica si hubo un pago externo'
+                            : 'No se pudo acreditar el resultado de un cobro. El pedido sigue protegido; no repitas el cobro.')
+                };
+                summary.results.push(normalized);
+                if (typeof window !== 'undefined' && normalized.orderId) {
+                    window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, { detail: normalized }));
+                }
+            };
+            const clearRetry = candidate => {
+                const retryKey = recoveryRetryKey(actorHandle, candidate.id, candidate.checkoutAttemptId);
+                const timer = automaticRecoveryTimersRef.current.get(retryKey);
+                if (timer) clearTimeout(timer);
+                automaticRecoveryTimersRef.current.delete(retryKey);
+                automaticRecoveryRetryRef.current.delete(retryKey);
+            };
+            if (['restore', 'connectivity-restored', 'checkout-target-changed',
+                'checkout-presentation-closed', 'checkout-writer-finished',
+                'deferred-checkout-work-resume'].includes(reason)) {
+                // A transition that may make recovery safe supersedes any
+                // retry timer captured under the older checkout generation.
+                // Otherwise that timer can block a fresh schedule and later
+                // discard itself as stale, leaving a protected projection idle.
+                for (const candidate of candidates) clearRetry(candidate);
+            }
+            const scheduleRetry = (candidate, delay, retryReason) => {
+                const retryKey = recoveryRetryKey(actorHandle, candidate.id, candidate.checkoutAttemptId);
+                if (automaticRecoveryTimersRef.current.has(retryKey)) return;
+                const attempts = automaticRecoveryRetryRef.current.get(retryKey) || 0;
+                if (attempts >= 2) return;
+                automaticRecoveryRetryRef.current.set(retryKey, attempts + 1);
+                const scheduledContext = actorContextIdentity(actorHandle);
+                const scheduledGeneration = checkoutInteractionGenerationRef.current;
+                const timer = setTimeout(() => {
+                    automaticRecoveryTimersRef.current.delete(retryKey);
+                    try {
+                        actorHandle.assertCurrent('pos');
+                    } catch {
+                        automaticRecoveryRetryRef.current.delete(retryKey);
+                        return;
+                    }
+                    const active = useActiveOrders.getState().activeOrders.get(candidate.id);
+                    if (scheduledContext !== actorContextIdentity(actorHandle)
+                        || scheduledGeneration !== checkoutInteractionGenerationRef.current
+                        || !active || active.checkoutAttemptId !== candidate.checkoutAttemptId
+                        || active.isLockedForCheckout !== true) {
+                        automaticRecoveryRetryRef.current.delete(retryKey);
+                        return;
+                    }
+                    void recoverInterruptedCheckouts({ reason: retryReason }).catch(() => {});
+                }, Math.max(0, delay));
+                automaticRecoveryTimersRef.current.set(retryKey, timer);
+            };
+            // Do not reconcile an older locked order while the cashier is
+            // actively presenting or confirming another checkout. Recovery is
+            // retried when that presentation closes or its writer settles.
+            if (processInFlightRef.current
+                || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
+                summary.skipped = candidates.length;
+                return summary;
+            }
+            if (activeCheckoutActionsRef.current.size > 0) {
+                // Selection changes can trigger recovery before an in-flight
+                // lock write has reached Dexie. Re-run after that writer exits.
+                automaticRecoveryPendingRef.current = true;
+                summary.skipped = candidates.length;
+                return summary;
+            }
+            for (const candidate of candidates) {
+                let result;
+                try {
+                    actorHandle.assertCurrent('pos');
+                    const ownedSnapshot = checkoutSnapshotRef.current;
+                    if (ownedSnapshot?.orderId === candidate.id
+                        && ownedSnapshot.checkoutAttemptId === candidate.checkoutAttemptId
+                        && ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) {
+                        summary.skipped += 1;
+                        continue;
+                    }
+                    const current = useActiveOrders.getState().activeOrders.get(candidate.id);
+                    if (!current || current.checkoutAttemptId !== candidate.checkoutAttemptId) {
+                        summary.skipped += 1;
+                        continue;
+                    }
+                    const durable = await db.table(STORES.SALES).get(candidate.id);
+                    actorHandle.assertCurrent('pos');
+                    if (recoveryGeneration !== checkoutInteractionGenerationRef.current) {
+                        summary.skipped += 1;
+                        continue;
+                    }
+                    const durableRelease = await reconcileDurablyReleasedCheckout({
+                        orderId: candidate.id, attemptId: candidate.checkoutAttemptId,
+                        actorHandle, recoveryGeneration
+                    });
+                    if (durableRelease.handled) {
+                        if (durableRelease.success) {
+                            clearRetry(candidate);
+                            summary.recoveredEditable += 1;
+                            publish({ success: true, code: durableRelease.code || 'CHECKOUT_RECOVERED_UNSENT',
+                                orderId: candidate.id, checkoutAttemptId: candidate.checkoutAttemptId,
+                                viewConverged: true, message: durableRelease.message });
+                        } else if (durableRelease.code === 'CHECKOUT_RECOVERY_DEFERRED') {
+                            summary.skipped += 1;
+                        } else {
+                            summary.protected += 1;
+                            publish({ code: durableRelease.code, orderId: candidate.id,
+                                checkoutAttemptId: candidate.checkoutAttemptId });
+                        }
+                        continue;
+                    }
+                    if (!durable || durable.checkoutAttemptId !== candidate.checkoutAttemptId
+                        || durable.isLockedForCheckout !== true) {
+                        summary.protected += 1;
+                        publish({ code: 'CHECKOUT_DURABLE_IN_MEMORY_MISMATCH', orderId: candidate.id,
+                            checkoutAttemptId: candidate.checkoutAttemptId });
+                        continue;
+                    }
+                    result = await verifyLockedCheckout(candidate.id, durable, { automatic: true, recoveryGeneration });
+                    actorHandle.assertCurrent('pos');
+                } catch (error) {
+                    if (String(error?.code || '').startsWith('ACTOR_')) throw error;
+                    if (error?.code === 'CHECKOUT_RECOVERY_DEFERRED') {
+                        summary.skipped += 1;
+                        continue;
+                    }
+                    summary.protected += 1;
+                    publish({ code: error?.code || 'CHECKOUT_RECOVERY_PENDING', orderId: candidate.id,
+                        checkoutAttemptId: candidate.checkoutAttemptId });
+                    scheduleRetry(candidate, 15_000, 'bounded-storage-retry');
+                    continue;
+                }
+                if (result?.code === 'CHECKOUT_RECOVERED_COMMITTED') summary.confirmed += 1;
+                else if (result?.success === true) summary.recoveredEditable += 1;
+                else if (result?.commerciallyParked || useActiveOrders.getState().activeOrders.get(candidate.id)?.checkoutParkedAttemptId === candidate.checkoutAttemptId) summary.parked += 1;
+                else summary.protected += 1;
+                publish({ ...result, orderId: result?.orderId || candidate.id,
+                    checkoutAttemptId: result?.checkoutAttemptId || candidate.checkoutAttemptId });
+
+                const retryable = ['CHECKOUT_RECOVERY_PENDING', 'CHECKOUT_PROCESSING',
+                    'CHECKOUT_PROJECTION_PENDING', 'CHECKOUT_RELEASE_PROJECTION_PENDING'].includes(result?.code);
+                if (retryable) {
+                    let delay = 15_000;
+                    try {
+                        const latest = await db.table(STORES.SALES).get(candidate.id);
+                        const intent = latest?.checkoutFinancialIntentId
+                            ? await db.table(STORES.FINANCIAL_INTENTS).get(latest.checkoutFinancialIntentId) : null;
+                        actorHandle.assertCurrent('pos');
+                        const leaseUntil = Date.parse(intent?.recoveryLeaseUntil || '');
+                        const hasValidLease = Boolean(intent?.recoveryLeaseId && Number.isFinite(leaseUntil)
+                            && leaseUntil > Date.now() && leaseUntil - Date.now() <= 120_000);
+                        if (hasValidLease) delay = leaseUntil - Date.now() + 100;
+                    } catch (error) {
+                        if (String(error?.code || '').startsWith('ACTOR_')) throw error;
+                    }
+                    scheduleRetry(candidate, delay, 'bounded-passive-retry');
+                } else {
+                    clearRetry(candidate);
+                }
+            }
+            return summary;
+        })();
+        automaticRecoveryPromiseRef.current = run;
+        try {
+            return await run;
+        } finally {
+            if (automaticRecoveryPromiseRef.current === run) {
+                automaticRecoveryPromiseRef.current = null;
+                automaticRecoveryContextRef.current = null;
+                if (automaticRecoveryPendingRef.current && activeCheckoutActionsRef.current.size === 0) {
+                    automaticRecoveryPendingRef.current = false;
+                    queueMicrotask(() => {
+                        void recoverInterruptedCheckouts({ reason: 'deferred-checkout-work-resume' }).catch(() => {});
+                    });
+                }
+            }
+        }
+    }, [reconcileDurablyReleasedCheckout, verifyLockedCheckout]);
+
+    recoverInterruptedCheckoutsRef.current = recoverInterruptedCheckouts;
+
+    useEffect(() => () => {
+        if (checkoutWriterResumeTimerRef.current) clearTimeout(checkoutWriterResumeTimerRef.current);
+        for (const timer of automaticRecoveryTimersRef.current.values()) clearTimeout(timer);
+        automaticRecoveryTimersRef.current.clear();
+    }, []);
+
+    useEffect(() => {
+        const onOnline = () => {
+            void recoverInterruptedCheckouts({ reason: 'connectivity-restored' }).catch(() => {});
+        };
+        if (typeof window === 'undefined') return undefined;
+        window.addEventListener('online', onOnline);
+        return () => window.removeEventListener('online', onOnline);
+    }, [recoverInterruptedCheckouts]);
+
+    useEffect(() => {
+        // A recovery owned by this hook is already awaited by the active
+        // verify/recovery path. Its completion must not schedule itself again.
+        // External financial recoveries remain observable unless they are the
+        // same intent promise currently joined by this hook.
+        const relevantWriters = () => {
+            const actor = actorRuntimeController.getState();
+            return getPendingActorOperations().some(operation => {
+                if (operation.actorKey !== actor.actorKey || operation.actorGeneration !== actor.generation
+                    || operation.tenantOpaqueId !== (actor.tenant?.opaqueId || null)) return false;
+                if (operation.label === 'sales.processSale') return true;
+                return operation.label === 'financialIntent.recover'
+                    && operation.activitySource !== 'pos-checkout-recovery'
+                    && !activeCheckoutRecoveryIntentCountsRef.current.has(operation.intentId);
+            });
+        };
+        let writerWasActive = relevantWriters();
+        return subscribeActorOperationalActivity(() => {
+            const writerIsActive = relevantWriters();
+            if (writerWasActive && !writerIsActive) {
+                queueMicrotask(() => {
+                    void recoverInterruptedCheckouts({ reason: 'checkout-writer-finished' }).catch(() => {});
+                });
+            }
+            writerWasActive = writerIsActive;
+        });
+    }, [recoverInterruptedCheckouts]);
+
+    const previousCheckoutModalRef = useRef(modal.activeModal);
+    useEffect(() => {
+        const previous = previousCheckoutModalRef.current;
+        previousCheckoutModalRef.current = modal.activeModal;
+        const checkoutModals = ['payment', 'quickCaja', 'prescription'];
+        if (checkoutModals.includes(previous) && !checkoutModals.includes(modal.activeModal)
+            && !processInFlightRef.current) {
+            queueMicrotask(() => {
+                if (!processInFlightRef.current) {
+                    void recoverInterruptedCheckouts({ reason: 'checkout-presentation-closed' }).catch(() => {});
+                }
+            });
+        }
+    }, [modal.activeModal, recoverInterruptedCheckouts]);
 
     const handleResumeEcommercePrepayment = useCallback(async ({
         expectedOrderId,
         expectedCheckoutAttemptId,
         expectedConversionAttemptId
-    } = {}) => {
+    } = {}, actionContext = null) => {
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         const target = getLiveCheckoutTarget({ expectedOrderId, expectedOrigin: 'ecommerce' });
         if (!target.success) return buildCheckoutTargetChangedResult({ expectedOrigin: 'ecommerce' });
         if (processInFlightRef.current) return { success: false, code: 'CHECKOUT_PROCESSING' };
 
         const order = target.activeOrder;
         const durable = await db.table(STORES.SALES).get(expectedOrderId);
-        let actorHandle;
-        try {
-            actorHandle = actorRuntimeController.capture('pos');
-            actorHandle.assertCurrent('pos');
-        } catch (error) {
-            return handlePosActorAuthorityError(error, 'checkout') || {
-                success: false, code: 'ECOMMERCE_CHECKOUT_OWNER_UNAVAILABLE'
-            };
-        }
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
+        const actorHandle = actionContext?.actorHandle || actorRuntimeController.capture('pos');
+        actorHandle.assertCurrent('pos');
 
         const actorIdentity = actorHandle.actorKey;
         const validatingBeforeModal = order.ecommerceConversionStatus === 'validating'
@@ -1598,6 +2316,10 @@ export function usePosCheckout({
             if (checkoutSnapshotRef.current === snapshot) checkoutSnapshotRef.current = null;
             return { success: false, code: 'CHECKOUT_PREPAYMENT_UNVERIFIED' };
         }
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            if (checkoutSnapshotRef.current === snapshot) checkoutSnapshotRef.current = null;
+            return buildObsoleteCheckoutActionResult(actionContext);
+        }
         setCheckoutPresentation({ ...snapshot.presentationOwner, phase: 'preparing' });
         if (typeof mobileCart.closeCartForModalTransition === 'function') {
             mobileCart.closeCartForModalTransition();
@@ -1606,12 +2328,55 @@ export function usePosCheckout({
         }
         modal.openModal('payment');
         return { success: true, resumed: true, orderId: expectedOrderId, checkoutAttemptId: expectedCheckoutAttemptId };
-    }, [canPresentPrepayment, getLiveCheckoutTarget, mobileCart, modal]);
+    }, [canPresentPrepayment, checkoutActivityContextIsCurrent, getLiveCheckoutTarget, mobileCart, modal]);
 
     const handleInitiateCheckout = useCallback(async ({
         expectedOrderId = null,
         expectedOrigin = null
-    } = {}) => {
+    } = {}, actionContext = null) => {
+        const deferRecoveryForAcquiredLock = () => {
+            automaticRecoveryPendingRef.current = true;
+            if (activeCheckoutActionsRef.current.size === 0 && !automaticRecoveryPromiseRef.current) {
+                automaticRecoveryPendingRef.current = false;
+                queueMicrotask(() => {
+                    void recoverInterruptedCheckoutsRef.current?.({ reason: 'deferred-checkout-work-resume' }).catch(() => {});
+                });
+            }
+        };
+        const releaseObsoleteAcquiredLock = async checkoutAttemptId => {
+            clearOwnedPresentation(presentationOwner);
+            try {
+                const released = await useActiveOrders.getState().unlockOrder(activeOrderId, {
+                    expectedAttemptId: checkoutAttemptId,
+                    expectedActorHandle: presentationActor
+                });
+                if (released?.success !== true) deferRecoveryForAcquiredLock();
+                return released;
+            } catch {
+                deferRecoveryForAcquiredLock();
+                return { success: false, code: 'CHECKOUT_RECOVERY_PENDING' };
+            }
+        };
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            return buildObsoleteCheckoutActionResult(actionContext);
+        }
+        const verifyForAction = async (targetOrderId, durable) => {
+            const ownerContextCurrent = verified => checkoutActionOwnerContextIsCurrent(actionContext, {
+                allowClearedSnapshot: true,
+                allowCompletedOrderCleared: verified?.success === true
+                    && verified?.viewConverged === true
+                    && verified?.orderId === actionContext?.orderId
+                    && verified?.checkoutAttemptId === actionContext?.checkoutAttemptId
+            });
+            try {
+                const verified = await verifyLockedCheckout(targetOrderId, durable);
+                return ownerContextCurrent(verified)
+                    ? verified : buildObsoleteCheckoutActionResult(actionContext);
+            } catch (error) {
+                if (!ownerContextCurrent()) return buildObsoleteCheckoutActionResult(actionContext);
+                throw error;
+            }
+        };
         const initialTarget = getLiveCheckoutTarget({ expectedOrderId, expectedOrigin });
         if (!initialTarget.success) {
             return buildCheckoutTargetChangedResult({ expectedOrigin });
@@ -1628,9 +2393,35 @@ export function usePosCheckout({
             showMessageModal('El almacenamiento local no está disponible. El cobro sigue pendiente. Restablece el acceso y vuelve a verificarlo sin repetir el pago.', null, { type: 'warning' });
             return { success: false, code: 'CHECKOUT_RECOVERY_STORAGE_UNAVAILABLE' };
         }
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            return buildObsoleteCheckoutActionResult(actionContext);
+        }
+        const activeAttempt = useActiveOrders.getState().activeOrders.get(activeOrderId)?.checkoutAttemptId;
+        if (activeAttempt) {
+            const released = await reconcileDurablyReleasedCheckout({
+                orderId: activeOrderId, attemptId: activeAttempt,
+                actorHandle: actionContext?.actorHandle || actorRuntimeController.capture('pos'),
+                recoveryGeneration: checkoutInteractionGenerationRef.current
+            });
+            const releaseContextCurrent = released.success
+                ? checkoutActionOwnerContextIsCurrent(actionContext)
+                : checkoutActivityContextIsCurrent(actionContext);
+            if (!releaseContextCurrent) return buildObsoleteCheckoutActionResult(actionContext);
+            if (released.handled) {
+                if (released.success) {
+                    const message = released.message || releasedCheckoutOutcome(null).message;
+                    showMessageModal(message, null, { type: released.reason ? 'warning' : 'success' });
+                    return { success: true, code: released.code || 'CHECKOUT_RECOVERED_UNSENT', orderId: activeOrderId,
+                        checkoutAttemptId: activeAttempt, viewConverged: true, message };
+                }
+                return { success: false, code: 'CHECKOUT_RELEASE_PROJECTION_PENDING', orderId: activeOrderId,
+                    checkoutAttemptId: activeAttempt, durableReleased: true,
+                    message: 'La liberación durable está acreditada; la vista del pedido sigue protegida mientras se verifica su correspondencia.' };
+            }
+        }
         if (durableOrder?.checkoutFinancialIntentId || durableOrder?.checkoutFinancialIdempotencyKey
             || (durableOrder?.status === 'closed' && durableOrder.localCommitBinding)) {
-            return verifyLockedCheckout(activeOrderId, durableOrder);
+            return verifyForAction(activeOrderId, durableOrder);
         }
         if (!checkoutSnapshotRef.current) {
             const recovered = recoverPrepaymentCheckout(activeOrderId);
@@ -1643,6 +2434,13 @@ export function usePosCheckout({
                     persisted?.checkoutActorGeneration !== recovered.recoveryHandle.generation) {
                     return buildStaleCheckoutAttemptResult();
                 }
+                const relatedIntents = await checkoutIntentsForOrder(
+                    db.table(STORES.FINANCIAL_INTENTS), activeOrderId, persisted, recovered.recoveryHandle
+                );
+                if (!checkoutActivityContextIsCurrent(actionContext)) {
+                    return buildObsoleteCheckoutActionResult(actionContext);
+                }
+                if (relatedIntents.length > 0) return verifyForAction(activeOrderId, persisted);
                 checkoutSnapshotRef.current = recovered;
                 modal.openModal('payment');
                 showMessageModal('El cobro anterior sigue pendiente. Cierra el modal para cancelar ese intento antes de iniciar otro.',
@@ -1657,7 +2455,7 @@ export function usePosCheckout({
         if ((!checkoutSnapshotRef.current || checkoutSnapshotRef.current.localCommitUncertain || durableOrder?.checkoutFinancialIntentId)
             && (durableOrder?.isLockedForCheckout || activeOrder?.isLockedForCheckout
                 || (durableOrder?.checkoutAttemptId && durableOrder?.checkoutSaleTimestamp))) {
-            return verifyLockedCheckout(activeOrderId, durableOrder);
+            return verifyForAction(activeOrderId, durableOrder);
         }
         const terminalOrder = [activeOrder, durableOrder].find(isRestaurantCloudTableTerminal);
         if (terminalOrder) {
@@ -1718,7 +2516,8 @@ export function usePosCheckout({
 
         const afterPrepareTargetError = await revalidateCheckoutTarget({
             expectedOrderId: activeOrderId,
-            expectedOrigin: checkoutOrigin
+            expectedOrigin: checkoutOrigin,
+            actionContext
         });
         if (afterPrepareTargetError) return afterPrepareTargetError;
 
@@ -1728,7 +2527,8 @@ export function usePosCheckout({
 
         const afterGuardTargetError = await revalidateCheckoutTarget({
             expectedOrderId: activeOrderId,
-            expectedOrigin: checkoutOrigin
+            expectedOrigin: checkoutOrigin,
+            actionContext
         });
         if (afterGuardTargetError) return afterGuardTargetError;
 
@@ -1768,7 +2568,8 @@ export function usePosCheckout({
 
             const afterKitchenTargetError = await revalidateCheckoutTarget({
                 expectedOrderId: activeOrderId,
-                expectedOrigin: checkoutOrigin
+                expectedOrigin: checkoutOrigin,
+                actionContext
             });
             if (afterKitchenTargetError) return afterKitchenTargetError;
 
@@ -1784,7 +2585,8 @@ export function usePosCheckout({
 
                 const afterSaveTargetError = await revalidateCheckoutTarget({
                     expectedOrderId: activeOrderId,
-                    expectedOrigin: checkoutOrigin
+                    expectedOrigin: checkoutOrigin,
+                    actionContext
                 });
                 if (afterSaveTargetError) return afterSaveTargetError;
 
@@ -1800,7 +2602,8 @@ export function usePosCheckout({
                 const persistedSale = await db.table(STORES.SALES).get(activeOrderId);
                 const afterDexieTargetError = await revalidateCheckoutTarget({
                     expectedOrderId: activeOrderId,
-                    expectedOrigin: checkoutOrigin
+                    expectedOrigin: checkoutOrigin,
+                    actionContext
                 });
                 if (afterDexieTargetError) return afterDexieTargetError;
 
@@ -1820,7 +2623,8 @@ export function usePosCheckout({
 
         const beforeLockTargetError = await revalidateCheckoutTarget({
             expectedOrderId: activeOrderId,
-            expectedOrigin: checkoutOrigin
+            expectedOrigin: checkoutOrigin,
+            actionContext
         });
         if (beforeLockTargetError) return beforeLockTargetError;
 
@@ -1841,16 +2645,40 @@ export function usePosCheckout({
         }
 
         const checkoutAttemptId = createCheckoutAttemptId();
-        const presentationActor = actorRuntimeController.capture('pos');
+        const presentationActor = actionContext?.actorHandle || actorRuntimeController.capture('pos');
+        presentationActor.assertCurrent('pos');
         const presentationOwner = presentationOwnerFor(activeOrderId, checkoutAttemptId, presentationActor);
         setCheckoutPresentation({ ...presentationOwner, phase: 'preparing' });
         let preparationComplete = false;
         try {
-        const lockResult = await useActiveOrders.getState().lockOrderForCheckout(activeOrderId, { checkoutAttemptId });
+        let lockResult;
+        try {
+            lockResult = await useActiveOrders.getState().lockOrderForCheckout(activeOrderId, {
+                checkoutAttemptId, actorHandle: presentationActor
+            });
+        } catch (error) {
+            if (error?.details?.checkoutLockAcquired === true && error?.details?.orderId === activeOrderId) {
+                deferRecoveryForAcquiredLock();
+            }
+            if (!checkoutActivityContextIsCurrent(actionContext)) {
+                clearOwnedPresentation(presentationOwner);
+                return buildObsoleteCheckoutActionResult(actionContext);
+            }
+            throw error;
+        }
         if (!lockResult.success) {
+            if (!checkoutActivityContextIsCurrent(actionContext)) {
+                clearOwnedPresentation(presentationOwner);
+                return buildObsoleteCheckoutActionResult(actionContext);
+            }
             clearOwnedPresentation(presentationOwner);
             showMessageModal(`⚠️ No se puede iniciar el cobro: ${lockResult.reason}`, null, { type: 'warning' });
             return lockResult;
+        }
+        if (actionContext) actionContext.checkoutAttemptId = checkoutAttemptId;
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            await releaseObsoleteAcquiredLock(checkoutAttemptId);
+            return buildObsoleteCheckoutActionResult(actionContext);
         }
 
         const afterLockTarget = getLiveCheckoutTarget({
@@ -1858,13 +2686,17 @@ export function usePosCheckout({
             expectedOrigin: checkoutOrigin
         });
         if (!afterLockTarget.success) {
-            await useActiveOrders.getState().unlockOrder(activeOrderId, { expectedAttemptId: checkoutAttemptId });
+            await releaseObsoleteAcquiredLock(checkoutAttemptId);
             return buildCheckoutTargetChangedResult({ expectedOrigin: checkoutOrigin });
         }
 
         const ownershipResult = await persistCheckoutAttemptOwnership(activeOrderId, checkoutAttemptId);
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            await releaseObsoleteAcquiredLock(checkoutAttemptId);
+            return buildObsoleteCheckoutActionResult(actionContext);
+        }
         if (!ownershipResult.success) {
-            await useActiveOrders.getState().unlockOrder(activeOrderId, { expectedAttemptId: checkoutAttemptId });
+            await releaseObsoleteAcquiredLock(checkoutAttemptId);
             showMessageModal(
                 'No se pudo asegurar la propiedad del cobro. Intenta nuevamente.',
                 null,
@@ -1910,7 +2742,8 @@ export function usePosCheckout({
             expectedOrderId: activeOrderId,
             expectedOrigin: checkoutOrigin,
             snapshot,
-            releaseOwnedLock: true
+            releaseOwnedLock: true,
+            actionContext
         });
         if (afterOwnershipTargetError) return afterOwnershipTargetError;
 
@@ -1953,7 +2786,8 @@ export function usePosCheckout({
             expectedOrderId: activeOrderId,
             expectedOrigin: checkoutOrigin,
             snapshot,
-            releaseOwnedLock: true
+            releaseOwnedLock: true,
+            actionContext
         });
         if (afterFefoTargetError) return afterFefoTargetError;
 
@@ -1977,7 +2811,7 @@ export function usePosCheckout({
         try {
             const ids = [...new Set(lockedItemsToProcess.map(item => item.parentId || item.productId || item.id).filter(Boolean))];
             selectedProducts = (await db.table(STORES.MENU).bulkGet(ids)).filter(Boolean);
-        } catch (error) {
+        } catch {
             await invalidateCheckoutSnapshot(snapshot, { releaseLock: true, reason: 'pharmacy_catalog_unavailable' });
             showMessageModal('No se pudo verificar el catálogo para el cobro. Intenta de nuevo.', null, { type: 'warning' });
             return { success: false, code: 'CHECKOUT_CATALOG_UNAVAILABLE' };
@@ -1992,7 +2826,8 @@ export function usePosCheckout({
             expectedOrderId: activeOrderId,
             expectedOrigin: checkoutOrigin,
             snapshot,
-            releaseOwnedLock: true
+            releaseOwnedLock: true,
+            actionContext
         });
         if (beforeModalTargetError) return beforeModalTargetError;
 
@@ -2039,8 +2874,9 @@ export function usePosCheckout({
         }
     }, [
         blockEcommerceCheckoutEffect,
+        checkoutActivityContextIsCurrent,
+    checkoutActionOwnerContextIsCurrent,
         clearOwnedPresentation,
-        features?.hasLabFields,
         features?.hasTables,
         getLiveCheckoutTarget,
         invalidateCheckoutSnapshot,
@@ -2053,10 +2889,12 @@ export function usePosCheckout({
         prescription,
         releaseCheckoutSnapshotLock,
         revalidateCheckoutTarget,
+        reconcileDurablyReleasedCheckout,
         verifyLockedCheckout
     ]);
 
-    const handleProcessOrder = useCallback(async (paymentData, forceSale = false, partialAuthorization = null, expectedOwner = null) => {
+    const handleProcessOrder = useCallback(async (paymentData, forceSale = false, partialAuthorization = null, expectedOwner = null, actionContext = null) => {
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         const snapshot = checkoutSnapshotRef.current;
         if (expectedOwner && !ownsCheckoutSnapshot({
             snapshot,
@@ -2067,10 +2905,12 @@ export function usePosCheckout({
         if (snapshot?.localCommitUncertain) {
             return { success: false, code: snapshot.commitUncertainCode, retryable: false };
         }
-        const initialSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+        const initialSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         if (initialSnapshotError) return initialSnapshotError;
 
         const durableOrder = await db.table(STORES.SALES).get(snapshot?.orderId);
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         if (isRestaurantCloudTableTerminal(durableOrder)) {
             const blocked = restaurantCloudTableTerminalBlockedResult(durableOrder);
             showMessageModal(blocked.message, null, { type: 'warning' });
@@ -2094,6 +2934,7 @@ export function usePosCheckout({
         }
 
         const isSessionValid = await verifySessionIntegrity(CHECKOUT_INTEGRITY_OPTIONS);
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         if (!isSessionValid) {
             const integrityFailure = useAppStore.getState().lastIntegrityFailure;
             const failureCode = integrityFailure?.code || 'SESSION_INVALID';
@@ -2111,7 +2952,8 @@ export function usePosCheckout({
             return { success: false, code: failureCode, message: failureMessage };
         }
 
-        const afterSessionSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+        const afterSessionSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         if (afterSessionSnapshotError) return afterSessionSnapshotError;
 
         if (normalizePaymentMethod(paymentData.paymentMethod) === 'credit') {
@@ -2188,20 +3030,23 @@ export function usePosCheckout({
 
         let cashSessionForSale = null;
         if (requiresOpenCashSession) {
-            const beforeCajaSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+            const beforeCajaSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+            if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
             if (beforeCajaSnapshotError) return beforeCajaSnapshotError;
 
             try {
                 const ensuredCashSession = await asegurarCajaAbierta?.({
                     requireExplicitOpening: snapshot.origin === 'ecommerce'
                 });
+                if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
                 if (!hasOpenCashSession(ensuredCashSession)) throw buildCashNeedsOpeningError();
                 cashSessionForSale = ensuredCashSession;
             } catch (cashError) {
                 const authorityResult = handlePosActorAuthorityError(cashError, 'checkout');
                 if (authorityResult) return authorityResult;
                 if (cashError?.code === 'CAJA_NEEDS_OPENING') {
-                    const beforeQuickCajaSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+                    const beforeQuickCajaSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+                    if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
                     if (beforeQuickCajaSnapshotError) return beforeQuickCajaSnapshotError;
 
                     const closeResult = closeModalIfOwned('payment', snapshot);
@@ -2243,11 +3088,13 @@ export function usePosCheckout({
                 return { success: false, code: cashError?.code || 'CAJA_VALIDATION_FAILED' };
             }
 
-            const afterCajaSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+            const afterCajaSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+            if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
             if (afterCajaSnapshotError) return afterCajaSnapshotError;
         }
 
-        const beforeSaleSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+        const beforeSaleSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         if (beforeSaleSnapshotError) return beforeSaleSnapshotError;
 
         let isSuccess = false;
@@ -2276,7 +3123,9 @@ export function usePosCheckout({
 
         try {
             const { processSale } = await import('../../services/salesService');
-            const finalSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+            if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
+            const finalSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
+            if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
             if (finalSnapshotError) return finalSnapshotError;
 
             // Independent of ignoreStock / Sí, Vender Igual.
@@ -2304,6 +3153,7 @@ export function usePosCheckout({
                 checkoutAttemptId: snapshot.checkoutAttemptId,
                 candidateTimestamp: snapshot.saleTimestamp
             });
+            if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
             if (!timestampResult.success) return snapshot.origin === 'ecommerce'
                 ? { ...timestampResult, preDispatchPreconditionFailed: true }
                 : timestampResult;
@@ -2338,6 +3188,7 @@ export function usePosCheckout({
             if (result?.success !== true && snapshot.origin === 'ecommerce') {
                 result = await preserveDispatchedEcommerceFinancialAttempt(snapshot, result);
             }
+            if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
 
             if (result?.success === false && result.code !== 'LOCAL_COMMIT_UNCERTAIN'
                 && await parkCurrentFailure(result)) {
@@ -2533,7 +3384,7 @@ export function usePosCheckout({
                     result.message,
                     async () => {
                         try {
-                            const snapshotError = await validateLiveCheckoutSnapshot(snapshot);
+                            const snapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
                             if (snapshotError) return snapshotError;
 
                             if (snapshot.lockOwnedByCheckout !== true || snapshot.lockReleased === true) {
@@ -2584,7 +3435,8 @@ export function usePosCheckout({
             showMessageModal(`Error inesperado: ${error.message}`);
             return { success: false, message: error.message };
         } finally {
-            if (!isSuccess && !isStockWarning && !snapshot.localCommitUncertain) {
+            if (!isSuccess && !isStockWarning && !snapshot.localCommitUncertain
+                && checkoutActivityContextIsCurrent(actionContext)) {
                 const releaseResult = await releaseCheckoutSnapshotLock(snapshot, {
                     reason: 'process_failed',
                     expectedOrderId: snapshot.orderId,
@@ -2618,14 +3470,19 @@ export function usePosCheckout({
         prescription,
         releaseCheckoutSnapshotLock,
         validateLiveCheckoutSnapshot,
-        verifySessionIntegrity
+        verifySessionIntegrity,
+        checkoutActivityContextIsCurrent
     ]);
 
-    const preparePaymentCashSession = useCallback(async (paymentData, expectedOwner = null) => {
+    const preparePaymentCashSession = useCallback(async (paymentData, expectedOwner = null, actionContext = null) => {
         const { prepareEcommercePaymentCashSession } = await import('./ecommercePaymentCashPreflight');
+        if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
         return prepareEcommercePaymentCashSession({
             paymentData,
             expectedOwner,
+            actionContext,
+            isActionCurrent: () => checkoutActivityContextIsCurrent(actionContext),
+            buildObsoleteResult: () => buildObsoleteCheckoutActionResult(actionContext),
             getSnapshot: () => checkoutSnapshotRef.current,
             validateLiveCheckoutSnapshot,
             verifySessionIntegrity,
@@ -2647,16 +3504,37 @@ export function usePosCheckout({
         closeModalIfOwned,
         modal,
         validateLiveCheckoutSnapshot,
-        verifySessionIntegrity
+        verifySessionIntegrity,
+        checkoutActivityContextIsCurrent
     ]);
 
-    const safePreparePaymentCashSession = useCallback((...args) => (
-        runPosCheckoutOperation(preparePaymentCashSession, ...args)
-    ), [preparePaymentCashSession]);
+    const safePreparePaymentCashSession = useCallback((...args) => {
+        const snapshot = checkoutSnapshotRef.current;
+        const owner = args[1] || {};
+        return runCheckoutActivity(preparePaymentCashSession, args, {
+            expectedOrderId: owner.expectedOrderId || snapshot?.orderId,
+            expectedCheckoutAttemptId: owner.expectedCheckoutAttemptId || snapshot?.checkoutAttemptId,
+            expectedOrigin: snapshot?.origin,
+            presentationSnapshot: snapshot
+        });
+    }, [preparePaymentCashSession, runCheckoutActivity]);
 
     const safeHandleProcessOrder = useCallback(async (...args) => {
         if (processInFlightRef.current) return { success: false, code: 'CHECKOUT_PROCESSING' };
         const snapshot = checkoutSnapshotRef.current;
+        let actionContext;
+        try {
+            actionContext = captureCheckoutActivityContext(args, {
+                expectedOrderId: snapshot?.orderId,
+                expectedCheckoutAttemptId: snapshot?.checkoutAttemptId,
+                expectedOrigin: snapshot?.origin,
+                presentationSnapshot: snapshot
+            });
+        } catch (error) {
+            return handlePosActorAuthorityError(error, 'checkout') || buildObsoleteCheckoutActionResult(null);
+        }
+        checkoutInteractionGenerationRef.current += 1;
+        actionContext.interactionGeneration = checkoutInteractionGenerationRef.current;
         const expectedOwner = args[3];
         const owner = snapshot?.presentationOwner;
         const matchesExpectedOwner = !expectedOwner || ownsCheckoutSnapshot({
@@ -2679,36 +3557,66 @@ export function usePosCheckout({
         }
         let result;
         try {
-            result = await runPosCheckoutOperation(handleProcessOrder, ...args);
+            const pendingMutation = recoveryMutationPromiseRef.current;
+            if (pendingMutation) await pendingMutation;
+            if (!checkoutActivityContextIsCurrent(actionContext)) return buildObsoleteCheckoutActionResult(actionContext);
+            result = await runPosCheckoutOperation(handleProcessOrder,
+                args[0], args[1] ?? false, args[2] ?? null, args[3] ?? null, actionContext);
             return result;
         }
         finally {
             processInFlightRef.current = false;
-            if (matchesExpectedOwner && owner) {
+            if (matchesExpectedOwner && owner && checkoutActivityContextIsCurrent(actionContext)) {
                 if (result?.code === 'CAJA_NEEDS_OPENING' && await canPresentPrepayment(snapshot)) {
-                    setCheckoutPresentation(current => samePresentationOwner(current, owner) && current.phase === 'validating'
-                        ? { ...current, phase: 'quickCaja' } : current);
+                    if (checkoutActivityContextIsCurrent(actionContext)) {
+                        setCheckoutPresentation(current => samePresentationOwner(current, owner) && current.phase === 'validating'
+                            ? { ...current, phase: 'quickCaja' } : current);
+                    }
                 } else {
                     clearOwnedPresentation(owner);
                 }
+            } else if (matchesExpectedOwner && owner) {
+                clearOwnedPresentation(owner);
             }
+            // A successful writer may close its payment modal while this
+            // operation is still marked in flight. The modal transition then
+            // correctly defers recovery, so retry once the UI has committed
+            // the close and the writer fence has dropped.
+            if (checkoutWriterResumeTimerRef.current) clearTimeout(checkoutWriterResumeTimerRef.current);
+            checkoutWriterResumeTimerRef.current = setTimeout(() => {
+                checkoutWriterResumeTimerRef.current = null;
+                try { actionContext.actorHandle.assertCurrent('pos'); } catch { return; }
+                if (processInFlightRef.current
+                    || ['payment', 'quickCaja', 'prescription'].includes(activeModalRef.current)) return;
+                void recoverInterruptedCheckoutsRef.current?.({ reason: 'checkout-writer-finished' }).catch(() => {});
+            }, 0);
         }
-    }, [canPresentPrepayment, clearOwnedPresentation, handleProcessOrder]);
+    }, [canPresentPrepayment, captureCheckoutActivityContext, checkoutActivityContextIsCurrent,
+        clearOwnedPresentation, handleProcessOrder]);
     useEffect(() => {
         handleProcessOrderRef.current = safeHandleProcessOrder;
     }, [safeHandleProcessOrder]);
 
-    const handleQuickCajaSubmit = useCallback(async (openingData, expectedOwner, verifyReservation) => {
-        const snapshot = checkoutSnapshotRef.current;
+    const handleQuickCajaSubmit = useCallback(async (openingData, expectedOwner, verifyReservation, actionContext = null) => {
+        const snapshot = actionContext?.presentationSnapshot || checkoutSnapshotRef.current;
         if (expectedOwner && !ownsCheckoutSnapshot({ snapshot, ...expectedOwner })) {
             return buildStaleCheckoutAttemptResult();
+        }
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            return { success: false, ignored: true, staleAttempt: true, code: 'CHECKOUT_ACTION_OBSOLETE',
+                orderId: actionContext?.orderId || snapshot?.orderId || null,
+                checkoutAttemptId: actionContext?.checkoutAttemptId || snapshot?.checkoutAttemptId || null };
         }
 
         const isQuickCaja = () => [undefined, 'quickCaja'].includes(activeModalRef.current);
         if (!isQuickCaja()) return buildStaleCheckoutAttemptResult();
-        const initialSnapshotError = await validateLiveCheckoutSnapshot(snapshot);
+        const initialSnapshotError = await validateLiveCheckoutSnapshot(snapshot, actionContext);
         if (initialSnapshotError) return initialSnapshotError;
         snapshot.presentationHandle.assertCurrent('pos');
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            return { success: false, ignored: true, staleAttempt: true, code: 'CHECKOUT_ACTION_OBSOLETE',
+                orderId: snapshot.orderId, checkoutAttemptId: snapshot.checkoutAttemptId };
+        }
         if (snapshot.origin === 'ecommerce' && snapshot.ecommerceContextIdentity !== getEcommercePosContextIdentity()) {
             return buildStaleCheckoutAttemptResult();
         }
@@ -2716,6 +3624,11 @@ export function usePosCheckout({
         const opened = await abrirCaja(openingData);
         if (opened !== true && (opened?.success !== true || opened.ignored || opened.staleAttempt)) {
             return opened ?? false;
+        }
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            return { success: false, ignored: true, staleAttempt: true, cashOpened: true,
+                code: 'CHECKOUT_ACTION_OBSOLETE', orderId: snapshot.orderId,
+                checkoutAttemptId: snapshot.checkoutAttemptId };
         }
 
         const leaveForRecovery = (code) => {
@@ -2736,6 +3649,11 @@ export function usePosCheckout({
         try {
             snapshot.presentationHandle.assertCurrent('pos');
             const session = await asegurarCajaAbierta?.({ requireExplicitOpening: snapshot.origin === 'ecommerce' });
+            if (!checkoutActivityContextIsCurrent(actionContext)) {
+                return { success: false, ignored: true, staleAttempt: true, cashOpened: true,
+                    code: 'CHECKOUT_ACTION_OBSOLETE', orderId: snapshot.orderId,
+                    checkoutAttemptId: snapshot.checkoutAttemptId };
+            }
             if (!hasOpenCashSession(session)) throw buildCashNeedsOpeningError();
             if (verifyReservation && !await verifyReservation()) {
                 return leaveForRecovery('ECOMMERCE_PREPAYMENT_RESERVATION_UNVERIFIED');
@@ -2746,6 +3664,11 @@ export function usePosCheckout({
         }
 
         const prepaymentVerified = await canPresentPrepayment(snapshot);
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            return { success: false, ignored: true, staleAttempt: true, cashOpened: true,
+                code: 'CHECKOUT_ACTION_OBSOLETE', orderId: snapshot.orderId,
+                checkoutAttemptId: snapshot.checkoutAttemptId };
+        }
         const active = useActiveOrders.getState().activeOrders.get(snapshot.orderId);
         if (!prepaymentVerified || !isQuickCaja() || isEcommercePosEffectBlocked(active)
             || (snapshot.origin === 'ecommerce' && snapshot.ecommerceContextIdentity !== getEcommercePosContextIdentity())) {
@@ -2754,6 +3677,11 @@ export function usePosCheckout({
 
         const closeResult = closeModalIfOwned('quickCaja', snapshot);
         if (closeResult.staleAttempt) return leaveForRecovery(closeResult.code);
+        if (!checkoutActivityContextIsCurrent(actionContext)) {
+            return { success: false, ignored: true, staleAttempt: true, cashOpened: true,
+                code: 'CHECKOUT_ACTION_OBSOLETE', orderId: snapshot.orderId,
+                checkoutAttemptId: snapshot.checkoutAttemptId };
+        }
         setCheckoutPresentation(current => samePresentationOwner(current, snapshot.presentationOwner)
             ? { ...current, phase: 'preparing' } : current);
         modal.openModal('payment');
@@ -2766,21 +3694,30 @@ export function usePosCheckout({
         closeModalIfOwned,
         currentSnapshotIsOwned,
         modal,
-        validateLiveCheckoutSnapshot
+        validateLiveCheckoutSnapshot,
+        checkoutActivityContextIsCurrent
     ]);
 
-    const safeInitiateCheckout = useCallback((...args) => runPosCheckoutOperation(handleInitiateCheckout, ...args), [handleInitiateCheckout]);
-    const safeResumeEcommercePrepayment = useCallback((...args) => runPosCheckoutOperation(handleResumeEcommercePrepayment, ...args), [handleResumeEcommercePrepayment]);
-    const safePaymentModalClose = useCallback((...args) => runPosCheckoutOperation(handlePaymentModalClose, ...args), [handlePaymentModalClose]);
-    const safeQuickCajaClose = useCallback((...args) => runPosCheckoutOperation(handleQuickCajaClose, ...args), [handleQuickCajaClose]);
+    const safeInitiateCheckout = useCallback((...args) => runCheckoutActivity(handleInitiateCheckout,
+        args.length ? args : [{}]), [handleInitiateCheckout, runCheckoutActivity]);
+    const safeResumeEcommercePrepayment = useCallback((...args) => runCheckoutActivity(handleResumeEcommercePrepayment,
+        args.length ? args : [{}]), [handleResumeEcommercePrepayment, runCheckoutActivity]);
+    const safePaymentModalClose = useCallback((...args) => runCheckoutActivity(handlePaymentModalClose,
+        args.length ? args : [{}]), [handlePaymentModalClose, runCheckoutActivity]);
+    const safeQuickCajaClose = useCallback((...args) => runCheckoutActivity(handleQuickCajaClose,
+        args.length ? args : [{}]), [handleQuickCajaClose, runCheckoutActivity]);
     const safeQuickCajaSubmit = useCallback((openingData, owner, verifyReservation) => {
         const snapshot = checkoutSnapshotRef.current;
         if (owner && !ownsCheckoutSnapshot({ snapshot, ...owner })) return buildStaleCheckoutAttemptResult();
         if (cashOpeningRef.current) return { success: false, code: 'CASH_OPENING_IN_PROGRESS' };
-        const opening = runPosCheckoutOperation(handleQuickCajaSubmit, openingData, owner, verifyReservation);
+        const opening = runCheckoutActivity(handleQuickCajaSubmit, [openingData, owner, verifyReservation], {
+            expectedOrderId: owner?.expectedOrderId || snapshot?.orderId,
+            expectedCheckoutAttemptId: owner?.expectedCheckoutAttemptId || snapshot?.checkoutAttemptId,
+            presentationSnapshot: snapshot
+        });
         cashOpeningRef.current = opening;
         return opening.finally(() => { cashOpeningRef.current = null; });
-    }, [handleQuickCajaSubmit]);
+    }, [handleQuickCajaSubmit, runCheckoutActivity]);
 
     const paymentSnapshot = modal.activeModal === 'payment' ? checkoutSnapshotRef.current : null;
     const getCheckoutModalOwner = () => {
@@ -2847,6 +3784,7 @@ export function usePosCheckout({
         getPaymentModalOwner,
         getCheckoutModalOwner,
         isCurrentPrescriptionAttempt,
+        recoverInterruptedCheckouts,
         handleInitiateCheckout: safeInitiateCheckout,
         resumeEcommercePrepayment: safeResumeEcommercePrepayment,
         handleProcessOrder: safeHandleProcessOrder,

@@ -41,6 +41,8 @@ const toPendingSnapshot = (operation) => Object.freeze({
   actorGeneration: operation.handle.generation,
   tenantOpaqueId: operation.handle.tenant?.opaqueId || null,
   tenantGeneration: operation.handle.tenant?.generation ?? null,
+  ...(operation.activitySource ? { activitySource: operation.activitySource } : {}),
+  ...(operation.intentId ? { intentId: operation.intentId } : {}),
   startedAt: operation.startedAt
 });
 
@@ -301,7 +303,8 @@ export const runTrackedActorOperationWithHandle = async (
   handle,
   label,
   operation,
-  permission = null
+  permission = null,
+  activityMetadata = null
 ) => {
   if (!handle || typeof handle.assertCurrent !== 'function' || typeof operation !== 'function') {
     throw new ActorRuntimeError(ACTOR_RUNTIME_ERROR_CODES.CONTEXT_STALE);
@@ -312,6 +315,8 @@ export const runTrackedActorOperationWithHandle = async (
     id,
     label: label || 'actor-operation',
     handle,
+    activitySource: activityMetadata?.activitySource || null,
+    intentId: activityMetadata?.intentId || null,
     startedAt: new Date().toISOString()
   });
   notifyActorOperationalActivity();

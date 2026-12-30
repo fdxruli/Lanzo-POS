@@ -25,6 +25,10 @@ import {
 } from './financialCanonicalV1';
 import { retryExistingFinancialIntentExplicitly } from './financialIntentRecovery';
 import {
+  runCheckoutProjectionWithAdmission,
+  CHECKOUT_PROJECTION_DEFERRED_PREFIX
+} from './checkoutProjectionAdmission';
+import {
   getFinancialTimeoutMs,
   withFinancialTimeout
 } from './financialTimeout';
@@ -791,6 +795,52 @@ const assertSuppliedProjectionLease = async ({ intentId, actorHandle, recoveryLe
   return row;
 };
 
+const createProjectionLeaseProof = ({ intent, actorHandle, recoveryLeaseId }) => {
+  const orderId = intent?.requestPayload?.sale?.local_sale_id
+    || intent?.canonicalRequest?.sale?.local_sale_id
+    || null;
+  const proof = {
+    intentId: intent.id,
+    leaseId: recoveryLeaseId,
+    orderId,
+    requestHash: intent.requestHash,
+    idempotencyKey: intent.idempotencyKey,
+    operationType: intent.operationType,
+    response: canonicalJsonV1(intent.responsePayload),
+    assertIntentCurrent: row => {
+      actorHandle.assertCurrent?.('pos');
+      if (!row) throw new Error(LEASE_LOST);
+      assertFinancialIntentRecoveryAuthority(row, actorHandle, {
+        allowLegacyNullDevice: projectionStatusNeedsWork(row)
+      });
+      const sameEvidence = row.id === intent.id
+        && row.status === COMPLETED
+        && [FINANCIAL_PROJECTION_STATUS.PENDING, FINANCIAL_PROJECTION_STATUS.FAILED].includes(row.projectionStatus)
+        && row.requestHash === intent.requestHash
+        && row.idempotencyKey === intent.idempotencyKey
+        && row.operationType === intent.operationType
+        && canonicalJsonV1(row.requestPayload) === canonicalJsonV1(intent.requestPayload)
+        && canonicalJsonV1(row.canonicalRequest) === canonicalJsonV1(intent.canonicalRequest)
+        && canonicalJsonV1(row.responsePayload) === proof.response;
+      if (!sameEvidence || row.recoveryLeaseId !== recoveryLeaseId) {
+        const error = new Error(row.recoveryLeaseId && row.recoveryLeaseId !== recoveryLeaseId
+          ? LEASE_HELD : LEASE_LOST);
+        error.code = error.message;
+        throw error;
+      }
+      if (classifyCheckoutLease(row) !== 'ACTIVE') {
+        const code = classifyCheckoutLease(row) === 'EXPIRED' ? LEASE_EXPIRED : LEASE_LOST;
+        const error = new Error(code);
+        error.code = error.message;
+        throw error;
+      }
+      actorHandle.assertCurrent?.('pos');
+      return true;
+    }
+  };
+  return proof;
+};
+
 /**
  * Shared durable ownership boundary for every completed financial response
  * that still needs local projection. Synchronous checkout and background
@@ -863,12 +913,28 @@ export const runFinancialProjectionUnderLease = async ({
       intentId,
       actorHandle: handle,
       recoveryLeaseId: ownedLeaseId,
-      currentTime
+      currentTime: Date.now()
     });
 
     try {
       handle.assertCurrent?.();
-      const result = await project({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId });
+      const projectionLease = isCheckoutSaleIntent(intent)
+        ? createProjectionLeaseProof({ intent, actorHandle: handle, recoveryLeaseId: ownedLeaseId })
+        : null;
+      const result = await runCheckoutProjectionWithAdmission({
+        intent,
+        actorHandle: handle,
+        projectionLease,
+        project: projectionArgs => {
+          const admittedProjectionLease = projectionArgs?.projectionLease || null;
+          return project({
+            intent,
+            actorHandle: handle,
+            recoveryLeaseId: ownedLeaseId,
+            ...(admittedProjectionLease ? { projectionLease: admittedProjectionLease } : {})
+          });
+        }
+      });
       handle.assertCurrent?.();
       await updateFinancialIntentForRecovery(intentId, {
         projectionStatus: FINANCIAL_PROJECTION_STATUS.APPLIED,
@@ -876,7 +942,7 @@ export const runFinancialProjectionUnderLease = async ({
         lastRecoveryCode: 'FINANCIAL_RECOVERY_PROJECTION_APPLIED'
       }, handle, {
         recoveryLeaseId: ownedLeaseId,
-        currentTime,
+        currentTime: Date.now(),
         expectedIntent: intent,
         expectedStatus: COMPLETED
       });
@@ -885,13 +951,23 @@ export const runFinancialProjectionUnderLease = async ({
       // A lease loss/expiry is a hard fence: the stale owner must not turn
       // another owner's projection into FAILED or otherwise write the row.
       if (isRecoveryLeaseFailure(error)) throw error;
+      if (String(error?.code || '') === 'CHECKOUT_RECOVERY_DEFERRED'
+          || String(error?.code || '').startsWith(CHECKOUT_PROJECTION_DEFERRED_PREFIX)) {
+        return { intentId, outcome: 'projection_deferred', reason: error.code };
+      }
+      // A changed actor/session/tenant is an admission failure, not a failed
+      // financial projection. Keep COMPLETED receipts pending for the current
+      // authority to reconcile; a resumed projector is idempotent.
+      if (String(error?.code || '').startsWith('ACTOR_')) {
+        return { intentId, outcome: 'projection_deferred', reason: 'FINANCIAL_PROJECTION_AUTHORITY_CHANGED' };
+      }
       await updateFinancialIntentForRecovery(intentId, {
         projectionStatus: FINANCIAL_PROJECTION_STATUS.FAILED,
         projectionErrorCode: error?.code || 'FINANCIAL_RECOVERY_LOCAL_PROJECTION_FAILED',
         lastRecoveryCode: error?.code || 'FINANCIAL_RECOVERY_LOCAL_PROJECTION_FAILED'
       }, handle, {
         recoveryLeaseId: ownedLeaseId,
-        currentTime,
+        currentTime: Date.now(),
         expectedIntent: intent,
         expectedStatus: COMPLETED
       });
@@ -2246,26 +2322,61 @@ export const markFinancialIntentProjectionFailed = async ({ intentId, errorCode 
 export const listUnresolvedFinancialIntents = async () => db.table(STORES.FINANCIAL_INTENTS).where('status').anyOf(PREPARED, DISPATCHING, PENDING_RECEIPT, BLOCKED).toArray();
 export const getFinancialIntent = async (intentId) => db.table(STORES.FINANCIAL_INTENTS).get(intentId);
 
-export const listFinancialIntentsForRecovery = async ({ actorHandle = null, limit = 25 } = {}) => {
+export const listFinancialIntentsForRecovery = async ({ actorHandle = null, limit = 25, afterIntentId = null } = {}) => {
   const handle = actorHandle || actorRuntimeController.capture();
   handle.assertCurrent();
-  const rows = await db.table(STORES.FINANCIAL_INTENTS)
-    .where('originActorKey').equals(handle.actorKey)
-    .toArray();
+  const table = db.table(STORES.FINANCIAL_INTENTS);
+  const maximum = Math.min(Math.max(Number(limit) || 25, 1), 50);
+  const primaryCandidates = [];
+  const wrappedCandidates = [];
+  const cursor = afterIntentId === null || afterIntentId === undefined ? null : String(afterIntentId);
+  const authorityMismatchCodes = new Set([
+    'FINANCIAL_RECOVERY_ORIGIN_MISMATCH',
+    DEVICE_UNRESOLVED,
+    DEVICE_MISMATCH
+  ]);
+  const isProjectionRepair = row => row?.status === COMPLETED
+    && [FINANCIAL_PROJECTION_STATUS.PENDING, FINANCIAL_PROJECTION_STATUS.FAILED].includes(row.projectionStatus);
+  const insertBounded = (items, row) => {
+    if (items.length < maximum) items.push(row);
+  };
+
+  // Authority is checked before a candidate consumes the work quota. The
+  // stable primary-key cursor rotates bounded batches so leases and failures
+  // before claim cannot monopolize every coordinator pass. A legacy null
+  // device is accepted only for the existing passive projection-repair case.
+  await db.transaction('r', table, async () => {
+    let visited = 0;
+    await table.where('originActorKey').equals(handle.actorKey).each(row => {
+      if ((visited++ % 64) === 0) handle.assertCurrent();
+      const eligible = [PREPARED, DISPATCHING, PENDING_RECEIPT, COMPLETED].includes(row.status)
+        && (row.status !== COMPLETED || isProjectionRepair(row));
+      if (!eligible) return;
+      try {
+        assertFinancialIntentRecoveryAuthority(row, handle, {
+          allowLegacyNullDevice: isProjectionRepair(row)
+        });
+      } catch (error) {
+        // Context changes are never candidate-level failures. Malformed or
+        // incompatible durable origins are safely left for their authority.
+        handle.assertCurrent();
+        if (authorityMismatchCodes.has(String(error?.code || error?.message || ''))) return;
+        throw error;
+      }
+      const target = cursor === null || String(row.id) > cursor ? primaryCandidates : wrappedCandidates;
+      insertBounded(target, row);
+    });
+    handle.assertCurrent();
+  });
   handle.assertCurrent();
-  return rows
-    .filter((row) => [
-      PREPARED,
-      DISPATCHING,
-      PENDING_RECEIPT,
-      COMPLETED
-    ].includes(row.status))
-    .filter((row) => row.status !== COMPLETED || [
-      FINANCIAL_PROJECTION_STATUS.PENDING,
-      FINANCIAL_PROJECTION_STATUS.FAILED
-    ].includes(row.projectionStatus))
-    .sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)))
-    .slice(0, Math.min(Math.max(Number(limit) || 25, 1), 50));
+  const selected = primaryCandidates.length >= maximum || cursor === null
+    ? primaryCandidates
+    : [...primaryCandidates, ...wrappedCandidates.slice(0, maximum - primaryCandidates.length)];
+  const nextCursor = primaryCandidates.length
+    ? primaryCandidates.at(-1)?.id
+    : selected.at(-1)?.id;
+  Object.defineProperty(selected, 'nextCursor', { value: nextCursor || null, enumerable: false });
+  return selected;
 };
 
 export const financialIntentLedgerInternals = Object.freeze({ canonicalFinancialRequestV1, assertNoSecretPayload, secureKey, resolveStation, hasCapturedOrigin });

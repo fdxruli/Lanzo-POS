@@ -39,6 +39,22 @@ node scripts/qa/financial-checkout/ecommerce-pos/browser.mjs
 | true | false | PASS recovery |
 | true | true | PASS interruption |
 
+For the S2 passive recovery acceptance, set `DIRECT_RECOVERY=true` and one of
+`DIRECT_AUTOMATIC=true` or `DIRECT_AUTOMATIC_INTERRUPT=true` (leave
+`DIRECT_INTERRUPT` unset). Both modes use a synthetic $100 product. The first
+mode withholds the initial commit response and requires automatic receipt and
+projection recovery. The interruption variant holds that automatic receipt
+read, reloads once, and requires convergence after the durable lease is safe to
+reclaim. Neither mode clicks “Verificar estado del cobro”. Expected markers are
+`PASS automatic recovery` and `PASS automatic interruption`, respectively.
+
+For the pre-FIN01 crash window, set `DIRECT_PRE_FIN01_INTERRUPT=true` and leave
+the recovery flags unset. It pauses the confirmed checkout at the real
+`pos_get_cash_station_state` request, reloads once before FIN01 exists, and
+requires the draft to reopen with zero remote financial or inventory effects.
+It uses one synthetic $100 confirmation and expects
+`PASS pre-FIN01 automatic restore`.
+
 Require a zero exit code and the matching marker. A failing run can also produce
 a partial trace. Collect trace.json and screenshots only, never credentials or
 raw psql output. Remove the disposable container and its volume after use.

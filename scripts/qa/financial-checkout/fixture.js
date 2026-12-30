@@ -22,6 +22,25 @@ import { posSyncOrchestrator } from '../../../src/services/sync/posSyncOrchestra
 import { registerSalesCloudSyncHandler } from '../../../src/services/salesCloud/salesCloudSyncHandler';
 import { salesCloudShadowService } from '../../../src/services/salesCloud/salesCloudShadowService';
 import { salesCloudCashierService, salesCloudCashierServiceInternals } from '../../../src/services/salesCloud/salesCloudCashierService';
+import { financialProjectionRegistryInternals } from '../../../src/services/financial/financialProjectionRegistry';
+
+const wrapFinancialProjectionHandlers = () => {
+  for (const [operationType, originalProjection] of financialProjectionRegistryInternals.handlers) {
+    if (originalProjection.qaWrapped) continue;
+    const wrappedProjection = async (...args) => {
+      try { return await originalProjection(...args); }
+      catch (error) {
+        globalThis.qaProjectionFailures ||= [];
+        globalThis.qaProjectionFailures.push({ operationType, name: String(error?.name || 'Error').slice(0, 40),
+          code: String(error?.code || '').slice(0, 80), message: String(error?.message || '').slice(0, 160) });
+        throw error;
+      }
+    };
+    wrappedProjection.qaWrapped = true;
+    financialProjectionRegistryInternals.handlers.set(operationType, wrappedProjection);
+  }
+};
+wrapFinancialProjectionHandlers();
 
 const licenseKey = 'synthetic-shadow-license';
 const station = 'local:device:financial-browser';
@@ -428,6 +447,7 @@ async function boot() {
       };
     },
     async recoverCloudWithCoordinator() {
+      wrapFinancialProjectionHandlers();
       const { recoverCurrentFinancialIntents } = await import('../../../src/services/financial/financialIntentRecoveryCoordinator');
       return recoverCurrentFinancialIntents({ reason: 'manual' });
     },
@@ -435,6 +455,7 @@ async function boot() {
       return salesCloudShadowService.retryPendingShadowSales({ limit: 10 });
     },
     async cloudEvidence() {
+      wrapFinancialProjectionHandlers();
       const rows = await db.table(STORES.SALES).toArray();
       const intents = await db.table(STORES.FINANCIAL_INTENTS).toArray();
       const logs = await db.table(STORES.TRANSACTION_LOG).toArray();
@@ -454,11 +475,21 @@ async function boot() {
         sales: rows.filter(row => row.status === 'closed').map(({ id, status, folio, posFolio, cloudFolio, total, payments, sourceMode, cloudSaleId, checkoutAttemptId }) => ({
           id, status, folio, posFolio, cloudFolio, total, payments, sourceMode, cloudSaleId, checkoutAttemptId
         })),
-        intents: intents.map(({ id, idempotencyKey, requestHash, requestPayload, originActorKey, status, projectionStatus, dispatchAttemptCount, responsePayload }) => ({
-          id, idempotencyKey, requestHash, saleId: requestPayload?.sale?.local_sale_id,
-          originActorKey, status, projectionStatus, dispatchAttemptCount, responseSaleId: responsePayload?.sale?.id
+        intents: intents.map(({ id, idempotencyKey, operationType, requestHash, requestPayload, originActorKey, status,
+          lastProtocolCode, lastReceiptStatus, lastRecoveryCode, projectionStatus, projectionErrorCode,
+          dispatchAttemptCount, responsePayload }) => ({
+          id, idempotencyKey, operationType, requestHash, saleId: requestPayload?.sale?.local_sale_id,
+          originActorKey, status, lastProtocolCode: lastProtocolCode || null,
+          lastReceiptStatus: lastReceiptStatus || null, lastRecoveryCode: lastRecoveryCode || null,
+          projectionStatus, projectionErrorCode: projectionErrorCode || null,
+          dispatchAttemptCount, responseSaleId: responsePayload?.sale?.id
         })),
         transactionLogs: logs.map(({ id, saleId, type, status, folio }) => ({ id, saleId, type, status, folio })),
+        projectionFailures: globalThis.qaProjectionFailures || [],
+        projectionStageErrors: globalThis.qaProjectionStageErrors || [],
+        projectionHandlers: [...financialProjectionRegistryInternals.handlers.entries()].map(([operationType, handler]) => ({
+          operationType, qaWrapped: handler.qaWrapped === true
+        })),
         transport: transport?.snapshot() || null
       };
     },
