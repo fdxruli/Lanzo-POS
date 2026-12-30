@@ -232,12 +232,14 @@ const normalizeRepositoryResult = (result = {}) => {
     || financialState?.code === CASH_NETWORK_UNAVAILABLE_CODE
   );
   const stateKnown = result.stateKnown !== false && financialState?.stateKnown !== false;
+  const adminStateKnown = result.stateKnown === true
+    && (!financialState || financialState.stateKnown === true);
   const adminCoverage = Boolean(
     mode.cloudEnabled
     && result.success !== false
     && !result.readOnly
     && !networkUnavailable
-    && stateKnown
+    && adminStateKnown
     && hasCompleteBusinessCashCoverage(raw, rows, ownSession, license)
   );
 
@@ -281,6 +283,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [estadoCaja, setEstadoCaja] = useState('loading');
+  const [readContextState, setReadContextState] = useState(null);
   const [aperturaPendiente, setAperturaPendiente] = useState(null);
   const [totalesTurno, setTotalesTurno] = useState(zeroTotals);
   const [cashMode, setCashMode] = useState(() => cashRepository.getMode());
@@ -455,6 +458,8 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
       financialState: displayResult.financialState
     };
 
+    setReadContextState({ context: hookContext, status: 'applied', error: null });
+
     setCashMode(nextMode);
     setCashActor(displayResult.actor || currentMode.actor);
     setAdminCashSessions(displayResult.adminOpenSessions || []);
@@ -582,6 +587,7 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     };
     const performRead = async () => {
       if (!isReadCurrent()) return null;
+      setReadContextState({ context: hookContext, status: 'loading', error: null });
       if (showLoading) {
         setIsLoading(true);
         setEstadoCaja('loading');
@@ -601,7 +607,14 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
           || (normalized.networkUnavailable && lastSuccessfulSequenceRef.current > sequence);
         if (!isStale) {
           const applied = applyCashState(result);
-          if (applied) lastAppliedSequenceRef.current = sequence;
+          if (applied) {
+            lastAppliedSequenceRef.current = sequence;
+          } else if (isReadCurrent() && sequence >= lastAppliedSequenceRef.current) {
+            const loadError = new Error('No se pudo verificar Caja con la autoridad vigente. Intenta de nuevo.');
+            setError(loadError.message);
+            setEstadoCaja('error');
+            setReadContextState({ context: hookContext, status: 'failed', error: loadError.message });
+          }
           if (applied && !normalized.networkUnavailable && normalized.stateKnown) {
             lastSuccessfulSequenceRef.current = sequence;
           }
@@ -625,6 +638,11 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
             : mode);
           setError(loadError.message || 'Error al cargar la caja.');
           setEstadoCaja('error');
+          setReadContextState({
+            context: hookContext,
+            status: 'failed',
+            error: loadError.message || 'Error al cargar la caja.'
+          });
         }
         return null;
       } finally {
@@ -1739,6 +1757,8 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
   }, [hookContext, isHookContextApplied, isHookContextCurrent, refreshLegacyCashAdoptionRecoveries, sincronizarEstadoCaja]);
 
   const contextApplied = cashMode.hookContext === hookContext;
+  const readStateForContext = readContextState?.context === hookContext ? readContextState : null;
+  const contextReadFailed = !contextApplied && readStateForContext?.status === 'failed';
   const displayCashMode = contextApplied ? cashMode : cashRepository.getMode();
   const displayIsCloudCash = Boolean(displayCashMode.cloudEnabled);
   const displayCashActor = contextApplied ? cashActor : displayCashMode.actor;
@@ -1780,9 +1800,11 @@ export function useCaja({ runtimeKey = null, executionScope = null } = {}) {
     cajaActual: contextApplied ? cajaActual : null,
     historialCajas: contextApplied ? historialCajas : [],
     movimientosCaja: contextApplied ? movimientosCaja : [],
-    error: contextApplied ? error : null,
-    isLoading: isLoading || !contextApplied,
-    estadoCaja: contextApplied ? estadoCaja : 'loading',
+    error: contextApplied ? error : (contextReadFailed ? readStateForContext.error : null),
+    isLoading: contextApplied
+      ? isLoading
+      : !contextReadFailed,
+    estadoCaja: contextApplied ? estadoCaja : (contextReadFailed ? 'error' : 'loading'),
     aperturaPendiente: contextApplied ? aperturaPendiente : null,
     totalesTurno: contextApplied ? totalesTurno : zeroTotals,
     ajustarMontoInicial,

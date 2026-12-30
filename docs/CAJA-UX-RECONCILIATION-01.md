@@ -69,3 +69,39 @@ La causa está en la aserción de aceptación, no en el producto de Caja. El mon
 - Free Local no monta Negocio ni solicita datos administrativos; Staff no recibe importes empresariales; el propietario Pro Cloud conserva el resumen y la auditoría. La integración sintética verifica el acceso y el total desde la ruta de Caja.
 - La evidencia visual de 42 combinaciones de Caja documentada arriba corresponde a R0. En R1 no se volvió a ejecutar Chromium visual; el cambio visual nuevo se limita a una nota de identidad contradictoria. No se usa DOM como sustituto de validación visual.
 - No se cambiaron presupuestos PWA, dependencias, backend, datos ni flujos de checkout. La suite `local-integration` y `browser-offline-acceptance` del commit compartido de #766 terminó satisfactoriamente; el fixture postgres y suites observacionales seguían en ejecución al consultar el PR. Los checks de CI/Vercel del HEAD final de #771 se actualizarán después de publicar este commit y se reportarán con su estado real.
+
+## R1.1 — Cierre de defectos residuales
+
+R1.1 parte del HEAD auditado `c3f21ede12c3f719c382de05bb4137071e5a279f` y conserva la BASE `2eeb635202848d005f346dacfb40ac5510a36052`. El diff se limita a `useCaja`, la validación/representación del resumen de negocio y sus pruebas integradas. No toca el monitor PWA ni sus pruebas.
+
+### D01 — Error terminal de primera lectura
+
+Se distinguió el ciclo de lectura del contexto actual con un estado etiquetado por la identidad de contexto: sin consulta, en curso, fallido o aplicado. Si la primera consulta vigente rechaza o responde `success: false`, la pantalla deja de sincronizar, expone el mensaje del error y CajaPage puede reintentar. Durante el reintento la vista vuelve a indicar sincronización; solo una aplicación autorizada publica saldos y sesiones. La lectura de red conserva el flujo de consulta/reconexión existente. Lecturas antiguas no escriben el estado ni el error del contexto nuevo.
+
+**RED:** sobre el HEAD auditado, las pruebas de la primera lectura rechazada y `success: false` agotaron su espera porque el hook devolvía `loading`; también falló el cambio A → B cuando B fallaba inicialmente. **GREEN:** con `useCaja` real, ambas fallas terminan con `estadoCaja='error'`, `isLoading=false`, `cajaActual=null` y sin cobertura. Un reintento que resuelve aplica B; uno que falla vuelve al error terminal. La integración real de CajaPage muestra el mensaje, desmonta «Sincronizando» y el botón «Reintentar» recupera la vista operativa. La prueba diferida de A que rechaza después de B verificado deja intactos el saldo, el error vacío, la carga finalizada y `adminContextCurrent` de B.
+
+### D02 — Confirmación administrativa explícita
+
+La disponibilidad operativa general conserva su interpretación previa de `stateKnown`, pero `adminCoverage` solo se acredita cuando la respuesta autoritaria incluye `stateKnown === true`. Si existe `financialState`, este también debe confirmar `stateKnown === true`. Los detalles individuales válidos siguen disponibles con cobertura no acreditada.
+
+**RED:** con `stateKnown` ausente o `null`, la normalización anterior acreditaba cobertura. **GREEN:** pruebas del hook real cubren `true`, `false`, ausente, `null` y `financialState.stateKnown=false`; los cuatro últimos retienen detalle sin total y una lectura autoritaria posterior confirma de nuevo `$397`. La integración real en CajaPage deja visibles Propietaria `$385` y Staff `$12`, pero muestra «Total no disponible» cuando falta la confirmación exterior.
+
+### D03 — Conflictos de aliases de versión
+
+Las versiones de `server_version` y `serverVersion` se validan juntas antes de deduplicar. Ausencia, versión válida, aliases numéricamente equivalentes, aliases contradictorios y valores inválidos quedan diferenciados. Un conflicto o valor inválido contamina de forma persistente el snapshot deduplicado; un tercer registro o `cajaActual` ya no puede borrar la contradicción. Las versiones válidas y comparables mantienen su precedencia existente.
+
+**RED:** las pruebas nuevas reprodujeron el `$900` confirmado al combinar `$100` v4 con `$900` y aliases v5/v3; también fallaron los órdenes permutados, snapshots terceros y versiones inválidas. **GREEN:** ambos órdenes y las seis permutaciones del tercer snapshot quedan sin total; la contradicción en el listado y en `cajaActual` también invalida cobertura. Alias `5`/`"5"`, selección válida v4 → v5, snapshots sin versión con importes iguales, cero y precisión existentes continúan acreditándose; importes incompatibles sin precedencia quedan no disponibles.
+
+### D04 — Estado de sesión coherente
+
+Un solo normalizador interpreta `status` y `estado` en la validación, deduplicación, selección de abiertas y suma. Acepta `open`, `OPEN`, espacios exteriores, `abierta` y `ABIERTA` de forma equivalente, y detecta aliases que se contradicen. Estados desconocidos, vacíos o ausentes impiden cobertura y total; filas cerradas válidas siguen excluidas del consolidado sin invalidar consumidores históricos de listados mixtos.
+
+**RED:** las pruebas de `' open '`/`' ABIERTA '` no encontraban filas abiertas, y `status='open'` con `estado='closed'` se sumaba. **GREEN:** las pruebas de servicio cubren todos los formatos y estados inválidos; CajaPage atraviesa el hook/repositorio real con propietario `OPEN` y Staff `' open '`, y presenta `$397` con el mismo conjunto de detalles.
+
+### Validación R1.1
+
+- `npx vitest run src/hooks/__tests__/useCaja.networkRecovery.test.jsx src/services/cash/businessCashSummary.test.js src/pages/__tests__/CajaPage.closedMovements.integration.test.jsx --maxWorkers=2`: **140 pruebas aprobadas en 3 archivos**. Incluye RED/GREEN de primera lectura, retry, contexto obsoleto, cobertura, deduplicación, estados, ruta de negocio y recuperación visible.
+- La última corrida del mismo comando, tras agregar unknown/null/ausente en `financialState` y snapshots repetidos sin versión, terminó con **142/142 pruebas aprobadas en 3 archivos**. Otras **287 pruebas en 11 suites** de resumen, auditoría, estado, diagnóstico, historial, cierre y recuperación también pasaron.
+- No se repitieron las 42 capturas. La integración DOM valida presentación y recuperación del error, pero no se presenta como prueba visual de navegador.
+- ESLint focalizado sobre los cinco archivos JS/JSX modificados pasó. El build de producción terminó correctamente en 3m27s; postbuild verificó 29 assets de inicio, 0 assets del recorrido core Local, 5 assets de bot y 30 dependencias estáticas. El precache quedó en 46 entradas (3,807.37 KiB), igual al valor documentado en R1. Los avisos de `@__PURE__`, imports mixtos y globs opcionales sin coincidencia provienen de reglas/dependencias existentes; no se cambiaron presupuestos ni el monitor/service worker.
+- La consulta del PR antes del push confirmó #771 abierto, `mergeStateStatus=CLEAN`, Vercel Preview `SUCCESS` y suites PWA/checkout/Local `SUCCESS` en `c3f21ede`. Esos checks pertenecen al HEAD previo; el estado real del nuevo HEAD se comprobará después de subirlo. No se solicitó ni realizó merge o despliegue productivo.

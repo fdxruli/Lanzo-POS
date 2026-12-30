@@ -795,6 +795,74 @@ describe('CajaPage business navigation', () => {
     expect(screen.queryByText('Staff QA')).toBeNull();
   });
 
+  it('shows a terminal first-read error and recovers through CajaPage retry', async () => {
+    const stationId = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
+    const mode = {
+      cloudEnabled: true, online: true, readOnly: false, stateKnown: false, networkUnavailable: false,
+      licenseKey: 'business-a', licenseDetails: { license_id: 'business-a' }, authority: 'cloud',
+      actor: { actorKey: 'admin:a', actorType: 'admin', isStaff: false, responsibleName: 'Propietaria' }
+    };
+    const ownerRow = {
+      id: 'owner-retry', status: 'open', actor_key: 'admin:a', cash_station_id: stationId,
+      license_id: 'business-a', expected_cash_total: '385.00', total_teorico_cloud: '385.00'
+    };
+    fx.useRealCaja = true;
+    fx.cashMode = mode;
+    fx.getCurrentCashSession.mockRejectedValueOnce(new Error('falló la primera lectura'))
+      .mockResolvedValueOnce({
+        success: true, readOnly: false, stateKnown: true, networkUnavailable: false,
+        cashSession: ownerRow, cashSessions: [ownerRow], adminOpenSessions: [ownerRow],
+        response: { admin_open_sessions: [ownerRow] }, cashStationId: stationId, actor: mode.actor,
+        mode: { ...mode, stateKnown: true }, totals: { ventasContado: '385.00', abonosFiado: '0' }, movements: []
+      });
+
+    renderPage();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('falló la primera lectura');
+    expect(screen.queryByText('Sincronizando caja inteligente...')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+
+    expect(await screen.findByRole('tab', { name: 'Negocio' })).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(fx.getCurrentCashSession.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps individual business details but withholds a total without explicit authoritative stateKnown', async () => {
+    const stationId = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
+    const mode = {
+      cloudEnabled: true, online: true, readOnly: false, stateKnown: true, networkUnavailable: false,
+      licenseKey: 'business-a', licenseDetails: { license_id: 'business-a' }, authority: 'cloud',
+      actor: { actorKey: 'admin:a', actorType: 'admin', isStaff: false, responsibleName: 'Propietaria' }
+    };
+    const ownerRow = {
+      id: 'owner-no-state-known', status: 'open', actor_key: 'admin:a', cash_station_id: stationId,
+      license_id: 'business-a', responsible_name: 'Propietaria', expected_cash_total: '385.00', total_teorico_cloud: '385.00'
+    };
+    const staffRow = {
+      id: 'staff-no-state-known', status: 'open', actor_key: 'staff:qa', device_role: 'staff', staff_user_id: 'qa',
+      cash_station_id: stationId, license_id: 'business-a', responsible_name: 'Staff QA',
+      expected_cash_total: '12.00', total_teorico_cloud: '12.00', sales_total: '15.00'
+    };
+    fx.useRealCaja = true;
+    fx.cashMode = mode;
+    fx.getCurrentCashSession.mockResolvedValue({
+      success: true, readOnly: false, networkUnavailable: false,
+      cashSession: ownerRow, cashSessions: [ownerRow], adminOpenSessions: [ownerRow, staffRow],
+      response: { admin_open_sessions: [ownerRow, staffRow] }, cashStationId: stationId, actor: mode.actor,
+      mode, totals: { ventasContado: '385.00', abonosFiado: '0' }, movements: []
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Negocio' }));
+
+    expect(await screen.findByText('Total no disponible')).toBeVisible();
+    expect(screen.getByText('Propietaria')).toBeVisible();
+    expect(screen.getByText('Staff QA')).toBeVisible();
+    expect(screen.getByText('$385.00')).toBeVisible();
+    expect(screen.getByText('$12.00')).toBeVisible();
+    expect(screen.queryByText('$397.00')).not.toBeInTheDocument();
+  });
+
   it('normalizes real repository rows through useCaja and shows the consolidated total after opening Negocio', async () => {
     const stationId = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
     const mode = {
@@ -809,13 +877,13 @@ describe('CajaPage business navigation', () => {
       actor: { actorKey: 'admin:a', actorType: 'admin', isStaff: false, responsibleName: 'Propietaria' }
     };
     const ownerRow = {
-      id: 'owner-cash', status: 'open', estado: 'abierta', actor_key: 'admin:a', actorKey: 'admin:a',
+      id: 'owner-cash', status: ' OPEN ', estado: 'abierta', actor_key: 'admin:a', actorKey: 'admin:a',
       cash_station_id: stationId, cashStationId: stationId, license_id: 'business-a',
       expected_cash_total: '385.00', total_teorico_cloud: '385.00',
       monto_inicial: '0', ventas_efectivo: '385.00', entradas_efectivo: '10.00', salidas_efectivo: '10.00'
     };
     const staffRow = {
-      id: 'staff-cash', status: 'open', actor_key: 'staff:qa', device_role: 'staff', staff_user_id: 'qa',
+      id: 'staff-cash', status: ' open ', actor_key: 'staff:qa', device_role: 'staff', staff_user_id: 'qa',
       cash_station_id: stationId, license_id: 'business-a', responsible_name: 'Staff QA',
       expected_cash_total: '12.00', total_teorico_cloud: '12.00', sales_total: '15.00'
     };

@@ -5,7 +5,8 @@ import {
   getCashSessionAge,
   getCashSessionStationLabel,
   hasCompleteBusinessCashCoverage,
-  getUniqueOpenBusinessCashSessions
+  getUniqueOpenBusinessCashSessions,
+  isOpenBusinessCashSession
 } from './businessCashSummary';
 
 const session = (id, expected, overrides = {}) => ({
@@ -287,6 +288,98 @@ describe('administrative coverage integrity', () => {
     const unresolved = { ...owner, id: 'versioned', expected_cash_total: '381.00' };
     expect(covered([older, unresolved])).toBe(false);
     expect(covered([unresolved, older])).toBe(false);
+  });
+
+  it('does not let contradictory version aliases select an arbitrary amount in either row order', () => {
+    const older = { ...owner, id: 'version-alias-conflict', server_version: 4, expected_cash_total: '100' };
+    const contradictory = {
+      ...owner, id: 'version-alias-conflict', expected_cash_total: '900', server_version: 5, serverVersion: 3
+    };
+    for (const rows of [[older, contradictory], [contradictory, older]]) {
+      expect(covered(rows, null)).toBe(false);
+      expect(buildBusinessCashSummary(rows).expectedCashTotal).toBeNull();
+    }
+    expect(covered([older], contradictory)).toBe(false);
+    expect(covered([contradictory], older)).toBe(false);
+  });
+
+  it('preserves version contradiction through a third snapshot in every row order', () => {
+    const snapshots = [
+      { ...owner, id: 'three-version-snapshots', server_version: 4, expected_cash_total: '100' },
+      { ...owner, id: 'three-version-snapshots', server_version: 6, expected_cash_total: '900' },
+      { ...owner, id: 'three-version-snapshots', server_version: 5, serverVersion: 3, expected_cash_total: '500' }
+    ];
+    const permutations = [
+      [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]
+    ];
+    for (const order of permutations) {
+      const rows = order.map((index) => snapshots[index]);
+      expect(covered(rows, null)).toBe(false);
+      expect(buildBusinessCashSummary(rows).expectedCashTotal).toBeNull();
+    }
+  });
+
+  it('accepts equivalent version aliases and comparable versions, while refusing unresolved amounts', () => {
+    const aliasEquivalent = { ...owner, id: 'version-alias-equal', server_version: 5, serverVersion: '5' };
+    expect(covered([aliasEquivalent])).toBe(true);
+    expect(buildBusinessCashSummary([aliasEquivalent]).expectedCashTotal).toBe('385');
+
+    const older = { ...owner, id: 'version-legitimate', server_version: 4, expected_cash_total: '100' };
+    const newer = { ...owner, id: 'version-legitimate', server_version: 5, expected_cash_total: '900' };
+    expect(covered([older, newer], null)).toBe(true);
+    expect(buildBusinessCashSummary([older, newer]).expectedCashTotal).toBe('900');
+
+    const noVersionSameAmount = { ...owner, id: 'without-version', server_version: null };
+    const noVersionEquivalent = { ...noVersionSameAmount };
+    expect(covered([noVersionSameAmount])).toBe(true);
+    expect(covered([noVersionSameAmount, noVersionEquivalent], null)).toBe(true);
+    expect(buildBusinessCashSummary([noVersionSameAmount]).expectedCashTotal).toBe('385');
+    expect(buildBusinessCashSummary([noVersionSameAmount, noVersionEquivalent]).expectedCashTotal).toBe('385');
+    const noVersionDifferentAmount = { ...noVersionSameAmount, expected_cash_total: '900' };
+    expect(covered([noVersionSameAmount, noVersionDifferentAmount], null)).toBe(false);
+    expect(buildBusinessCashSummary([noVersionSameAmount, noVersionDifferentAmount]).expectedCashTotal).toBeNull();
+    expect(covered([{ ...owner, id: 'invalid-version', server_version: '5x' }])).toBe(false);
+    expect(buildBusinessCashSummary([
+      { ...owner, id: 'invalid-version', server_version: '5x' }
+    ])).toMatchObject({ expectedCashTotal: null, sessions: [{ expected_cash_total: null, expectedCashStatus: 'conflicting' }] });
+
+    const olderAmountConflict = {
+      ...owner, id: 'version-resolves-source-amount-conflict', server_version: 4,
+      expected_cash_total: '385', total_teorico_cloud: '400'
+    };
+    const newerAmount = {
+      ...owner, id: 'version-resolves-source-amount-conflict', server_version: 5,
+      expected_cash_total: '390', total_teorico_cloud: '390'
+    };
+    expect(covered([olderAmountConflict, newerAmount], null)).toBe(true);
+    expect(buildBusinessCashSummary([olderAmountConflict, newerAmount]).expectedCashTotal).toBe('390');
+  });
+
+  it.each(['open', 'OPEN', ' open ', 'abierta', ' ABIERTA '])('uses the same open-state interpretation for %s', (status) => {
+    const staffRow = { ...staff, status, estado: undefined };
+    expect(isOpenBusinessCashSession(staffRow)).toBe(true);
+    expect(covered([owner, staffRow], null)).toBe(true);
+    expect(buildBusinessCashSummary([owner, staffRow]).expectedCashTotal).toBe('397');
+  });
+
+  it.each([
+    ['unknown', { status: 'unknown' }],
+    ['blank', { status: ' ' }],
+    ['missing', { status: undefined, estado: undefined }],
+    ['contradictory aliases', { status: 'open', estado: 'closed' }]
+  ])('does not silently omit a %s state from coverage or totals', (_label, patch) => {
+    const staffRow = { ...staff, ...patch };
+    expect(isOpenBusinessCashSession(staffRow)).toBe(false);
+    expect(covered([owner, staffRow], null)).toBe(false);
+    expect(buildBusinessCashSummary([owner, staffRow]).expectedCashTotal).toBeNull();
+  });
+
+  it('keeps legitimate closed rows excluded for historical mixed-list consumers', () => {
+    const closed = { ...staff, id: 'closed-staff', status: ' CLOSED ', estado: 'cerrada' };
+    expect(isOpenBusinessCashSession(closed)).toBe(false);
+    expect(buildBusinessCashSummary([owner, closed])).toMatchObject({
+      openCount: 1, expectedCashTotal: '385'
+    });
   });
 
   it('lets a newer comparable snapshot resolve an unavailable older amount', () => {

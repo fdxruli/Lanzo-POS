@@ -959,6 +959,87 @@ it('does not accredit administrative coverage when the query state is unknown', 
   expect(result.current.adminCashSessions).toEqual([administrativeSession]);
 });
 
+describe('current-context cash read failures', () => {
+  it.each([
+    ['rejected read', () => runtime.getCurrent.mockRejectedValueOnce(new Error('falló la primera lectura'))],
+    ['rejected result', () => runtime.getCurrent.mockResolvedValueOnce({
+      success: false, code: 'CASH_CURRENT_FAILED', message: 'falló la primera lectura'
+    })]
+  ])('exposes a terminal error after a first %s', async (_label, configureRead) => {
+    configureRead();
+    const { result } = renderHook(() => useCaja({ runtimeKey: 'first-read-failed' }));
+
+    await waitFor(() => expect(result.current.estadoCaja).toBe('error'));
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.error).toBe('falló la primera lectura');
+    expect(result.current.cajaActual).toBeNull();
+    expect(result.current.adminContextCurrent).toBe(false);
+    expect(result.current.adminCoverage).toBe(false);
+    expect(result.current.adminCashSessions).toEqual([]);
+  });
+
+  it('shows B first-read failure without carrying A state and accepts a later successful retry', async () => {
+    const sessionA = { ...cachedSession, id: 'cash-read-a' };
+    const sessionB = { ...cachedSession, id: 'cash-read-b' };
+    runtime.getCurrent.mockResolvedValueOnce(resultForSession(sessionA))
+      .mockRejectedValueOnce(new Error('falló la primera lectura de B'))
+      .mockResolvedValueOnce(resultForSession(sessionB));
+    const view = renderHook((runtimeKey) => useCaja({ runtimeKey }), { initialProps: 'read-context-a' });
+
+    await waitFor(() => expect(view.result.current.cajaActual?.id).toBe(sessionA.id));
+    view.rerender('read-context-b');
+    await waitFor(() => expect(view.result.current.estadoCaja).toBe('error'));
+
+    expect(view.result.current.isLoading).toBe(false);
+    expect(view.result.current.error).toBe('falló la primera lectura de B');
+    expect(view.result.current.cajaActual).toBeNull();
+    expect(view.result.current.adminCashSessions).toEqual([]);
+    expect(view.result.current.adminCoverage).toBe(false);
+    expect(view.result.current.adminContextCurrent).toBe(false);
+
+    await act(async () => view.result.current.reintentarVerificacion());
+    await waitFor(() => {
+      expect(view.result.current.cajaActual?.id).toBe(sessionB.id);
+      expect(view.result.current.isLoading).toBe(false);
+      expect(view.result.current.estadoCaja).toBe('open');
+    });
+    expect(view.result.current.error).toBeNull();
+  });
+
+  it('ignores a late failure from A after B has applied successfully', async () => {
+    const pendingA = deferred();
+    const sessionB = { ...cachedSession, id: 'cash-read-b-verified' };
+    runtime.getCurrent.mockReturnValueOnce(pendingA.promise).mockResolvedValueOnce(resultForSession(sessionB));
+    const view = renderHook((runtimeKey) => useCaja({ runtimeKey }), { initialProps: 'read-context-a' });
+
+    view.rerender('read-context-b');
+    await waitFor(() => expect(view.result.current.cajaActual?.id).toBe(sessionB.id));
+    await act(async () => pendingA.reject(new Error('error perteneciente a A')));
+
+    expect(view.result.current.cajaActual?.id).toBe(sessionB.id);
+    expect(view.result.current.estadoCaja).toBe('open');
+    expect(view.result.current.error).toBeNull();
+    expect(view.result.current.isLoading).toBe(false);
+    expect(view.result.current.adminContextCurrent).toBe(true);
+  });
+
+  it('returns to a terminal error when a retry after an applied context fails', async () => {
+    const session = { ...cachedSession, id: 'cash-read-retry' };
+    runtime.getCurrent.mockResolvedValueOnce(resultForSession(session))
+      .mockRejectedValueOnce(new Error('falló el reintento'));
+    const { result } = renderHook(() => useCaja({ runtimeKey: 'retry-failed' }));
+    await waitFor(() => expect(result.current.cajaActual?.id).toBe(session.id));
+
+    await act(async () => result.current.reintentarVerificacion());
+
+    await waitFor(() => expect(result.current.estadoCaja).toBe('error'));
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.error).toBe('falló el reintento');
+    expect(result.current.isRetrying).toBe(false);
+  });
+});
+
 it('keeps an unknown-status source row from validating a partial business total', async () => {
   runtime.mode = { ...runtime.mode, licenseDetails: { license_id: 'license-test' } };
   const unknownStaff = {
@@ -985,6 +1066,63 @@ it('keeps an unknown-status source row from validating a partial business total'
 
   expect(result.current.adminCoverage).toBe(false);
   expect(result.current.adminCashSessions.map((row) => row.id)).toEqual([administrativeSession.id]);
+});
+
+it.each([
+  ['false', { stateKnown: false }],
+  ['absent', {}],
+  ['null', { stateKnown: null }]
+])('requires explicit authoritative stateKnown=true for business coverage when it is %s', async (_label, statePatch) => {
+  const owner = { ...administrativeSession, id: `owner-state-${_label}` };
+  const staff = {
+    ...administrativeSession,
+    id: `staff-state-${_label}`,
+    actorKey: 'staff:qa', actor_key: 'staff:qa', deviceRole: 'staff', device_role: 'staff',
+    staffUserId: 'qa', staff_user_id: 'qa', expected_cash_total: '12', total_teorico_cloud: '12'
+  };
+  const base = {
+    ...validResult(), ...statePatch,
+    cashSession: owner,
+    response: { admin_open_sessions: [owner, staff] },
+    adminOpenSessions: [owner, staff]
+  };
+  if (!Object.prototype.hasOwnProperty.call(statePatch, 'stateKnown')) delete base.stateKnown;
+  runtime.getCurrent.mockResolvedValueOnce(base).mockResolvedValueOnce({
+    ...base,
+    stateKnown: true,
+    mode: { ...runtime.mode, stateKnown: true }
+  });
+  const { result } = renderHook(() => useCaja({ runtimeKey: `state-known-${_label}` }));
+
+  await waitFor(() => expect(result.current.isLoading).toBe(false));
+  expect(result.current.adminCoverage).toBe(false);
+  expect(result.current.adminCashSessions.map((row) => row.id)).toEqual([owner.id, staff.id]);
+
+  await act(async () => result.current.sincronizarEstadoCaja({ force: true }));
+  expect(result.current.adminCoverage).toBe(true);
+  expect(result.current.adminCashSessions.map((row) => row.id)).toEqual([owner.id, staff.id]);
+});
+
+it.each([
+  ['false', false],
+  ['null', null],
+  ['absent', undefined]
+])('does not certify coverage when associated financialState is %s despite outer stateKnown=true', async (_label, associatedStateKnown) => {
+  const financialState = { status: 'BLOCKED' };
+  if (associatedStateKnown !== undefined) financialState.stateKnown = associatedStateKnown;
+  runtime.getCurrent.mockResolvedValueOnce({
+    ...validResult(),
+    stateKnown: true,
+    financialState,
+    response: { admin_open_sessions: [administrativeSession] },
+    adminOpenSessions: [administrativeSession]
+  });
+  const { result } = renderHook(() => useCaja({ runtimeKey: `financial-state-unknown-${_label}` }));
+
+  await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+  expect(result.current.adminCoverage).toBe(false);
+  expect(result.current.adminCashSessions).toEqual([administrativeSession]);
 });
 
 describe('useCaja context ownership', () => {
