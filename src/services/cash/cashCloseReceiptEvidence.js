@@ -119,4 +119,3 @@ export const resolveCashCloseFinancialEvidence = ({
 
   return { mode, isAdminUnverified, openingFund, expected, counted, difference, nextShiftFund };
 };
-
