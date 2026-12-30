@@ -291,6 +291,8 @@ try {
   const multi = await browser.newContext();
   const first = await open(multi);
   await first.waitForFunction(() => navigator.serviceWorker.controller);
+  await first.evaluate(records => window.qa.persistFixture(records), businessFixture);
+  const multiOriginalFixture = await readFixture(first);
   const second = await open(multi);
   await second.evaluate(() => { window.qa.protected = true; });
   deployed = 'B';
@@ -323,8 +325,9 @@ try {
   await first.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' }).click();
   await first.waitForFunction(expected => window.qa?.buildId === expected
     || Boolean(window.qa?.store.getState().updateError), builds.B.buildId);
-  let activationAttemptsAfterClose = 1;
   let appliedAfterClosingOtherWindow = await first.evaluate(expected => window.qa?.buildId === expected, builds.B.buildId);
+  let deferredUntilLastClientClosed = false;
+  let appliedAfterClosingLastClient = appliedAfterClosingOtherWindow;
   if (!appliedAfterClosingOtherWindow) {
     const firstOutcome = await first.evaluate(() => ({
       updateError: window.qa?.store.getState().updateError || null,
@@ -342,28 +345,19 @@ try {
     assert.equal(deferredCheck.status, 'pending');
     assert.equal(deferredCheck.controllerBuildId, builds.B.buildId);
     assert.equal(deferredCheck.workerIdentityVerified, true);
-    activationAttemptsAfterClose += 1;
-    await first.evaluate(() => window.qa.store.setState({ updateError: null }));
-    await first.locator('.update-controls').getByRole('button', { name: 'Actualizar ahora' }).click();
-    await first.waitForFunction(expected => window.qa?.buildId === expected
-      || Boolean(window.qa?.store.getState().updateError), builds.B.buildId);
-    const deferredOutcome = await first.evaluate(() => ({
-      buildId: window.qa?.buildId || null,
-      updateError: window.qa?.store.getState().updateError || null,
-      workerState: window.qa?.worker.getAdminServiceWorkerState() || null,
-      storeState: {
-        updateAvailable: window.qa?.store.getState().updateAvailable,
-        updateId: window.qa?.store.getState().updateId
-      }
-    }));
-    assert.equal(deferredOutcome.buildId, builds.B.buildId,
-      `deferred reload did not converge: ${JSON.stringify(deferredOutcome)}`);
-    appliedAfterClosingOtherWindow = true;
+    deferredUntilLastClientClosed = true;
+    await first.close();
+    const reopenedAfterLastClient = await open(multi);
+    await reopenedAfterLastClient.waitForFunction(expected => window.qa?.buildId === expected, builds.B.buildId);
+    appliedAfterClosingLastClient = true;
+    assert.deepEqual(await readFixture(reopenedAfterLastClient), multiOriginalFixture);
+    assert.equal((await check(reopenedAfterLastClient)).status, 'current');
   }
   record('F: other window prevents activation', {
     otherWindowStayedOnA: true,
     appliedAfterClosingOtherWindow,
-    activationAttemptsAfterClose,
+    deferredUntilLastClientClosed,
+    appliedAfterClosingLastClient,
     serviceWorkerObservedClientCountAfterClose: singleAdminClient.count
   });
   await multi.close();
