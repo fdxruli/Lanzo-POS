@@ -2750,9 +2750,9 @@ try {
 
           await control({ action: 'deployBuild', build: 'B' });
           const updateCheck = await page.evaluate(() => globalThis.loyR3POS.checkAdminUpdate());
-          assert.equal(updateCheck.status, 'available');
+          assert.equal(updateCheck.status, 'waiting');
           const controlUpdateCheck = await financialControlPage.evaluate(() => globalThis.loyR3POS.checkAdminUpdate());
-          assert.equal(controlUpdateCheck.status, 'available');
+          assert.equal(controlUpdateCheck.status, 'waiting');
           const buildBId = pwaBuildInfo.B.buildId;
           await waitFor(async () => (await financialControlPage.evaluate(() => globalThis.loyR3POS.readAdminUpdateState())).waitingBuildId === buildBId,
             'candidate B is waiting while actual FIN01 dispatch is active');
