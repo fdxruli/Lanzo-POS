@@ -29,6 +29,13 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+const permutations = (values) => values.length < 2
+  ? [values]
+  : values.flatMap((value, index) => permutations([
+    ...values.slice(0, index),
+    ...values.slice(index + 1)
+  ]).map((rest) => [value, ...rest]));
+
 describe('CajaStaffAuditPanel progressive disclosure', () => {
   it('keeps primary audit fields visible and secondary metrics behind Detalles', async () => {
     const listCashSessionsForAudit = vi.fn().mockResolvedValue({ cashSessions: [staffSession] });
@@ -327,6 +334,37 @@ describe('CajaStaffAuditPanel progressive disclosure', () => {
     }));
 
     expect(screen.getByText('Efectivo esperado').parentElement).toHaveTextContent('$400.00');
+  });
+
+  it('resolves repeated admin snapshots deterministically when the audit view merges sources', async () => {
+    const id = 'same-session-order';
+    const snapshots = [
+      { ...staffSession, id, server_version: 4, expected_cash_total: '100' },
+      { ...staffSession, id, server_version: 4, expected_cash_total: '200' },
+      { ...staffSession, id, server_version: 5, expected_cash_total: '900' }
+    ];
+
+    for (const orderedAdminSessions of permutations(snapshots)) {
+      const listCashSessionsForAudit = vi.fn().mockResolvedValue({
+        success: true,
+        source: 'cloud',
+        cashSessions: [snapshots[0]]
+      });
+      render(
+        <CajaStaffAuditPanel
+          isCloudCash
+          adminCashSessions={orderedAdminSessions}
+          adminCashSessionsSource="cloud"
+          listCashSessionsForAudit={listCashSessionsForAudit}
+        />
+      );
+
+      await waitFor(() => expect(listCashSessionsForAudit).toHaveBeenCalledTimes(1));
+      const article = await screen.findByRole('article');
+      expect(article.querySelector('.staff-audit-primary-field--expected strong')).toHaveTextContent('$900.00');
+      expect(screen.getAllByRole('article')).toHaveLength(1);
+      cleanup();
+    }
   });
 
   it('shows an explicit conflict when one session has two different expected amounts', () => {

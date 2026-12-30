@@ -2,7 +2,7 @@ import { operationalSurface, protectedSurface, recoverySurface } from '../pwa/bo
 import { registerAdminUpdateBlocker } from '../pwa/adminUpdateSafety';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/CajaPage.jsx
-import { useState, useEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Clock3, LockKeyhole } from 'lucide-react';
 import { useCaja } from '../hooks/useCaja';
@@ -52,7 +52,6 @@ import {
   CajaMovementsList,
   CajaHistoryList,
   CajaStaffAuditPanel,
-  CajaBusinessCashSummary,
   CajaAdminCashAuditModal,
   CajaPostDowngradeReconciliationPanel,
   CajaOpeningPanel,
@@ -72,6 +71,17 @@ import {
 
 import './CajaPage.css';
 import './CajaPage.redesign.css';
+
+const LazyCajaBusinessCashSummary = lazy(() => import('../components/caja/sections/CajaBusinessCashSummary.jsx'));
+const BusinessCashSummaryBoundary = (props) => (
+  <Suspense fallback={(
+    <div className="caja-card business-cash-card" role="status" aria-live="polite" aria-busy="true">
+      Cargando efectivo esperado del negocio…
+    </div>
+  )}>
+    <LazyCajaBusinessCashSummary {...props} />
+  </Suspense>
+);
 
 const CLOUD_CASH_READ_ONLY_MESSAGE = 'Caja cloud requiere conexión para proteger el dinero y evitar descuadres. Puedes consultar el último estado, pero no registrar movimientos.';
 const CASH_SESSION_ATTENTION_REFRESH_EVENT = 'lanzo:cash-sync-updated';
@@ -2450,7 +2460,7 @@ export default function CajaPage() {
             </div>
           )}
           {showBusinessCashSummary && (
-            <CajaBusinessCashSummary
+            <BusinessCashSummaryBoundary
               coverage={businessCoverage}
               adminOpenSessions={adminCashSessions}
               cajaActual={cajaActual}
@@ -2596,7 +2606,7 @@ export default function CajaPage() {
           >
             {visibleVisitedSections.has('negocio') && (
               <div className="caja-business-layout">
-                <CajaBusinessCashSummary
+                <BusinessCashSummaryBoundary
                   businessTimezone={businessTimezone}
                   coverage={businessCoverage}
                   adminOpenSessions={adminCashSessions}
@@ -2836,7 +2846,7 @@ export default function CajaPage() {
           >
             {visibleVisitedSections.has('negocio') && (
               <div className="caja-business-layout">
-                <CajaBusinessCashSummary
+                <BusinessCashSummaryBoundary
                   businessTimezone={businessTimezone}
                   coverage={businessCoverage}
                   adminOpenSessions={adminCashSessions}

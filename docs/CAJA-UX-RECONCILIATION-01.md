@@ -105,3 +105,33 @@ Un solo normalizador interpreta `status` y `estado` en la validación, deduplica
 - No se repitieron las 42 capturas. La integración DOM valida presentación y recuperación del error, pero no se presenta como prueba visual de navegador.
 - ESLint focalizado sobre los cinco archivos JS/JSX modificados pasó. El build de producción terminó correctamente en 3m27s; postbuild verificó 29 assets de inicio, 0 assets del recorrido core Local, 5 assets de bot y 30 dependencias estáticas. El precache quedó en 46 entradas (3,807.37 KiB), igual al valor documentado en R1. Los avisos de `@__PURE__`, imports mixtos y globs opcionales sin coincidencia provienen de reglas/dependencias existentes; no se cambiaron presupuestos ni el monitor/service worker.
 - La consulta del PR antes del push confirmó #771 abierto, `mergeStateStatus=CLEAN`, Vercel Preview `SUCCESS` y suites PWA/checkout/Local `SUCCESS` en `c3f21ede`. Esos checks pertenecen al HEAD previo; el estado real del nuevo HEAD se comprobará después de subirlo. No se solicitó ni realizó merge o despliegue productivo.
+
+## R1.2 — Deduplicación determinista de snapshots
+
+R1.2 partió del HEAD auditado `7714be1d74fcc11d75f43fbc7aa0bc14b3e70ea9` y la BASE `2eeb635202848d005f346dacfb40ac5510a36052`. Durante la validación, `main` avanzó a `3d8f62578dd2854f31868177a176490e8e17005a` (#766), así que la rama se rebasó para conservar las correcciones posteriores. La recuperación pasiva de #766 se conserva y permanece la comprobación del worker contra identidad exacta del build B. El delta R1.2 incluye el resolver compartido en `businessCashSummary.js`, su consumidor de auditoría Staff, y la carga diferida del resumen Cloud autorizado para mantener el cierre offline Local dentro del presupuesto; pruebas y este documento completan el cambio.
+
+### Causa y resolución
+
+La selección anterior plegaba snapshots de a dos. Si v4 `$100` se comparaba primero con v4 `$200`, nacía un conflicto persistente; si se plegaba v4 `$100` con v5 `$900` primero, luego v4 `$200` quedaba descartado por ser antiguo y la contradicción de v4 desaparecía. Las seis permutaciones del mismo conjunto podían, por tanto, producir distinto saldo o cobertura.
+
+Ahora se reúnen todos los snapshots de cada ID canónico, incluida `cajaActual` cuando corresponde. Antes de seleccionar importe se validan aliases de versión y todas las parejas de identidad, actor, licencia y estación canónica. Con versiones válidas comparables, se resuelve el grupo de la versión máxima: importes iguales permiten seleccionar un representante estable; importes incompatibles en esa versión producen conflicto. Las diferencias monetarias anteriores solo quedan resueltas si la máxima es válida y disponible. Sin versiones comparables, todos los importes deben tener evidencia equivalente. Los snapshots equivalentes se seleccionan mediante una clave estable independiente del orden. La cobertura y las tarjetas usan la misma resolución.
+
+### Matriz RED/GREEN
+
+- **RED sobre el HEAD auditado:** el caso v4 `$100`, v4 `$200`, v5 `$900` falló en el primer orden con cobertura `false`; las permutaciones restantes podían confirmar `$900`. La prueba de snapshots equivalentes también mostró tres representantes distintos según orden. El integrado de propietario/Staff falló en las combinaciones con cobertura no acreditada.
+- **GREEN T01:** las seis permutaciones de v4 `$100`, v4 `$200`, v5 `$900` confirman `$900`.
+- **GREEN T02:** las seis permutaciones de v4 `$100`, v5 `$200`, v5 `$900` conservan total no disponible.
+- **GREEN T03:** las seis permutaciones con aliases de versión v5/v3 contradictorios y v6 `$900` conservan el conflicto.
+- **GREEN T04:** las seis permutaciones de conflictos de actor, estación canónica, licencia e ID alias, aunque exista una versión superior, no acreditan cobertura.
+- **GREEN T05:** versiones ausentes con importes equivalentes y aliases equivalentes producen un representante estable; sin precedencia, importes distintos quedan no disponibles. Una versión ausente con el mismo importe no altera la selección de una versión válida más reciente.
+- **GREEN T06:** las seis permutaciones de propietario `$385` y Staff v4 `$100`, v4 `$200`, v5 `$12` confirman dos sesiones, Staff `$12`, propietario `$385` y total `$397`. Se recorren `cajaActual` como el propietario y como cada snapshot Staff; cobertura, tarjetas y total coinciden. `CajaStaffAuditPanel`, que antes retenía la última fila de un `Map` por ID, ahora usa el mismo selector de grupo; su integración combina datos de auditoría y lista administrativa y confirma `$900` en las seis permutaciones.
+- **GREEN T07:** las pruebas previas de cobertura explícita, estados, identidad, aliases, deduplicación y recuperación se mantienen.
+- El resumen de Negocio se carga cuando el administrador Cloud autorizado visita la sección. El chunk de 7,911 bytes queda fuera del cierre offline Local; el estado de solo lectura no monta el resumen. `CajaPage` conserva un fallback accesible mientras carga.
+
+### Validación R1.2
+
+- `npx vitest run src/services/cash/businessCashSummary.test.js --maxWorkers=2`: **72/72**.
+- Regresiones relacionadas de resumen, edad de Caja, auditoría Staff, estado/diagnóstico, `useCaja` y CajaPage: **340/340** en diez suites, incluidos `CajaBusinessCashSummary`, `CajaPage.closedMovements.integration.test.jsx` y divulgación progresiva.
+- ESLint focalizado y `git diff --check` pasaron.
+- Build administrativo con las variables sintéticas de `.github/workflows/pwa-update-validation.yml` y postbuild completó sobre la BASE vigente. Midiendo `dist/sw.js` con el mismo inventario por URL única que `adminPwaArchitecture.test.js`: **6,723,243 / 6,725,000 bytes** (6,565.67 KiB), 44 URLs únicas, 35 archivos JS de un máximo de 48; quedan **1,757 bytes**. Postbuild verificó 32 assets de inicio, 0 assets core Local, 4 assets de bot y 30 dependencias estáticas. El chunk de `CajaBusinessCashSummary` se emitió (7,911 bytes) y no forma parte del precache. Las suites `adminPwaArchitecture` y `adminLazyRouteRecoveryArchitecture` pasaron **29/29**; `npm run build:store` también pasó. No se cambiaron límites ni patrones del Service Worker.
+- Se añadió un fallback accesible y breve durante la carga diferida del resumen; no se repitieron las 42 capturas. La carga, el fallback y la ruta real de Caja se comprobaron en pruebas DOM/React, sin presentarlo como validación visual de navegador. No se agregaron dependencias ni se modificó presupuesto PWA, monitor, Service Worker, FIN01 ni checkout.

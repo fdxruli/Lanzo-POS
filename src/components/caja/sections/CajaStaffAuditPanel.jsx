@@ -10,7 +10,7 @@ import { getCashStatusLabel } from './cashStatusLabel';
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { addBusinessCalendarDays, businessDateKeyToStart, getBusinessDateKey } from '../../../utils/businessTime';
-import { chooseCashSessionSnapshot, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+import { chooseCashSessionSnapshots, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { resolveExpectedCashAmount } from '../../../services/cajaProjection';
 import { buildCashCloseReceipt } from '../../../services/cash/cashCloseReceipt';
 import LazyCashCloseReceiptDialog from '../LazyCashCloseReceiptDialog';
@@ -115,6 +115,22 @@ const matchesDateFilter = (session = {}, dateFrom, dateTo, timeZone) => {
 
 const getStatusLabel = (session = {}) => getCashStatusLabel(session.estado || session.status || 'N/A');
 
+const groupCashSessionsById = (sessions = [], unidentifiedPrefix = 'session') => {
+  const groups = new Map();
+  sessions.forEach((session, index) => {
+    const id = session?.id || session?.cash_session_id;
+    const key = id ? String(id) : `${unidentifiedPrefix}-unidentified-${index}`;
+    const group = groups.get(key) || [];
+    group.push(session);
+    groups.set(key, group);
+  });
+  return groups;
+};
+
+const resolveCashSessionList = (sessions = []) => (
+  [...groupCashSessionsById(sessions).values()].map(chooseCashSessionSnapshots)
+);
+
 const hasPartialAuditCoverage = (coverage = null) => Boolean(coverage && (
   coverage.complete === false
   || coverage.syncDeferred === true
@@ -188,14 +204,18 @@ const CajaStaffAuditPanel = ({
     ? auditResult
     : null;
   const sessions = useMemo(() => {
-    if (!currentAuditResult) return adminCashSessions;
-    const adminById = new Map(adminCashSessions.map((session) => [String(session.id || session.cash_session_id), session]));
-    return currentAuditResult.sessions.map((session) => {
-      const adminSession = adminById.get(String(session.id || session.cash_session_id));
-      if (!adminSession) return session;
-      if (currentAuditResult.source === 'cloud' && adminCashSessionsSource === 'cached') return session;
-      if (currentAuditResult.source !== 'cloud' && adminCashSessionsSource === 'cloud') return adminSession;
-      return chooseCashSessionSnapshot(session, adminSession);
+    if (!currentAuditResult) return resolveCashSessionList(adminCashSessions);
+    const adminById = groupCashSessionsById(adminCashSessions, 'admin');
+    return [...groupCashSessionsById(currentAuditResult.sessions, 'audit').entries()].map(([id, auditRows]) => {
+      const adminRows = adminById.get(id);
+      if (!adminRows?.length) return chooseCashSessionSnapshots(auditRows);
+      if (currentAuditResult.source === 'cloud' && adminCashSessionsSource === 'cached') {
+        return chooseCashSessionSnapshots(auditRows);
+      }
+      if (currentAuditResult.source !== 'cloud' && adminCashSessionsSource === 'cloud') {
+        return chooseCashSessionSnapshots(adminRows);
+      }
+      return chooseCashSessionSnapshots([...auditRows, ...adminRows]);
     });
   }, [adminCashSessions, adminCashSessionsSource, currentAuditResult]);
 

@@ -22,6 +22,13 @@ const session = (id, expected, overrides = {}) => ({
   ...overrides
 });
 
+const permutations = (values) => values.length < 2
+  ? [values]
+  : values.flatMap((value, index) => permutations([
+    ...values.slice(0, index),
+    ...values.slice(index + 1)
+  ]).map((rest) => [value, ...rest]));
+
 describe('buildBusinessCashSummary', () => {
   it('uses one admin session as both business and current cash', () => {
     const current = session('admin-a', 75);
@@ -316,6 +323,143 @@ describe('administrative coverage integrity', () => {
       const rows = order.map((index) => snapshots[index]);
       expect(covered(rows, null)).toBe(false);
       expect(buildBusinessCashSummary(rows).expectedCashTotal).toBeNull();
+    }
+  });
+
+  it('uses the unambiguous maximum version to resolve older same-version amount conflicts in every order', () => {
+    const id = 'same-version-history-conflict';
+    const snapshots = [
+      { ...staff, id, server_version: 4, expected_cash_total: '100', total_teorico_cloud: '100' },
+      { ...staff, id, server_version: 4, expected_cash_total: '200', total_teorico_cloud: '200' },
+      { ...staff, id, server_version: 5, expected_cash_total: '900', total_teorico_cloud: '900' }
+    ];
+
+    for (const rows of permutations(snapshots)) {
+      expect(covered(rows, null)).toBe(true);
+      const summary = buildBusinessCashSummary(rows);
+      expect(summary).toMatchObject({ openCount: 1, expectedCashTotal: '900', expectedCashStatus: 'confirmed' });
+      expect(summary.sessions[0]).toMatchObject({ id, server_version: 5, expected_cash_total: '900' });
+    }
+  });
+
+  it('rejects conflicting amounts at the maximum version in every order', () => {
+    const id = 'same-version-maximum-conflict';
+    const snapshots = [
+      { ...staff, id, server_version: 4, expected_cash_total: '100', total_teorico_cloud: '100' },
+      { ...staff, id, server_version: 5, expected_cash_total: '200', total_teorico_cloud: '200' },
+      { ...staff, id, server_version: 5, expected_cash_total: '900', total_teorico_cloud: '900' }
+    ];
+
+    for (const rows of permutations(snapshots)) {
+      expect(covered(rows, null)).toBe(false);
+      expect(buildBusinessCashSummary(rows)).toMatchObject({
+        openCount: 1,
+        expectedCashTotal: null,
+        expectedCashStatus: 'conflicting'
+      });
+    }
+  });
+
+  it('keeps contradictory version aliases visible even when a higher version exists', () => {
+    const id = 'invalid-alias-before-maximum';
+    const snapshots = [
+      { ...staff, id, server_version: 4, expected_cash_total: '100' },
+      { ...staff, id, server_version: 5, serverVersion: 3, expected_cash_total: '200' },
+      { ...staff, id, server_version: 6, expected_cash_total: '900' }
+    ];
+
+    for (const rows of permutations(snapshots)) {
+      expect(covered(rows, null)).toBe(false);
+      expect(buildBusinessCashSummary(rows)).toMatchObject({
+        openCount: 1,
+        expectedCashTotal: null,
+        expectedCashStatus: 'conflicting'
+      });
+    }
+  });
+
+  it.each([
+    ['actor', (row) => ({ ...row, actor_key: 'staff:staff-2', staff_user_id: 'staff-2' })],
+    ['station', (row) => ({ ...row, cash_station_id: 'cash_station_device_650e8400-e29b-41d4-a716-446655440001' })],
+    ['license', (row) => ({ ...row, license_id: 'business-b' })],
+    ['session ID alias', (row) => ({ ...row, cash_session_id: 'different-session' })]
+  ])('does not let a later version hide a same-session %s conflict in any order', (_label, contradict) => {
+    const id = `later-version-${_label}-conflict`;
+    const snapshots = [
+      { ...staff, id, server_version: 4, expected_cash_total: '100' },
+      { ...contradict(staff), id, server_version: 4, expected_cash_total: '200' },
+      { ...staff, id, server_version: 5, expected_cash_total: '900' }
+    ];
+
+    for (const rows of permutations(snapshots)) {
+      expect(covered(rows, null)).toBe(false);
+      expect(buildBusinessCashSummary(rows)).toMatchObject({ expectedCashTotal: null, expectedCashStatus: 'conflicting' });
+    }
+  });
+
+  it('keeps absent-version decisions independent of order without inventing precedence', () => {
+    const id = 'absent-version-order';
+    const sameAmount = [
+      { ...staff, id, expected_cash_total: '12', snapshot_marker: 'z' },
+      { ...staff, id, server_version: null, expected_cash_total: '12', snapshot_marker: 'a' },
+      { ...staff, id, serverVersion: '', expected_cash_total: '12', snapshot_marker: 'm' }
+    ];
+    const selectedMarkers = new Set();
+    for (const rows of permutations(sameAmount)) {
+      expect(covered(rows, null)).toBe(true);
+      const summary = buildBusinessCashSummary(rows);
+      expect(summary).toMatchObject({ expectedCashTotal: '12', expectedCashStatus: 'confirmed', openCount: 1 });
+      selectedMarkers.add(summary.sessions[0].snapshot_marker);
+    }
+    expect(selectedMarkers.size).toBe(1);
+
+    const noPrecedence = [
+      { ...staff, id, expected_cash_total: '12' },
+      { ...staff, id, server_version: 5, expected_cash_total: '13' }
+    ];
+    for (const rows of permutations(noPrecedence)) {
+      expect(covered(rows, null)).toBe(false);
+      expect(buildBusinessCashSummary(rows)).toMatchObject({ expectedCashTotal: null, expectedCashStatus: 'conflicting' });
+    }
+
+    const sameAmountAcrossPresence = [
+      { ...staff, id, server_version: 4, expected_cash_total: '12', snapshot_marker: 'v4' },
+      { ...staff, id, server_version: 5, expected_cash_total: '12', snapshot_marker: 'v5' },
+      { ...staff, id, server_version: null, expected_cash_total: '12', snapshot_marker: 'absent' }
+    ];
+    for (const rows of permutations(sameAmountAcrossPresence)) {
+      expect(covered(rows, null)).toBe(true);
+      expect(buildBusinessCashSummary(rows).sessions[0]).toMatchObject({ server_version: 5, snapshot_marker: 'v5' });
+    }
+
+    const equivalentAliases = [
+      { ...staff, id, server_version: 5, serverVersion: '5', expected_cash_total: '12', snapshot_marker: 'string-alias' },
+      { ...staff, id, server_version: '5', serverVersion: 5, expected_cash_total: '12', snapshot_marker: 'number-alias' }
+    ];
+    for (const rows of permutations(equivalentAliases)) {
+      expect(covered(rows, null)).toBe(true);
+      expect(buildBusinessCashSummary(rows)).toMatchObject({ expectedCashTotal: '12', expectedCashStatus: 'confirmed' });
+    }
+  });
+
+  it('keeps owner and staff cards, coverage, and total aligned across all staff snapshot orders', () => {
+    const ownerSnapshot = { ...owner, server_version: 7, expected_cash_total: '385', total_teorico_cloud: '385' };
+    const staffSnapshots = [
+      { ...staff, server_version: 4, expected_cash_total: '100', total_teorico_cloud: '100' },
+      { ...staff, server_version: 4, expected_cash_total: '200', total_teorico_cloud: '200' },
+      { ...staff, server_version: 5, expected_cash_total: '12', total_teorico_cloud: '12' }
+    ];
+
+    for (const orderedStaff of permutations(staffSnapshots)) {
+      const rows = [ownerSnapshot, ...orderedStaff];
+      for (const current of [ownerSnapshot, ...staffSnapshots]) {
+        expect(covered(rows, current)).toBe(true);
+        const summary = buildBusinessCashSummary(rows, current);
+        expect(summary).toMatchObject({ openCount: 2, expectedCashTotal: '397', expectedCashStatus: 'confirmed' });
+        expect(summary.sessions.map((row) => String(row.id)).sort()).toEqual(['owner-session', 'staff-session']);
+        expect(summary.sessions.find((row) => row.id === 'staff-session'))
+          .toMatchObject({ server_version: 5, expected_cash_total: '12' });
+      }
     }
   });
 
