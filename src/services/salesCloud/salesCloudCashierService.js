@@ -119,6 +119,18 @@ const reconcileCommittedCloudInventory = async ({ licenseKey, actorHandle, sourc
   }
 };
 
+export const refreshRecoveredCloudInventory = async (productIds, actorHandle) => {
+  actorHandle.assertCurrent('pos');
+  const licenseKey = getLicenseKeyFromDetails(useAppStore.getState().licenseDetails);
+  if (!licenseKey) return false;
+  const source = 'recovered sale';
+  const pending = markCommittedCloudInventoryPending({
+    licenseKey, actorHandle, source, items: productIds.map(productId => ({ productId }))
+  });
+  const sync = await reconcileCommittedCloudInventory({ licenseKey, actorHandle, source, pending });
+  return sync.success === true;
+};
+
 const scheduleCommittedCloudInventoryReconciliation = ({ licenseKey, items, actorHandle, source }) => {
   const pending = markCommittedCloudInventoryPending({ licenseKey, items, actorHandle, source });
   if (!pending?.productIds) return pending;

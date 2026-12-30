@@ -1618,7 +1618,7 @@ export function usePosCheckout({
 
     const recoveryMounted = useRef(false);
     const [checking, setChecking] = useState(null);
-    const publishRecovery = useCallback((handle, detail) => {
+    const publishRecovery = useCallback((handle, detail, productIds) => {
         if (!recoveryMounted.current || typeof window === 'undefined') return;
         handle.assertCurrent('pos');
         const send = notice => window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, { detail: notice }));
@@ -1646,8 +1646,17 @@ export function usePosCheckout({
                     update('');
                 }
                 handle.assertCurrent('pos');
+                let synced = true;
+                if (productIds) {
+                    const { refreshRecoveredCloudInventory } = await import('../../services/salesCloud/salesCloudCashierService');
+                    if (!recoveryMounted.current) return;
+                    synced = await refreshRecoveredCloudInventory(productIds, handle);
+                    handle.assertCurrent('pos');
+                    if (!recoveryMounted.current) return;
+                }
                 await posSearch.refreshOutOfStock();
-                if (delayed) update('');
+                if (!synced) update(' · Actualización de inventario pendiente.');
+                else if (delayed) update('');
             } catch {
                 update(' · Actualización de inventario pendiente.');
             } finally {
@@ -1655,13 +1664,13 @@ export function usePosCheckout({
             }
         })();
     }, [posSearch]);
-    const emitRecovery = useCallback((handle, order, result) => {
+    const emitRecovery = useCallback((handle, order, { recoveredProductIds, ...result }) => {
         if (!order?.checkoutAttemptId) return;
         publishRecovery(handle, {
             ...result, orderId: order.id, checkoutAttemptId: order.checkoutAttemptId,
             contextIdentity: actorContextIdentity(handle),
             state: result.viewConverged ? (result.code === 'CHECKOUT_RECOVERED_COMMITTED' ? 'confirmed' : 'recovered') : 'protected'
-        });
+        }, recoveredProductIds);
     }, [publishRecovery]);
     const repairCart = useCallback(async (order, actorHandle, assertCurrent) => {
         const identity = { orderId: order.id, checkoutAttemptId: order.checkoutAttemptId,
@@ -1684,7 +1693,9 @@ export function usePosCheckout({
                 : appliedCheckoutState(proof.outcome)) };
         }
         const message = confirmedCheckoutMessage(proof.sale);
-        return { ...identity, message, success: true, saleId: order.id, viewConverged: true,
+        const recoveredProductIds = proof.sale.inventoryEffectStatus === 'applied'
+            ? (proof.sale.items || []).map(item => item.productId || item.product_id || item.parentId).filter(Boolean) : null;
+        return { ...identity, message, recoveredProductIds, success: true, saleId: order.id, viewConverged: true,
             code: 'CHECKOUT_RECOVERED_COMMITTED' };
     }, []);
 
@@ -2152,7 +2163,7 @@ export function usePosCheckout({
                 };
                 summary.results.push(normalized);
                 if (recoveryMounted.current && typeof window !== 'undefined' && normalized.orderId) {
-                    publishRecovery(actorHandle, normalized);
+                    publishRecovery(actorHandle, normalized, result.recoveredProductIds);
                 }
             };
             const clearRetry = candidate => {
