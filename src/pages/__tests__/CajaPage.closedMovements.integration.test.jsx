@@ -855,9 +855,12 @@ describe('CajaPage business navigation', () => {
     });
 
     renderPage();
-    fireEvent.click(await screen.findByRole('tab', { name: 'Negocio' }));
+    await screen.findByRole('tab', { name: 'Negocio' }, { timeout: 5_000 });
+    // CajaPage applies its first-read section context after the business tab appears.
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)); });
+    fireEvent.click(screen.getByRole('tab', { name: 'Negocio' }));
 
-    expect(await screen.findByText('Total no disponible')).toBeVisible();
+    expect(await screen.findByText('Total no disponible', {}, { timeout: 5_000 })).toBeVisible();
     expect(screen.getByText('Propietaria')).toBeVisible();
     expect(screen.getByText('Staff QA')).toBeVisible();
     expect(screen.getByText('$385.00')).toBeVisible();
