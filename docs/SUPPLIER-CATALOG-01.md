@@ -1,3 +1,54 @@
+# SUPPLIER-CATALOG-01 — R1.5
+
+## NO-GO por rendimiento
+
+Base d2d3c77f con main 505a3e46. En RED fallaron cuatro controles de promoción desconocida, recuento mixto, promoción vencida y publicación futura. En GREEN pasaron las 120 pruebas focales en nueve archivos, incluidos los controles de R1.4, contenido mutado, filas sobrantes, medianoche del negocio y último día inclusivo.
+
+### Disponibilidad y consulta
+
+El digest incluye la base estructural, el recuento y la bandera de calidad. La clasificación común exige evidencia de ausencia de promoción (N/A) o una promoción confirmada compatible. La publicación vuelve a inspeccionar las filas en su transacción y solo admite sustituciones con oferta disponible ese día. El calendario cambia al llegar la medianoche local y al recuperar la vista. Las listas anteriores a R1.5 se proyectan al leerlas, sin reescribir el digest. Esto puede requerir recorrer sus ofertas por páginas de 100.
+
+La consulta exacta lee hasta 129 claves. Con hasta 128 coincidencias agrupa las lecturas de listas y recupera únicamente las ofertas publicadas de la página en la misma transacción. Con más coincidencias conserva el cursor anterior. El índice y la paginación por nombre siguen iguales.
+
+### Chromium a 6× con datos sintéticos
+
+Tiempos en ms. Cada par ligero y diagnóstico usa la misma compilación. R1.4 tenía instrumentación. BASELINE identifica la primera prueba de R1.5 con búsqueda agrupada, antes de ajustar el trabajo por turno. Reposo muestra el número de tareas largas en cinco segundos antes de la carga. Las ventanas tienen duraciones distintas.
+
+|Versión y modo|Formato|Filas|Análisis|Preparación y revisión|Publicación|P95 código|P95 nombre|Largas|Máxima|Pausa entre cuadros|Reposo|
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|R14|CSV|10000|1286|35849|10802|267.1|196.4|111|228|417|—|
+|R14|CSV|20000|1665|71574|17913|221.2|143.7|204|574|583|—|
+|R14|XLSX|10000|2375|35071|9779|226.4|181.6|97|268|400|—|
+|R14|XLSX|20000|3068|79141|15674|211.4|117.8|244|319|583|—|
+|R15-BASELINE-LIGHT|CSV|10000|1155|27905|8285|85.6|100.3|97|332|317|3|
+|R15-BASELINE-LIGHT|CSV|20000|693|59088|12593|162.1|128.7|174|302|350|1|
+|R15-BASELINE-LIGHT|XLSX|10000|2810|29566|8774|130.4|127.2|103|336|583|1|
+|R15-BASELINE-LIGHT|XLSX|20000|3510|67796|17379|196.7|167.8|232|398|550|2|
+|R15-BASELINE-DIAGNOSTIC|CSV|10000|1723|35853|9071|139.3|106.1|137|384|567|2|
+|R15-BASELINE-DIAGNOSTIC|CSV|20000|1183|77274|18211|157.5|135.1|294|589|650|1|
+|R15-BASELINE-DIAGNOSTIC|XLSX|10000|2416|36638|9271|161.4|171.9|150|543|933|0|
+|R15-BASELINE-DIAGNOSTIC|XLSX|20000|2887|67456|17297|140.7|106.2|245|380|517|1|
+|R15-LIGHT|CSV|10000|1928|42910|11044|153.8|125.3|153|347|467|1|
+|R15-LIGHT|CSV|20000|1413|92781|21842|155.3|161.3|289|519|550|0|
+|R15-LIGHT|XLSX|10000|2050|46559|11924|171.4|176.8|180|419|467|1|
+|R15-LIGHT|XLSX|20000|2709|93977|19154|227|200.7|317|352|367|0|
+|R15-DIAGNOSTIC|CSV|10000|1951|44368|9538|131.6|121.6|155|349|550|1|
+|R15-DIAGNOSTIC|CSV|20000|1520|95043|18374|136.8|141.4|295|557|567|0|
+|R15-DIAGNOSTIC|XLSX|10000|2163|52367|10570|100.1|116.3|201|376|433|1|
+|R15-DIAGNOSTIC|XLSX|20000|2900|97939|18402|177.3|222.3|309|426|567|1|
+
+### Atribución y límites
+
+El modo ligero observa tareas largas y fotogramas sin intervenir IndexedDB ni Worker. El diagnóstico añade interceptores, medición CDP y atribución de scripts por fotograma. En la primera ronda se observaron callbacks de IndexedDB y espera de Dexie durante preparación y publicación, además de un clic de React de 416 ms en CSV de 20.000. Se redujo el trabajo de validación e inserción a grupos de 25 dentro de la transacción de 200 y las lecturas a 50 por turno manteniendo bloques de digest de 100. Se memoizaron vista previa y opciones de columnas.
+
+Persisten pausas en ambos modos. En CSV de 20.000 el diagnóstico registró una tarea de 557 ms durante consultas y un callback de IndexedDB de 511 ms. En reposo también hubo pausas, incluso un intervalo de 217 ms entre cuadros en XLSX ligero de 20.000. El control no permite descontarlas de la carga ni atribuir cada tarea a una función. La primera ronda ligera sí cumplió los cuatro P95 por código, pero la repetición XLSX de 20.000 incumplió ambos P95. No hay evidencia de mejora estable de la interfaz. Se detuvo la validación antes de la matriz completa.
+
+Para repetir, usar la compilación QA de R1.4 en el puerto 4178 y ejecutar `node scripts/qa/supplier-catalog/r15-critical.mjs` en una copia de trabajo para preservar los JSON. El script solo inicia la matriz completa si pasan los ocho casos críticos. Los informes R15-CANCEL registran 0,8 y 2 ms de despacho de clic al cancelar importación y publicación y cero coincidencias visibles. Estos tiempos no miden la duración del rollback.
+
+### Offline y builds
+
+POS y Store compilaron. El precaché conserva 44 entradas y 6.720.461 de 6.725.000 bytes, con Caja y sin Proveedores. R15-OFFLINE acredita consulta e importación tras reinicio preparado, bloqueo específico sin preparación y acceso a POS y Caja. El informe conserva los fallos de arranque contra qa.invalid y de recursos ausentes en el perfil sin preparar.
+
 # SUPPLIER-CATALOG-01 — R1.4
 
 ## Dictamen NO-GO

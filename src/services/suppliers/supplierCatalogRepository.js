@@ -6,7 +6,7 @@ import storageManager from '../storageManager';
 import { useAppStore } from '../../store/useAppStore';
 import { createSupplierEvidenceWorkerClient } from './supplierEvidenceWorkerClient';
 import { supplierNameKey, normalizeSupplierName, dateRangesOverlap, SUPPLIER_IMPORT_LIMITS,
-  getSupplierListValidityStatus, validateCalendarDateKey } from './supplierImportRules';
+  classifySupplierOffers, getSupplierListValidityStatus, validateCalendarDateKey } from './supplierImportRules';
 import { getBusinessDateKey, isValidTimeZone } from '../../utils/businessTime';
 
 const LEASED_JOB_STATUSES = Object.freeze(['reading', 'analyzing', 'staging', 'publishing']);
@@ -135,6 +135,7 @@ const publicationEvidenceDigest = ({ context, job, list, supplier, inspected, ov
     offerCount: list.offerCount,
     counts: list.counts,
     usable: list.usable,
+    availabilityBasis: list.availabilityBasis,
     usableOfferCount: list.usableOfferCount,
     evidenceRevision: list.evidenceRevision
   },
@@ -235,29 +236,9 @@ const finishOfferInspection = ({ counts, barcodeGroups, rowsSeen, expectedRows, 
   return { counts, evidenceDigest, rowsSeen };
 };
 
-// A structurally valid duplicate can still be unsafe to use as a purchase offer.
-const comparableOffer = (offer, list, today) => {
-  if (offer.quality !== 'valid' || offer.conflictState !== 'none' || offer.barcodeState !== 'valid'
-    || offer.currency !== list.currency || !offer.description?.trim()) return false;
-  for (const price of [offer.listPrice, offer.finalPrice]) {
-    const currency = price?.currencyEvidence;
-    if (!['valid', 'zero'].includes(price?.state) || typeof price.amount !== 'string'
-      || !/^\d+(?:\.\d+)?$/.test(price.amount)
-      || (price.state === 'zero') !== /^0+(?:\.0+)?$/.test(price.amount)
-      || currency?.contradictory || (currency?.code && currency.code !== list.currency)) return false;
-  }
-  const { promotionValidFrom: start, promotionValidTo: end } = offer;
-  if (!offer.promotion && !offer.promotionPeriod && !start && !end) {
-    return offer.promotionValidityState !== 'confirmed' && !offer.issues.includes('promotion_validity_unknown');
-  }
-  return Boolean(today && offer.promotion && offer.promotionValidityState === 'confirmed'
-    && validateCalendarDateKey(start) && validateCalendarDateKey(end) && start <= today && today <= end
-    && (!list.validFrom || start >= list.validFrom) && (!list.validTo || end <= list.validTo)
-    && !offer.issues.some(issue => issue.startsWith('promotion_')));
-};
-
-const availability = count => ({ usableOfferCount: count, usable: count > 0 });
-const matchesAvailability = (list, inspected) => list.usableOfferCount === inspected.usableOfferCount
+const availability = count => ({ usableOfferCount: count, usable: count > 0, availabilityBasis: 'structural' });
+const matchesAvailability = (list, inspected) => list.availabilityBasis === 'structural'
+  && list.usableOfferCount === inspected.usableOfferCount
   && list.usable === inspected.usable;
 
 /** Worker-hash bounded pages through this list's ordered index, yielding between reads. */
@@ -265,6 +246,10 @@ const inspectStagedOffers = async (offers, { id: jobId, listId, headerRow, total
   assertCurrent, list
 } = {}) => {
   const today = isValidTimeZone(list.businessTimeZone) ? getBusinessDateKey(new Date(), list.businessTimeZone) : null;
+  const classify = classifySupplierOffers({
+    list: { ...list, status: 'published', usable: true }, today, timeZone: list.businessTimeZone
+  });
+  let currentlyAvailable = false;
   let usableOfferCount = 0;
   const expectedRows = Number(totalRows) - Number(headerRow);
   if (!Number.isInteger(expectedRows) || expectedRows < 1 || expectedRows > SUPPLIER_IMPORT_LIMITS.maxRows) {
@@ -287,15 +272,17 @@ const inspectStagedOffers = async (offers, { id: jobId, listId, headerRow, total
   // Overlap one Worker request with the next real index read. Only spin Dexie
   // when hashing outlasts that read. Always consume the final digest before activation.
   let pending;
-
+  let records = [];
 
   try {
     while (true) {
       assertCurrent();
       const page = await offers.where('[listId+rowNumber]')
         .between(lower, [listId, Dexie.maxKey], includeLower, true)
-        .limit(evidenceBatchSize).toArray();
-      if (pending) {
+        .limit(50).toArray();
+      // Yield on real reads but preserve the original 100-row digest boundaries.
+      if (pending && (!page.length || pending.done || records.length + page.length >= evidenceBatchSize
+        || rowsSeen + page.length >= expectedRows)) {
         if (!pending.done) await Dexie.waitFor(pending.promise);
         if (pending.error) throw pending.error;
         hasher.update(encoder.encode(pending.line));
@@ -303,15 +290,19 @@ const inspectStagedOffers = async (offers, { id: jobId, listId, headerRow, total
         assertCurrent();
       }
       if (!page.length) break;
-      const records = [];
       for (const offer of page) {
         inspectOfferRow(offer, { jobId, listId, headerRow, rowsSeen, counts, barcodeGroups });
-        if (comparableOffer(offer, list, today)) usableOfferCount += 1;
+        const state = classify(offer);
+        if (state !== 'incomplete') usableOfferCount += 1;
+        if (state === 'available') currentlyAvailable = true;
         rowsSeen += 1;
         records.push(offerEvidenceRecord(offer));
       }
-      const batchStartRow = page[0].rowNumber;
       const batchEndRow = page[page.length - 1].rowNumber;
+      lower = [listId, batchEndRow];
+      includeLower = false;
+      if (records.length < evidenceBatchSize && rowsSeen < expectedRows) continue;
+      const batchStartRow = records[0].rowNumber;
       const line = value => `${batchStartRow}:${batchEndRow}:${value}\n`;
       if (evidenceWorker) {
         const task = { done: false };
@@ -321,15 +312,14 @@ const inspectStagedOffers = async (offers, { id: jobId, listId, headerRow, total
         );
         pending = task;
       } else hasher.update(encoder.encode(line(digestEvidenceBatchOnMainThread(records))));
-      lower = [listId, batchEndRow];
-      includeLower = false;
+      records = [];
     }
   } finally {
     evidenceWorker?.terminate();
   }
   const evidenceDigest = Array.from(hasher.digest(), (byte) => byte.toString(16).padStart(2, '0')).join('');
   return { ...finishOfferInspection({ counts, barcodeGroups, rowsSeen, expectedRows, evidenceDigest }),
-    ...availability(usableOfferCount), today };
+    ...availability(usableOfferCount), today, currentlyAvailable };
 };
 
 const sanitizeMoney = (money) => {
@@ -526,6 +516,26 @@ export const setSupplierStatus = async (handle, supplierId, status) => {
   });
 };
 
+// R1.4 stored the import-day decision. Derive a read-only projection for
+// legacy publications without rewriting their signed evidence.
+const projectSupplierList = async (handle, list) => {
+  if (!list || list.status !== 'published' || list.availabilityBasis === 'structural'
+    || !list.counts?.valid) return list;
+  const classify = classifySupplierOffers({ list, today: null, timeZone: list.businessTimeZone });
+  let lower = Dexie.minKey;
+  let count = 0;
+  while (true) {
+    handle.assertCurrent();
+    const rows = await table('offers').where('[listId+rowNumber]')
+      .between([list.id, lower], [list.id, Dexie.maxKey], false, true).limit(100).toArray();
+    handle.assertCurrent();
+    for (const row of rows) if (classify(row) !== 'incomplete') count++;
+    if (rows.length < 100) break;
+    lower = rows.at(-1).rowNumber;
+  }
+  return { ...list, ...availability(count) };
+};
+
 export const getSupplierLists = async (handle, supplierId, { offset = 0, limit = 20 } = {}) => {
   handle.assertCurrent();
   const lists = table('lists');
@@ -538,8 +548,12 @@ export const getSupplierLists = async (handle, supplierId, { offset = 0, limit =
       .reverse().limit(take).toArray()
   )));
   handle.assertCurrent();
-  return resultSets.flat().sort((left, right) => String(right.importedAt).localeCompare(String(left.importedAt)))
+  const visible = resultSets.flat().sort((left, right) => String(right.importedAt).localeCompare(String(left.importedAt)))
     .slice(pageOffset, pageOffset + pageSize);
+  const projected = [];
+  for (const list of visible) projected.push(await projectSupplierList(handle, list));
+  handle.assertCurrent();
+  return projected;
 };
 
 export const getSupplierReadyImport = async (handle, jobId) => {
@@ -708,17 +722,19 @@ export const stageSupplierImportBatch = async (handle, {
     if (!Number.isInteger(start) || nextOffset < start || nextOffset - start !== rows.length) {
       throw supplierError('SUPPLIER_BATCH_ORDER_INVALID');
     }
-    const records = rows.map((row) => sanitizeOffer(row, job.listId, job.id));
-    if (records.some((record, index) => record.rowNumber !== start + index + 1)) {
-      throw supplierError('SUPPLIER_BATCH_ORDER_INVALID');
+    // Keep validation and structured cloning in the same small IDB turn.
+    const records = [];
+    for (let i = 0; i < rows.length; i += 25) {
+      handle.assertCurrent();
+      const part = rows.slice(i, i + 25).map(row => sanitizeOffer(row, job.listId, job.id));
+      if (part.some((record, index) => record.rowNumber !== start + i + index + 1)) {
+        throw supplierError('SUPPLIER_BATCH_ORDER_INVALID');
+      }
+      records.push(...part);
+      await offers.bulkAdd(part);
     }
     if (uniqueConflictBarcodes.some((barcode) => !records.some((record) => record.barcode === barcode
       && record.barcodeState === 'valid'))) throw supplierError('SUPPLIER_BATCH_CONFLICTS_INVALID');
-    // Bound each synchronous burst of IDB requests while committing the batch once.
-    for (let i = 0; i < records.length; i += 50) {
-      handle.assertCurrent();
-      await offers.bulkAdd(records.slice(i, i + 50));
-    }
     if (job.leaseExpiresAt <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
     const at = nowIso();
     const counts = { ...emptyCounts(), ...(job.counts || {}) };
@@ -849,7 +865,7 @@ export const getSupplierPublicationReview = async (handle, listId) => {
       || Number(list.evidenceRevision) !== Number(job.evidenceRevision)) {
       throw supplierError('SUPPLIER_PUBLICATION_EVIDENCE_CHANGED');
     }
-    // A fresh review may follow a currency/date edit or a business-day rollover.
+    // A fresh review may follow a currency or date edit.
     if (!matchesAvailability(list, inspected)) {
       const derived = availability(inspected.usableOfferCount);
       await lists.update(listId, derived);
@@ -933,7 +949,7 @@ export const publishSupplierList = async (handle, {
       if (!inspected.usable || today !== inspected.today) throw supplierError('SUPPLIER_REPLACEMENT_VALIDITY_NOT_CURRENT');
       const nextStatus = getSupplierListValidityStatus({ ...list, status: 'published' }, today, list.businessTimeZone);
       if (nextStatus === 'future') throw supplierError('SUPPLIER_FUTURE_LIST_CANNOT_REPLACE_CURRENT');
-      if (nextStatus !== 'current') throw supplierError('SUPPLIER_REPLACEMENT_VALIDITY_NOT_CURRENT');
+      if (nextStatus !== 'current' || !inspected.currentlyAvailable) throw supplierError('SUPPLIER_REPLACEMENT_VALIDITY_NOT_CURRENT');
     }
     const latestContext = handle.assertCurrent();
     const latestJob = await jobs.get(jobId);
@@ -1065,7 +1081,7 @@ export const getSupplierOfferPage = async (handle, listId, { page = 0, pageSize 
   const rows = await table('offers').where('[listId+rowNumber]').between([listId, Dexie.minKey], [listId, Dexie.maxKey])
     .offset(Math.max(0, page) * size).limit(size).toArray();
   handle.assertCurrent();
-  return { list, rows, page, pageSize: size };
+  return { list: await projectSupplierList(handle, list), rows, page, pageSize: size };
 };
 
 export const getStagedSupplierOfferPage = async (handle, listId, { page = 0, pageSize = 50 } = {}) => {
@@ -1151,6 +1167,33 @@ export const correctStagedSupplierBarcode = async (handle, { listId, offerId, ba
   });
 };
 
+// Bounded exact matches use one key read and two parallel request groups.
+// A high-fanout barcode falls back to the seeking cursor in the same snapshot.
+const exactBarcodePage = async (handle, query, size, number, resume) => {
+  const keys = await table('offers').where('barcode').equals(query).limit(129).primaryKeys();
+  if (keys.length > 128) return null;
+  handle.assertCurrent();
+  const candidates = keys.filter(id => typeof id === 'string' && id.includes(':') && (!resume || id > resume.id));
+  const parent = id => id.slice(0, id.lastIndexOf(':'));
+  const parents = await table('lists').bulkGet([...new Set(candidates.map(parent))]);
+  handle.assertCurrent();
+  const published = new Map(parents.filter(list => list?.status === 'published').map(list => [list.id, list]));
+  const visible = candidates.filter(id => published.has(parent(id)));
+  const start = resume ? 0 : number * size;
+  const selected = visible.slice(start, start + size);
+  const records = await table('offers').bulkGet(selected);
+  handle.assertCurrent();
+  const rows = [];
+  for (const offer of records) {
+    if (!offer || offer.listId !== parent(offer.id) || offer.barcode !== query) continue;
+    const list = await projectSupplierList(handle, published.get(offer.listId));
+    rows.push({ offer, list });
+  }
+  const hasNextPage = visible.length > start + size;
+  return { rows, page: number, pageSize: size, hasNextPage,
+    nextCursor: hasNextPage ? { index: 'barcode', query, key: query, id: selected.at(-1) } : null };
+};
+
 // List status and offers are read from one snapshot. Walk index keys only for
 // hidden lists and skipped pages. Offer primary keys are listId:rowNumber.
 const queryPublishedOfferPage = (handle, index, query, { page = 0, pageSize = 50, after = null } = {}) => {
@@ -1168,6 +1211,10 @@ const queryPublishedOfferPage = (handle, index, query, { page = 0, pageSize = 50
     const range = exact ? IDBKeyRange.only(query) : IDBKeyRange.bound(query, query + '\uffff');
     const resume = after?.index === index && after.query === query && typeof after.id === 'string'
       && typeof after.key === 'string' && range.includes(after.key) ? after : null;
+    if (exact) {
+      const fast = await exactBarcodePage(handle, query, size, number, resume);
+      if (fast) return fast;
+    }
     let skip = resume ? 0 : number * size;
     const rows = [];
     let nextCursor = null;
@@ -1231,6 +1278,7 @@ const queryPublishedOfferPage = (handle, index, query, { page = 0, pageSize = 50
         read.onsuccess = () => visit(read.result);
       };
     });
+    for (const row of rows) row.list = await projectSupplierList(handle, row.list);
     return { rows, page: number, pageSize: size, hasNextPage, nextCursor: hasNextPage ? nextCursor : null };
   });
 };

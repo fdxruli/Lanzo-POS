@@ -152,21 +152,37 @@ export const getSupplierPromotionValidity = ({ startDate = null, endDate = null,
   return { status: 'current', usable: true };
 };
 
-export const isSupplierOfferUsable = ({ offer, list, today, timeZone }) => {
-  if (!offer || offer.quality !== 'valid'
-    || offer.conflictState === 'unresolved'
-    || !['valid', 'zero'].includes(offer.finalPrice?.state)
-    || offer.finalPrice.amount === null || offer.finalPrice.amount === undefined) return false;
-  if (getSupplierListValidityStatus(list, today, timeZone) !== 'current') return false;
-  const promotion = getSupplierPromotionValidity({
-    startDate: offer.promotionValidFrom,
-    endDate: offer.promotionValidTo,
-    list,
-    today,
-    timeZone
-  });
-  if (offer.promotionValidityState === 'not_applicable') return true;
-  if ((offer.promotion || offer.promotionValidityState === 'unknown' || offer.promotionValidityState === 'confirmed')
-    && promotion.status !== 'current') return false;
-  return true;
+// A structurally valid duplicate can still be unsafe to use as a purchase offer.
+const comparableOffer = (offer, list) => {
+  if (!offer || offer.quality !== 'valid' || offer.conflictState !== 'none' || offer.barcodeState !== 'valid'
+    || offer.currency !== list.currency || !offer.description?.trim()) return false;
+  for (const price of [offer.listPrice, offer.finalPrice]) {
+    const currency = price?.currencyEvidence;
+    if (!['valid', 'zero'].includes(price?.state) || typeof price.amount !== 'string'
+      || !/^\d+(?:\.\d+)?$/.test(price.amount)
+      || (price.state === 'zero') !== /^0+(?:\.0+)?$/.test(price.amount)
+      || currency?.contradictory || (currency?.code && currency.code !== list.currency)) return false;
+  }
+  const { promotionValidFrom: start, promotionValidTo: end } = offer;
+  if (!offer.promotion && !offer.promotionPeriod && !start && !end) {
+    return offer.promotionValidityState === 'not_applicable' && !offer.issues?.includes('promotion_validity_unknown');
+  }
+  return Boolean(offer.promotion && offer.promotionValidityState === 'confirmed'
+    && validateCalendarDateKey(start) && validateCalendarDateKey(end) && start <= end
+    && (!list.validFrom || start >= list.validFrom) && (!list.validTo || end <= list.validTo)
+    && !offer.issues?.some(issue => issue.startsWith('promotion_')));
 };
+
+// Resolve the calendar once per snapshot, never persist the result for a day.
+export const classifySupplierOffers = ({ list, today, timeZone }) => {
+  const current = getSupplierListValidityStatus(list, today, timeZone) === 'current';
+  return offer => {
+    if (!comparableOffer(offer, list)) return 'incomplete';
+    if (!current || (offer.promotionValidityState === 'confirmed'
+      && (today < offer.promotionValidFrom || today > offer.promotionValidTo))) return 'inactive';
+    return 'available';
+  };
+};
+
+export const isSupplierOfferUsable = ({ offer, list, today, timeZone }) =>
+  classifySupplierOffers({ list, today, timeZone })(offer) === 'available';

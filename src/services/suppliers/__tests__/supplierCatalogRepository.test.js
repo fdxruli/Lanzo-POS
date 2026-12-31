@@ -26,6 +26,7 @@ vi.mock('../../../store/useAppStore', () => ({ useAppStore: {
 } }));
 
 import { db } from '../../db/dexie';
+import { getSupplierListValidityStatus, isSupplierOfferUsable } from '../supplierImportRules';
 import { getBusinessDateKey } from '../../../utils/businessTime';
 import {
   cancelSupplierImport,
@@ -629,7 +630,7 @@ describe('supplier catalog repository', () => {
     expect(await db.table('supplier_price_lists').get(started.list.id)).toBeUndefined();
   });
 
-  it.each(['conflicts', 'tampered', 'invalid', 'missing-price', 'wrong-zero', 'unknown-promo', 'currency', 'usable'])(
+  it.each(['conflicts', 'tampered', 'invalid', 'missing-price', 'wrong-zero', 'unknown-promo', 'empty-unknown', 'expired-promo', 'active-promo', 'currency', 'mixed', 'usable'])(
     'checks replacement availability from persisted offers: %s', async mode => {
       const supplier = await createSupplier(handle, 'Reemplazo');
       const base = { supplierId: supplier.id, validFrom: '2020-01-01', validTo: '2040-01-01' };
@@ -642,10 +643,15 @@ describe('supplier catalog repository', () => {
         conflicts: { barcode: '01' }, tampered: { quality: 'invalid' }, invalid: { quality: 'invalid' },
         'wrong-zero': { finalPrice: { state: 'zero', amount: '1' } },
         'missing-price': { finalPrice: { state: 'absent' } },
+        'empty-unknown': { promotionValidityState: 'unknown' },
+        'active-promo': { promotion: 'Oferta', promotionValidityState: 'confirmed',
+          promotionValidFrom: '2020-01-01', promotionValidTo: '2040-01-01' },
+        'expired-promo': { promotion: '2x1', promotionValidityState: 'confirmed',
+          promotionValidFrom: '2020-01-01', promotionValidTo: '2020-01-02' },
         'unknown-promo': { promotion: '2x1', promotionValidityState: 'unknown' },
         currency: { currency: 'USD' }
       }[mode];
-      const next = await prepare({ ...base, fileHash: mode, rows: rows.map(row => ({ ...row, ...change })),
+      const next = await prepare({ ...base, fileHash: mode, rows: rows.map((row, i) => mode === 'mixed' && i === 0 ? { ...row, promotionValidityState: 'unknown' } : { ...row, ...change }),
         ...(mode === 'conflicts' ? { conflictBarcodes: ['01'], summary: { total: 2, valid: 2, incomplete: 0,
           invalid: 0, ignored: 0, duplicateRows: 1, conflictCodes: 1 } } : {}) });
       const listId = next.prepared.list.id;
@@ -654,12 +660,28 @@ describe('supplier catalog repository', () => {
       const publishing = publishSupplierList(handle, { listId, jobId: next.started.job.id,
         leaseOwner: next.started.leaseOwner, replaceListId, confirmation: true,
         confirmationEvidenceDigest: next.prepared.review.evidenceDigest });
-      if (mode === 'usable') await expect(publishing).resolves.toMatchObject({ usable: true });
+      const allowed = ['usable', 'mixed', 'active-promo'].includes(mode);
+      if (mode === 'mixed') expect(next.prepared.list.usableOfferCount).toBe(1);
+      if (allowed) await expect(publishing).resolves.toMatchObject({ usable: true });
       else await expect(publishing).rejects.toMatchObject({ code: expect.stringMatching(/^SUPPLIER_/) });
-      expect(next.prepared.list.usable).toBe(mode === 'usable');
-      expect((await lists.get(replaceListId)).status).toBe(mode === 'usable' ? 'archived' : 'published');
-      expect((await lists.get(listId)).status).toBe(mode === 'usable' ? 'published' : 'staging');
+      expect(next.prepared.list.usable).toBe(allowed || mode === 'expired-promo');
+      expect((await lists.get(replaceListId)).status).toBe(allowed ? 'archived' : 'published');
+      expect((await lists.get(listId)).status).toBe(allowed ? 'published' : 'staging');
     });
+
+  it('pages high fanout exact codes without losing leading zeros or exposing hidden offers', async () => {
+    const lists = db.table('supplier_price_lists');
+    await lists.bulkAdd([{ id: 'a', status: 'staging' }, { id: 'b', status: 'published' }]);
+    await db.table('supplier_price_offers').bulkAdd(Array.from({ length: 140 }, (_, i) => {
+      const listId = i < 130 ? 'a' : 'b';
+      return { ...offer(i, '0007', 'Cafe', '5'), listId, id: listId + ':' + i };
+    }));
+    const first = await querySupplierOffersByBarcode(handle, '0007', { pageSize: 5 });
+    const next = await querySupplierOffersByBarcode(handle, '0007', { after: first.nextCursor, pageSize: 5 });
+    expect([...first.rows, ...next.rows].map(row => row.offer.rowNumber)).toEqual([130,131,132,133,134,135,136,137,138,139]);
+    expect(next.hasNextPage).toBe(false);
+    expect((await querySupplierOffersByBarcode(handle, '7')).rows).toEqual([]);
+  });
 
   it('seeks across tied keys, skips archived and staging lists and rechecks visibility', async () => {
     const lists = db.table('supplier_price_lists');
@@ -682,6 +704,34 @@ describe('supplier catalog repository', () => {
     }
     await lists.bulkUpdate(['c','d'].map(key => ({ key, changes: { status: 'archived' } })));
     expect((await searchSupplierOffersByName(handle, 'cafe')).rows).toEqual([]);
+  });
+
+  it('publishes future promotions without freezing availability at the review date', async () => {
+    const supplier = await createSupplier(handle, 'Semana futura');
+    const validFrom = '2038-12-21', validTo = '2038-12-26';
+    const rows = [2, 3].map(i => ({ ...offer(i, '00'+i, 'Semana', '10'),
+      promotion: '2x1', promotionValidityState: 'confirmed', promotionValidFrom: validFrom, promotionValidTo: validTo }));
+    const { prepared, started } = await prepare({ supplierId: supplier.id, fileHash: 'future-week', validFrom, validTo, rows });
+    const listId = prepared.list.id;
+    await publishSupplierList(handle, { listId, jobId: started.job.id, leaseOwner: started.leaseOwner,
+      confirmation: true, confirmationEvidenceDigest: prepared.review.evidenceDigest });
+    const original = await db.table('supplier_price_lists').get(listId);
+    for (const [utc, status] of [['2038-12-21T05:59Z','future'], ['2038-12-21T06:00Z','current'],
+      ['2038-12-27T05:59Z','current'], ['2038-12-27T06:00Z','expired']]) {
+      const { list, rows: stored } = await getSupplierOfferPage(handle, listId);
+      const timeZone = list.businessTimeZone;
+      const today = getBusinessDateKey(new Date(utc), timeZone);
+      expect(getSupplierListValidityStatus(list, today, timeZone)).toBe(status);
+      expect(isSupplierOfferUsable({ offer: stored[0], list, today, timeZone })).toBe(status === 'current');
+      expect(stored[0].listPrice.amount).toBe('10');
+      expect(list).toEqual(original);
+    }
+    const legacy = { ...original, usable: false, usableOfferCount: 0 };
+    delete legacy.availabilityBasis;
+    await db.table('supplier_price_lists').put(legacy);
+    expect((await getSupplierLists(handle, supplier.id))[0].usable).toBe(true);
+    expect((await querySupplierOffersByBarcode(handle, '002')).rows[0].list.usable).toBe(true);
+    expect(await db.table('supplier_price_lists').get(listId)).toEqual(legacy);
   });
 
   it('keeps a future overlapping list separate from a currently valid open-start list', async () => {

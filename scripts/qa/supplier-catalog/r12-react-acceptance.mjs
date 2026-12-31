@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+const diagnostic = process.env.SUPPLIER_MODE !== 'light';
 const origin = process.env.SUPPLIER_QA_BASE_URL || 'http://127.0.0.1:4178';
 const playwrightPath = process.env.UPDATE_QA_PLAYWRIGHT
   || '/opt/codex/runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs';
@@ -136,7 +137,7 @@ try {
     } catch { return false; }
   });
 
-  await page.evaluate(() => {
+  if (diagnostic) await page.evaluate(() => {
     const add = (key, duration) => {
       const times = window.supplierTimes;
       if (times) times[key] = (times[key] || 0) + duration;
@@ -188,6 +189,16 @@ try {
     };
     new PerformanceObserver(list => {
       for (const frame of list.getEntries()) {
+        if (frame.duration >= 100 && window.supplierFrames) {
+          window.supplierFrames.push({
+            at: frame.startTime, ms: frame.duration, phase: window.__r12Phase,
+            renderMs: frame.renderStart ? frame.startTime + frame.duration - frame.renderStart : 0,
+            scripts: frame.scripts.map(s => ({
+              at: s.startTime, ms: s.duration, invoker: s.invoker, source: s.sourceURL.split('/').pop(),
+              fn: s.sourceFunctionName, position: s.sourceCharPosition
+            })).sort((a,b) => b.ms - a.ms).slice(0, 4)
+          });
+        }
         if (frame.renderStart) add('slowFrameRender', frame.startTime + frame.duration - frame.renderStart);
         for (const script of frame.scripts) add(script.sourceURL.split('/').pop() || script.invoker, script.duration);
       }
@@ -215,11 +226,22 @@ try {
         if (!await page.evaluate(() => window.__supplierR12QA.access()?.allowed)) {
           throw new Error(`R12_AUTHORITY_LOST_BEFORE_IMPORT:${JSON.stringify(await page.evaluate(() => ({ access: window.__supplierR12QA.access(), body: document.body.innerText.slice(0, 400) })))}`);
         }
+        const idle = await page.evaluate(async () => {
+          window.__r12Phase = 'idle';
+          window.__r12LongTasks.length = window.__r12FrameGaps.length = 0;
+          window.supplierFrames = [];
+          const start = performance.now();
+          await new Promise(resolve => setTimeout(resolve, 5000));
+          return { duration: performance.now() - start, tasks: window.__r12LongTasks.splice(0),
+            gaps: window.__r12FrameGaps.splice(0), frames: window.supplierFrames.splice(0) };
+        });
         const supplierSelect = page.locator('select').first();
         await supplierSelect.selectOption('');
         await page.getByLabel('Nombre del proveedor').fill(`Proveedor ${scenarioName}`);
         await page.evaluate((phase) => { window.__r12Phase = phase; window.__r12PhaseMarkers.push({ phase, at: performance.now() }); }, 'analysis');
         await page.evaluate(() => {
+          window.__r12PhaseMarkers = window.__r12PhaseMarkers.slice(-1);
+          window.supplierFrames = [];
           window.supplierCounters = { insertTransactions: 0, waitForReads: 0 };
           window.supplierTimes = {};
           window.__r12LongTasks.length = window.__r12FrameGaps.length = 0;
@@ -232,24 +254,24 @@ try {
         await page.getByLabel('Vigencia desde').fill('2026-12-21');
         await page.getByLabel('Vigencia hasta (inclusive)').fill('2027-12-31');
         await page.evaluate((phase) => { window.__r12Phase = phase; window.__r12PhaseMarkers.push({ phase, at: performance.now() }); }, 'staging-review');
-        await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
+        if (diagnostic) await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
         const taskTime = async () => (await cdp.send('Performance.getMetrics')).metrics
           .find(metric => metric.name === 'TaskDuration').value * 1000;
-        const beforePreparation = await taskTime();
+        const beforePreparation = diagnostic ? await taskTime() : null;
         const prepareStartedAt = Date.now();
         await page.getByRole('button', { name: 'Validar y preparar lista' }).click();
         const reviewHeading = page.getByRole('heading', { name: 'Revisión antes de publicar' });
         await reviewHeading.or(page.getByRole('alert')).first().waitFor({ timeout: 180_000 });
         if (!await reviewHeading.isVisible()) throw new Error(await page.getByRole('alert').first().innerText());
         const reviewAndStagingMs = Date.now() - prepareStartedAt;
-        const preparationThreadMs = await taskTime() - beforePreparation;
+        const preparationThreadMs = diagnostic ? await taskTime() - beforePreparation : null;
         process.stdout.write(`R12 React acceptance: ${scenarioName} staged and reviewed in ${reviewAndStagingMs} ms\n`);
         const validCount = Number(await page.locator('.supplier-catalog-counts dd').nth(0).innerText());
         if (validCount !== rowCount) throw new Error(`R12_VALID_COUNT_MISMATCH:${rowCount}:${validCount}`);
         await page.evaluate((phase) => { window.__r12Phase = phase; window.__r12PhaseMarkers.push({ phase, at: performance.now() }); }, 'publication');
-        if (process.env.SUPPLIER_PROFILE) await cdp.send('Profiler.enable');
-        if (process.env.SUPPLIER_PROFILE) await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
-        if (process.env.SUPPLIER_PROFILE) await cdp.send('Profiler.start');
+        if (diagnostic && process.env.SUPPLIER_PROFILE) await cdp.send('Profiler.enable');
+        if (diagnostic && process.env.SUPPLIER_PROFILE) await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
+        if (diagnostic && process.env.SUPPLIER_PROFILE) await cdp.send('Profiler.start');
         const publishStartedAt = Date.now();
         await page.getByLabel(/Revisé el mapeo/).check();
         await page.getByRole('button', { name: 'Publicar versión local' }).click();
@@ -264,7 +286,7 @@ try {
           throw new Error(`R12_PUBLICATION_REJECTED:${await publicationError.innerText()}:${JSON.stringify(debug)}`);
         }
         const publishMs = Date.now() - publishStartedAt;
-        const publicationProfile = process.env.SUPPLIER_PROFILE ? await cdp.send('Profiler.stop') : { profile: { nodes: [], samples: [] } };
+        const publicationProfile = diagnostic && process.env.SUPPLIER_PROFILE ? await cdp.send('Profiler.stop') : { profile: { nodes: [], samples: [] } };
         const sampledMicros = new Map();
         for (let index = 0; index < (publicationProfile.profile.samples || []).length; index += 1) {
           const nodeId = publicationProfile.profile.samples[index];
@@ -297,8 +319,11 @@ try {
         scenarios.push({
           cpuRate,
           rowCount,
+          mode: diagnostic ? 'diagnostic' : 'light',
+          idle,
+          frames: diagnostic ? await page.evaluate(() => window.supplierFrames.splice(0)) : undefined,
           preparationThreadMs,
-          counters: await page.evaluate(() => window.supplierCounters),
+          counters: diagnostic ? await page.evaluate(() => window.supplierCounters) : null,
           timingsMs: await page.evaluate(() => window.supplierTimes),
           heapAfterBytes: await page.evaluate(() => performance.memory.usedJSHeapSize),
           format, fileBytes: (await stat(filePath)).size,

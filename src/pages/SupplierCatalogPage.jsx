@@ -15,7 +15,7 @@ import {
   validateCalendarDateKey
 } from '../services/suppliers/supplierImportRules';
 import { SUPPLIER_MAPPING_FIELDS as MAPPING_FIELDS, suggestSupplierMapping as suggestMapping } from '../services/suppliers/supplierImportMapping';
-import { getBusinessDateKey, isValidTimeZone } from '../utils/businessTime';
+import { addBusinessCalendarDays, getBusinessDateKey, isValidTimeZone } from '../utils/businessTime';
 import { protectedSurface } from '../pwa/bootSurface';
 import { collectSupplierModuleAssets, inspectSupplierOfflineResources } from '../pwa/supplierOfflineResources';
 import './SupplierCatalogPage.css';
@@ -150,7 +150,26 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   const runtimeSnapshot = useActorRuntimeSnapshot();
   const access = readSupplierCatalogAccess();
   const businessTimeZone = companyProfile?.timezone || '';
-  const today = isValidTimeZone(businessTimeZone) ? getBusinessDateKey(new Date(), businessTimeZone) : null;
+  const [today, setToday] = useState(null);
+  useEffect(() => {
+    if (!isValidTimeZone(businessTimeZone)) { setToday(null); return undefined; }
+    let timer;
+    const update = () => {
+      clearTimeout(timer);
+      const now = new Date();
+      setToday(getBusinessDateKey(now, businessTimeZone));
+      const midnight = addBusinessCalendarDays(now, 1, businessTimeZone);
+      if (midnight > now) timer = setTimeout(update, midnight - now + 1);
+    };
+    update();
+    document.addEventListener('visibilitychange', update);
+    window.addEventListener('pageshow', update);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', update);
+      window.removeEventListener('pageshow', update);
+    };
+  }, [businessTimeZone]);
 
   const [suppliers, setSuppliers] = useState([]);
   const [jobs, setJobs] = useState([]);
@@ -733,6 +752,16 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   const templateChanged = Boolean(selectedSupplier?.importTemplate?.signature
     && selectedSupplier.importTemplate.signature !== selectedHeaderSignature);
 
+  const columnOptions = useMemo(() => analysis && (
+    Array.from({ length: analysis.columnCount }, (_, index) => <option key={index} value={index}>Columna {columnLabel(index)}: {String(headerValues[index] || `Campo ${columnLabel(index)}`).slice(0, 70)}</option>)
+  ), [analysis, headerValues]);
+
+  const previewTable = useMemo(() => analysis && (
+    <table className="supplier-catalog-preview-table"><thead><tr><th>Fila</th>{Array.from({ length: analysis.columnCount }, (_, index) => <th key={index}>{columnLabel(index)}</th>)}</tr></thead>
+      <tbody>{preview.map((row) => <tr key={row.rowNumber}><th scope="row">{row.rowNumber}</th>{row.cells.map((cell, index) => <td key={index}>{cell.value}</td>)}</tr>)}</tbody>
+    </table>
+  ), [analysis, preview]);
+
   if (!access.allowed) return <AccessBlocked message={access.message} />;
 
   return (
@@ -791,7 +820,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
             {MAPPING_FIELDS.map((field) => <label className="supplier-catalog-field" key={field}>{FIELD_LABELS[field]}
               <select className="form-input" value={mapping[field] ?? ''} onChange={(event) => updateMapping(field, event.target.value)} disabled={importing}>
                 <option value="">Sin columna</option>
-                {Array.from({ length: analysis.columnCount }, (_, index) => <option key={index} value={index}>Columna {columnLabel(index)}: {String(headerValues[index] || `Campo ${columnLabel(index)}`).slice(0, 70)}</option>)}
+                {columnOptions}
               </select>
             </label>)}
           </div>
@@ -815,9 +844,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
 
           <div className="supplier-catalog-preview-heading"><h3>Vista previa</h3><span>Filas {previewPage * 20 + 1}–{Math.min((previewPage + 1) * 20, analysis.rowCount)} de {analysis.rowCount}</span></div>
           <div className="supplier-catalog-preview-wrap">
-            <table className="supplier-catalog-preview-table"><thead><tr><th>Fila</th>{Array.from({ length: analysis.columnCount }, (_, index) => <th key={index}>{columnLabel(index)}</th>)}</tr></thead>
-              <tbody>{preview.map((row) => <tr key={row.rowNumber}><th scope="row">{row.rowNumber}</th>{row.cells.map((cell, index) => <td key={index}>{cell.value}</td>)}</tr>)}</tbody>
-            </table>
+            {previewTable}
           </div>
           <div className="supplier-catalog-pager">
             <button type="button" className="btn btn-secondary" disabled={previewPage === 0 || importing} onClick={() => void updatePreview(workerRef.current, Math.max(0, previewPage - 1))}>Anterior</button>
