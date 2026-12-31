@@ -22,8 +22,11 @@ export const PHARMACY_LABORATORY_DEXIE_VERSION = 35;
 // Supplier offers are tenant-local purchase references, separate from menu
 // products and inventory. This is a forward-only additive schema version.
 export const SUPPLIER_CATALOG_DEXIE_VERSION = 36;
+// Tenant-scoped import leases use a compound index so cross-tab exclusion and
+// stale recovery never walk other businesses' durable jobs.
+export const SUPPLIER_IMPORT_LEASE_DEXIE_VERSION = 37;
 export const CURRENT_NATIVE_DATABASE_VERSION =
-  SUPPLIER_CATALOG_DEXIE_VERSION * DEXIE_NATIVE_VERSION_MULTIPLIER;
+  SUPPLIER_IMPORT_LEASE_DEXIE_VERSION * DEXIE_NATIVE_VERSION_MULTIPLIER;
 
 export const RECOVERY_STORES = Object.freeze({
   SALES_BACKUP: '__lanzo_sales_backup_v30',
@@ -279,6 +282,13 @@ export const registerCanonicalDexieExtensions = (db, stores) => {
         'updatedAt', '[status+leaseExpiresAt]'
       ].join(', ')
     });
+    db.version(SUPPLIER_IMPORT_LEASE_DEXIE_VERSION).stores({
+      [stores.SUPPLIER_IMPORT_JOBS]: [
+        'id', 'status', 'phase', 'listId', 'supplierId', 'leaseExpiresAt', 'updatedAt',
+        '[status+leaseExpiresAt]', '[tenantOpaqueId+tenantDatabaseName+status+leaseExpiresAt]',
+        '[tenantOpaqueId+tenantDatabaseName+updatedAt]'
+      ].join(', ')
+    });
   }
 
   registeredDatabases.add(db);
@@ -381,7 +391,10 @@ export const NATIVE_CURRENT_STORE_DEFINITIONS = Object.freeze({
     keyPath: 'id', autoIncrement: false,
     indexes: [
       index('status'), index('phase'), index('listId'), index('supplierId'), index('leaseExpiresAt'), index('updatedAt'),
-      index('[status+leaseExpiresAt]', ['status', 'leaseExpiresAt'])
+      index('[status+leaseExpiresAt]', ['status', 'leaseExpiresAt']),
+      index('[tenantOpaqueId+tenantDatabaseName+status+leaseExpiresAt]',
+        ['tenantOpaqueId', 'tenantDatabaseName', 'status', 'leaseExpiresAt']),
+      index('[tenantOpaqueId+tenantDatabaseName+updatedAt]', ['tenantOpaqueId', 'tenantDatabaseName', 'updatedAt'])
     ]
   }
 });

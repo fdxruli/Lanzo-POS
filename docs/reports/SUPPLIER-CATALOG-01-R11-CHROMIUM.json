@@ -1,0 +1,187 @@
+{
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+  "serviceWorker": {
+    "active": "activated",
+    "controller": true
+  },
+  "loadedModule": {
+    "url": "http://127.0.0.1:4177/assets/SupplierCatalogPage-CEhfBYj5.js",
+    "componentLoaded": true
+  },
+  "onlineCache": {
+    "results": [
+      {
+        "path": "/assets/SupplierCatalogPage-CEhfBYj5.js",
+        "cached": true
+      },
+      {
+        "path": "/assets/SupplierCatalogPage-BrXdasau.css",
+        "cached": true
+      },
+      {
+        "path": "/assets/supplierImport.worker-B4Q0AcRQ.js",
+        "cached": true
+      }
+    ],
+    "ready": true
+  },
+  "offlineImport": {
+    "moduleUrl": "http://127.0.0.1:4177/assets/SupplierCatalogPage-CEhfBYj5.js",
+    "componentLoaded": true,
+    "durableListQuery": {
+      "listPublished": true,
+      "offerBarcode": "0000000000001",
+      "finalPrice": "17.84"
+    }
+  },
+  "offlineWorker": {
+    "ready": true,
+    "format": "csv",
+    "validRows": 1,
+    "barcode": "7509546039152",
+    "finalPrice": "17.84",
+    "promotionValidityState": "not_applicable"
+  },
+  "scenarios": [
+    {
+      "rowCount": 1967,
+      "physicalRows": 1968,
+      "databaseName": "supplier-catalog-r11-1967-1798713097913",
+      "listId": "synthetic-published-1967",
+      "fileBytes": 116978,
+      "fileReadMs": 0.5,
+      "analysisMs": 96.60000000149012,
+      "normalizationMs": 268.7999999858439,
+      "stagingWriteMs": 1105.6000000089407,
+      "publicationAuditMs": 303.80000000074506,
+      "firstQueryMs": 1.6000000014901161,
+      "p95BarcodeMs": 18,
+      "p95NameMs": 40.69999999925494,
+      "validRows": 1967,
+      "incompleteRows": 0,
+      "invalidRows": 0,
+      "auditedRows": 1967,
+      "batchNumber": 10,
+      "heapDeltaBytes": -9082244,
+      "longTaskMaxMs": 175,
+      "cpuRate": 4
+    },
+    {
+      "rowCount": 10000,
+      "physicalRows": 10001,
+      "databaseName": "supplier-catalog-r11-10000-1798713101587",
+      "listId": "synthetic-published-10000",
+      "fileBytes": 598959,
+      "fileReadMs": 16.399999998509884,
+      "analysisMs": 83.10000000149012,
+      "normalizationMs": 1425.2000000067055,
+      "stagingWriteMs": 4974.799999985844,
+      "publicationAuditMs": 1697,
+      "firstQueryMs": 3.100000001490116,
+      "p95BarcodeMs": 24,
+      "p95NameMs": 90.30000000074506,
+      "validRows": 10000,
+      "incompleteRows": 0,
+      "invalidRows": 0,
+      "auditedRows": 10000,
+      "batchNumber": 50,
+      "heapDeltaBytes": 2035039,
+      "longTaskMaxMs": 175,
+      "cpuRate": 4
+    },
+    {
+      "rowCount": 20000,
+      "physicalRows": 20001,
+      "databaseName": "supplier-catalog-r11-20000-1798713112000",
+      "listId": "synthetic-published-20000",
+      "fileBytes": 1208959,
+      "fileReadMs": 31.599999997764826,
+      "analysisMs": 120,
+      "normalizationMs": 3404.4999999962747,
+      "stagingWriteMs": 10411.099999997765,
+      "publicationAuditMs": 3834.199999999255,
+      "firstQueryMs": 2.699999999254942,
+      "p95BarcodeMs": 41,
+      "p95NameMs": 37,
+      "validRows": 20000,
+      "incompleteRows": 0,
+      "invalidRows": 0,
+      "auditedRows": 20000,
+      "batchNumber": 100,
+      "heapDeltaBytes": 418230,
+      "longTaskMaxMs": 296,
+      "cpuRate": 4
+    },
+    {
+      "rowCount": 1967,
+      "physicalRows": 1968,
+      "databaseName": "supplier-catalog-r11-1967-1798713131028",
+      "listId": "synthetic-published-1967",
+      "fileBytes": 116978,
+      "fileReadMs": 4.599999997764826,
+      "analysisMs": 45.80000000074506,
+      "normalizationMs": 366.79999999701977,
+      "stagingWriteMs": 1200.5,
+      "publicationAuditMs": 417.5,
+      "firstQueryMs": 7.900000002235174,
+      "p95BarcodeMs": 25.100000001490116,
+      "p95NameMs": 43.899999998509884,
+      "validRows": 1967,
+      "incompleteRows": 0,
+      "invalidRows": 0,
+      "auditedRows": 1967,
+      "batchNumber": 10,
+      "heapDeltaBytes": 8933362,
+      "longTaskMaxMs": 296,
+      "cpuRate": 6
+    },
+    {
+      "rowCount": 10000,
+      "physicalRows": 10001,
+      "databaseName": "supplier-catalog-r11-10000-1798713135078",
+      "listId": "synthetic-published-10000",
+      "fileBytes": 598959,
+      "fileReadMs": 16,
+      "analysisMs": 144.40000000223517,
+      "normalizationMs": 2594.0000000074506,
+      "stagingWriteMs": 7799.0999999940395,
+      "publicationAuditMs": 2029.8999999985099,
+      "firstQueryMs": 4.600000001490116,
+      "p95BarcodeMs": 37.80000000074506,
+      "p95NameMs": 134.5,
+      "validRows": 10000,
+      "incompleteRows": 0,
+      "invalidRows": 0,
+      "auditedRows": 10000,
+      "batchNumber": 50,
+      "heapDeltaBytes": 7502096,
+      "longTaskMaxMs": 308,
+      "cpuRate": 6
+    },
+    {
+      "rowCount": 20000,
+      "physicalRows": 20001,
+      "databaseName": "supplier-catalog-r11-20000-1798713150788",
+      "listId": "synthetic-published-20000",
+      "fileBytes": 1208959,
+      "fileReadMs": 130.10000000149012,
+      "analysisMs": 137.90000000223517,
+      "normalizationMs": 4085.5,
+      "stagingWriteMs": 13786.59999999404,
+      "publicationAuditMs": 5022.89999999851,
+      "firstQueryMs": 7.300000000745058,
+      "p95BarcodeMs": 56.80000000074506,
+      "p95NameMs": 198.39999999850988,
+      "validRows": 20000,
+      "incompleteRows": 0,
+      "invalidRows": 0,
+      "auditedRows": 20000,
+      "batchNumber": 100,
+      "heapDeltaBytes": 17204346,
+      "longTaskMaxMs": 364,
+      "cpuRate": 6
+    }
+  ],
+  "externalRequests": [],
+  "pageErrors": []
+}

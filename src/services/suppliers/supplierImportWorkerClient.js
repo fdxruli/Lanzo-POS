@@ -1,10 +1,13 @@
+import supplierImportWorkerUrl from '../../workers/supplierImport.worker.js?worker&url';
 import { SUPPLIER_IMPORT_LIMITS } from './supplierImportRules';
 
 export const SUPPLIER_WORKER_TIMEOUT_MS = 60_000;
 const workerError = (code) => Object.assign(new Error(code), { code });
 
+export const getSupplierImportWorkerUrl = () => supplierImportWorkerUrl;
+
 export const createSupplierImportWorker = () => new Worker(
-  new URL('../../workers/supplierImport.worker.js', import.meta.url),
+  supplierImportWorkerUrl,
   { type: 'module', name: 'lanzo-supplier-import' }
 );
 

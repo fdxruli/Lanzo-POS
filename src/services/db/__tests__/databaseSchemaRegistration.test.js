@@ -5,6 +5,7 @@ import {
   LOCAL_TENANT_BINDING_DEXIE_VERSION,
   FINANCIAL_INTENT_DEXIE_VERSION,
   PHARMACY_CATALOG_DEXIE_VERSION,
+  SUPPLIER_IMPORT_LEASE_DEXIE_VERSION,
   SUPPLIER_CATALOG_DEXIE_VERSION,
   POS_SYNC_DEXIE_VERSION,
   PRIMARY_KEY_RECOVERY_DEXIE_VERSION,
@@ -101,6 +102,7 @@ describe('canonical Dexie registration', () => {
     expect(firstDescription.versions).toContain(FINANCIAL_INTENT_DEXIE_VERSION);
     expect(firstDescription.versions).toContain(PHARMACY_CATALOG_DEXIE_VERSION);
     expect(firstDescription.versions).toContain(SUPPLIER_CATALOG_DEXIE_VERSION);
+    expect(firstDescription.versions).toContain(SUPPLIER_IMPORT_LEASE_DEXIE_VERSION);
     expect(firstDescription.tables).toEqual(expect.arrayContaining([
       'sales',
       'deleted_sales',
@@ -205,11 +207,17 @@ describe('canonical Dexie registration', () => {
     const upgraded = createCanonicalLanzoDatabase(name);
     await upgraded.open();
 
-    expect(upgraded.verno).toBe(SUPPLIER_CATALOG_DEXIE_VERSION);
+    expect(upgraded.verno).toBe(SUPPLIER_IMPORT_LEASE_DEXIE_VERSION);
     expect(upgraded.table('suppliers').schema.idxByName.nameKey).toBeTruthy();
     expect(upgraded.table('supplier_price_offers').schema.idxByName.barcode).toBeTruthy();
     expect(upgraded.table('supplier_price_offers').schema.idxByName.normalizedName).toBeTruthy();
     expect(upgraded.table('supplier_price_lists').schema.idxByName['[supplierId+importedAt]']).toBeTruthy();
+    expect(upgraded.table('supplier_import_jobs').schema.idxByName[
+      '[tenantOpaqueId+tenantDatabaseName+status+leaseExpiresAt]'
+    ]).toBeTruthy();
+    expect(upgraded.table('supplier_import_jobs').schema.idxByName[
+      '[tenantOpaqueId+tenantDatabaseName+updatedAt]'
+    ]).toBeTruthy();
     expect(upgraded.table('laboratories').schema.idxByName['[businessKey+nameKey]'].unique).toBe(true);
     expect(upgraded.table('active_ingredients').schema.idxByName['[businessKey+nameKey]'].unique).toBe(true);
     await upgraded.table('active_ingredients').put({ id: 'ai-a', businessKey: 'business-a', nameKey: 'paracetamol' });

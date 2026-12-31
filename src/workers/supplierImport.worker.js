@@ -470,7 +470,8 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
     || hasStoredFormulaReview || hasUnavailableFormulaValue || issues.includes('currency_contradiction');
   const promotionInfo = normalizeSupplierPromotion(promotionCell?.value);
   const promotion = promotionInfo.value;
-  const promotionPeriod = String(promotionPeriodCell?.value || '').trim();
+  const promotionPeriodInfo = normalizeSupplierPromotion(promotionPeriodCell?.value);
+  const promotionPeriod = promotionPeriodInfo.notApplicable ? '' : String(promotionPeriodCell?.value || '').trim();
   const promotionValidFrom = normalizeDate(promoFromCell?.value);
   const promotionValidTo = normalizeDate(promoToCell?.value);
   if ((promoFromCell?.value && !promotionValidFrom) || (promoToCell?.value && !promotionValidTo)) {
@@ -485,12 +486,17 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
   if (promotionTextDisagreesWithList(promotion, listValidFrom, listValidTo)) {
     issues.push('promotion_list_date_discrepancy');
   }
-  if (promotionInfo.notApplicable && (promotionValidFrom || promotionValidTo || promotionPeriod)) {
+  if (promotionTextDisagreesWithList(promotionPeriod, listValidFrom, listValidTo)) {
+    issues.push('promotion_list_date_discrepancy');
+  }
+  if (promotionInfo.notApplicable && (promotionValidFrom || promotionValidTo
+    || (promotionPeriod && !promotionPeriodInfo.notApplicable))) {
     issues.push('promotion_marker_date_contradiction');
   }
   const quality = invalid || currencyContradiction ? 'invalid' : incomplete
     || issues.includes('promotion_list_date_discrepancy') || issues.includes('promotion_marker_date_contradiction') ? 'incomplete' : 'valid';
-  const promotionValidityState = promotionInfo.notApplicable ? 'not_applicable'
+  const promotionValidityState = promotionInfo.notApplicable && !promotionValidFrom && !promotionValidTo
+    && (!promotionPeriod || promotionPeriodInfo.notApplicable) ? 'not_applicable'
     : promotion && promotionValidFrom && promotionValidTo ? 'confirmed' : 'unknown';
   const evidenceForPrice = (cell, money) => cell && (cell.issue || ['unknown', 'review'].includes(cell.state)
     || money?.currencyEvidence || money?.state === 'unknown' || money?.state === 'invalid')
@@ -534,11 +540,12 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
       || (field === 'listPrice' && evidenceForPrice(listPriceCell, listPrice))
       || (field === 'finalPrice' && evidenceForPrice(finalPriceCell, finalPrice))
       || (field === 'promotion' && (promotionInfo.notApplicable || promotionValidityState === 'unknown'))
-      || (field === 'promotionPeriod' && promotionPeriod)))
+      || (field === 'promotionPeriod' && (promotionPeriod || promotionPeriodInfo.notApplicable))))
       .map(([field, cell]) => [field, field === 'listPrice' ? evidenceForPrice(cell, listPrice)
         : field === 'finalPrice' ? evidenceForPrice(cell, finalPrice)
           : { source: cell.source, issue: field === 'promotion' && promotionInfo.notApplicable
-            ? 'explicit_no_promotion_marker' : field === 'promotionPeriod' ? 'ambiguous_promotion_period' : cell.issue || null,
+            ? 'explicit_no_promotion_marker' : field === 'promotionPeriod' && promotionPeriodInfo.notApplicable
+              ? 'explicit_no_promotion_period_marker' : field === 'promotionPeriod' ? 'ambiguous_promotion_period' : cell.issue || null,
           raw: cell.raw }])) ,
     issues: [...new Set(issues)],
     quality,

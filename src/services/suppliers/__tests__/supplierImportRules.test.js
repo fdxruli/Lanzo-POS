@@ -23,6 +23,17 @@ describe('supplier offer and validity contracts', () => {
     expect(parseSupplierMoney('1e3')).toMatchObject({ state: 'invalid', amount: null });
   });
 
+  it('preserves explicit code and symbol contradictions while leaving dollar signs contextual', () => {
+    expect(parseSupplierMoney('USD €100')).toMatchObject({ state: 'valid', amount: '100',
+      currencyEvidence: { code: 'USD', symbol: '€', contradictory: true } });
+    expect(parseSupplierMoney('EUR £90')).toMatchObject({ state: 'valid', amount: '90',
+      currencyEvidence: { code: 'EUR', symbol: '£', contradictory: true } });
+    expect(parseSupplierMoney('EUR €90')).toMatchObject({ state: 'valid', amount: '90',
+      currencyEvidence: { code: 'EUR', symbol: '€' } });
+    expect(parseSupplierMoney('$100')).toMatchObject({ state: 'valid', amount: '100',
+      currencyEvidence: { code: null, symbol: '$' } });
+  });
+
   it('distinguishes explicit no-promotion markers from missing and unknown promotion terms', () => {
     expect(normalizeSupplierPromotion('N/A')).toMatchObject({ value: '', validityState: 'not_applicable', raw: 'N/A' });
     expect(normalizeSupplierPromotion('Sin promoción')).toMatchObject({ value: '', validityState: 'not_applicable' });

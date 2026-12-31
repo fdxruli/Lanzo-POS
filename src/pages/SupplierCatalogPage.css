@@ -19,6 +19,7 @@
 .supplier-catalog-header { flex-wrap: wrap; }
 .supplier-catalog-header p,
 .supplier-catalog-section-heading p { margin: 0.35rem 0 0; color: var(--text-light); }
+.supplier-catalog-offline-note { margin: 0.45rem 0 0; color: var(--text-light); font-size: 0.82rem; }
 .supplier-catalog-import,
 .supplier-catalog-review,
 .supplier-catalog-history,

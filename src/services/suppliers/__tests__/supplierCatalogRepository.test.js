@@ -12,7 +12,7 @@ vi.mock('../../db/dexie', async () => {
     suppliers: 'id, nameKey, status, createdAt, updatedAt',
     supplier_price_lists: 'id, supplierId, status, importedAt, validFrom, validTo, fileHash, [supplierId+fingerprint], [supplierId+status], [supplierId+importedAt], [supplierId+status+importedAt]',
     supplier_price_offers: 'id, listId, barcode, normalizedName, quality, rowNumber, [listId+rowNumber], [listId+barcode], [listId+quality]',
-    supplier_import_jobs: 'id, status, phase, listId, supplierId, leaseExpiresAt, updatedAt, [status+leaseExpiresAt]'
+    supplier_import_jobs: 'id, status, phase, listId, supplierId, tenantOpaqueId, tenantDatabaseName, tenantGeneration, actorGeneration, leaseExpiresAt, updatedAt, [status+leaseExpiresAt], [tenantOpaqueId+tenantDatabaseName+status+leaseExpiresAt], [tenantOpaqueId+tenantDatabaseName+updatedAt]'
   });
   return { db, STORES: {
     SUPPLIERS: 'suppliers', SUPPLIER_PRICE_LISTS: 'supplier_price_lists',
@@ -31,15 +31,18 @@ import {
   cancelSupplierImport,
   cleanupStagedSupplierImport,
   createSupplier,
+  correctStagedSupplierBarcode,
   finishSupplierImportStaging,
   getSupplierReadyImport,
   getStagedSupplierOfferPage,
   getSupplierLists,
+  getSupplierImportJobs,
   getSupplierOfferPage,
   getSupplierPublicationReview,
   publishSupplierList,
   querySupplierOffersByBarcode,
   recoverStaleSupplierImports,
+  renewSupplierImportLease,
   searchSupplierOffersByName,
   stageSupplierImportBatch,
   startSupplierImport
@@ -47,12 +50,12 @@ import {
 
 const tenant = { opaqueId: 'tenant-test', databaseName: db.name, generation: 1 };
 const handle = { context: tenant, actorHandle: {}, assertCurrent: () => ({
-  actorKey: 'admin:owner-test', sessionId: 'session-test', deviceRef: 'device-test', tenant
+  actorKey: 'admin:owner-test', sessionId: 'session-test', deviceRef: 'device-test', generation: 1, tenant
 }) };
-const handleFor = ({ actorKey = 'admin:owner-test', sessionId = 'session-test', deviceRef = 'device-test', generation = 1 } = {}) => {
+const handleFor = ({ actorKey = 'admin:owner-test', sessionId = 'session-test', deviceRef = 'device-test', generation = 1, actorGeneration = 1 } = {}) => {
   const contextTenant = { ...tenant, generation };
   return { context: contextTenant, actorHandle: {}, assertCurrent: () => ({
-    actorKey, sessionId, deviceRef, tenant: contextTenant
+    actorKey, sessionId, deviceRef, generation: actorGeneration, tenant: contextTenant
   }) };
 };
 
@@ -83,6 +86,7 @@ const prepare = async ({ supplierId, fileHash, validFrom = '2026-12-21', validTo
   const prepared = await finishSupplierImportStaging(handle, { jobId: started.job.id, leaseOwner: started.leaseOwner });
   return { started, prepared };
 };
+const reviewedDigest = (prepared) => prepared?.job?.preparedEvidenceDigest;
 
 beforeEach(async () => {
   db.close();
@@ -92,6 +96,19 @@ beforeEach(async () => {
 afterEach(() => { db.close(); vi.unstubAllGlobals(); });
 
 describe('supplier catalog repository', () => {
+  it('reads recent import jobs from a tenant index without letting another business crowd the page', async () => {
+    await db.table('supplier_import_jobs').bulkAdd([
+      { id: 'current-job', status: 'completed', tenantOpaqueId: tenant.opaqueId,
+        tenantDatabaseName: tenant.databaseName, updatedAt: '2026-01-01T00:00:00.000Z' },
+      ...Array.from({ length: 40 }, (_, index) => ({ id: `other-tenant-${index}`, status: 'completed',
+        tenantOpaqueId: 'another-business', tenantDatabaseName: tenant.databaseName,
+        updatedAt: `2027-01-${String((index % 28) + 1).padStart(2, '0')}T00:00:00.000Z` }))
+    ]);
+    await expect(getSupplierImportJobs(handle, { limit: 1 })).resolves.toEqual([
+      expect.objectContaining({ id: 'current-job', tenantOpaqueId: tenant.opaqueId })
+    ]);
+  });
+
   it('reads supplier list history by indexed pages across published and archived versions', async () => {
     const supplier = await createSupplier(handle, 'Historial');
     await db.table('supplier_price_lists').bulkAdd([
@@ -122,7 +139,8 @@ describe('supplier catalog repository', () => {
       .rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_ALREADY_ACTIVE' });
     await expect(publishSupplierList(handle, { listId: prepared.list.id, jobId: started.job.id })).rejects.toMatchObject({ code: 'SUPPLIER_PUBLICATION_CONFIRMATION_REQUIRED' });
 
-    await publishSupplierList(handle, { listId: prepared.list.id, jobId: started.job.id, leaseOwner: started.leaseOwner, confirmation: true });
+    await publishSupplierList(handle, { listId: prepared.list.id, jobId: started.job.id, leaseOwner: started.leaseOwner,
+      confirmation: true, confirmationEvidenceDigest: reviewedDigest(prepared) });
     const visible = await getSupplierOfferPage(handle, prepared.list.id, { pageSize: 1 });
     expect(visible.list.status).toBe('published');
     expect(visible.rows).toHaveLength(1);
@@ -139,22 +157,94 @@ describe('supplier catalog repository', () => {
     expect(await db.table('supplier_price_offers').count()).toBe(2);
   });
 
+  it('rejects publication when a ready offer was deleted and preserves the prior publication', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor evidencia');
+    const current = await prepare({ supplierId: supplier.id, fileHash: 'integrity-current',
+      rows: [offer(2, '000801', 'Actual uno', '10'), offer(3, '000802', 'Actual dos', '20')] });
+    await publishSupplierList(handle, { listId: current.prepared.list.id, jobId: current.started.job.id,
+      leaseOwner: current.started.leaseOwner, confirmation: true,
+      confirmationEvidenceDigest: current.prepared.job.preparedEvidenceDigest });
+
+    const next = await prepare({ supplierId: supplier.id, fileHash: 'integrity-next',
+      rows: [offer(2, '000801', 'Siguiente uno', '9'), offer(3, '000802', 'Siguiente dos', '19')] });
+    await db.table('supplier_price_offers').delete(`${next.prepared.list.id}:3`);
+    await expect(publishSupplierList(handle, { listId: next.prepared.list.id, jobId: next.started.job.id,
+      leaseOwner: next.started.leaseOwner, keepSeparate: true, confirmation: true,
+      confirmationEvidenceDigest: next.prepared.job.preparedEvidenceDigest }))
+      .rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_COUNTS_INVALID' });
+    expect(await db.table('supplier_price_lists').get(current.prepared.list.id)).toMatchObject({ status: 'published' });
+    expect(await db.table('supplier_price_lists').get(next.prepared.list.id)).toMatchObject({ status: 'staging' });
+  });
+
+  it('rejects an offer whose durable job identity no longer matches its list', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor identidad');
+    const prepared = await prepare({ supplierId: supplier.id, fileHash: 'wrong-offer-job-id', rows: [
+      offer(2, '000811', 'Producto uno', '10'), offer(3, '000812', 'Producto dos', '20')
+    ] });
+    await db.table('supplier_price_offers').update(`${prepared.prepared.list.id}:2`, { importJobId: 'another-job' });
+    await expect(getSupplierPublicationReview(handle, prepared.prepared.list.id))
+      .rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_COUNTS_INVALID' });
+    await expect(publishSupplierList(handle, { listId: prepared.prepared.list.id, jobId: prepared.started.job.id,
+      leaseOwner: prepared.started.leaseOwner, keepSeparate: true, confirmation: true,
+      confirmationEvidenceDigest: reviewedDigest(prepared.prepared) }))
+      .rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_COUNTS_INVALID' });
+  });
+
+  it('invalidates publication confirmation after a staged barcode correction until finalized again', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor corrección');
+    const prepared = await prepare({ supplierId: supplier.id, fileHash: 'correction-invalidates-review', rows: [
+      { ...offer(2, null, 'Producto por corregir', '10'), barcodeState: 'unknown', quality: 'incomplete' },
+      offer(3, '000812', 'Producto existente', '20')
+    ] });
+    const staleReviewToken = prepared.prepared.job.preparedEvidenceDigest;
+    await correctStagedSupplierBarcode(handle, { listId: prepared.prepared.list.id,
+      offerId: `${prepared.prepared.list.id}:2`, barcode: '000811', evidence: 'verificado en empaque',
+      leaseOwner: prepared.started.leaseOwner });
+    await expect(publishSupplierList(handle, { listId: prepared.prepared.list.id, jobId: prepared.started.job.id,
+      leaseOwner: prepared.started.leaseOwner, keepSeparate: true, confirmation: true,
+      confirmationEvidenceDigest: staleReviewToken })).rejects.toMatchObject({ code: 'SUPPLIER_LIST_NOT_READY' });
+    const ready = await finishSupplierImportStaging(handle, { jobId: prepared.started.job.id,
+      leaseOwner: prepared.started.leaseOwner });
+    expect(ready.job.preparedEvidenceDigest).not.toBe(staleReviewToken);
+    await expect(publishSupplierList(handle, { listId: ready.list.id, jobId: prepared.started.job.id,
+      leaseOwner: prepared.started.leaseOwner, keepSeparate: true, confirmation: true,
+      confirmationEvidenceDigest: staleReviewToken })).rejects.toMatchObject({ code: 'SUPPLIER_PUBLICATION_EVIDENCE_CHANGED' });
+    const review = await getSupplierPublicationReview(handle, ready.list.id);
+    await expect(publishSupplierList(handle, { listId: ready.list.id, jobId: prepared.started.job.id,
+      leaseOwner: prepared.started.leaseOwner, keepSeparate: true, confirmation: true,
+      confirmationEvidenceDigest: review.evidenceDigest })).resolves.toMatchObject({ status: 'published', offerCount: 2 });
+  });
+
+  it('rejects publication when a supplier is archived after review', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor archivado');
+    const prepared = await prepare({ supplierId: supplier.id, fileHash: 'archived-after-ready',
+      rows: [offer(2, '000821', 'Producto uno', '10'), offer(3, '000822', 'Producto dos', '20')] });
+    await db.table('suppliers').update(supplier.id, { status: 'archived' });
+    await expect(publishSupplierList(handle, { listId: prepared.prepared.list.id, jobId: prepared.started.job.id,
+      leaseOwner: prepared.started.leaseOwner, keepSeparate: true, confirmation: true,
+      confirmationEvidenceDigest: prepared.prepared.job.preparedEvidenceDigest }))
+      .rejects.toMatchObject({ code: 'SUPPLIER_NOT_AVAILABLE' });
+  });
+
   it('requires an explicit decision for overlapping versions and preserves both when kept separate', async () => {
     const supplier = await createSupplier(handle, 'Proveedor de prueba');
     const first = await prepare({ supplierId: supplier.id, fileHash: 'sha256-overlap-a',
       rows: [offer(2, '001', 'Producto A', '10'), offer(3, '002', 'Producto B', '11')] });
     await publishSupplierList(handle, { listId: first.prepared.list.id, jobId: first.started.job.id,
-      leaseOwner: first.started.leaseOwner, confirmation: true });
+      leaseOwner: first.started.leaseOwner, confirmation: true,
+      confirmationEvidenceDigest: reviewedDigest(first.prepared) });
 
     const second = await prepare({ supplierId: supplier.id, fileHash: 'sha256-overlap-b',
       rows: [offer(2, '001', 'Producto A', '9'), offer(3, '002', 'Producto B', '12')] });
     const review = await getSupplierPublicationReview(handle, second.prepared.list.id);
     expect(review.overlapping).toHaveLength(1);
     await expect(publishSupplierList(handle, { listId: second.prepared.list.id,
-      jobId: second.started.job.id, leaseOwner: second.started.leaseOwner, confirmation: true })).rejects.toMatchObject({ code: 'SUPPLIER_OVERLAP_DECISION_REQUIRED' });
+      jobId: second.started.job.id, leaseOwner: second.started.leaseOwner, confirmation: true,
+      confirmationEvidenceDigest: reviewedDigest(second.prepared) })).rejects.toMatchObject({ code: 'SUPPLIER_OVERLAP_DECISION_REQUIRED' });
 
     await publishSupplierList(handle, { listId: second.prepared.list.id, jobId: second.started.job.id,
-      leaseOwner: second.started.leaseOwner, confirmation: true, keepSeparate: true });
+      leaseOwner: second.started.leaseOwner, confirmation: true, keepSeparate: true,
+      confirmationEvidenceDigest: reviewedDigest(second.prepared) });
     const lists = await db.table('supplier_price_lists').where('supplierId').equals(supplier.id).toArray();
     expect(lists.map((list) => list.status)).toEqual(['published', 'published']);
     expect(await db.table('menu').count()).toBe(0);
@@ -166,7 +256,7 @@ describe('supplier catalog repository', () => {
     const rows = [offer(2, '000101', 'Producto uno', '10'), offer(3, '000102', 'Producto dos', '20')];
     const { started, prepared } = await prepare({ supplierId: supplier.id, fileHash: 'cancel-after-publish', rows });
     const published = await publishSupplierList(handle, { listId: prepared.list.id, jobId: started.job.id,
-      leaseOwner: started.leaseOwner, confirmation: true });
+      leaseOwner: started.leaseOwner, confirmation: true, confirmationEvidenceDigest: reviewedDigest(prepared) });
 
     await expect(cancelSupplierImport(handle, { jobId: started.job.id, leaseOwner: started.leaseOwner })).resolves.toBe(false);
     await expect(cancelSupplierImport(handle, { jobId: started.job.id, leaseOwner: started.leaseOwner })).resolves.toBe(false);
@@ -250,7 +340,99 @@ describe('supplier catalog repository', () => {
       .rejects.toMatchObject({ code: 'SUPPLIER_LIST_NOT_READY' });
     await expect(db.table('supplier_price_lists').get(ready.list.id)).resolves.toMatchObject({ status: 'staging' });
     await publishSupplierList(ownerA, { listId: ready.list.id, jobId: started.job.id,
-      leaseOwner: started.leaseOwner, confirmation: true });
+      leaseOwner: started.leaseOwner, confirmation: true, confirmationEvidenceDigest: reviewedDigest(ready) });
+  });
+
+  it('rejects the same actor and session after the actor generation changes', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor generación actor');
+    const ownerA = handleFor({ sessionId: 'same-session', actorGeneration: 7 });
+    const started = await startSupplierImport(ownerA, { supplierId: supplier.id, analysis: analysis('actor-generation'), mapping,
+      headerRow: 1, sheetName: 'CSV', currency: 'MXN', validFrom: '2026-12-21', validTo: '2026-12-26', validityConfirmed: true });
+    const rows = [offer(2, '000901', 'Producto uno', '10'), offer(3, '000902', 'Producto dos', '20')];
+    await expect(stageSupplierImportBatch(handleFor({ sessionId: 'same-session', actorGeneration: 8 }), {
+      jobId: started.job.id, leaseOwner: started.leaseOwner, offset: 0, rows, nextOffset: 3, totalRows: 3
+    })).rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_CONTEXT_STALE' });
+    await expect(db.table('supplier_import_jobs').get(started.job.id)).resolves.toMatchObject({
+      actorGeneration: 7, status: 'staging'
+    });
+  });
+
+  it('does not revive a supplier job after an A to B to A tenant transition', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor cambio A B A');
+    const tenantA = { ...tenant, generation: 1 };
+    let runtime = { generation: 1, tenant: tenantA };
+    const ownerA = { context: tenantA, actorHandle: {}, assertCurrent: () => ({
+      actorKey: 'admin:owner-test', sessionId: 'same-session', deviceRef: 'same-device',
+      generation: runtime.generation, tenant: runtime.tenant
+    }) };
+    const started = await startSupplierImport(ownerA, { supplierId: supplier.id, analysis: analysis('tenant-a-b-a'), mapping,
+      headerRow: 1, sheetName: 'CSV', currency: 'MXN', validFrom: '2026-12-21', validTo: '2026-12-26', validityConfirmed: true });
+    await stageSupplierImportBatch(ownerA, { jobId: started.job.id, leaseOwner: started.leaseOwner, offset: 0,
+      rows: [offer(2, '000931', 'Producto uno', '10'), offer(3, '000932', 'Producto dos', '20')],
+      nextOffset: 3, totalRows: 3, summary: { total: 2, valid: 2, incomplete: 0, invalid: 0, ignored: 0,
+        duplicateRows: 0, conflictCodes: 0 } });
+
+    runtime = { generation: 2, tenant: { opaqueId: 'tenant-b', databaseName: 'LanzoDB_tenant-b', generation: 2 } };
+    await expect(finishSupplierImportStaging(ownerA, { jobId: started.job.id, leaseOwner: started.leaseOwner }))
+      .rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_CONTEXT_STALE' });
+    runtime = { generation: 3, tenant: { ...tenantA, generation: 3 } };
+    await expect(finishSupplierImportStaging(ownerA, { jobId: started.job.id, leaseOwner: started.leaseOwner }))
+      .rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_CONTEXT_STALE' });
+    await expect(db.table('supplier_price_lists').get(started.list.id)).resolves.toMatchObject({ status: 'staging' });
+  });
+
+  it('keeps a live tenant lease exclusive across sessions and administrators', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor concurrencia');
+    const ownerA = handleFor({ actorKey: 'admin:owner-a', sessionId: 'session-a', actorGeneration: 4 });
+    const ownerB = handleFor({ actorKey: 'admin:owner-b', sessionId: 'session-b', actorGeneration: 10 });
+    const started = await startSupplierImport(ownerA, { supplierId: supplier.id, analysis: analysis('lease-session-a'), mapping,
+      headerRow: 1, sheetName: 'CSV', currency: 'MXN', validFrom: '2026-12-21', validTo: '2026-12-26', validityConfirmed: true });
+    await expect(startSupplierImport(ownerB, { supplierId: supplier.id, analysis: analysis('lease-session-b'), mapping,
+      headerRow: 1, sheetName: 'CSV', currency: 'MXN', validFrom: '2026-12-21', validTo: '2026-12-26', validityConfirmed: true }))
+      .rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_ALREADY_ACTIVE' });
+    await expect(db.table('supplier_import_jobs').get(started.job.id)).resolves.toMatchObject({ status: 'staging' });
+  });
+
+  it('renews only the current READY lease and blocks cleanup from a second session', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor lease revisión');
+    const ownerB = handleFor({ actorKey: 'admin:other-lease', sessionId: 'lease-other' });
+    const prepared = await prepare({ supplierId: supplier.id, fileHash: 'ready-lease-renewal', rows: [
+      offer(2, '000921', 'Producto uno', '10'), offer(3, '000922', 'Producto dos', '20')
+    ] });
+    const readyJob = await db.table('supplier_import_jobs').get(prepared.started.job.id);
+    const renewed = await renewSupplierImportLease(handle, { jobId: prepared.started.job.id,
+      leaseOwner: prepared.started.leaseOwner });
+    expect(renewed.leaseExpiresAt).toBeGreaterThan(readyJob.leaseExpiresAt);
+    await expect(renewSupplierImportLease(ownerB, { jobId: prepared.started.job.id,
+      leaseOwner: prepared.started.leaseOwner })).rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_CONTEXT_STALE' });
+    await expect(cleanupStagedSupplierImport(ownerB, prepared.started.job.id)).resolves.toBe(false);
+    await expect(publishSupplierList(handle, { listId: prepared.prepared.list.id, jobId: prepared.started.job.id,
+      leaseOwner: prepared.started.leaseOwner, keepSeparate: true, confirmation: true,
+      confirmationEvidenceDigest: reviewedDigest(prepared.prepared) })).resolves.toMatchObject({ status: 'published' });
+  });
+
+  it('does not auto-adopt a READY job from another runtime and requires explicit cleanup', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor READY ajeno');
+    const ownerA = handleFor({ sessionId: 'session-ready-a', actorGeneration: 5 });
+    const ownerB = handleFor({ sessionId: 'session-ready-b', actorGeneration: 9 });
+    const started = await startSupplierImport(ownerA, { supplierId: supplier.id, analysis: analysis('ready-from-other-runtime'), mapping,
+      headerRow: 1, sheetName: 'CSV', currency: 'MXN', validFrom: '2026-12-21', validTo: '2026-12-26', validityConfirmed: true });
+    await stageSupplierImportBatch(ownerA, { jobId: started.job.id, leaseOwner: started.leaseOwner, offset: 0,
+      rows: [offer(2, '000911', 'Producto uno', '10'), offer(3, '000912', 'Producto dos', '20')], nextOffset: 3, totalRows: 3,
+      summary: { total: 2, valid: 2, incomplete: 0, invalid: 0, ignored: 0, duplicateRows: 0, conflictCodes: 0 } });
+    await finishSupplierImportStaging(ownerA, { jobId: started.job.id, leaseOwner: started.leaseOwner });
+    await expect(getSupplierReadyImport(ownerB, started.job.id)).resolves.toBeNull();
+    await expect(startSupplierImport(ownerB, { supplierId: supplier.id, analysis: analysis('ready-blocks-new-job'), mapping,
+      headerRow: 1, sheetName: 'CSV', currency: 'MXN', validFrom: '2026-12-21', validTo: '2026-12-26', validityConfirmed: true }))
+      .rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_ALREADY_ACTIVE' });
+    await expect(db.table('supplier_import_jobs').get(started.job.id)).resolves.toMatchObject({ status: 'ready' });
+    await expect(cleanupStagedSupplierImport(ownerB, started.job.id)).resolves.toBe(false);
+    expect(await db.table('supplier_price_offers').where('listId').equals(started.list.id).count()).toBe(2);
+    await db.table('supplier_import_jobs').update(started.job.id, {
+      leaseExpiresAt: Date.now() - 1, updatedAt: new Date(Date.now() - 60_000).toISOString()
+    });
+    await expect(recoverStaleSupplierImports(ownerB)).resolves.toBe(0);
+    await expect(cleanupStagedSupplierImport(ownerB, started.job.id)).resolves.toBe(true);
   });
 
   it('allows explicit abandoned-job cleanup by another authorized admin of the same tenant', async () => {
@@ -264,7 +446,8 @@ describe('supplier catalog repository', () => {
       summary: { total: 2, valid: 2, incomplete: 0, invalid: 0, ignored: 0, duplicateRows: 0, conflictCodes: 0 } });
     await finishSupplierImportStaging(ownerA, { jobId: started.job.id, leaseOwner: started.leaseOwner });
     await expect(getSupplierReadyImport(ownerB, started.job.id)).resolves.toBeNull();
-    await db.table('supplier_import_jobs').update(started.job.id, { status: 'interrupted' });
+    await db.table('supplier_import_jobs').update(started.job.id, { status: 'interrupted', leaseExpiresAt: 0,
+      updatedAt: new Date(Date.now() - 60_000).toISOString() });
     await expect(cleanupStagedSupplierImport(ownerB, started.job.id)).resolves.toBe(true);
     expect(await db.table('supplier_price_offers').where('listId').equals(started.list.id).count()).toBe(0);
     expect(await db.table('supplier_price_lists').get(started.list.id)).toBeUndefined();
@@ -281,14 +464,16 @@ describe('supplier catalog repository', () => {
     const current = await prepare({ supplierId: supplier.id, fileHash: 'open-current', validFrom: null,
       validTo: shift(today, 30), rows: [offer(2, '000301', 'Producto uno', '10'), offer(3, '000302', 'Producto dos', '20')] });
     await publishSupplierList(handle, { listId: current.prepared.list.id, jobId: current.started.job.id,
-      leaseOwner: current.started.leaseOwner, confirmation: true });
+      leaseOwner: current.started.leaseOwner, confirmation: true, confirmationEvidenceDigest: reviewedDigest(current.prepared) });
     const future = await prepare({ supplierId: supplier.id, fileHash: 'future-overlap', validFrom: shift(today, 1),
       validTo: shift(today, 20), rows: [offer(2, '000301', 'Producto uno', '9'), offer(3, '000302', 'Producto dos', '19')] });
     await expect(publishSupplierList(handle, { listId: future.prepared.list.id, jobId: future.started.job.id,
-      leaseOwner: future.started.leaseOwner, replaceListId: current.prepared.list.id, confirmation: true }))
+      leaseOwner: future.started.leaseOwner, replaceListId: current.prepared.list.id, confirmation: true,
+      confirmationEvidenceDigest: reviewedDigest(future.prepared) }))
       .rejects.toMatchObject({ code: 'SUPPLIER_FUTURE_LIST_CANNOT_REPLACE_CURRENT' });
     await publishSupplierList(handle, { listId: future.prepared.list.id, jobId: future.started.job.id,
-      leaseOwner: future.started.leaseOwner, keepSeparate: true, confirmation: true });
+      leaseOwner: future.started.leaseOwner, keepSeparate: true, confirmation: true,
+      confirmationEvidenceDigest: reviewedDigest(future.prepared) });
     expect(await db.table('supplier_price_lists').get(current.prepared.list.id)).toMatchObject({ status: 'published' });
     expect(await db.table('supplier_price_lists').get(future.prepared.list.id)).toMatchObject({ status: 'published' });
 
@@ -297,7 +482,8 @@ describe('supplier catalog repository', () => {
       rows: [offer(2, '000301', 'Producto uno', '8'), offer(3, '000302', 'Producto dos', '18')] });
     await db.table('supplier_price_lists').update(invalidZone.prepared.list.id, { businessTimeZone: 'not/a-zone' });
     await expect(publishSupplierList(handle, { listId: invalidZone.prepared.list.id, jobId: invalidZone.started.job.id,
-      leaseOwner: invalidZone.started.leaseOwner, replaceListId: current.prepared.list.id, confirmation: true }))
+      leaseOwner: invalidZone.started.leaseOwner, replaceListId: current.prepared.list.id, confirmation: true,
+      confirmationEvidenceDigest: reviewedDigest(invalidZone.prepared) }))
       .rejects.toMatchObject({ code: 'SUPPLIER_BUSINESS_TIMEZONE_REQUIRED' });
   });
 
@@ -310,7 +496,8 @@ describe('supplier catalog repository', () => {
     expect(prepared.prepared.list.counts).toMatchObject({ duplicateRows: 1, conflictCodes: 1 });
     expect(await db.table('supplier_price_offers').where('barcode').equals('000123').toArray())
       .toEqual(expect.arrayContaining([expect.objectContaining({ conflictState: 'unresolved' })]));
-    await db.table('supplier_import_jobs').update(prepared.started.job.id, { status: 'interrupted', leaseExpiresAt: 0 });
+    await db.table('supplier_import_jobs').update(prepared.started.job.id, { status: 'interrupted', leaseExpiresAt: 0,
+      updatedAt: new Date(Date.now() - 60_000).toISOString() });
     expect(await recoverStaleSupplierImports(handle)).toBe(1);
     expect(await db.table('supplier_price_offers').count()).toBe(0);
     expect(await db.table('supplier_price_lists').get(prepared.started.list.id)).toBeUndefined();
@@ -396,10 +583,12 @@ describe('supplier catalog repository', () => {
     phases.stagingMs = stagingMs;
     phaseStart = performance.now();
     const ready = await finishSupplierImportStaging(handle, { jobId: started.job.id, leaseOwner: started.leaseOwner });
+    expect(ready.list.counts).toMatchObject({ total: 1_967, valid: 1_967,
+      incomplete: 0, invalid: 0, ignored: 0, duplicateRows: 0, conflictCodes: 0 });
     phases.reviewSummaryMs = performance.now() - phaseStart;
     phaseStart = performance.now();
     const published = await publishSupplierList(handle, { listId: ready.list.id, jobId: started.job.id,
-      leaseOwner: started.leaseOwner, confirmation: true });
+      leaseOwner: started.leaseOwner, confirmation: true, confirmationEvidenceDigest: reviewedDigest(ready) });
     phases.publishMs = performance.now() - phaseStart;
     phaseStart = performance.now();
     const page = await getSupplierOfferPage(handle, published.id, { page: 0, pageSize: 50 });
@@ -409,7 +598,9 @@ describe('supplier catalog repository', () => {
     phases.batchCount = batchIndex;
 
     expect(phases.syntheticRows).toBe(1_967);
+    expect(ready.list.counts.valid).toBe(1_967);
     expect(page.rows).toHaveLength(50);
+    phases.validRows = ready.list.counts.valid;
     delete phases.lastStagedRow;
     await savePartial();
   }, 60_000);

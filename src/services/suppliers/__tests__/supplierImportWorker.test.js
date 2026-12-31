@@ -129,7 +129,79 @@ describe('supplier import worker', () => {
     expect(batchNumber).toBeGreaterThan(1);
   });
 
+  it('classifies currency conflicts and Farmalive N/A promotion markers without changing prices', async () => {
+    const harness = await loadWorker();
+    const source = [
+      'Código;Descripción;Precio lista;Promoción;Periodo promocional;Precio final',
+      '7509546039152;CREMA DENT COLGATE MFP 22 ML;18.20;N/A;N/A;17.84',
+      '7509546039153;Oferta con fecha;18.20;N/A;01 al 26 de diciembre de 2026;17.84',
+      '7509546039154;Promoción abierta;18.20;2x1;;17.84',
+      '7509546039155;Periodo contradictorio;18.20;3%;septiembre 2026;17.84',
+      '7509546039156;USD contradictorio;USD €100;3%;;USD €90',
+      '7509546039157;EUR contradictorio;EUR £100;3%;;EUR £90',
+      '7509546039158;EUR válido;€100;3%;;€90',
+      '7509546039159;Dólar contextual MXN;$100;N/A;N/A;$90',
+      '7509546039160;Dólar contextual USD;$100;N/A;N/A;$90'
+    ].join('\r\n');
+    const jobId = 'worker-r11-evidence';
+    const analyzed = await send(harness, { type: 'ANALYZE', requestId: 'r11-analyze', jobId,
+      fileName: 'farmalive-r11.csv', arrayBuffer: bufferOf(source) });
+    const batch = await send(harness, { type: 'BATCH', requestId: 'r11-batch', jobId, offset: 0, count: 100,
+      headerRow: 1, sheetName: 'CSV', mapping: { barcode: 0, description: 1, listPrice: 2,
+        promotion: 3, promotionPeriod: 4, finalPrice: 5 },
+      options: { currency: 'MXN', listValidFrom: '2026-12-21', listValidTo: '2026-12-26' } });
+    expect(analyzed.rowCount).toBe(10);
+    expect(batch.rows[0]).toMatchObject({ quality: 'valid', finalPrice: { amount: '17.84' },
+      promotion: '', promotionPeriod: '', promotionValidityState: 'not_applicable',
+      fieldEvidence: { promotion: { raw: 'N/A' }, promotionPeriod: { raw: 'N/A' } } });
+    expect(batch.rows[1].issues).toContain('promotion_marker_date_contradiction');
+    expect(batch.rows[2].promotionValidityState).toBe('unknown');
+    expect(batch.rows[3].issues).toContain('promotion_list_date_discrepancy');
+    expect(batch.rows[4]).toMatchObject({ quality: 'invalid', issues: expect.arrayContaining(['currency_contradiction']),
+      listPrice: { currencyEvidence: { contradictory: true } }, finalPrice: { currencyEvidence: { contradictory: true } } });
+    expect(batch.rows[5]).toMatchObject({ quality: 'invalid', issues: expect.arrayContaining(['currency_contradiction']) });
+    expect(batch.rows[6]).toMatchObject({ quality: 'invalid', issues: expect.arrayContaining(['currency_contradiction']) });
+    expect(batch.rows[7]).toMatchObject({ quality: 'valid', currency: 'MXN' });
+
+    const validCurrencyCases = [
+      { currency: 'EUR', amount: '€100', code: '7509546039161' },
+      { currency: 'USD', amount: 'USD $100', code: '7509546039162' }
+    ];
+    for (const [index, item] of validCurrencyCases.entries()) {
+      const validHarness = await loadWorker();
+      const validJobId = `worker-r11-${item.currency}`;
+      const validSource = `Código;Descripción;Precio lista;Precio final\r\n${item.code};Control válido;${item.amount};${item.amount}`;
+      await send(validHarness, { type: 'ANALYZE', requestId: `r11-valid-analyze-${index}`, jobId: validJobId,
+        fileName: `valid-${item.currency}.csv`, arrayBuffer: bufferOf(validSource) });
+      const validBatch = await send(validHarness, { type: 'BATCH', requestId: `r11-valid-batch-${index}`,
+        jobId: validJobId, offset: 0, count: 100, headerRow: 1, sheetName: 'CSV',
+        mapping: { barcode: 0, description: 1, listPrice: 2, finalPrice: 3 }, options: { currency: item.currency } });
+      expect(validBatch.rows[0]).toMatchObject({ quality: 'valid', currency: item.currency });
+    }
+  });
+
   it('handles 20,000 rows and rejects excess rows instead of truncating', async () => {
+    const tenK = await loadWorker();
+    const tenKId = 'worker-csv-10000';
+    const tenKAnalysis = await send(tenK, { type: 'ANALYZE', requestId: 'analyze-10k', jobId: tenKId,
+      fileName: 'lista-10000.csv', arrayBuffer: bufferOf(csvFixture(10_000, { titleRows: false })) });
+    expect(tenKAnalysis.rowCount).toBe(10_001);
+    let tenKOffset = 0;
+    let tenKProductRows = 0;
+    let tenKRequest = 0;
+    let tenKLastBatch;
+    while (tenKOffset < tenKAnalysis.rowCount) {
+      const batch = await send(tenK, { type: 'BATCH', requestId: `10k-${tenKRequest}`, jobId: tenKId,
+        offset: tenKOffset, count: 200, headerRow: 1, sheetName: 'CSV',
+        mapping: { barcode: 0, description: 1, listPrice: 2, finalPrice: 4 }, options: { currency: 'MXN' } });
+      tenKProductRows += batch.rows.length;
+      tenKOffset = batch.nextOffset;
+      tenKRequest += 1;
+      tenKLastBatch = batch;
+    }
+    expect(tenKProductRows).toBe(10_000);
+    expect(tenKLastBatch.summary).toMatchObject({ total: 10_000, valid: 10_000, incomplete: 0, invalid: 0 });
+
     const harness = await loadWorker();
     const jobId = 'worker-csv-20000';
     const analysis = await send(harness, { type: 'ANALYZE', requestId: 'analyze-20k', jobId,
@@ -138,6 +210,7 @@ describe('supplier import worker', () => {
     let offset = 0;
     let productRows = 0;
     let requestNumber = 0;
+    let lastBatch;
     while (offset < analysis.rowCount) {
       const batch = await send(harness, { type: 'BATCH', requestId: `20k-${requestNumber}`, jobId,
         offset, count: 200, headerRow: 1, sheetName: 'CSV',
@@ -145,8 +218,10 @@ describe('supplier import worker', () => {
       productRows += batch.rows.length;
       offset = batch.nextOffset;
       requestNumber += 1;
+      lastBatch = batch;
     }
     expect(productRows).toBe(20_000);
+    expect(lastBatch.summary).toMatchObject({ total: 20_000, valid: 20_000, incomplete: 0, invalid: 0 });
 
     const tooManyHarness = await loadWorker();
     await expect(send(tooManyHarness, { type: 'ANALYZE', requestId: 'too-many', jobId: 'too-many-job',

@@ -75,11 +75,15 @@ export const parseSupplierMoney = (rawValue) => {
   }
   const original = String(rawValue).normalize('NFKC').trim();
   const codes = [...new Set([...original.matchAll(/\b(MXN|USD|CAD|EUR|GBP)\b/gi)].map((match) => match[1].toUpperCase()))];
-  const symbol = original.match(/[$\u20ac\u00a3]/)?.[0] || null;
+  const symbols = [...new Set([...original.matchAll(/[$\u20ac\u00a3]/g)].map((match) => match[0]))];
+  const symbol = symbols[0] || null;
   const symbolCode = symbol === '\u20ac' ? 'EUR' : symbol === '\u00a3' ? 'GBP' : null;
   const code = codes.length === 1 ? codes[0] : codes.length > 1 ? null : symbolCode;
-  const currencyEvidence = codes.length || symbol ? {
-    code, symbol, ...(codes.length > 1 ? { codes, contradictory: true } : {}), source: codes.length ? 'explicit_code' : 'symbol'
+  const codeSymbolConflict = codes.length === 1 && Boolean(symbolCode) && codes[0] !== symbolCode;
+  const contradictory = codes.length > 1 || symbols.length > 1 || codeSymbolConflict;
+  const currencyEvidence = codes.length || symbols.length ? {
+    code, symbol, ...(codes.length > 1 ? { codes } : {}), ...(symbols.length > 1 ? { symbols } : {}),
+    ...(contradictory ? { contradictory: true } : {}), source: codes.length ? 'explicit_code' : 'symbol'
   } : null;
   const withEvidence = (result) => currencyEvidence ? { ...result, currencyEvidence } : result;
   const text = original.replace(/\b(?:MXN|USD|CAD|EUR|GBP)\b/gi, '').replace(/[$\u20ac\u00a3]/g, '')

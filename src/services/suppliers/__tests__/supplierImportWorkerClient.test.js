@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { createSupplierImportWorkerClient, prepareSupplierImportWorker } from '../supplierImportWorkerClient';
+import { createSupplierImportWorkerClient, getSupplierImportWorkerUrl, prepareSupplierImportWorker } from '../supplierImportWorkerClient';
 
 class FakeWorker {
   constructor({ answerRequests = true, emitReady = true } = {}) {
@@ -44,6 +44,10 @@ class FakeWorker {
 }
 
 describe('supplier import worker client', () => {
+  it('uses one emitted Worker URL for construction and offline verification', () => {
+    expect(getSupplierImportWorkerUrl()).toMatch(/supplierImport\.worker.*\.js/);
+  });
+
   it('transfers the file buffer and accepts only the matching job/request response', async () => {
     let worker;
     const client = createSupplierImportWorkerClient({ workerFactory: () => {

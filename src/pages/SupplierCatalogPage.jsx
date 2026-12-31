@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { useActorRuntimeSnapshot } from '../services/auth/useActorRuntimeSnapshot';
 import { readSupplierCatalogAccess, captureSupplierCatalogHandle } from '../services/suppliers/supplierCatalogPolicy';
-import { createSupplierImportWorkerClient, prepareSupplierImportWorker } from '../services/suppliers/supplierImportWorkerClient';
+import { createSupplierImportWorkerClient, getSupplierImportWorkerUrl, prepareSupplierImportWorker } from '../services/suppliers/supplierImportWorkerClient';
 import {
   archiveSupplierList, cancelSupplierImport, cleanupStagedSupplierImport, createSupplier,
   finishSupplierImportStaging, getSupplierImportJobs, getSupplierLists, getSupplierOfferPage,
   getSupplierPublicationReview, getSupplierReadyImport, getStagedSupplierOfferPage, correctStagedSupplierBarcode,
-  listSuppliers, publishSupplierList, recoverStaleSupplierImports, setSupplierStatus,
+  listSuppliers, publishSupplierList, recoverStaleSupplierImports, renewSupplierImportLease, setSupplierStatus,
   stageSupplierImportBatch, startSupplierImport
 } from '../services/suppliers/supplierCatalogRepository';
 import {
@@ -17,7 +17,10 @@ import {
 import { SUPPLIER_MAPPING_FIELDS as MAPPING_FIELDS, suggestSupplierMapping as suggestMapping } from '../services/suppliers/supplierImportMapping';
 import { getBusinessDateKey, isValidTimeZone } from '../utils/businessTime';
 import { protectedSurface } from '../pwa/bootSurface';
+import { collectSupplierModuleAssets, inspectSupplierOfflineResources } from '../pwa/supplierOfflineResources';
 import './SupplierCatalogPage.css';
+
+export const SUPPLIER_CATALOG_MODULE_URL = import.meta.url;
 
 const FIELD_LABELS = Object.freeze({
   barcode: 'Código de barras',
@@ -46,7 +49,10 @@ const ERROR_MESSAGES = Object.freeze({
   SUPPLIER_WORKER_UNAVAILABLE: 'Este navegador no pudo iniciar el worker. El análisis pesado no se ejecutó en la interfaz.',
   SUPPLIER_WORKER_FAILED: 'El worker falló. Cancela o vuelve a intentar con el archivo original.',
   SUPPLIER_IMPORT_CANCELLED: 'La importación se canceló.',
-  SUPPLIER_IMPORT_ALREADY_ACTIVE: 'Ya hay una importación activa en este negocio y dispositivo.',
+  SUPPLIER_IMPORT_ALREADY_ACTIVE: 'Ya hay una importación activa en este negocio. Termínala o limpia una preparación abandonada antes de iniciar otra.',
+  SUPPLIER_OFFLINE_RESOURCES_INCOMPLETE: 'No se pudo verificar la caché opcional. Revisa la conexión y prepara los recursos otra vez.',
+  SUPPLIER_PUBLICATION_EVIDENCE_CHANGED: 'La evidencia cambió después de la revisión. Actualiza la revisión y confirma otra vez.',
+  SUPPLIER_IMPORT_COUNTS_INVALID: 'La preparación local cambió o está incompleta. No se publicó; vuelve a validar el archivo.',
   SUPPLIER_STORAGE_SPACE_LOW: 'No hay espacio local suficiente. Libera espacio manualmente antes de importar.',
   SUPPLIER_OVERLAP_DECISION_REQUIRED: 'Elige mantener las listas separadas o sustituir una lista solapada.',
   SUPPLIER_FUTURE_LIST_CANNOT_REPLACE_CURRENT: 'Una lista futura no puede archivar la lista vigente antes de su fecha de inicio.',
@@ -57,6 +63,10 @@ const ERROR_MESSAGES = Object.freeze({
 const mapError = (error) => {
   if (error?.name === 'QuotaExceededError' || error?.code === 22 || error?.code === 'QuotaExceededError') {
     return ERROR_MESSAGES.SUPPLIER_STORAGE_SPACE_LOW;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false
+    && ['SUPPLIER_WORKER_UNAVAILABLE', 'SUPPLIER_WORKER_FAILED'].includes(error?.code)) {
+    return 'El Worker de Proveedores no está disponible en la caché de este dispositivo. Conéctate para preparar los recursos opcionales y vuelve a intentar.';
   }
   return ERROR_MESSAGES[error?.code] || error?.message || 'No se pudo completar la operación local.';
 };
@@ -119,7 +129,7 @@ function SupplierListHistory({ lists, timeZone, today, onOpen, onArchive }) {
   );
 }
 
-export default function SupplierCatalogPage() {
+export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const licenseStatus = useAppStore((state) => state.licenseStatus);
   const currentDeviceRole = useAppStore((state) => state.currentDeviceRole);
@@ -167,6 +177,7 @@ export default function SupplierCatalogPage() {
   const [loading, setLoading] = useState(false);
   const [preparingOffline, setPreparingOffline] = useState(false);
   const [offlinePrepared, setOfflinePrepared] = useState(false);
+  const [offlineCheckMessage, setOfflineCheckMessage] = useState('');
   const [dragging, setDragging] = useState(false);
 
   const withOperationLock = async (operation) => {
@@ -217,6 +228,8 @@ export default function SupplierCatalogPage() {
           if (token !== readGeneration.current) return;
           setPrepared({ jobId: ready.job.id, leaseOwner: ready.job.leaseOwner, list: readyList, job: ready.job });
           setPublicationReview(review);
+          setConfirmPublication(false);
+          setOverlapChoice('');
           setStagedRows(staged.rows);
           setStagedPage(0);
           setSelectedSupplierId(ready.job.supplierId);
@@ -263,6 +276,69 @@ export default function SupplierCatalogPage() {
     readGeneration.current += 1;
     workerRef.current?.terminate();
   }, []);
+
+  useEffect(() => {
+    if (!access.allowed || !prepared?.jobId || !prepared?.leaseOwner) return undefined;
+    let active = true;
+    let pending = false;
+    const renew = async () => {
+      if (!active || pending || document.visibilityState === 'hidden') return;
+      pending = true;
+      try {
+        const handle = captureSupplierCatalogHandle();
+        await renewSupplierImportLease(handle, { jobId: prepared.jobId, leaseOwner: prepared.leaseOwner });
+        handle.assertCurrent();
+      } catch (caught) {
+        if (active) {
+          setPrepared(null);
+          setPublicationReview(null);
+          setConfirmPublication(false);
+          setError(mapError(caught));
+        }
+      } finally {
+        pending = false;
+      }
+    };
+    const timer = window.setInterval(() => { void renew(); }, 15_000);
+    const onVisibilityChange = () => { if (document.visibilityState === 'visible') void renew(); };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [access.allowed, prepared?.jobId, prepared?.leaseOwner]);
+
+  useEffect(() => {
+    let active = true;
+    const inspect = async () => {
+      const assetUrls = collectSupplierModuleAssets({ moduleUrl: SUPPLIER_CATALOG_MODULE_URL,
+        startedAt: moduleLoadStartedAt, resourceEntries: globalThis.performance?.getEntriesByType?.('resource') || [] });
+      const result = await inspectSupplierOfflineResources({ assetUrls, workerUrl: getSupplierImportWorkerUrl() });
+      if (!active) return;
+      setOfflinePrepared(result.ready);
+      const workerMissing = result.missing.includes(getSupplierImportWorkerUrl());
+      setOfflineCheckMessage(result.ready
+        ? 'Página, dependencias, estilos y Worker están presentes en la caché local.'
+        : navigator.onLine === false && workerMissing
+          ? 'La página está disponible, pero falta el Worker de importación en caché. Conéctate para prepararlo antes de importar offline.'
+          : navigator.onLine === false
+            ? 'Proveedores no está preparado completamente en este dispositivo. Conéctate para preparar y verificar sus recursos opcionales.'
+            : 'La disponibilidad se confirma con la caché real del dispositivo; prepara o verifica sus recursos opcionales antes de trabajar offline.');
+    };
+    void inspect();
+    const onControllerChange = () => { void inspect(); };
+    const onConnectionChange = () => { void inspect(); };
+    navigator.serviceWorker?.addEventListener('controllerchange', onControllerChange);
+    window.addEventListener('online', onConnectionChange);
+    window.addEventListener('offline', onConnectionChange);
+    return () => {
+      active = false;
+      navigator.serviceWorker?.removeEventListener('controllerchange', onControllerChange);
+      window.removeEventListener('online', onConnectionChange);
+      window.removeEventListener('offline', onConnectionChange);
+    };
+  }, [moduleLoadStartedAt]);
 
   useEffect(() => {
     if (!access.allowed || !selectedSupplierId) { setLists([]); return; }
@@ -498,7 +574,8 @@ export default function SupplierCatalogPage() {
         leaseOwner: prepared.leaseOwner,
         keepSeparate: choice === 'separate',
         replaceListId: choice.startsWith('replace:') ? choice.slice('replace:'.length) : null,
-        confirmation: true
+        confirmation: true,
+        confirmationEvidenceDigest: publicationReview.evidenceDigest
       });
       handle.assertCurrent();
       setPrepared(null); setPublicationReview(null); setConfirmPublication(false);
@@ -525,12 +602,16 @@ export default function SupplierCatalogPage() {
       const handle = captureSupplierCatalogHandle();
       await correctStagedSupplierBarcode(handle, {
         listId: prepared.list.id, offerId: offer.id, barcode: corrected,
-        evidence: barcodeEvidenceDrafts[offer.id] || ''
+        evidence: barcodeEvidenceDrafts[offer.id] || '', leaseOwner: prepared.leaseOwner
       });
       const recalculated = await finishSupplierImportStaging(handle, { jobId: prepared.jobId, leaseOwner: prepared.leaseOwner });
       const staged = await getStagedSupplierOfferPage(handle, prepared.list.id, { page: stagedPage, pageSize: 50 });
+      const review = await getSupplierPublicationReview(handle, prepared.list.id);
       handle.assertCurrent();
       setPrepared((current) => current ? { ...current, list: recalculated.list, job: recalculated.job } : current);
+      setPublicationReview(review);
+      setConfirmPublication(false);
+      setOverlapChoice('');
       setStagedRows(staged.rows);
       setBarcodeDrafts((current) => { const next = { ...current }; delete next[offer.id]; return next; });
       setBarcodeEvidenceDrafts((current) => { const next = { ...current }; delete next[offer.id]; return next; });
@@ -541,7 +622,10 @@ export default function SupplierCatalogPage() {
   const cleanupJob = async (job) => withOperationLock(async () => {
     try {
       const handle = captureSupplierCatalogHandle();
-      await cleanupStagedSupplierImport(handle, job.id);
+      const cleaned = await cleanupStagedSupplierImport(handle, job.id);
+      if (!cleaned && job.status === 'ready') {
+        setMessage('Esta preparación aún conserva un lease de revisión activo en otra sesión; no se eliminó.');
+      }
       await refresh(selectedSupplierId);
     } catch (caught) { setError(mapError(caught)); }
   });
@@ -580,12 +664,18 @@ export default function SupplierCatalogPage() {
   };
 
   const prepareOffline = async () => {
-    if (navigator.onLine === false) { setError('Conéctate para preparar el worker opcional para uso offline.'); return; }
     setPreparingOffline(true); setError(''); setMessage('');
     try {
       await prepareSupplierImportWorker();
-      setOfflinePrepared(true);
-      setMessage('Los recursos opcionales de Proveedores se cargaron en esta sesión. El worker quedó listo para el uso offline de este dispositivo.');
+      const assetUrls = collectSupplierModuleAssets({ moduleUrl: SUPPLIER_CATALOG_MODULE_URL,
+        startedAt: moduleLoadStartedAt, resourceEntries: globalThis.performance?.getEntriesByType?.('resource') || [] });
+      const result = await inspectSupplierOfflineResources({ assetUrls, workerUrl: getSupplierImportWorkerUrl() });
+      setOfflinePrepared(result.ready);
+      if (!result.ready) {
+        throw Object.assign(new Error('SUPPLIER_OFFLINE_RESOURCES_INCOMPLETE'), { code: 'SUPPLIER_OFFLINE_RESOURCES_INCOMPLETE' });
+      }
+      setOfflineCheckMessage('Página, dependencias, estilos y Worker confirmados en Cache Storage.');
+      setMessage('Proveedores y su Worker están listos en la caché local para futuras sesiones offline.');
     } catch (caught) { setError(mapError(caught)); }
     finally { setPreparingOffline(false); }
   };
@@ -601,10 +691,12 @@ export default function SupplierCatalogPage() {
     <main ref={protectedSurface} className="ui-page supplier-catalog-page" aria-labelledby="supplier-catalog-title">
       <header className="ui-page__header supplier-catalog-header">
         <div><h1 className="ui-page__title" id="supplier-catalog-title">Proveedores</h1><p>Listas comerciales de compra almacenadas localmente.</p></div>
-        <button type="button" className="btn btn-secondary" onClick={prepareOffline} disabled={preparingOffline || navigator.onLine === false}>
-          {preparingOffline ? 'Preparando…' : offlinePrepared ? 'Recursos listos offline' : 'Preparar uso offline'}
+        <button type="button" className="btn btn-secondary" onClick={prepareOffline} disabled={preparingOffline}>
+          {preparingOffline ? 'Verificando recursos…' : offlinePrepared ? 'Recursos listos offline' : 'Preparar / verificar uso offline'}
         </button>
       </header>
+
+      <p className="supplier-catalog-offline-note" role="status">{offlineCheckMessage || 'Comprobando disponibilidad de página, dependencias, estilos y Worker en la caché local.'}</p>
 
       {(error || message) && <div className={`supplier-catalog-message ${error ? 'supplier-catalog-message--error' : ''}`} role={error ? 'alert' : 'status'}>{error || message}</div>}
 
