@@ -239,4 +239,64 @@ describe('supplier import worker', () => {
     await expect(send(harness, { type: 'ANALYZE', requestId: 'unsupported', jobId: 'unsupported-job', fileName, arrayBuffer }))
       .rejects.toMatchObject({ code: 'SUPPLIER_FORMAT_UNSUPPORTED' });
   });
+
+  it('rejects explicit price currency contradictions while retaining source evidence', async () => {
+    const harness = await loadWorker();
+    const jobId = 'worker-currency-evidence';
+    const analysis = await send(harness, { type: 'ANALYZE', requestId: 'currency-analyze', jobId,
+      fileName: 'currency.csv', arrayBuffer: bufferOf('Código;Descripción;Precio lista;Precio final\n0001;Producto;USD 100;USD 90') });
+    const batch = await send(harness, { type: 'BATCH', requestId: 'currency-batch', jobId, offset: 0,
+      count: 100, headerRow: 1, sheetName: 'CSV',
+      mapping: { barcode: 0, description: 1, listPrice: 2, finalPrice: 3 },
+      options: { currency: 'MXN' } });
+    expect(analysis.rowCount).toBe(2);
+    expect(batch.rows[0]).toMatchObject({ quality: 'invalid', currency: 'MXN', issues: ['currency_contradiction'],
+      listPrice: { amount: '100', currencyEvidence: { code: 'USD' } },
+      finalPrice: { amount: '90', currencyEvidence: { code: 'USD' } },
+      fieldEvidence: { listPrice: { raw: 'USD 100' }, finalPrice: { raw: 'USD 90' } } });
+  });
+
+  it('accepts matching explicit currencies and ambiguous dollar symbols only under the confirmed list currency', async () => {
+    const harness = await loadWorker();
+    const jobId = 'worker-currency-matches';
+    await send(harness, { type: 'ANALYZE', requestId: 'currency-match-analyze', jobId, fileName: 'currencies.csv',
+      arrayBuffer: bufferOf('Código;Descripción;Precio lista;Precio final\n0001;USD igual;USD 100;USD 90\n0002;Euro no igual;EUR 100;EUR 90\n0003;Símbolo ambiguo;$100;$90\n0004;Precio ausente;100;') });
+    const batch = await send(harness, { type: 'BATCH', requestId: 'currency-match-batch', jobId, offset: 0,
+      count: 100, headerRow: 1, sheetName: 'CSV',
+      mapping: { barcode: 0, description: 1, listPrice: 2, finalPrice: 3 }, options: { currency: 'USD' } });
+    expect(batch.rows[0]).toMatchObject({ quality: 'valid', currency: 'USD', finalPrice: { amount: '90' } });
+    expect(batch.rows[1]).toMatchObject({ quality: 'invalid', currency: 'USD', issues: ['currency_contradiction'] });
+    expect(batch.rows[2]).toMatchObject({ quality: 'valid', currency: 'USD', finalPrice: { amount: '90', currencyEvidence: { symbol: '$', code: null } } });
+    expect(batch.rows[3]).toMatchObject({ quality: 'incomplete', finalPrice: { state: 'absent', amount: null } });
+  });
+
+  it('keeps Farmalive promotion text separate from its ambiguous period and never recalculates final price', async () => {
+    const harness = await loadWorker();
+    const jobId = 'worker-farmalive';
+    await send(harness, { type: 'ANALYZE', requestId: 'farmalive-analyze', jobId, fileName: 'farmalive.csv',
+      arrayBuffer: bufferOf('Código barras;Descripción;Precio Lista;PROMOCIÓN ESPECIAL;PERIODO PROMOCIÓN SEPTIEMBRE 2026.;PRECIO DE VENTA FINAL\n7501234567890;ENSURE ADVANCE CHOCOLATE 237 ML;52.50;3%;SEPTIEMBRE 2026.;49.88') });
+    const batch = await send(harness, { type: 'BATCH', requestId: 'farmalive-batch', jobId, offset: 0,
+      count: 100, headerRow: 1, sheetName: 'CSV',
+      mapping: { barcode: 0, description: 1, listPrice: 2, promotion: 3, promotionPeriod: 4, finalPrice: 5 },
+      options: { currency: 'MXN' } });
+    expect(batch.rows[0]).toMatchObject({ description: 'ENSURE ADVANCE CHOCOLATE 237 ML',
+      listPrice: { state: 'valid', amount: '52.5' }, finalPrice: { state: 'valid', amount: '49.88' },
+      promotion: '3%', promotionPeriod: 'SEPTIEMBRE 2026.', promotionValidityState: 'unknown' });
+    expect(batch.rows[0].promotionValidFrom).toBeNull();
+    expect(batch.rows[0].promotionValidTo).toBeNull();
+  });
+
+  it('classifies N/A as an explicit no-promotion marker and keeps blank promotion unknown', async () => {
+    const harness = await loadWorker();
+    const jobId = 'worker-promo-markers';
+    await send(harness, { type: 'ANALYZE', requestId: 'promo-marker-analyze', jobId, fileName: 'promo.csv',
+      arrayBuffer: bufferOf('Código;Descripción;Precio lista;Precio final;Promoción\n0001;Normal;20;20;N/A\n0002;Sin evidencia;20;20;') });
+    const batch = await send(harness, { type: 'BATCH', requestId: 'promo-marker-batch', jobId, offset: 0,
+      count: 100, headerRow: 1, sheetName: 'CSV',
+      mapping: { barcode: 0, description: 1, listPrice: 2, finalPrice: 3, promotion: 4 },
+      options: { currency: 'MXN' } });
+    expect(batch.rows[0]).toMatchObject({ promotion: '', promotionValidityState: 'not_applicable',
+      fieldEvidence: { promotion: { raw: 'N/A' } }, quality: 'valid' });
+    expect(batch.rows[1]).toMatchObject({ promotion: '', promotionValidityState: 'unknown', quality: 'valid' });
+  });
 });

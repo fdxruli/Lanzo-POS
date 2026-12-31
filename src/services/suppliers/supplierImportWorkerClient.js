@@ -10,29 +10,42 @@ export const createSupplierImportWorker = () => new Worker(
 
 const readFileBuffer = (file, onProgress, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) { reject(workerError('SUPPLIER_IMPORT_CANCELLED')); return; }
+  let settled = false;
+  let reader = null;
+  const settle = (error, value) => {
+    if (settled) return;
+    settled = true;
+    signal?.removeEventListener('abort', abort);
+    if (error) reject(error); else resolve(value);
+  };
+  const abort = () => {
+    try { reader?.abort(); } catch { /* already settled */ }
+    settle(workerError('SUPPLIER_IMPORT_CANCELLED'));
+  };
   if (typeof FileReader === 'undefined') {
-    if (typeof file?.arrayBuffer !== 'function') { reject(workerError('SUPPLIER_FILE_READ_FAILED')); return; }
-    file.arrayBuffer().then(resolve, () => reject(workerError('SUPPLIER_FILE_READ_FAILED')));
+    if (typeof file?.arrayBuffer !== 'function') { settle(workerError('SUPPLIER_FILE_READ_FAILED')); return; }
+    signal?.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(() => file.arrayBuffer())
+      .then((value) => settle(null, value), () => settle(workerError('SUPPLIER_FILE_READ_FAILED')));
     return;
   }
-  const reader = new FileReader();
-  const abort = () => { try { reader.abort(); } catch { /* already settled */ } };
+  reader = new FileReader();
   signal?.addEventListener('abort', abort, { once: true });
   reader.onprogress = (event) => {
     if (event.lengthComputable) onProgress?.({ phase: 'reading', loaded: event.loaded, total: event.total,
       progress: Math.round((event.loaded / Math.max(1, event.total)) * 100) });
   };
-  reader.onerror = () => reject(workerError('SUPPLIER_FILE_READ_FAILED'));
-  reader.onabort = () => reject(workerError('SUPPLIER_IMPORT_CANCELLED'));
-  reader.onload = () => resolve(reader.result);
-  reader.onloadend = () => signal?.removeEventListener('abort', abort);
+  reader.onerror = () => settle(workerError('SUPPLIER_FILE_READ_FAILED'));
+  reader.onabort = () => settle(workerError('SUPPLIER_IMPORT_CANCELLED'));
+  reader.onload = () => settle(null, reader.result);
   reader.readAsArrayBuffer(file);
 });
 
 export const createSupplierImportWorkerClient = ({
   workerFactory = createSupplierImportWorker,
   onProgress = null,
-  timeoutMs = SUPPLIER_WORKER_TIMEOUT_MS
+  timeoutMs = SUPPLIER_WORKER_TIMEOUT_MS,
+  startupTimeoutMs = timeoutMs
 } = {}) => {
   let worker;
   let closed = false;
@@ -40,12 +53,21 @@ export const createSupplierImportWorkerClient = ({
   let sequence = 0;
   let readyResolve;
   let readyReject;
+  let startupTimer = null;
+  let readController = null;
+  let stopCode = 'SUPPLIER_WORKER_CANCELLED';
   const pending = new Map();
   const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
+  ready.catch(() => {});
 
   const stop = (code = 'SUPPLIER_WORKER_CANCELLED') => {
     if (closed) return;
     closed = true;
+    stopCode = code;
+    clearTimeout(startupTimer);
+    startupTimer = null;
+    readController?.abort();
+    readController = null;
     worker?.removeEventListener('message', onMessage);
     worker?.removeEventListener('error', onError);
     worker?.removeEventListener('messageerror', onError);
@@ -57,7 +79,11 @@ export const createSupplierImportWorkerClient = ({
 
   const onError = () => stop('SUPPLIER_WORKER_FAILED');
   const onMessage = ({ data }) => {
-    if (data?.type === 'READY' && !closed) { readyResolve(true); readyResolve = null; readyReject = null; return; }
+    if (data?.type === 'READY' && !closed) {
+      clearTimeout(startupTimer);
+      startupTimer = null;
+      readyResolve(true); readyResolve = null; readyReject = null; return;
+    }
     if (!data || data.jobId !== jobId) return;
     const request = pending.get(data.requestId);
     if (!request) return;
@@ -72,8 +98,10 @@ export const createSupplierImportWorkerClient = ({
     worker.addEventListener('message', onMessage);
     worker.addEventListener('error', onError);
     worker.addEventListener('messageerror', onError);
+    startupTimer = setTimeout(() => stop('SUPPLIER_WORKER_TIMEOUT'), startupTimeoutMs);
   } catch {
     closed = true;
+    stopCode = 'SUPPLIER_WORKER_UNAVAILABLE';
     readyReject(workerError('SUPPLIER_WORKER_UNAVAILABLE'));
   }
 
@@ -109,7 +137,18 @@ export const createSupplierImportWorkerClient = ({
       const extension = String(file.name || '').split('.').pop().toLowerCase();
       if (!['xlsx', 'csv'].includes(extension)) throw workerError('SUPPLIER_FORMAT_UNSUPPORTED');
       jobId = globalThis.crypto?.randomUUID?.() || `supplier-job-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const buffer = await readFileBuffer(file, onProgress, signal);
+      if (signal?.aborted) { stop('SUPPLIER_IMPORT_CANCELLED'); throw workerError('SUPPLIER_IMPORT_CANCELLED'); }
+      const controller = new AbortController();
+      readController = controller;
+      const cancelFromSignal = () => stop('SUPPLIER_IMPORT_CANCELLED');
+      signal?.addEventListener('abort', cancelFromSignal, { once: true });
+      let buffer;
+      try { buffer = await readFileBuffer(file, onProgress, controller.signal); }
+      catch (error) { throw workerError(closed ? stopCode : error?.code || 'SUPPLIER_FILE_READ_FAILED'); }
+      finally {
+        signal?.removeEventListener('abort', cancelFromSignal);
+        if (readController === controller) readController = null;
+      }
       if (closed || signal?.aborted) throw workerError('SUPPLIER_IMPORT_CANCELLED');
       return send('ANALYZE', { fileName: file.name, arrayBuffer: buffer }, [buffer]);
     },

@@ -1,6 +1,6 @@
 import { startAdminResumeChecks } from './pwa/adminResumeChecks';
 import { useActorRuntimeSnapshot } from './services/auth/useActorRuntimeSnapshot';
-import { useCallback, useLayoutEffect, useEffect, lazy, Suspense, useState } from 'react';
+import { useLayoutEffect, useEffect, lazy, Suspense, useState } from 'react';
 import { Routes, Route, useLocation } from 'react-router-dom';
 import { useAppStore } from './store/useAppStore';
 import ErrorBoundary from './components/common/ErrorBoundary';
@@ -99,42 +99,34 @@ const lazyRetry = (importFn, componentName = 'Component') => (
   })
 );
 
+const SupplierCatalogLazyPage = lazyRetry(loadSupplierCatalogPage, 'SupplierCatalogPage');
+
 function SupplierCatalogRouteGate() {
-  const [Page, setPage] = useState(null);
   const [online, setOnline] = useState(typeof navigator === 'undefined' || navigator.onLine !== false);
-  const [loading, setLoading] = useState(true);
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const module = await loadSupplierCatalogPage();
-      setPage(() => module.default);
-    } catch {
-      setPage(null);
-      setLoading(false);
-    }
-  }, []);
+  const [requested, setRequested] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   useEffect(() => {
-    const onOnline = () => setOnline(true);
+    const onOnline = () => {
+      setOnline(true);
+      setRequested(true);
+    };
     const onOffline = () => setOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
-    void load();
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, [load]);
+  }, []);
 
-  if (Page) return <Page />;
+  if (requested) return <Suspense fallback={<PageLoader />}><SupplierCatalogLazyPage /></Suspense>;
   return (
     <main className="ui-page supplier-catalog-page" aria-labelledby="supplier-offline-title">
-      <section className="ui-card supplier-catalog-gate" role={loading ? 'status' : 'alert'}>
+      <section className="ui-card supplier-catalog-gate" role="alert">
         <h1 id="supplier-offline-title">Proveedores no preparado</h1>
         <p>Este módulo todavía no está disponible sin conexión en este dispositivo. Conéctate a Internet para cargarlo; después podrás preparar sus recursos opcionales para futuras sesiones offline.</p>
-        {loading && <p aria-live="polite">Cargando recursos locales…</p>}
-        {!loading && <button type="button" className="btn btn-primary" disabled={!online} onClick={() => void load()}>
-          {online ? 'Reintentar carga' : 'Conéctate para preparar el módulo'}
-        </button>}
+        <button type="button" className="btn btn-primary" disabled={!online} onClick={() => setRequested(true)}>
+          {online ? 'Preparar módulo en este dispositivo' : 'Conéctate para preparar el módulo'}
+        </button>
       </section>
     </main>
   );

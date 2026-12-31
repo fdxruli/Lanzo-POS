@@ -4,7 +4,7 @@ import { bindActorTransaction } from '../auth/bindActorTransaction';
 import storageManager from '../storageManager';
 import { useAppStore } from '../../store/useAppStore';
 import { supplierNameKey, normalizeSupplierName, dateRangesOverlap, SUPPLIER_IMPORT_LIMITS,
-  validateCalendarDateKey } from './supplierImportRules';
+  getSupplierListValidityStatus, validateCalendarDateKey } from './supplierImportRules';
 import { getBusinessDateKey, isValidTimeZone } from '../../utils/businessTime';
 
 const ACTIVE_JOB_STATUSES = Object.freeze(['reading', 'analyzing', 'staging', 'ready', 'publishing', 'cancelling']);
@@ -19,6 +19,7 @@ const TABLES = Object.freeze({
 const supplierError = (code, message = code) => Object.assign(new Error(message), { code });
 const nowIso = () => new Date().toISOString();
 const uuid = () => globalThis.crypto?.randomUUID?.() || `supplier-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const operationRuntimeId = uuid();
 const cleanName = (value, max = 120) => normalizeSupplierName(value).slice(0, max);
 
 const table = (key) => db.table(TABLES[key]);
@@ -43,7 +44,8 @@ const jobMatchesCurrentContext = (job, context) => job?.tenantOpaqueId === conte
   && job?.tenantGeneration === context.tenant.generation
   && job?.actorKey === context.actorKey
   && job?.actorSessionId === context.sessionId
-  && job?.actorDeviceRef === context.deviceRef;
+  && job?.actorDeviceRef === context.deviceRef
+  && job?.operationRuntimeId === operationRuntimeId;
 
 const digest = async (value) => {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -59,6 +61,14 @@ const sanitizeMoney = (money) => {
   if (['valid', 'zero'].includes(state) && amount === null) state = 'invalid';
   return { state, amount: state === 'valid' || state === 'zero' ? amount : null,
     raw: typeof money?.raw === 'string' ? money.raw.slice(0, SUPPLIER_IMPORT_LIMITS.maxFieldLength) : null,
+    ...(money?.currencyEvidence && typeof money.currencyEvidence === 'object' ? { currencyEvidence: {
+      code: typeof money.currencyEvidence.code === 'string' ? money.currencyEvidence.code.slice(0, 3) : null,
+      symbol: typeof money.currencyEvidence.symbol === 'string' ? money.currencyEvidence.symbol.slice(0, 2) : null,
+      source: typeof money.currencyEvidence.source === 'string' ? money.currencyEvidence.source.slice(0, 20) : 'source',
+      ...(Array.isArray(money.currencyEvidence.codes) ? { codes: money.currencyEvidence.codes
+        .filter((code) => typeof code === 'string').slice(0, 4).map((code) => code.slice(0, 3)) } : {}),
+      ...(money.currencyEvidence.contradictory === true ? { contradictory: true } : {})
+    } } : {}),
     ...(typeof money?.reason === 'string' ? { reason: money.reason } : {}) };
 };
 
@@ -78,7 +88,7 @@ const sanitizeFieldEvidence = (value) => {
 
 const sanitizeFieldStates = (value) => {
   const fields = ['barcode', 'description', 'presentation', 'listPrice', 'finalPrice', 'currency',
-    'promotion', 'promotionValidFrom', 'promotionValidTo'];
+    'promotion', 'promotionPeriod', 'promotionValidFrom', 'promotionValidTo'];
   const states = ['valid', 'zero', 'absent', 'unknown', 'invalid', 'present', 'review', 'contradictory'];
   return Object.fromEntries(fields.map((field) => [field,
     states.includes(value?.[field]) ? value[field] : 'unknown']));
@@ -109,6 +119,7 @@ const sanitizeOffer = (row, listId) => {
     finalPrice: sanitizeMoney(row.finalPrice),
     currency,
     promotion: typeof row.promotion === 'string' ? row.promotion.slice(0, 500) : '',
+    promotionPeriod: typeof row.promotionPeriod === 'string' ? row.promotionPeriod.slice(0, 300) : '',
     promotionValidFrom: validateCalendarDateKey(row.promotionValidFrom) ? row.promotionValidFrom : null,
     promotionValidTo: validateCalendarDateKey(row.promotionValidTo) ? row.promotionValidTo : null,
     promotionValidityState: ['confirmed', 'unknown', 'not_applicable'].includes(row.promotionValidityState)
@@ -128,15 +139,23 @@ const offerConflictSignature = (offer) => JSON.stringify([offer.presentation || 
   offer.finalPrice?.state || 'absent', offer.finalPrice?.amount ?? null]);
 
 const markConflictGroup = async (handle, listId, barcode, { jobId, leaseOwner } = {}) => {
-  const ids = await withTransaction(handle, 'r', ['offers'], async ({ offers }) => (
-    offers.where('[listId+barcode]').equals([listId, barcode])
-      .filter((offer) => offer.barcodeState === 'valid').primaryKeys()
-  ));
+  const context = handle.assertCurrent();
+  const ids = await withTransaction(handle, 'r', ['offers', 'jobs'], async ({ offers, jobs }) => {
+    const job = await jobs.get(jobId);
+    if (!job || !jobMatchesCurrentContext(job, context) || job.status !== 'staging'
+      || job.leaseOwner !== leaseOwner || job.cancelRequested || Number(job.conflictsPending || 0) < 1) {
+      throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+    }
+    return offers.where('[listId+barcode]').equals([listId, barcode])
+      .filter((offer) => offer.barcodeState === 'valid').primaryKeys();
+  });
+  if (!ids.length) throw supplierError('SUPPLIER_BATCH_CONFLICTS_INVALID');
   for (let offset = 0; offset < ids.length; offset += 200) {
     const batchIds = ids.slice(offset, offset + 200);
     await withTransaction(handle, 'rw', ['offers', 'jobs'], async ({ offers, jobs }) => {
       const job = await jobs.get(jobId);
-      if (!job || job.status !== 'staging' || job.leaseOwner !== leaseOwner || job.cancelRequested) {
+      if (!job || !jobMatchesCurrentContext(job, context) || job.status !== 'staging'
+        || job.leaseOwner !== leaseOwner || job.cancelRequested || Number(job.conflictsPending || 0) < 1) {
         throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
       }
       const records = (await offers.bulkGet(batchIds)).filter(Boolean);
@@ -147,6 +166,15 @@ const markConflictGroup = async (handle, listId, barcode, { jobId, leaseOwner } 
       await jobs.update(jobId, { leaseExpiresAt: Date.now() + LEASE_MS, updatedAt: nowIso() });
     });
   }
+  await withTransaction(handle, 'rw', ['jobs'], async ({ jobs }) => {
+    const job = await jobs.get(jobId);
+    if (!job || !jobMatchesCurrentContext(job, context) || job.status !== 'staging'
+      || job.leaseOwner !== leaseOwner || job.cancelRequested || Number(job.conflictsPending || 0) < 1) {
+      throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+    }
+    await jobs.update(jobId, { conflictsPending: Number(job.conflictsPending) - 1,
+      conflictsProcessed: Number(job.conflictsProcessed || 0) + 1, leaseExpiresAt: Date.now() + LEASE_MS, updatedAt: nowIso() });
+  });
 };
 
 const emptyCounts = () => ({ total: 0, valid: 0, incomplete: 0, invalid: 0, ignored: 0,
@@ -325,14 +353,15 @@ export const startSupplierImport = async (handle, {
     };
     const job = {
       id: jobId, status: 'staging', phase: 'preparing', progress: 0,
-      supplierId, listId, totalRows: analysis.rowCount,
+      supplierId, listId, headerRow, totalRows: analysis.rowCount,
       nextOffset: 0, processedRows: 0, counts: emptyCounts(), leaseOwner,
+      conflictsPending: 0, conflictsProcessed: 0,
       leaseExpiresAt: Date.now() + LEASE_MS,
       tenantOpaqueId: context.tenant.opaqueId,
       tenantDatabaseName: context.tenant.databaseName,
       tenantGeneration: context.tenant.generation,
       actorKey: context.actorKey, actorSessionId: context.sessionId,
-      actorDeviceRef: context.deviceRef,
+      actorDeviceRef: context.deviceRef, operationRuntimeId,
       createdAt: importedAt, updatedAt: importedAt,
       cancelRequested: false,
       fileHash: analysis.fileHash
@@ -353,72 +382,92 @@ export const startSupplierImport = async (handle, {
 };
 
 export const stageSupplierImportBatch = async (handle, {
-  jobId, leaseOwner, rows, nextOffset, totalRows, summary = null, conflictBarcodes = []
+  jobId, leaseOwner, rows, offset, nextOffset, totalRows, summary = null, conflictBarcodes = []
 }) => {
-  if (!Array.isArray(rows) || rows.length > 250 || !Number.isInteger(nextOffset) || nextOffset < 1) {
+  if (!Array.isArray(rows) || rows.length > 250 || !Number.isInteger(offset) || offset < 0
+    || !Number.isInteger(nextOffset) || nextOffset < 1) {
     throw supplierError('SUPPLIER_BATCH_INVALID');
   }
   if (!Array.isArray(conflictBarcodes) || conflictBarcodes.length > rows.length
     || conflictBarcodes.some((barcode) => typeof barcode !== 'string'
     || !/^\d{1,64}$/.test(barcode))) throw supplierError('SUPPLIER_BATCH_CONFLICTS_INVALID');
+  const uniqueConflictBarcodes = [...new Set(conflictBarcodes)];
+  const context = handle.assertCurrent();
   const result = await withTransaction(handle, 'rw', ['offers', 'jobs'], async ({ offers, jobs }) => {
     const job = await jobs.get(jobId);
-    if (!job || job.status !== 'staging' || job.leaseOwner !== leaseOwner || job.cancelRequested
-      || Number(job.leaseExpiresAt) <= Date.now() || Number(job.nextOffset) >= Number(nextOffset)
+    if (!job || !jobMatchesCurrentContext(job, context) || job.status !== 'staging'
+      || job.leaseOwner !== leaseOwner || job.cancelRequested
+      || Number(job.leaseExpiresAt) <= Date.now() || Number(job.nextOffset) !== offset
       || Number(nextOffset) > Number(job.totalRows) || Number(totalRows) !== Number(job.totalRows)) {
       throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
     }
-    const records = rows.map((row) => sanitizeOffer(row, job.listId));
-    if (records.some((record) => record.rowNumber <= Number(job.nextOffset)
-      || record.rowNumber > Number(nextOffset))) throw supplierError('SUPPLIER_BATCH_ORDER_INVALID');
-    const rowNumbers = records.map((row) => row.rowNumber);
-    if (rowNumbers.some((rowNumber, index) => index > 0 && rowNumber <= rowNumbers[index - 1])) {
+    const start = Math.max(offset, Number(job.headerRow));
+    if (!Number.isInteger(start) || nextOffset < start || nextOffset - start !== rows.length) {
       throw supplierError('SUPPLIER_BATCH_ORDER_INVALID');
     }
+    const records = rows.map((row) => sanitizeOffer(row, job.listId));
+    if (records.some((record, index) => record.rowNumber !== start + index + 1)) {
+      throw supplierError('SUPPLIER_BATCH_ORDER_INVALID');
+    }
+    if (uniqueConflictBarcodes.some((barcode) => !records.some((record) => record.barcode === barcode
+      && record.barcodeState === 'valid'))) throw supplierError('SUPPLIER_BATCH_CONFLICTS_INVALID');
     if (records.length) await offers.bulkAdd(records);
     const at = nowIso();
     const counts = { ...emptyCounts(), ...(job.counts || {}) };
     counts.total = (Number(counts.total) || 0) + records.length;
     for (const record of records) counts[record.quality] = (Number(counts[record.quality]) || 0) + 1;
-    if (summary !== null) {
-      const summaryKeys = ['total', 'valid', 'incomplete', 'invalid', 'ignored', 'duplicateRows', 'conflictCodes'];
-      if (!summary || typeof summary !== 'object'
-        || summaryKeys.some((key) => !Number.isSafeInteger(summary[key]) || summary[key] < 0)
-        || summary.total !== counts.total
-        || ['valid', 'incomplete', 'invalid', 'ignored'].some((key) => summary[key] !== counts[key])
-        || summary.valid + summary.incomplete + summary.invalid + summary.ignored !== summary.total) {
-        throw supplierError('SUPPLIER_BATCH_SUMMARY_INVALID');
-      }
-      counts.duplicateRows = summary.duplicateRows;
-      counts.conflictCodes = summary.conflictCodes;
+    const summaryKeys = ['total', 'valid', 'incomplete', 'invalid', 'ignored', 'duplicateRows', 'conflictCodes'];
+    if (!summary || typeof summary !== 'object'
+      || summaryKeys.some((key) => !Number.isSafeInteger(summary[key]) || summary[key] < 0)
+      || summary.total !== counts.total
+      || ['valid', 'incomplete', 'invalid', 'ignored'].some((key) => summary[key] !== counts[key])
+      || summary.valid + summary.incomplete + summary.invalid + summary.ignored !== summary.total
+      || summary.duplicateRows < Number(job.counts?.duplicateRows || 0)
+      || summary.conflictCodes < Number(job.counts?.conflictCodes || 0)
+      || summary.conflictCodes < Number(job.conflictsProcessed || 0) + uniqueConflictBarcodes.length) {
+      throw supplierError('SUPPLIER_BATCH_SUMMARY_INVALID');
     }
+    counts.duplicateRows = summary.duplicateRows;
+    counts.conflictCodes = summary.conflictCodes;
     await jobs.update(jobId, {
-      nextOffset: Number(nextOffset), processedRows: (Number(job.processedRows) || 0) + rows.length,
+      nextOffset: Number(nextOffset), processedRows: counts.total,
       counts,
+      conflictsPending: (Number(job.conflictsPending) || 0) + uniqueConflictBarcodes.length,
       progress: Math.min(99, Math.round((Number(nextOffset) / Math.max(1, totalRows)) * 100)),
       phase: 'staging', leaseExpiresAt: Date.now() + LEASE_MS, updatedAt: at
     });
-    return { listId: job.listId, processedRows: (Number(job.processedRows) || 0) + rows.length,
+    return { listId: job.listId, processedRows: counts.total,
       progress: Math.min(99, Math.round((Number(nextOffset) / Math.max(1, totalRows)) * 100)) };
   });
-  for (const barcode of new Set(conflictBarcodes)) {
+  for (const barcode of uniqueConflictBarcodes) {
     await markConflictGroup(handle, result.listId, barcode, { jobId, leaseOwner });
   }
   return result;
 };
 
 export const finishSupplierImportStaging = async (handle, { jobId, leaseOwner }) => {
-  const current = await withTransaction(handle, 'rw', ['lists', 'jobs'], async ({ lists, jobs }) => {
+  const context = handle.assertCurrent();
+  const current = await withTransaction(handle, 'rw', ['lists', 'jobs', 'offers'], async ({ lists, jobs, offers }) => {
     const job = await jobs.get(jobId);
-    if (!job || !['staging', 'ready'].includes(job.status) || job.leaseOwner !== leaseOwner || job.cancelRequested
-      || Number(job.nextOffset) < Number(job.totalRows)) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+    if (!job || !jobMatchesCurrentContext(job, context) || !['staging', 'ready'].includes(job.status)
+      || job.leaseOwner !== leaseOwner || job.cancelRequested || Number(job.nextOffset) !== Number(job.totalRows)
+      || (job.status === 'staging' && Number(job.leaseExpiresAt) <= Date.now())) {
+      throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+    }
     const counts = { ...emptyCounts(), ...(job.counts || {}) };
+    const expectedRows = Number(job.totalRows) - Number(job.headerRow);
+    const durableRows = await offers.where('listId').equals(job.listId).count();
     if (!Number.isSafeInteger(counts.total) || counts.total !== job.processedRows
-      || counts.valid + counts.incomplete + counts.invalid + counts.ignored !== counts.total) {
+      || counts.total !== expectedRows || durableRows !== expectedRows
+      || counts.valid + counts.incomplete + counts.invalid + counts.ignored !== counts.total
+      || Number(job.conflictsPending || 0) !== 0
+      || Number(job.conflictsProcessed || 0) !== Number(counts.conflictCodes || 0)) {
       throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
     }
     const at = nowIso();
     const list = await lists.get(job.listId);
+    if (!list || list.status !== 'staging' || list.sourceRowCount !== job.totalRows
+      || list.sourceStartRow !== Number(job.headerRow) + 1) throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
     await lists.update(job.listId, { rowCount: counts.total, offerCount: counts.total, counts,
       usable: counts.valid > 0, updatedAt: at });
     await jobs.update(jobId, { status: 'ready', phase: 'review', progress: 100, processedRows: counts.total,
@@ -447,13 +496,15 @@ export const getSupplierPublicationReview = async (handle, listId) => {
 };
 
 export const publishSupplierList = async (handle, {
-  listId, jobId, keepSeparate = false, replaceListId = null, confirmation = false
+  listId, jobId, leaseOwner, keepSeparate = false, replaceListId = null, confirmation = false
 }) => {
   if (confirmation !== true) throw supplierError('SUPPLIER_PUBLICATION_CONFIRMATION_REQUIRED');
+  const context = handle.assertCurrent();
   return withTransaction(handle, 'rw', ['lists', 'jobs'], async ({ lists, jobs }) => {
     const list = await lists.get(listId);
     const job = await jobs.get(jobId);
-    if (!list || !job || job.listId !== listId || job.status !== 'ready'
+    if (!list || !job || !jobMatchesCurrentContext(job, context) || job.leaseOwner !== leaseOwner
+      || job.listId !== listId || job.status !== 'ready'
       || list.status !== 'staging' || !Number.isSafeInteger(list.counts?.total) || list.counts.total < 1) {
       throw supplierError('SUPPLIER_LIST_NOT_READY');
     }
@@ -466,14 +517,12 @@ export const publishSupplierList = async (handle, {
     if (replaceListId && !overlaps.some((candidate) => candidate.id === replaceListId)) {
       throw supplierError('SUPPLIER_REPLACEMENT_NOT_OVERLAPPING');
     }
-    const today = isValidTimeZone(list.businessTimeZone)
-      ? getBusinessDateKey(new Date(), list.businessTimeZone) : null;
-    if (replaceListId && list.validFrom && list.validFrom > today) {
-      if (!today) throw supplierError('SUPPLIER_BUSINESS_TIMEZONE_REQUIRED');
-      const old = overlaps.find((candidate) => candidate.id === replaceListId);
-      if (old?.validFrom && old.validFrom <= today && (!old.validTo || old.validTo >= today)) {
-        throw supplierError('SUPPLIER_FUTURE_LIST_CANNOT_REPLACE_CURRENT');
-      }
+    if (replaceListId) {
+      if (!isValidTimeZone(list.businessTimeZone)) throw supplierError('SUPPLIER_BUSINESS_TIMEZONE_REQUIRED');
+      const today = getBusinessDateKey(new Date(), list.businessTimeZone);
+      const nextStatus = getSupplierListValidityStatus({ ...list, status: 'published' }, today, list.businessTimeZone);
+      if (nextStatus === 'future') throw supplierError('SUPPLIER_FUTURE_LIST_CANNOT_REPLACE_CURRENT');
+      if (nextStatus !== 'current') throw supplierError('SUPPLIER_REPLACEMENT_VALIDITY_NOT_CURRENT');
     }
     const at = nowIso();
     if (replaceListId) await lists.update(replaceListId, { status: 'archived', archivedAt: at, updatedAt: at });
@@ -488,42 +537,59 @@ export const publishSupplierList = async (handle, {
 };
 
 export const cancelSupplierImport = async (handle, { jobId, leaseOwner }) => {
-  await withTransaction(handle, 'rw', ['jobs'], async ({ jobs }) => {
+  const context = handle.assertCurrent();
+  const requested = await withTransaction(handle, 'rw', ['jobs', 'lists'], async ({ jobs, lists }) => {
     const job = await jobs.get(jobId);
-    if (!job || job.leaseOwner !== leaseOwner || !['staging', 'ready', 'cancelling'].includes(job.status)) return;
+    if (!job) return false;
+    if (!jobMatchesCurrentContext(job, context) || job.leaseOwner !== leaseOwner) {
+      throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+    }
+    const list = await lists.get(job.listId);
+    if (job.status === 'completed' || list?.status === 'published' || list?.status === 'archived') return false;
+    if (!['staging', 'ready', 'cancelling'].includes(job.status)) return false;
     await jobs.update(jobId, { status: 'cancelling', phase: 'cleanup', cancelRequested: true,
       leaseExpiresAt: 0, updatedAt: nowIso() });
+    return true;
   });
+  if (!requested) return false;
   return cleanupStagedSupplierImport(handle, jobId);
 };
 
 export const cleanupStagedSupplierImport = async (handle, jobId) => {
-  let listId = null;
   const context = handle.assertCurrent();
-  await withTransaction(handle, 'r', ['jobs'], async ({ jobs }) => {
-    const job = await jobs.get(jobId);
-    if (job?.tenantOpaqueId !== context.tenant.opaqueId
-      || job?.tenantDatabaseName !== context.tenant.databaseName) throw supplierError('SUPPLIER_JOB_CONTEXT_STALE');
-    listId = job?.listId || null;
-  });
-  if (!listId) return false;
   while (true) {
-    const deleted = await withTransaction(handle, 'rw', ['offers'], async ({ offers }) => {
+    const batch = await withTransaction(handle, 'rw', ['offers', 'jobs', 'lists'], async ({ offers, jobs, lists }) => {
+      const job = await jobs.get(jobId);
+      if (!job) return { eligible: false, deleted: 0 };
+      if (job.tenantOpaqueId !== context.tenant.opaqueId
+        || job.tenantDatabaseName !== context.tenant.databaseName) throw supplierError('SUPPLIER_JOB_CONTEXT_STALE');
+      const list = await lists.get(job.listId);
+      if (!['ready', 'cancelling', 'interrupted', 'failed'].includes(job.status)
+        || list?.status === 'published' || list?.status === 'archived' || list?.status !== 'staging') {
+        return { eligible: false, deleted: 0 };
+      }
+      if (job.status === 'ready') await jobs.update(jobId, { status: 'cancelling', phase: 'cleanup',
+        cancelRequested: true, leaseExpiresAt: 0, updatedAt: nowIso() });
       const keys = await offers.where('[listId+rowNumber]')
-        .between([listId, Dexie.minKey], [listId, Dexie.maxKey]).limit(200).primaryKeys();
+        .between([job.listId, Dexie.minKey], [job.listId, Dexie.maxKey]).limit(200).primaryKeys();
       if (keys.length) await offers.bulkDelete(keys);
-      return keys.length;
+      return { eligible: true, listId: job.listId, deleted: keys.length };
     });
-    if (!deleted) break;
+    if (!batch.eligible) return false;
+    if (!batch.deleted) break;
   }
-  await withTransaction(handle, 'rw', ['lists', 'jobs'], async ({ lists, jobs }) => {
+  return withTransaction(handle, 'rw', ['lists', 'jobs'], async ({ lists, jobs }) => {
     const job = await jobs.get(jobId);
-    if (job?.listId !== listId || !['cancelling', 'interrupted', 'failed'].includes(job.status)) return;
-    await lists.delete(listId);
+    if (!job) return false;
+    if (job.tenantOpaqueId !== context.tenant.opaqueId
+      || job.tenantDatabaseName !== context.tenant.databaseName) throw supplierError('SUPPLIER_JOB_CONTEXT_STALE');
+    const list = await lists.get(job.listId);
+    if (!['cancelling', 'interrupted', 'failed'].includes(job.status) || list?.status !== 'staging') return false;
+    await lists.delete(job.listId);
     await jobs.update(jobId, { status: 'cancelled', phase: 'cancelled', cancelRequested: true,
       progress: 0, processedRows: 0, updatedAt: nowIso(), leaseExpiresAt: 0 });
+    return true;
   });
-  return true;
 };
 
 export const getSupplierOfferPage = async (handle, listId, { page = 0, pageSize = 50 } = {}) => {
@@ -615,7 +681,8 @@ export const correctStagedSupplierBarcode = async (handle, { listId, offerId, ba
     }
     counts.duplicateRows = (Number(counts.duplicateRows) || 0) + comparableGroup.length;
     if (gainsConflict) counts.conflictCodes = (Number(counts.conflictCodes) || 0) + 1;
-    await jobs.update(job.id, { counts, updatedAt: nowIso() });
+    await jobs.update(job.id, { counts,
+      conflictsProcessed: Number(job.conflictsProcessed || 0) + (gainsConflict ? 1 : 0), updatedAt: nowIso() });
     return { ...offer, barcode: corrected, barcodeState: 'valid', issues: correctedIssues,
       conflictState: hasConflict ? 'unresolved' : 'none', quality };
   });

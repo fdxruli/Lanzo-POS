@@ -11,9 +11,10 @@ import {
   stageSupplierImportBatch, startSupplierImport
 } from '../services/suppliers/supplierCatalogRepository';
 import {
-  getSupplierListValidityStatus, normalizeSupplierSearchName, SUPPLIER_IMPORT_LIMITS,
+  getSupplierListValidityStatus, SUPPLIER_IMPORT_LIMITS,
   validateCalendarDateKey
 } from '../services/suppliers/supplierImportRules';
+import { SUPPLIER_MAPPING_FIELDS as MAPPING_FIELDS, suggestSupplierMapping as suggestMapping } from '../services/suppliers/supplierImportMapping';
 import { getBusinessDateKey, isValidTimeZone } from '../utils/businessTime';
 import { protectedSurface } from '../pwa/bootSurface';
 import './SupplierCatalogPage.css';
@@ -26,10 +27,10 @@ const FIELD_LABELS = Object.freeze({
   finalPrice: 'Precio final del proveedor',
   currency: 'Moneda en filas',
   promotion: 'Promoción / condiciones',
+  promotionPeriod: 'Periodo promocional (texto fuente)',
   promotionValidFrom: 'Inicio de promoción',
   promotionValidTo: 'Fin de promoción'
 });
-const MAPPING_FIELDS = Object.keys(FIELD_LABELS);
 const INITIAL_MAPPING = Object.freeze(Object.fromEntries(MAPPING_FIELDS.map((field) => [field, null])));
 const PHASE_LABELS = Object.freeze({
   reading: 'Leyendo archivo', analyzing: 'Analizando estructura', validation: 'Validando archivo',
@@ -73,24 +74,6 @@ const columnLabel = (index) => {
   }
   return label;
 };
-const normalizeHeader = (value) => normalizeSupplierSearchName(value)
-  .replace(/[_-]+/g, ' ').replace(/[^a-z0-9 ]/g, '').trim();
-const HEADER_MATCHES = Object.freeze({
-  barcode: ['codigo de barras', 'codigo barras', 'ean', 'upc', 'gtin', 'codigo'],
-  description: ['descripcion', 'producto', 'articulo', 'nombre'],
-  presentation: ['presentacion', 'unidad', 'contenido', 'empaque'],
-  listPrice: ['precio lista', 'precio regular', 'lista'],
-  finalPrice: ['precio final', 'precio proveedor', 'precio neto', 'precio'],
-  currency: ['moneda', 'currency'],
-  promotion: ['promocion', 'oferta', 'descuento'],
-  promotionValidFrom: ['inicio promocion', 'promocion desde', 'vigencia inicio'],
-  promotionValidTo: ['fin promocion', 'promocion hasta', 'vigencia fin']
-});
-const suggestMapping = (headers) => Object.fromEntries(MAPPING_FIELDS.map((field) => {
-  const candidates = HEADER_MATCHES[field];
-  const index = headers.findIndex((header) => candidates.some((needle) => normalizeHeader(header).includes(needle)));
-  return [field, index >= 0 ? index : null];
-}));
 const headerValuesFor = (analysis, rowNumber) => analysis?.headerCandidates?.find((row) => row.rowNumber === Number(rowNumber))?.values || [];
 const moneyLabel = (money) => {
   if (!money) return 'Sin dato';
@@ -168,6 +151,8 @@ export default function SupplierCatalogPage() {
   const [previewPage, setPreviewPage] = useState(0);
   const [progress, setProgress] = useState({ phase: '', progress: 0, processedRows: 0 });
   const [importing, setImporting] = useState(false);
+  const [operationBusy, setOperationBusy] = useState(false);
+  const operationLockRef = useRef(false);
   const [prepared, setPrepared] = useState(null);
   const [stagedRows, setStagedRows] = useState([]);
   const [stagedPage, setStagedPage] = useState(0);
@@ -183,6 +168,14 @@ export default function SupplierCatalogPage() {
   const [preparingOffline, setPreparingOffline] = useState(false);
   const [offlinePrepared, setOfflinePrepared] = useState(false);
   const [dragging, setDragging] = useState(false);
+
+  const withOperationLock = async (operation) => {
+    if (operationLockRef.current) return false;
+    operationLockRef.current = true;
+    setOperationBusy(true);
+    try { return await operation(); }
+    finally { operationLockRef.current = false; setOperationBusy(false); }
+  };
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const workerRef = useRef(null);
@@ -387,6 +380,9 @@ export default function SupplierCatalogPage() {
     if (!Number.isInteger(mapping.barcode) || !Number.isInteger(mapping.description)) {
       setError('Confirma las columnas de código de barras y descripción.'); return;
     }
+    if (Number.isInteger(mapping.listPrice) && mapping.listPrice === mapping.finalPrice) {
+      setError('Precio de lista y precio final deben provenir de columnas distintas. Revisa el mapeo.'); return;
+    }
     if (noValidity && (validFrom || validTo)) { setError('Quita las fechas o confirma una vigencia para la lista.'); return; }
     if (!validFrom && !validTo && !noValidity) { setError('Confirma fechas o marca que la lista no tiene una vigencia indicada.'); return; }
     if ((validFrom && !validateCalendarDateKey(validFrom)) || (validTo && !validateCalendarDateKey(validTo))
@@ -435,7 +431,7 @@ export default function SupplierCatalogPage() {
         });
         handle.assertCurrent();
         const saved = await stageSupplierImportBatch(handle, {
-          jobId, leaseOwner, rows: batch.rows, nextOffset: batch.nextOffset, totalRows: analysis.rowCount,
+          jobId, leaseOwner, rows: batch.rows, offset, nextOffset: batch.nextOffset, totalRows: analysis.rowCount,
           summary: batch.summary, conflictBarcodes: batch.conflictBarcodes
         });
         setProgress({ phase: 'staging', progress: saved.progress, processedRows: saved.processedRows });
@@ -469,7 +465,7 @@ export default function SupplierCatalogPage() {
     }
   };
 
-  const cancelImport = async () => {
+  const cancelImport = async () => withOperationLock(async () => {
     const client = workerRef.current;
     const staged = prepared;
     client?.cancel();
@@ -487,9 +483,9 @@ export default function SupplierCatalogPage() {
     setBarcodeEvidenceDrafts({});
     setPublicationReview(null);
     setMessage(ERROR_MESSAGES.SUPPLIER_IMPORT_CANCELLED);
-  };
+  });
 
-  const publish = async () => {
+  const publish = async () => withOperationLock(async () => {
     if (!prepared || !publicationReview || !confirmPublication) return;
     setError(''); setMessage('');
     setProgress({ phase: 'publishing', progress: 0, processedRows: prepared.list.counts.total });
@@ -499,6 +495,7 @@ export default function SupplierCatalogPage() {
       const published = await publishSupplierList(handle, {
         listId: prepared.list.id,
         jobId: prepared.jobId,
+        leaseOwner: prepared.leaseOwner,
         keepSeparate: choice === 'separate',
         replaceListId: choice.startsWith('replace:') ? choice.slice('replace:'.length) : null,
         confirmation: true
@@ -509,7 +506,7 @@ export default function SupplierCatalogPage() {
       setMessage(`Versión ${published.version} publicada localmente.`);
       await refresh(published.supplierId);
     } catch (caught) { setError(mapError(caught)); }
-  };
+  });
 
   const updateStagedPage = async (page) => {
     if (!prepared || page < 0) return;
@@ -522,7 +519,7 @@ export default function SupplierCatalogPage() {
     } catch (caught) { setError(mapError(caught)); }
   };
 
-  const saveBarcodeCorrection = async (offer) => {
+  const saveBarcodeCorrection = async (offer) => withOperationLock(async () => {
     const corrected = barcodeDrafts[offer.id] ?? offer.barcode ?? '';
     try {
       const handle = captureSupplierCatalogHandle();
@@ -539,7 +536,15 @@ export default function SupplierCatalogPage() {
       setBarcodeEvidenceDrafts((current) => { const next = { ...current }; delete next[offer.id]; return next; });
       setMessage(`Se guardó el código corregido en la fila ${offer.sourceRow}. Revisa de nuevo los conteos antes de publicar.`);
     } catch (caught) { setError(mapError(caught)); }
-  };
+  });
+
+  const cleanupJob = async (job) => withOperationLock(async () => {
+    try {
+      const handle = captureSupplierCatalogHandle();
+      await cleanupStagedSupplierImport(handle, job.id);
+      await refresh(selectedSupplierId);
+    } catch (caught) { setError(mapError(caught)); }
+  });
 
   const openList = async (list) => {
     setError('');
@@ -689,7 +694,7 @@ export default function SupplierCatalogPage() {
           <button type="button" className="btn btn-primary" disabled={importing || Boolean(prepared) || !analysis || (!selectedSupplierId && !newSupplierName.trim())} onClick={() => void startImport()}>
             {importing ? 'Preparando lista…' : 'Validar y preparar lista'}
           </button>
-          {importing && <button type="button" className="btn btn-secondary" onClick={() => void cancelImport()}>Cancelar importación</button>}
+          {importing && <button type="button" className="btn btn-secondary" disabled={operationBusy} onClick={() => void cancelImport()}>Cancelar importación</button>}
         </div>
       </section>
 
@@ -711,9 +716,9 @@ export default function SupplierCatalogPage() {
               {offer.barcodeState === 'unknown' ? <div className="supplier-catalog-barcode-correction">
                 <input className="form-input" inputMode="numeric" aria-label={`Código verificado fila ${offer.sourceRow}`} value={barcodeDrafts[offer.id] || ''} onChange={(event) => setBarcodeDrafts((current) => ({ ...current, [offer.id]: event.target.value }))} />
                 <input className="form-input" aria-label={`Evidencia del código fila ${offer.sourceRow}`} placeholder="Verificación (empaque, factura…)" maxLength={300} value={barcodeEvidenceDrafts[offer.id] || ''} onChange={(event) => setBarcodeEvidenceDrafts((current) => ({ ...current, [offer.id]: event.target.value }))} />
-                <button type="button" className="btn btn-secondary" onClick={() => void saveBarcodeCorrection(offer)}>Guardar código verificado</button>
+                <button type="button" className="btn btn-secondary" disabled={operationBusy} onClick={() => void saveBarcodeCorrection(offer)}>Guardar código verificado</button>
               </div> : offer.barcode || '—'}
-            </td><td>{offer.description || '—'}</td><td>{moneyLabel(offer.finalPrice)} {offer.currency}</td><td>{offer.quality}<small>{offer.issues?.join(', ') || 'Sin alertas de campo'}</small></td></tr>)}</tbody>
+            </td><td>{offer.description || '—'}</td><td>{moneyLabel(offer.finalPrice)} {offer.currency}</td><td>{offer.quality}<small>{offer.issues?.join(', ') || 'Sin alertas de campo'}</small>{offer.promotionPeriod && <small>Periodo fuente: {offer.promotionPeriod}</small>}</td></tr>)}</tbody>
           </table></div>
           <div className="supplier-catalog-pager"><button type="button" className="btn btn-secondary" disabled={stagedPage === 0} onClick={() => void updateStagedPage(stagedPage - 1)}>Anterior</button><button type="button" className="btn btn-secondary" disabled={(stagedPage + 1) * 50 >= prepared.list.counts.total} onClick={() => void updateStagedPage(stagedPage + 1)}>Siguiente</button></div>
         </>}
@@ -721,9 +726,9 @@ export default function SupplierCatalogPage() {
           <label><input type="radio" name="overlap" value="separate" checked={overlapChoice === 'separate'} onChange={() => setOverlapChoice('separate')} /> Mantener ambas listas separadas, sin afirmar precedencia.</label>
           {publicationReview.overlapping.map((candidate) => <label key={candidate.id}><input type="radio" name="overlap" value={`replace:${candidate.id}`} checked={overlapChoice === `replace:${candidate.id}`} onChange={() => setOverlapChoice(`replace:${candidate.id}`)} /> Sustituir y archivar versión {candidate.version} ({candidate.validFrom || '—'} a {candidate.validTo || '—'}).</label>)}
         </fieldset>}
-        <label className="supplier-catalog-check"><input type="checkbox" checked={confirmPublication} onChange={(event) => setConfirmPublication(event.target.checked)} /> Revisé el mapeo, los conteos, la moneda y la vigencia. Confirmo publicar esta versión local.</label>
-        <div className="supplier-catalog-actions"><button type="button" className="btn btn-primary" disabled={!confirmPublication || (publicationReview.overlapping.length > 0 && !overlapChoice)} onClick={() => void publish()}>Publicar versión local</button>
-          <button type="button" className="btn btn-secondary" onClick={() => void cancelImport()}>Descartar preparación</button></div>
+        <label className="supplier-catalog-check"><input type="checkbox" checked={confirmPublication} disabled={operationBusy} onChange={(event) => setConfirmPublication(event.target.checked)} /> Revisé el mapeo, los conteos, la moneda y la vigencia. Confirmo publicar esta versión local.</label>
+        <div className="supplier-catalog-actions"><button type="button" className="btn btn-primary" disabled={operationBusy || !confirmPublication || (publicationReview.overlapping.length > 0 && !overlapChoice)} onClick={() => void publish()}>Publicar versión local</button>
+          <button type="button" className="btn btn-secondary" disabled={operationBusy} onClick={() => void cancelImport()}>Descartar preparación</button></div>
       </section>}
 
       {jobs.filter((job) => ['interrupted', 'failed', 'cancelling'].includes(job.status)
@@ -733,12 +738,7 @@ export default function SupplierCatalogPage() {
         {jobs.filter((job) => ['interrupted', 'failed', 'cancelling'].includes(job.status)
           || (job.status === 'ready' && !prepared)).map((job) => <div className="supplier-catalog-job" key={job.id}>
           <span>{job.status} · {job.processedRows || 0}/{job.totalRows || 0} filas</span>
-          <button type="button" className="btn btn-secondary" onClick={async () => { try {
-            const handle = captureSupplierCatalogHandle();
-            if (job.status === 'ready') await cancelSupplierImport(handle, { jobId: job.id, leaseOwner: job.leaseOwner });
-            else await cleanupStagedSupplierImport(handle, job.id);
-            await refresh(selectedSupplierId);
-          } catch (caught) { setError(mapError(caught)); } }}>Limpiar preparación</button>
+          <button type="button" className="btn btn-secondary" disabled={operationBusy} onClick={() => void cleanupJob(job)}>Limpiar preparación</button>
         </div>)}
       </section>}
 

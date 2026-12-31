@@ -27,7 +27,7 @@ BASE revisada: `c32e717f2c773821a4216e1479ef8f6b181a1229` (`origin/main` al inic
 
 - Antes de importar se consulta `storageManager`. Un `QuotaExceededError` se muestra como falta de espacio; no se borran listas anteriores ni datos comerciales automáticamente. El binario fuente no se conserva.
 - La ruta/página y SheetJS son carga diferida. El worker no está en el precaché inicial. `adminRuntimeCache` permite únicamente el asset hash del worker `supplierImport.worker-*.js` cuando se prepara en línea; no habilita workers genéricos. POS principal, Caja y Bot no dependen de estos recursos.
-- Inventario medido: **6.715.585 bytes en 44 entradas** frente al límite vigente de **6.725.000 bytes**; quedan 9.415 bytes. El único worker en el precaché de arranque es `bot.worker-BFgw0Q46.js` (57.400 bytes). La vista (`SupplierCatalogPage-BhDkFdXx.js`, 61.184 bytes, y CSS de 7.523 bytes) y el worker de importación (`supplierImport.worker-05UI0TTr.js`, 374.712 bytes) no están en el precaché inicial. No se cambió el presupuesto ni se retiraron recursos existentes.
+- Inventario del build local actual: **46 entradas, 3.909.198 bytes** frente al límite vigente de **6.725.000 bytes**; quedan 2.815.802 bytes. El único worker en el precaché de arranque es `bot.worker-BFgw0Q46.js` (57.400 bytes). Los chunks de Proveedores (`SupplierCatalogPage-Dtu_Xj3o.js`, `SupplierCatalogPage-CcWZOz_e.css`, `supplierImport.worker-BjGCDOXQ.js`) no están en el precaché inicial. No se cambió el presupuesto ni se retiraron recursos existentes.
 
 ## Verificación reproducible
 
@@ -37,19 +37,30 @@ Los datos son sintéticos; no incluyen archivos, precios ni identidades comercia
 node scripts/qa/supplier-catalog/generate-fixtures.mjs /tmp/supplier-catalog-fixtures
 ```
 
-Las muestras cubren 1.967 filas tanto en CSV como en XLSX, 10.000 y 20.000 filas en CSV, encabezado desplazado y celdas combinadas, importes formateados, es-MX, acentos, códigos con ceros, promoción ambigua, moneda contradictoria, código numérico XLSX y fórmula con/sin resultado. El benchmark worker→Dexie mide 1.967 filas y registra fases en `/tmp/supplier-catalog-benchmark-final.json` cuando se define `SUPPLIER_BENCH_OUTPUT`.
+Las muestras cubren 1.967 filas tanto en CSV como en XLSX, 10.000 y 20.000 filas en CSV, encabezado desplazado y celdas combinadas, importes formateados, es-MX, acentos, códigos con ceros, promoción ambigua, moneda contradictoria, código numérico XLSX y fórmula con/sin resultado.
 
-**Resultados reproducibles observados en esta rama:**
+### Correcciones R1 (D01–D08)
 
-- Vitest focal: 46 pruebas verdes en ocho archivos, incluidas las 3 pruebas del cliente worker, importación XLSX/CSV de 1.967 filas y paginación de historial.
-- Comparador global: `node --test scripts/ci/pr127-global-comparison.node-test.mjs`, 29/29 pruebas verdes.
-- Arquitectura PWA: 25/25 pruebas verdes. `npm run build` y las auditorías de postbuild pasaron con las variables de compilación locales `http://127.0.0.1:54321` y `local-build-only-placeholder`; el build no lanzó la app ni contactó un servicio remoto. Los avisos existentes de imports compartidos y patrones glob opcionales permanecen.
-- `npm run build:store` pasó y su salida `dist-store` no contiene ruta, textos ni módulos de Proveedores.
-- Benchmark worker→Dexie con 1.967 filas, Node y `fake-indexeddb`: lectura/generación 19,64 ms; análisis 85,16 ms; normalización 84,00 ms; staging 966,82 ms; resumen 1,27 ms; publicación 1,31 ms; primera consulta 1,17 ms; delta de heap 9.996.000 bytes; 10 lotes de 200 filas. Estos valores no representan Chromium ni un dispositivo móvil.
-- No se ha medido todavía P95 en Chromium con ralentización 4x/6x, red del navegador, reinicio offline ni tamaños/temas/teclado en navegador real. No se generaron capturas desktop/móvil en esta sesión. No atribuir como verificadas las garantías de esos escenarios hasta correrlos.
+- **RED** en el HEAD anterior: 11 fallos focales reprodujeron publicación/cancelación destructiva, contexto de otra pestaña, huecos de staging, moneda contradictoria, mapeo Farmalive, sustitución de una lista vigente, promoción N/A y worker sin timeout/settlement de cancelación.
+- **GREEN**: 40/40 pruebas en seis archivos de `src/services/suppliers/__tests__`. D01 hace atómica la carrera publicación/cancelación y protege cada lote de limpieza; D02 ata jobs al runtime de origen y permite solo la limpieza explícita de una preparación abandonada; D03 exige continuidad exacta y reconciliación durable antes de READY; D04 conserva evidencia de moneda; D05 prueba `barcode=0`, `description=1`, `listPrice=2`, `promotion=3`, `promotionPeriod=4`, `finalPrice=5`; D06 bloquea que una lista futura archive la vigente; D07 conserva N/A como `not_applicable` y deja periodos promocionales ambiguos como desconocidos; D08 cubre timeout desde construcción, cancelación durante lectura y retry tras error.
+- Comparador global: `node --test scripts/ci/pr127-global-comparison.node-test.mjs`, 29/29 pruebas verdes. ESLint focal pasó.
+- Regresión local de esquema/tenant: `databaseSchemaRegistration` y `tenantRuntimeRouter`, 66/66. Alcance de respaldos, restauración y transferencia de catálogo: 67/67.
+- `npm run build` POS pasó y el postbuild verificó 29 assets de arranque y cero assets de rutas Local esenciales dentro de ese cierre. `npm run build:store` pasó; `dist-store` no contiene assets de Proveedores.
+- PWA: el test focal de Proveedores confirma que el chunk y CSS de la vista y el worker se emiten, pero no entran al precaché de arranque. La suite de arquitectura queda en 50/51 porque falla el test de `CashCloseReceiptDialog` (asset esperado en el precaché, ausente en el build limpio); no se modificó Caja. Los otros 50 tests pasan.
+- Inventario real del build POS actual: **46 entradas, 3.909.198 bytes** de **6.725.000**; quedan **2.815.802 bytes**. El único worker precargado es `bot.worker-BFgw0Q46.js` (57.400 bytes). `SupplierCatalogPage-Dtu_Xj3o.js`, `SupplierCatalogPage-CcWZOz_e.css` y `supplierImport.worker-BjGCDOXQ.js` quedan fuera. No se cambió el límite ni se retiraron assets existentes.
+
+### Chromium y rendimiento
+
+- Chromium `156.0.8078.79`, con solicitudes fuera de `127.0.0.1:4177` bloqueadas: cero orígenes externos observados en la prueba del Worker.
+- CSV y XLSX con 1.967 ofertas sintéticas, encabezado en fila 5 y diez lotes de 200: **1.967/1.967 válidas** en ambos formatos. El primer registro conserva código `0000000000001`, precio de lista `52.50` como decimal exacto `52.5`, precio final `49.88` y promoción `3%`. El periodo `01 al 26` permanece como texto y vigencia promocional desconocida. CSV y XLSX midieron 150.512 y 125.844 bytes.
+- En el pase headless anterior con la ruta real del repositorio Dexie, los P95 calientes de búsqueda por código/nombre fueron: CSV 4x 15,4/98,9 ms; XLSX 4x 18,6/55,6 ms; CSV 6x 28,2/92,1 ms; XLSX 6x 54,2/115,7 ms. Todos quedaron bajo 200 ms. Primera consulta: 12,2–39,2 ms; staging: 0,95–2,15 s; publicación: 24–143 ms. Los deltas observados de heap fueron −4,0, +35,5, −4,5 y −13,1 MB, sensibles a GC y no concluyentes; el máximo de long task fue 519 ms. La semilla de ese pase de repositorio quedó clasificada incompleta por usar un índice de precio equivocado, por lo que estos valores describen paginación y rendimiento, no la clasificación de ofertas. La clasificación válida queda cubierta por el pase Worker CSV/XLSX de arriba y las pruebas de repositorio.
+- Prueba de dos páginas Chromium en la misma base: una pestaña no reanudó un job READY de otro runtime; la limpieza abandonada dejó cero ofertas y una publicación confirmada permaneció completa frente a una limpieza tardía.
+- Sin pruebas manuales del módulo completo a 320/360/390/1024/1280 px, temas claro/oscuro, teclado/enfoque, reinicio offline con Service Worker ni capturas desktop/móvil. Tampoco se hizo comparación BASE/CANDIDATE del tráfico normal de licencia/sincronización.
 
 ## Límites pendientes
 
 - La cobertura sintética no sustituye una prueba con un Excel real del proveedor ni un navegador móvil de capacidad limitada.
+- CI del nuevo commit se debe leer después del push. La arquitectura PWA local conserva el fallo de Caja descrito arriba.
+- Un job READY de un runtime anterior no se puede reanudar tras recargar la pestaña; se ofrece limpieza segura y explícita. Esto mantiene D02: otro runtime no obtiene la autoridad de publicación.
 - La importación permite publicar una versión incompleta tras revisión explícita, pero `usable=false` impide su uso comercial futuro. Conflictos se preservan como evidencia y quedan excluidos por el contrato puro de utilidad.
 - Comparador, historial analítico de variaciones, favoritos, avisos de vencimiento y PDF quedan para fases posteriores.

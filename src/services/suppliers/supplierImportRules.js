@@ -50,6 +50,15 @@ export const dateRangesOverlap = (left, right) => {
   return leftStart <= rightEnd && rightStart <= leftEnd;
 };
 
+export const normalizeSupplierPromotion = (rawValue) => {
+  const raw = rawValue === null || rawValue === undefined ? '' : String(rawValue).normalize('NFKC').trim();
+  const key = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es-MX')
+    .replace(/[.\s]+/g, ' ').trim();
+  const notApplicable = /^(?:n\s*\/\s*a|na|no aplica|sin promocion|sin oferta|no promocion)$/.test(key);
+  return { value: notApplicable ? '' : raw, raw,
+    validityState: notApplicable ? 'not_applicable' : 'unknown', notApplicable };
+};
+
 const canonicalDecimal = (value) => {
   const sign = value.startsWith('-') ? '-' : '';
   const unsigned = value.replace(/^[+-]/, '');
@@ -64,10 +73,19 @@ export const parseSupplierMoney = (rawValue) => {
   if (rawValue === null || rawValue === undefined || String(rawValue).trim() === '') {
     return { state: 'absent', amount: null, raw: rawValue ?? null };
   }
-  let text = String(rawValue).normalize('NFKC').trim().replace(/[\s\u00a0]/g, '');
-  text = text.replace(/(?:MXN|USD|CAD|EUR|\$|\u20ac|\u00a3)/gi, '');
+  const original = String(rawValue).normalize('NFKC').trim();
+  const codes = [...new Set([...original.matchAll(/\b(MXN|USD|CAD|EUR|GBP)\b/gi)].map((match) => match[1].toUpperCase()))];
+  const symbol = original.match(/[$\u20ac\u00a3]/)?.[0] || null;
+  const symbolCode = symbol === '\u20ac' ? 'EUR' : symbol === '\u00a3' ? 'GBP' : null;
+  const code = codes.length === 1 ? codes[0] : codes.length > 1 ? null : symbolCode;
+  const currencyEvidence = codes.length || symbol ? {
+    code, symbol, ...(codes.length > 1 ? { codes, contradictory: true } : {}), source: codes.length ? 'explicit_code' : 'symbol'
+  } : null;
+  const withEvidence = (result) => currencyEvidence ? { ...result, currencyEvidence } : result;
+  const text = original.replace(/\b(?:MXN|USD|CAD|EUR|GBP)\b/gi, '').replace(/[$\u20ac\u00a3]/g, '')
+    .replace(/[\s\u00a0]/g, '');
   if (/[A-Za-z]|[^\d.,+-]/.test(text) || !text) {
-    return { state: 'invalid', amount: null, raw: rawValue };
+    return withEvidence({ state: 'invalid', amount: null, raw: rawValue });
   }
 
   const commaCount = (text.match(/,/g) || []).length;
@@ -80,7 +98,7 @@ export const parseSupplierMoney = (rawValue) => {
     const decimalParts = text.split(decimalMark);
     if (decimalParts.length !== 2 || !/^\d{1,2}$/.test(decimalParts[1])
       || !new RegExp(`^\\+?\\-?\\d{1,3}(?:\\${groupMark}\\d{3})*$`).test(decimalParts[0])) {
-      return { state: 'invalid', amount: null, raw: rawValue };
+      return withEvidence({ state: 'invalid', amount: null, raw: rawValue });
     }
     normalized = `${decimalParts[0].split(groupMark).join('')}.${decimalParts[1]}`;
   } else if (commaCount || dotCount) {
@@ -89,7 +107,7 @@ export const parseSupplierMoney = (rawValue) => {
     const parts = text.split(mark);
     if (count > 1) {
       if (!/^\d{1,3}$/.test(parts[0]) || parts.slice(1).some((part) => !/^\d{3}$/.test(part))) {
-        return { state: 'invalid', amount: null, raw: rawValue };
+        return withEvidence({ state: 'invalid', amount: null, raw: rawValue });
       }
       normalized = parts.join('');
     } else if (/^\d+$/.test(parts[0]) && /^\d{1,2}$/.test(parts[1] || '')) {
@@ -98,22 +116,22 @@ export const parseSupplierMoney = (rawValue) => {
       ambiguous = true;
       normalized = parts.join('');
     } else {
-      return { state: 'invalid', amount: null, raw: rawValue };
+      return withEvidence({ state: 'invalid', amount: null, raw: rawValue });
     }
   } else {
     normalized = text;
   }
 
   if (!/^[+-]?\d+(?:\.\d+)?$/.test(normalized)) {
-    return { state: 'invalid', amount: null, raw: rawValue };
+    return withEvidence({ state: 'invalid', amount: null, raw: rawValue });
   }
   try {
     const amount = canonicalDecimal(new Big(normalized).toString());
-    if (amount === '0') return { state: 'zero', amount, raw: rawValue };
-    return { state: ambiguous ? 'unknown' : 'valid', amount: ambiguous ? null : amount, raw: rawValue,
-      ...(ambiguous ? { reason: 'ambiguous_thousands_or_decimal_separator' } : {}) };
+    if (amount === '0') return withEvidence({ state: 'zero', amount, raw: rawValue });
+    return withEvidence({ state: ambiguous ? 'unknown' : 'valid', amount: ambiguous ? null : amount, raw: rawValue,
+      ...(ambiguous ? { reason: 'ambiguous_thousands_or_decimal_separator' } : {}) });
   } catch {
-    return { state: 'invalid', amount: null, raw: rawValue };
+    return withEvidence({ state: 'invalid', amount: null, raw: rawValue });
   }
 };
 
@@ -143,6 +161,8 @@ export const isSupplierOfferUsable = ({ offer, list, today, timeZone }) => {
     today,
     timeZone
   });
-  if (offer.promotion && promotion.status !== 'current') return false;
+  if (offer.promotionValidityState === 'not_applicable') return true;
+  if ((offer.promotion || offer.promotionValidityState === 'unknown' || offer.promotionValidityState === 'confirmed')
+    && promotion.status !== 'current') return false;
   return true;
 };

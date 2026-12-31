@@ -4,6 +4,7 @@ import {
   getSupplierListValidityStatus,
   getSupplierPromotionValidity,
   isSupplierOfferUsable,
+  normalizeSupplierPromotion,
   parseSupplierMoney,
   supplierNameKey
 } from '../supplierImportRules';
@@ -11,12 +12,30 @@ import {
 describe('supplier offer and validity contracts', () => {
   it('keeps decimal amounts exact and distinguishes zero, absent, ambiguous and invalid values', () => {
     expect(parseSupplierMoney('$1,234.50')).toMatchObject({ state: 'valid', amount: '1234.5' });
+    expect(parseSupplierMoney('USD 100')).toMatchObject({ state: 'valid', amount: '100', currencyEvidence: { code: 'USD' } });
+    expect(parseSupplierMoney('EUR 90')).toMatchObject({ state: 'valid', amount: '90', currencyEvidence: { code: 'EUR' } });
+    expect(parseSupplierMoney('$90')).toMatchObject({ state: 'valid', amount: '90', currencyEvidence: { symbol: '$', code: null } });
     expect(parseSupplierMoney('1.234,56')).toMatchObject({ state: 'valid', amount: '1234.56' });
     expect(parseSupplierMoney('123,45')).toMatchObject({ state: 'valid', amount: '123.45' });
     expect(parseSupplierMoney('0.00')).toMatchObject({ state: 'zero', amount: '0' });
     expect(parseSupplierMoney('')).toMatchObject({ state: 'absent', amount: null });
     expect(parseSupplierMoney('1,234')).toMatchObject({ state: 'unknown', amount: null });
     expect(parseSupplierMoney('1e3')).toMatchObject({ state: 'invalid', amount: null });
+  });
+
+  it('distinguishes explicit no-promotion markers from missing and unknown promotion terms', () => {
+    expect(normalizeSupplierPromotion('N/A')).toMatchObject({ value: '', validityState: 'not_applicable', raw: 'N/A' });
+    expect(normalizeSupplierPromotion('Sin promoción')).toMatchObject({ value: '', validityState: 'not_applicable' });
+    expect(normalizeSupplierPromotion('')).toMatchObject({ value: '', validityState: 'unknown', raw: '' });
+    expect(normalizeSupplierPromotion('3%')).toMatchObject({ value: '3%', validityState: 'unknown' });
+    const list = { status: 'published', usable: true, validityConfirmed: true,
+      validFrom: '2026-12-21', validTo: '2026-12-26' };
+    expect(isSupplierOfferUsable({ offer: { quality: 'valid', promotion: '', promotionValidityState: 'unknown',
+      finalPrice: { state: 'valid', amount: '10' } }, list, today: '2026-12-22',
+    timeZone: 'America/Mexico_City' })).toBe(false);
+    expect(isSupplierOfferUsable({ offer: { quality: 'valid', promotion: '', promotionValidityState: 'not_applicable',
+      finalPrice: { state: 'valid', amount: '10' } }, list, today: '2026-12-22',
+    timeZone: 'America/Mexico_City' })).toBe(true);
   });
 
   it('uses inclusive business calendar dates for list validity', () => {
@@ -26,6 +45,9 @@ describe('supplier offer and validity contracts', () => {
     expect(getSupplierListValidityStatus(list, '2026-12-26', 'America/Mexico_City')).toBe('current');
     expect(getSupplierListValidityStatus(list, '2026-12-27', 'America/Mexico_City')).toBe('expired');
     expect(getSupplierListValidityStatus({ ...list, validFrom: '2027-01-01', validTo: '2027-01-26' }, '2026-12-27', 'America/Mexico_City')).toBe('future');
+    expect(getSupplierListValidityStatus({ ...list, validFrom: '2026-12-25', validTo: null }, '2026-12-26', 'America/Mexico_City')).toBe('current');
+    expect(getSupplierListValidityStatus({ ...list, validFrom: null, validTo: '2026-12-26' }, '2026-12-26', 'America/Mexico_City')).toBe('current');
+    expect(getSupplierListValidityStatus({ ...list, validFrom: null, validTo: '2026-12-26' }, '2026-12-27', 'America/Mexico_City')).toBe('expired');
     expect(getSupplierListValidityStatus({ ...list, validityConfirmed: false }, '2026-12-26', 'America/Mexico_City')).toBe('unconfirmed');
     expect(getSupplierListValidityStatus(list, '2026-12-26', 'not-a-zone')).toBe('unconfirmed');
   });

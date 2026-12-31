@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { parseSupplierMoney, SUPPLIER_IMPORT_LIMITS, validateCalendarDateKey } from '../services/suppliers/supplierImportRules';
+import { normalizeSupplierPromotion, parseSupplierMoney, SUPPLIER_IMPORT_LIMITS, validateCalendarDateKey } from '../services/suppliers/supplierImportRules';
 
 const FAILURE = Object.freeze({
   FILE_TOO_LARGE: 'SUPPLIER_FILE_TOO_LARGE',
@@ -416,10 +416,11 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
   const finalPriceCell = read('finalPrice');
   const currencyCell = read('currency');
   const promotionCell = read('promotion');
+  const promotionPeriodCell = read('promotionPeriod');
   const promoFromCell = read('promotionValidFrom');
   const promoToCell = read('promotionValidTo');
   const cells = [barcodeCell, descriptionCell, presentationCell, listPriceCell, finalPriceCell,
-    currencyCell, promotionCell, promoFromCell, promoToCell];
+    currencyCell, promotionCell, promotionPeriodCell, promoFromCell, promoToCell];
   const hasFormulaEvidence = cells.some((cell) => cell?.state === 'unknown' || cell?.state === 'review');
   if (cells.every((cell) => !cell || !String(cell.value || '').trim()) && !hasFormulaEvidence) {
     return { rowNumber: rowIndex + 1, quality: 'ignored', issues: ['empty_or_non_offer_row'] };
@@ -439,6 +440,10 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
   const finalPrice = parseMoneyCell(finalPriceCell);
   const rowCurrency = String(currencyCell?.value || '').trim().toUpperCase();
   const selectedCurrency = String(options.currency || 'MXN').trim().toUpperCase();
+  const priceCurrencyContradiction = [listPrice, finalPrice].some((money) => money.currencyEvidence
+    && (money.currencyEvidence.contradictory || (money.currencyEvidence.code && money.currencyEvidence.code !== selectedCurrency)));
+  const currencyContradiction = Boolean((rowCurrency && selectedCurrency && rowCurrency !== selectedCurrency)
+    || priceCurrencyContradiction);
   const issues = [];
   if (barcode.issue) issues.push(barcode.issue);
   if (barcode.state === 'absent') issues.push('barcode_missing');
@@ -455,7 +460,7 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
   const hasUnavailableFormulaValue = cells.some((cell) => cell?.state === 'unknown');
   if (hasStoredFormulaReview) issues.push('stored_formula_result_requires_review');
   if (hasUnavailableFormulaValue) issues.push('formula_result_unavailable');
-  if (rowCurrency && selectedCurrency && rowCurrency !== selectedCurrency) issues.push('currency_contradiction');
+  if (currencyContradiction) issues.push('currency_contradiction');
   if (currencyCell?.state === 'review') issues.push('currency_formula_requires_review');
 
   const invalid = barcode.state === 'invalid' || listPrice.state === 'invalid' || finalPrice.state === 'invalid'
@@ -463,7 +468,9 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
   const incomplete = barcode.state !== 'valid' || !description || finalPrice.state === 'absent'
     || finalPrice.state === 'unknown' || listPrice.state === 'unknown' || listPrice.state === 'absent'
     || hasStoredFormulaReview || hasUnavailableFormulaValue || issues.includes('currency_contradiction');
-  const promotion = String(promotionCell?.value || '').trim();
+  const promotionInfo = normalizeSupplierPromotion(promotionCell?.value);
+  const promotion = promotionInfo.value;
+  const promotionPeriod = String(promotionPeriodCell?.value || '').trim();
   const promotionValidFrom = normalizeDate(promoFromCell?.value);
   const promotionValidTo = normalizeDate(promoToCell?.value);
   if ((promoFromCell?.value && !promotionValidFrom) || (promoToCell?.value && !promotionValidTo)) {
@@ -478,7 +485,17 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
   if (promotionTextDisagreesWithList(promotion, listValidFrom, listValidTo)) {
     issues.push('promotion_list_date_discrepancy');
   }
-  const quality = invalid ? 'invalid' : incomplete || issues.includes('promotion_list_date_discrepancy') ? 'incomplete' : 'valid';
+  if (promotionInfo.notApplicable && (promotionValidFrom || promotionValidTo || promotionPeriod)) {
+    issues.push('promotion_marker_date_contradiction');
+  }
+  const quality = invalid || currencyContradiction ? 'invalid' : incomplete
+    || issues.includes('promotion_list_date_discrepancy') || issues.includes('promotion_marker_date_contradiction') ? 'incomplete' : 'valid';
+  const promotionValidityState = promotionInfo.notApplicable ? 'not_applicable'
+    : promotion && promotionValidFrom && promotionValidTo ? 'confirmed' : 'unknown';
+  const evidenceForPrice = (cell, money) => cell && (cell.issue || ['unknown', 'review'].includes(cell.state)
+    || money?.currencyEvidence || money?.state === 'unknown' || money?.state === 'invalid')
+    ? { source: cell.source, issue: currencyContradiction && money?.currencyEvidence ? 'currency_contradiction' : cell.issue || money?.reason || null,
+      raw: cell.raw } : null;
   return {
     rowNumber: rowIndex + 1,
     barcode: barcode.value,
@@ -490,9 +507,10 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
     finalPrice,
     currency: selectedCurrency || rowCurrency || 'MXN',
     promotion,
+    promotionPeriod,
     promotionValidFrom,
     promotionValidTo,
-    promotionValidityState: promotion && (!promotionValidFrom || !promotionValidTo) ? 'unknown' : promotion ? 'confirmed' : 'not_applicable',
+    promotionValidityState,
     fieldStates: {
       barcode: barcode.state,
       description: descriptionCell?.state || 'absent',
@@ -502,16 +520,26 @@ const normalizeOfferRow = (job, rowIndex, mapping, options) => {
       currency: rowCurrency && selectedCurrency && rowCurrency !== selectedCurrency
         ? 'contradictory' : currencyCell?.state || 'absent',
       promotion: promotionCell?.state || 'absent',
+      promotionPeriod: promotionPeriodCell?.state || 'absent',
       promotionValidFrom: promoFromCell?.state || 'absent',
       promotionValidTo: promoToCell?.state || 'absent'
     },
     fieldEvidence: Object.fromEntries([
       ['barcode', barcodeCell], ['description', descriptionCell], ['listPrice', listPriceCell],
       ['finalPrice', finalPriceCell], ['currency', currencyCell], ['presentation', presentationCell],
-      ['promotion', promotionCell], ['promotionValidFrom', promoFromCell], ['promotionValidTo', promoToCell]
+      ['promotion', promotionCell], ['promotionPeriod', promotionPeriodCell],
+      ['promotionValidFrom', promoFromCell], ['promotionValidTo', promoToCell]
     ].filter(([field, cell]) => cell && (cell.issue || cell.state === 'unknown' || cell.state === 'review'
-      || (field === 'currency' && rowCurrency && selectedCurrency && rowCurrency !== selectedCurrency)))
-      .map(([field, cell]) => [field, { source: cell.source, issue: cell.issue || null, raw: cell.raw }])) ,
+      || (field === 'currency' && currencyContradiction)
+      || (field === 'listPrice' && evidenceForPrice(listPriceCell, listPrice))
+      || (field === 'finalPrice' && evidenceForPrice(finalPriceCell, finalPrice))
+      || (field === 'promotion' && (promotionInfo.notApplicable || promotionValidityState === 'unknown'))
+      || (field === 'promotionPeriod' && promotionPeriod)))
+      .map(([field, cell]) => [field, field === 'listPrice' ? evidenceForPrice(cell, listPrice)
+        : field === 'finalPrice' ? evidenceForPrice(cell, finalPrice)
+          : { source: cell.source, issue: field === 'promotion' && promotionInfo.notApplicable
+            ? 'explicit_no_promotion_marker' : field === 'promotionPeriod' ? 'ambiguous_promotion_period' : cell.issue || null,
+          raw: cell.raw }])) ,
     issues: [...new Set(issues)],
     quality,
     sourceRow: rowIndex + 1
@@ -528,6 +556,7 @@ const validateMapping = (mapping, columns) => {
       throw fail(FAILURE.MAPPING);
     }
   }
+  if (Number.isInteger(mapping.listPrice) && mapping.listPrice === mapping.finalPrice) throw fail(FAILURE.MAPPING);
 };
 
 const processBatch = (message, postProgress) => {
