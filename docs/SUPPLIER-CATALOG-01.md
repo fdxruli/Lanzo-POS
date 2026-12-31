@@ -2,7 +2,7 @@
 
 ## Dictamen
 
-**NO-GO para cerrar la fundación.** Las siete correcciones auditadas pasan las regresiones locales y los recursos opcionales abren en Chromium offline. Faltan la aceptación de la superficie protegida con una sesión Pro/admin real, las pruebas responsive/accesibles indicadas y la comparación BASE/CANDIDATE del tráfico normal. El harness sintético también registró long tasks de hasta 523 ms a CPU 6x; requiere seguimiento en la UI real.
+**NO-GO para cerrar la fundación.** Las siete correcciones auditadas pasan las regresiones locales y los recursos opcionales abren en Chromium offline. Faltan la aceptación de la superficie protegida con una sesión Pro/admin real, las pruebas responsive/accesibles indicadas y la comparación BASE/CANDIDATE del tráfico normal. El harness sintético registró long tasks de hasta 364 ms a CPU 6x; requiere seguimiento en la UI real.
 
 La rama `feat/supplier-catalog-01-local-foundation` conserva el R1 `7f6f5137` e integra `origin/main` `505a3e465bea290dc3804039bc669890b4f0bd74` (#771 Caja). El HEAD exacto y el estado de CI se reportan en PR #774 después del push.
 
@@ -43,7 +43,7 @@ La auditoría R1 reprodujo los casos RED. Los tests de regresión añadidos ejec
 6. Worker/reglas rechazan `USD €` y `EUR £` conservando evidencia; controles MXN, USD y EUR válidos pasan. `$` queda contextual.
 7. La fila Farmalive `7509546039152;CREMA DENT COLGATE MFP 22 ML;18.20;N/A;N/A;17.84` queda válida con precio final `17.84`, sin inventar promoción ni fechas.
 
-Pruebas locales del estado actual: importador/repositorio **22/22**; suite focal de proveedor, esquema/tenant, backups/restauración/transferencia, autoridad y finanzas **310/310**; arquitectura PWA/lazy routes **53/53**; comparador global PR #127 **29/29**. La corrida paralela inicial tuvo timeouts/fallos bajo carga; el benchmark de repositorio y la suite completa se repitieron de forma aislada/serial y pasaron.
+Pruebas locales del estado actual: importador/repositorio **22/22**; suite focal de proveedor, esquema/tenant, backups/restauración/transferencia, autoridad y finanzas **310/310**; arquitectura PWA/lazy routes **56/56**; comparador global PR #127 **29/29**. La corrida paralela inicial tuvo timeouts/fallos bajo carga; el benchmark de repositorio y la suite completa se repitieron de forma aislada/serial y pasaron.
 
 ## Rendimiento y evidencia pendiente
 
