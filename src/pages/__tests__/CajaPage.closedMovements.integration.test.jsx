@@ -822,7 +822,9 @@ describe('CajaPage business navigation', () => {
     expect(screen.queryByText('Sincronizando caja inteligente...')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
 
-    expect(await screen.findByRole('tab', { name: 'Negocio' })).toBeVisible();
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Negocio' })).toBeVisible();
+    });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(fx.getCurrentCashSession.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
