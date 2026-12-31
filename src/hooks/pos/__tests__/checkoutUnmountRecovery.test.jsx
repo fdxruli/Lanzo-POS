@@ -11,9 +11,9 @@ vi.mock('../../../services/db/dexie', async () => {
   const { default: Dexie } = await import('dexie');
   const db = new Dexie('checkout-unmount-recovery');
   db.version(1).stores({ intents: 'id,operationType', sales: 'id,status', menu: 'id', product_batches: 'id,productId',
-    transaction_log: 'id', inventory_events: 'id,[saleId+productId]', sequences: 'id', company: 'id' });
+    transaction_log: 'id', movimientos_caja: 'id,saleId', inventory_events: 'id,[saleId+productId]', sequences: 'id', company: 'id' });
   return { db, STORES: { FINANCIAL_INTENTS: 'intents', SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches',
-    TRANSACTION_LOG: 'transaction_log', INVENTORY_EVENTS: 'inventory_events', SEQUENCES: 'sequences', COMPANY: 'company' } };
+    TRANSACTION_LOG: 'transaction_log', MOVIMIENTOS_CAJA: 'movimientos_caja', INVENTORY_EVENTS: 'inventory_events', SEQUENCES: 'sequences', COMPANY: 'company' } };
 });
 vi.mock('../../../store/useAppStore', () => ({ useAppStore: { getState: () => ({
   licenseDetails: { valid: true }, enableMultipleOrders: true
@@ -1774,10 +1774,12 @@ const createAppliedVisualReconciliation = async ({ related = null } = {}) => {
   };
   const log = { id: 'log-d08', saleId: order.id, type: 'CLOUD_SALE', status: 'COMPLETED',
     sourceMode: 'cloud_committed', cloudSaleId: 'cloud-sale-d08' };
+  const cashMovement = { id: 'cash-d08', saleId: order.id, amount: 20, type: 'sale' };
   const independentCart = { ...order, id: 'cart-d08-b', isSaved: false };
   await db.sales.put(committedSale);
   await db.intents.put(linkedIntent);
   await db.transaction_log.put(log);
+  await db.table(STORES.MOVIMIENTOS_CAJA).put(cashMovement);
   if (related) await db.intents.put(related);
   useActiveOrders.setState({ activeOrders: new Map([[order.id, parked], [independentCart.id, independentCart]]),
     currentOrderId: independentCart.id });
@@ -1785,7 +1787,20 @@ const createAppliedVisualReconciliation = async ({ related = null } = {}) => {
   const reconcile = () => useActiveOrders.getState().reconcileParkedCloudCheckout({
     orderId: order.id, intentId: linkedIntent.id, actorHandle: actor, checkoutAttemptId: attemptId
   });
-  return { actor, attemptId, linkedIntent, committedSale, log, parked, independentCart, reconcile };
+  return { actor, attemptId, linkedIntent, committedSale, log, cashMovement, parked, independentCart, reconcile };
+};
+
+const isFinalAppliedReconciliation = args => {
+  const tables = args.slice(1, -1).flat();
+  return args[0] === 'rw' && [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS]
+    .every(name => tables.some(table => table?.name === name));
+};
+
+const appliedReconciliationStoreSnapshot = async () => {
+  const names = [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS,
+    STORES.MOVIMIENTOS_CAJA, STORES.INVENTORY_EVENTS];
+  const rows = await Promise.all(names.map(name => db.table(name).toArray()));
+  return Object.fromEntries(names.map((name, index) => [name, rows[index]]));
 };
 
 it.each([
@@ -1820,12 +1835,16 @@ it('D08 catches a related intent inserted after receipt evidence was read', asyn
   const fixture = await createAppliedVisualReconciliation();
   const transact = db.transaction.bind(db);
   let inserted = false;
+  let durableBeforeFinalReconciliation;
   vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
     const result = await transact(...args);
     const scope = args.slice(1, -1).flat();
-    if (!inserted && scope.some(table => table?.name === STORES.FINANCIAL_INTENTS)) {
+    const initialEvidenceRead = args[0] === 'r' && [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS]
+      .every(name => scope.some(table => table?.name === name));
+    if (!inserted && initialEvidenceRead) {
       inserted = true;
       await db.intents.put(related);
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
     }
     return result;
   });
@@ -1834,14 +1853,15 @@ it('D08 catches a related intent inserted after receipt evidence was read', asyn
   expect(await db.intents.get(related.id)).toEqual(related);
   expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
   expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
 });
 
 it('D08 preserves the parked cart when the final related-intent read fails', async () => {
   const fixture = await createAppliedVisualReconciliation();
   const transact = db.transaction.bind(db);
+  const durableBefore = await appliedReconciliationStoreSnapshot();
   vi.spyOn(db, 'transaction').mockImplementation((...args) => {
-    const scope = args.slice(1, -1).flat();
-    if (scope.length === 1 && scope[0]?.name === STORES.FINANCIAL_INTENTS) {
+    if (isFinalAppliedReconciliation(args)) {
       return Promise.reject(new Error('local intent table unavailable'));
     }
     return transact(...args);
@@ -1852,28 +1872,104 @@ it('D08 preserves the parked cart when the final related-intent read fails', asy
   expect(await db.intents.get(fixture.linkedIntent.id)).toEqual(fixture.linkedIntent);
   expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
   expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
 });
 
-it('D08 rechecks the captured actor before final reconciliation', async () => {
+it.each(['actor', 'tenant', 'attempt'])('D08.1 rechecks %s during the final reconciliation', async kind => {
+  const originalTenant = tenantState.current;
+  const fixture = await createAppliedVisualReconciliation();
+  const durableBefore = await appliedReconciliationStoreSnapshot();
+  let changed = false;
+  let changedOrder;
+  let saleReads = 0;
+  const salesTable = db.table(STORES.SALES);
+  const readSale = salesTable.get.bind(salesTable);
+  vi.spyOn(salesTable, 'get').mockImplementation(async (...args) => {
+    const sale = await readSale(...args);
+    if (args[0] === order.id) {
+      saleReads += 1;
+      if (!changed && saleReads === 2) {
+        changed = true;
+      if (kind === 'actor') {
+        actorRuntimeController.refreshStaffPermissions({
+          captured: fixture.actor, actorId: fixture.actor.actorId, permissions: []
+        });
+      } else if (kind === 'tenant') {
+        tenantState.current = { opaqueId: 'tenant-after-final-read', databaseName: 'LanzoDB_after_final_read', generation: 2 };
+      } else {
+        changedOrder = { ...fixture.parked, checkoutParkedAttemptId: 'replacement-attempt' };
+        useActiveOrders.setState({ activeOrders: new Map([[order.id, changedOrder], [fixture.independentCart.id, fixture.independentCart]]) });
+      }
+      }
+    }
+    return sale;
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'stale' });
+  expect(changed).toBe(true);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(changedOrder || fixture.parked);
+  expect(await db.intents.get(fixture.linkedIntent.id)).toEqual(fixture.linkedIntent);
+  expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
+  expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+  tenantState.current = originalTenant;
+});
+
+it('D08.1 retains protection when the durable sale identity changes before final proof', async () => {
   const fixture = await createAppliedVisualReconciliation();
   const transact = db.transaction.bind(db);
-  let revoked = false;
-  vi.spyOn(db, 'transaction').mockImplementation((...args) => {
-    const scope = args.slice(1, -1).flat();
-    if (!revoked && scope.length === 1 && scope[0]?.name === STORES.FINANCIAL_INTENTS) {
-      revoked = true;
-      actorRuntimeController.refreshStaffPermissions({
-        captured: fixture.actor, actorId: fixture.actor.actorId, permissions: []
-      });
+  let durableBeforeFinalReconciliation;
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.SALES).update(order.id, { cloudSaleId: 'different-cloud-sale' });
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
     }
     return transact(...args);
   });
 
-  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'stale' });
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
   expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
-  expect(await db.intents.get(fixture.linkedIntent.id)).toEqual(fixture.linkedIntent);
-  expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
-  expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
+  expect((await db.sales.get(order.id)).cloudSaleId).toBe('different-cloud-sale');
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+});
+
+it('D08.1 retains protection when the confirmed log is removed before final proof', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let durableBeforeFinalReconciliation;
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.TRANSACTION_LOG).delete('log-d08');
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'unreadable' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await db.table(STORES.TRANSACTION_LOG).get('log-d08')).toBeUndefined();
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+});
+
+it('D08.1 ignores a nonfinancial sale metadata update before final proof', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.SALES).update(order.id, { updatedAt: '2031-01-01T00:00:00.000Z' });
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'converged' });
+  expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(false);
+  expect((await db.sales.get(order.id)).updatedAt).toBe('2031-01-01T00:00:00.000Z');
 });
 
 it('D08 excludes only a cryptographically verified ABORTED intent and ignores another order', async () => {
@@ -1898,6 +1994,7 @@ it('D08 excludes only a cryptographically verified ABORTED intent and ignores an
     requestPayload: { sale: { local_sale_id: 'order-other' } } };
   const fixture = await createAppliedVisualReconciliation({ related: verifiedAbort });
   await db.intents.put(otherOrderIntent);
+  const durableBefore = await appliedReconciliationStoreSnapshot();
 
   await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'converged' });
   expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(false);
@@ -1906,7 +2003,7 @@ it('D08 excludes only a cryptographically verified ABORTED intent and ignores an
   expect(await db.intents.get(otherOrderIntent.id)).toEqual(otherOrderIntent);
   expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
   expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
-  expect(await db.inventory_events.count()).toBe(0);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
 });
 
 it.each(['matching', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read failure', 'refresh failure',

@@ -46,6 +46,83 @@ import {
   resolveImmutableOrderCreatedAt
 } from '../../services/sales/stableSaleTimestamp';
 
+const CHECKOUT_PROOF_IDENTITY_FIELDS = [
+  'localSaleId', 'local_sale_id', 'orderId', 'order_id',
+  'checkoutAttemptId', 'localCheckoutAttemptId', 'attemptId', 'checkout_attempt_id', 'checkoutParkedAttemptId',
+  'checkoutFinancialIntentId', 'intentId', 'financialIntentId',
+  'checkoutFinancialIdempotencyKey', 'financialIdempotencyKey', 'idempotencyKey', 'idempotency_key',
+  'checkoutDirectReviewHashV1', 'requestHash', 'request_hash',
+  'checkoutActorKey', 'actorKey', 'originActorKey', 'actor_key',
+  'checkoutActorId', 'originActorId', 'checkoutActorType', 'originActorType',
+  'checkoutActorGeneration', 'actorGeneration', 'originActorGeneration',
+  'checkoutActorSessionId', 'actorSessionId', 'originActorSessionId',
+  'checkoutDeviceRef', 'deviceRef', 'originDeviceRef',
+  'checkoutTenantOpaqueId', 'tenantOpaqueId', 'originTenantOpaqueId',
+  'checkoutTenantDatabaseName', 'tenantDatabaseName', 'originTenantDatabaseName',
+  'cloudSaleId', 'cloud_sale_id', 'responseSaleId'
+];
+
+const CHECKOUT_SALE_PROOF_FIELDS = [
+  'id', 'status', 'sourceMode', 'cloudSalesSyncStatus', 'cloudSaleId',
+  'checkoutAttemptId', 'localCheckoutAttemptId', 'payments', 'total', 'subtotal', 'subTotal',
+  'tax', 'taxes', 'taxTotal', 'discount', 'discounts', 'discountTotal', 'currency',
+  'folio', 'posFolio', 'cloudFolio'
+];
+
+const CHECKOUT_LOG_PROOF_FIELDS = [
+  'id', 'saleId', 'type', 'status', 'sourceMode', 'cloudSaleId', 'amount', 'total', 'currency', 'payments'
+];
+
+const CHECKOUT_INTENT_PROOF_FIELDS = [
+  'id', 'operationType', 'idempotencyKey', 'ledgerVersion', 'requestContractVersion',
+  'requestPayload', 'canonicalRequest', 'requestHash', 'status', 'lastReceiptStatus', 'projectionStatus',
+  'responsePayload', 'dispatchAttemptCount', 'firstDispatchAt', 'lastDispatchAt',
+  'originActorKey', 'originActorId', 'originActorType', 'originActorGeneration', 'originActorSessionId',
+  'originDeviceRef', 'originTenantOpaqueId', 'originTenantDatabaseName', 'originTenantGeneration',
+  'cashSessionId', 'cashStationId'
+];
+
+const selectCheckoutProofFields = (row, fields) => {
+  const selected = {};
+  if (!row || typeof row !== 'object') return selected;
+  fields.forEach(field => {
+    if (Object.prototype.hasOwnProperty.call(row, field)) selected[field] = row[field];
+  });
+  return selected;
+};
+
+const checkoutIntentProofSnapshot = intent => ({
+  financial: selectCheckoutProofFields(intent, CHECKOUT_INTENT_PROOF_FIELDS),
+  identities: [
+    intent,
+    intent?.checkoutBinding,
+    intent?.requestPayload?.sale,
+    intent?.canonicalRequest?.sale,
+    intent?.responsePayload,
+    intent?.responsePayload?.sale
+  ].map(row => selectCheckoutProofFields(row, CHECKOUT_PROOF_IDENTITY_FIELDS))
+});
+
+const appliedCheckoutProofSnapshot = ({ sale, logs, intent }) => ({
+  sale: selectCheckoutProofFields(sale, CHECKOUT_SALE_PROOF_FIELDS),
+  logs: (logs || []).map(log => ({
+    proof: selectCheckoutProofFields(log, CHECKOUT_LOG_PROOF_FIELDS),
+    identity: selectCheckoutProofFields(log, CHECKOUT_PROOF_IDENTITY_FIELDS)
+  })),
+  intent: checkoutIntentProofSnapshot(intent),
+  identities: [
+    sale,
+    sale?.checkoutBinding,
+    intent,
+    intent?.checkoutBinding,
+    intent?.requestPayload?.sale,
+    intent?.canonicalRequest?.sale,
+    intent?.responsePayload,
+    intent?.responsePayload?.sale,
+    ...(logs || [])
+  ].map(row => selectCheckoutProofFields(row, CHECKOUT_PROOF_IDENTITY_FIELDS))
+});
+
 const isHiddenDirectDraft = (order, actor) => isLinkedDirectDraft(order) && (
   !actor?.actorKey || order.checkoutActorKey !== actor.actorKey
   || (order.checkoutTenantOpaqueId && order.checkoutTenantOpaqueId !== actor.tenant?.opaqueId)
@@ -983,8 +1060,43 @@ export const useActiveOrders = create(
           && active.checkoutActorGeneration === generation && active.checkoutParkedAttemptId === parked
           && active.checkoutFinancialIdempotencyKey === key && active.checkoutDirectReviewHashV1 === hash;
       };
+      const currentSafely = () => {
+        try { return current(); } catch { return false; }
+      };
       if (!current() || !intentId) return result('stale');
       const tables = [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS].map(name => db.table(name));
+      const validateAppliedProof = ({ sale, logs, intent }, order) => {
+        const receipt = intent?.responsePayload;
+        const cloud = receipt?.sale;
+        if (!sale || intent?.status !== 'COMPLETED' || intent.projectionStatus !== 'APPLIED'
+          || !/^sha256:[a-f0-9]{64}$/.test(intent.requestHash) || !cloud?.id) return 'unverified';
+
+        // Origin generation/session belong to the persisted attempt, even after a new login.
+        const rows = [order, sale, intent, intent.checkoutBinding, sale.checkoutBinding, intent.requestPayload?.sale,
+          intent.canonicalRequest?.sale, receipt, cloud, ...logs].filter(Boolean);
+        const conflicts = (value, ...keys) => rows.some(row => keys.some(key => ![null, undefined].includes(row[key]) && row[key] !== value));
+        if (conflicts(orderId, 'localSaleId', 'local_sale_id', 'orderId', 'order_id')
+          || conflicts(attempt, 'checkoutAttemptId', 'localCheckoutAttemptId', 'attemptId', 'checkout_attempt_id', 'checkoutParkedAttemptId')
+          || conflicts(intentId, 'checkoutFinancialIntentId', 'intentId', 'financialIntentId')
+          || conflicts(intent.idempotencyKey, 'checkoutFinancialIdempotencyKey', 'financialIdempotencyKey', 'idempotencyKey', 'idempotency_key')
+          || conflicts(intent.requestHash, 'checkoutDirectReviewHashV1', 'requestHash', 'request_hash')
+          || conflicts(intent.originActorKey, 'checkoutActorKey', 'actorKey', 'originActorKey', 'actor_key')
+          || conflicts(intent.originActorId, 'checkoutActorId', 'originActorId')
+          || conflicts(intent.originActorType, 'checkoutActorType', 'originActorType')
+          || conflicts(intent.originActorGeneration, 'checkoutActorGeneration', 'actorGeneration', 'originActorGeneration')
+          || conflicts(intent.originActorSessionId, 'checkoutActorSessionId', 'actorSessionId', 'originActorSessionId')
+          || conflicts(intent.originDeviceRef, 'checkoutDeviceRef', 'deviceRef', 'originDeviceRef')
+          || conflicts(intent.originTenantOpaqueId, 'checkoutTenantOpaqueId', 'tenantOpaqueId', 'originTenantOpaqueId')
+          || conflicts(intent.originTenantDatabaseName, 'checkoutTenantDatabaseName', 'tenantDatabaseName', 'originTenantDatabaseName')
+          || conflicts(cloud.id, 'cloudSaleId', 'cloud_sale_id', 'responseSaleId')
+          || [intent.requestPayload?.sale?.id, intent.canonicalRequest?.sale?.id, intent.saleId, sale.id]
+            .some(id => ![null, undefined].includes(id) && id !== orderId)) return 'mismatch';
+        if (!(sale.checkoutAttemptId || sale.localCheckoutAttemptId || sale.checkoutBinding?.attemptId)
+          || !hasBoundDispatchedDirectReview(order, intent) || intent.lastReceiptStatus !== 'COMPLETED'
+          || logs.length !== 1 || sale.sourceMode !== 'cloud_committed'
+          || !hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)) return 'unreadable';
+        return null;
+      };
       let proof;
       try {
         proof = await db.transaction('r', ...tables, async () => ({
@@ -997,40 +1109,14 @@ export const useActiveOrders = create(
         return result(current() ? 'unreadable' : 'stale');
       }
       if (!current()) return result('stale');
-      const { sale, logs, intent } = proof;
       const order = get().activeOrders.get(orderId);
-      const receipt = intent?.responsePayload;
-      const cloud = receipt?.sale;
-      if (!sale || intent?.status !== 'COMPLETED' || intent.projectionStatus !== 'APPLIED'
-        || !/^sha256:[a-f0-9]{64}$/.test(intent.requestHash) || !cloud?.id) return result('unverified');
-
-      // Origin generation/session belong to the persisted attempt, even after a new login.
-      const rows = [order, sale, intent, intent.checkoutBinding, sale.checkoutBinding, intent.requestPayload?.sale,
-        intent.canonicalRequest?.sale, receipt, cloud, ...logs].filter(Boolean);
-      const conflicts = (value, ...keys) => rows.some(row => keys.some(key => ![null, undefined].includes(row[key]) && row[key] !== value));
-      if (conflicts(orderId, 'localSaleId', 'local_sale_id', 'orderId', 'order_id')
-        || conflicts(attempt, 'checkoutAttemptId', 'localCheckoutAttemptId', 'attemptId', 'checkout_attempt_id', 'checkoutParkedAttemptId')
-        || conflicts(intentId, 'checkoutFinancialIntentId', 'intentId', 'financialIntentId')
-        || conflicts(intent.idempotencyKey, 'checkoutFinancialIdempotencyKey', 'financialIdempotencyKey', 'idempotencyKey', 'idempotency_key')
-        || conflicts(intent.requestHash, 'checkoutDirectReviewHashV1', 'requestHash', 'request_hash')
-        || conflicts(intent.originActorKey, 'checkoutActorKey', 'actorKey', 'originActorKey', 'actor_key')
-        || conflicts(intent.originActorId, 'checkoutActorId', 'originActorId')
-        || conflicts(intent.originActorType, 'checkoutActorType', 'originActorType')
-        || conflicts(intent.originActorGeneration, 'checkoutActorGeneration', 'actorGeneration', 'originActorGeneration')
-        || conflicts(intent.originActorSessionId, 'checkoutActorSessionId', 'actorSessionId', 'originActorSessionId')
-        || conflicts(intent.originDeviceRef, 'checkoutDeviceRef', 'deviceRef', 'originDeviceRef')
-        || conflicts(intent.originTenantOpaqueId, 'checkoutTenantOpaqueId', 'tenantOpaqueId', 'originTenantOpaqueId')
-        || conflicts(intent.originTenantDatabaseName, 'checkoutTenantDatabaseName', 'tenantDatabaseName', 'originTenantDatabaseName')
-        || conflicts(cloud.id, 'cloudSaleId', 'cloud_sale_id', 'responseSaleId')
-        || [intent.requestPayload?.sale?.id, intent.canonicalRequest?.sale?.id, intent.saleId, sale.id]
-          .some(id => ![null, undefined].includes(id) && id !== orderId)) return result('mismatch');
-      if (!(sale.checkoutAttemptId || sale.localCheckoutAttemptId || sale.checkoutBinding?.attemptId)
-        || !hasBoundDispatchedDirectReview(order, intent) || intent.lastReceiptStatus !== 'COMPLETED'
-        || logs.length !== 1 || sale.sourceMode !== 'cloud_committed'
-        || !hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)) return result('unreadable');
+      const invalidProof = validateAppliedProof(proof, order);
+      if (invalidProof) return result(invalidProof);
+      const { intent } = proof;
       let canonicalJsonV1;
+      let assertFinancialIntentRecoveryAuthority;
       try {
-        const { assertFinancialIntentRecoveryAuthority } = await import('../../services/financial/financialIntentLedger');
+        ({ assertFinancialIntentRecoveryAuthority } = await import('../../services/financial/financialIntentLedger'));
         const canonical = await import('../../services/financial/financialCanonicalV1');
         canonicalJsonV1 = canonical.canonicalJsonV1;
         assertFinancialIntentRecoveryAuthority(intent, actorHandle);
@@ -1046,36 +1132,55 @@ export const useActiveOrders = create(
         return result(current() ? 'unverified' : 'stale');
       }
       if (!current()) return result('stale');
-      let relatedIntents;
+      const verifiedEvidence = canonicalJsonV1(appliedCheckoutProofSnapshot(proof));
+      let finalOutcome;
       try {
-        // Serialize the final related-intent scan with local FIN01 writes. This
-        // transaction reads only; it closes the gap while receipt validation
-        // runs without changing the original sale, intent, or receipt.
-        relatedIntents = await db.transaction('rw', tables[2], async () => {
-          actorHandle.assertCurrent('pos');
-          assertCurrent?.();
-          return checkoutIntentsForOrder(tables[2], orderId, order, actorHandle);
+        // Keep the final durable proof, related-intent scan, authority check,
+        // and in-memory removal in one local transaction. No durable rows are written.
+        finalOutcome = await db.transaction('rw', ...tables, async () => {
+          const isStillCurrent = currentSafely;
+          if (!isStillCurrent()) return result('stale');
+          const finalProof = {
+            sale: await tables[0].get(orderId),
+            logs: await tables[1].filter(log => log?.saleId === orderId && log.type === 'CLOUD_SALE'
+              && log.status === 'COMPLETED').toArray(),
+            intent: await tables[2].get(intentId)
+          };
+          if (!isStillCurrent()) return result('stale');
+          const finalOrder = get().activeOrders.get(orderId);
+          const invalidFinalProof = validateAppliedProof(finalProof, finalOrder);
+          if (invalidFinalProof) return result(invalidFinalProof);
+          try {
+            assertFinancialIntentRecoveryAuthority(finalProof.intent, actorHandle);
+          } catch {
+            return result(isStillCurrent() ? 'mismatch' : 'stale');
+          }
+          if (canonicalJsonV1(appliedCheckoutProofSnapshot(finalProof)) !== verifiedEvidence) return result('mismatch');
+
+          const relatedIntents = await checkoutIntentsForOrder(tables[2], orderId, finalOrder, actorHandle);
+          if (!isStillCurrent()) return result('stale');
+          const latestIntent = relatedIntents.find(row => row.id === intentId);
+          if (!latestIntent
+            || canonicalJsonV1(checkoutIntentProofSnapshot(latestIntent))
+              !== canonicalJsonV1(checkoutIntentProofSnapshot(finalProof.intent))) return result('mismatch');
+          if (relatedIntents.length !== 1) return result('related_conflict');
+          try {
+            assertFinancialIntentRecoveryAuthority(latestIntent, actorHandle);
+          } catch {
+            return result(isStillCurrent() ? 'mismatch' : 'stale');
+          }
+          if (!isStillCurrent()) return result('stale');
+          try {
+            const removed = await get().removeOrder(orderId);
+            return result(removed?.success && !get().activeOrders.has(orderId) ? 'converged' : 'pending', finalProof.sale);
+          } catch {
+            return result(isStillCurrent() ? 'pending' : 'stale');
+          }
         });
       } catch {
-        let stillCurrent = false;
-        try { stillCurrent = current(); } catch { /* stale actor or tenant */ }
-        return result(stillCurrent ? 'unreadable' : 'stale');
+        return result(currentSafely() ? 'unreadable' : 'stale');
       }
-      if (!current()) return result('stale');
-      const latestIntent = relatedIntents.find(row => row.id === intentId);
-      try {
-        if (!latestIntent || canonicalJsonV1(latestIntent) !== canonicalJsonV1(intent)) return result('unreadable');
-      } catch {
-        return result('unreadable');
-      }
-      if (relatedIntents.length !== 1) return result('related_conflict');
-      try {
-        const removed = await get().removeOrder(orderId);
-        actorHandle.assertCurrent('pos');
-        return result(removed?.success && !get().activeOrders.has(orderId) ? 'converged' : 'pending', sale);
-      } catch {
-        return result(current() ? 'pending' : 'stale');
-      }
+      return finalOutcome;
     },
 
     discardTableEditSession: async (orderId, expectedOrder) => {
