@@ -209,6 +209,11 @@ vi.mock('../../components/caja/sections', () => ({
     </nav>
   )
 }));
+vi.mock('../../components/caja/sections/CajaStaffAuditPanel.jsx', () => ({
+  default: ({ onReviewSession }) => (
+    <button type="button" onClick={() => onReviewSession({ id: 'cash-foreign-staff' })}>Revisar caja ajena</button>
+  )
+}));
 
 import CajaPage, {
   getCashCloseBackupFailureMessage,
@@ -294,6 +299,7 @@ const makeHookState = ({
   isCloudCash,
   isCloudCashReadOnly: false,
   cashActor: { actorKey, isStaff, responsibleName: isStaff ? 'Personal B' : 'Administradora A' },
+  adminContextCurrent: true,
   adminCashSessions: [],
   legacyAdminCashSessions: [],
   listCashSessionsForAudit: vi.fn(),
@@ -408,6 +414,26 @@ describe('CajaPage cash close routing', () => {
       expect(screen.getByRole('button', { name: 'Corte de caja' })).toBeDisabled();
     });
     expect(fixtures.hookState.sincronizarEstadoCaja).not.toHaveBeenCalledWith({ force: true });
+  });
+
+  it('keeps controls protected beyond five seconds and clears the delay on resolution', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = deferred();
+      fixtures.listCashIntents.mockReturnValue(pending.promise);
+      const view = renderCajaPage();
+      act(() => vi.advanceTimersByTime(4999));
+      expect(screen.getByText('Verificación de Caja pendiente')).toBeVisible();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByText('La verificación de Caja continúa')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Corte de caja' })).toBeDisabled();
+      await act(async () => pending.resolve([]));
+      expect(screen.queryByText('La verificación de Caja continúa')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Corte de caja' })).toBeEnabled();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('explains the protected wait while financial intents are being checked', async () => {

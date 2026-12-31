@@ -143,6 +143,7 @@ const writeClipboard = async (text) => {
 /** A presentation-only consumer of the sanitized financial DTO. */
 const FinancialDiagnosticsPanel = ({
   enabled = false,
+  balancePending = false,
   initiallyExpanded = false,
   onFinancialIntentUpdated = null,
   onDiagnosticsRefreshed = null
@@ -430,7 +431,10 @@ const FinancialDiagnosticsPanel = ({
 
   const attentionCount = Number(summaryForContext?.requiringAttention || 0);
   const coverageIncomplete = summaryForContext?.coverage?.complete === false;
-  const statusUnavailable = !currentContextLoading && (!summaryForContext || coverageIncomplete);
+  const statusUnavailable = !currentContextLoading && (!summaryForContext || coverageIncomplete
+    || (!attentionCount && (summaryForContext.coverage?.complete !== true
+      || summaryForContext.requiringAttention !== 0)));
+  const neutral = (balancePending || currentContextLoading) && !attentionCount && !statusUnavailable;
   const coverageNotice = coverageIncomplete
     ? `Cobertura parcial: se revisaron ${Number(summaryForContext.coverage.scannedRows || 0)} registros. Los conteos son mínimos y no acreditan ausencia de operaciones.`
     : null;
@@ -441,7 +445,7 @@ const FinancialDiagnosticsPanel = ({
     return (
       <section className="financial-diagnostics financial-diagnostics--compact" aria-label="Verificación financiera">
         <div className="financial-diagnostics__compact-copy">
-          <span className={`financial-diagnostics__compact-indicator${attentionCount > 0 || statusUnavailable ? ' is-attention' : ''}`} aria-hidden="true" />
+          {!neutral && <span className={`financial-diagnostics__compact-indicator${attentionCount > 0 || statusUnavailable ? ' is-attention' : ''}`} aria-hidden="true" />}
           <div>
             <strong>
               {currentContextLoading
@@ -450,16 +454,17 @@ const FinancialDiagnosticsPanel = ({
                   ? 'No se pudo completar la verificación financiera'
                   : attentionCount > 0
                     ? attentionCount === 1 ? 'Hay una operación pendiente de verificar' : `Hay ${attentionCount} operaciones pendientes de verificar`
-                    : 'Operaciones financieras al día'}
+                    : balancePending ? 'Diagnóstico de operaciones' : 'Operaciones financieras al día'}
             </strong>
             <p>
-              {coverageIncomplete
+              {currentContextLoading ? 'Consultando las operaciones del usuario actual.'
+                : coverageIncomplete
                 ? 'La cobertura quedó incompleta; los conteos no confirman que no existan más operaciones.'
                 : attentionCount > 0
                 ? 'Revisa el detalle antes de continuar con una operación relacionada.'
                 : statusUnavailable
-                  ? 'La cobertura fue parcial. Abre el detalle para revisar lo consultado.'
-                  : 'No hay operaciones propias que requieran atención.'}
+                  ? 'Abre el detalle para revisar el diagnóstico.'
+                  : balancePending ? 'Este diagnóstico no confirma el saldo de Caja.' : 'No hay operaciones propias que requieran atención.'}
             </p>
           </div>
         </div>
@@ -494,7 +499,7 @@ const FinancialDiagnosticsPanel = ({
       {coverageNotice && <p className="financial-diagnostics__message" role="status">{coverageNotice}</p>}
       {messageForContext && <p className="financial-diagnostics__message" role="status">{messageForContext}</p>}
       {currentContextLoading && <p>Cargando diagnóstico financiero…</p>}
-      {!currentContextLoading && diagnosticsForContext.length === 0 && <p>{coverageIncomplete
+      {!currentContextLoading && summaryForContext && diagnosticsForContext.length === 0 && <p>{coverageIncomplete
         ? 'No se encontraron coincidencias en los registros consultados; la cobertura es parcial.'
         : 'No hay intents financieros relevantes en esta vista.'}</p>}
       <div className="financial-diagnostics__list">

@@ -2749,10 +2749,17 @@ try {
 
           await control({ action: 'deployBuild', build: 'B' });
           const updateCheck = await page.evaluate(() => globalThis.loyR3POS.checkAdminUpdate());
-          assert.equal(updateCheck.status, 'waiting');
           const controlUpdateCheck = await financialControlPage.evaluate(() => globalThis.loyR3POS.checkAdminUpdate());
-          assert.equal(controlUpdateCheck.status, 'waiting');
           const buildBId = pwaBuildInfo.B.buildId;
+          const assertWaitingBuildIdentity = (result, label) => {
+            assert.equal(result.status, 'waiting', `${label} must report the installed candidate as waiting`);
+            assert.equal(result.workerStatus, 'waiting', `${label} must identify the waiting worker state`);
+            assert.equal(result.waitingBuildId, buildBId, `${label} must identify candidate B exactly`);
+            assert.equal(result.publishedBuild?.buildId, buildBId, `${label} must verify published candidate B`);
+            assert.equal(result.workerIdentityVerified, true, `${label} must verify the waiting worker identity`);
+          };
+          assertWaitingBuildIdentity(updateCheck, 'Caja tab update check');
+          assertWaitingBuildIdentity(controlUpdateCheck, 'financial control tab update check');
           await waitFor(async () => (await financialControlPage.evaluate(() => globalThis.loyR3POS.readAdminUpdateState())).waitingBuildId === buildBId,
             'candidate B is waiting while actual FIN01 dispatch is active');
           const activeUpdate = await financialControlPage.evaluate(() => globalThis.loyR3POS.attemptPwaUpdateDuringRecovery());

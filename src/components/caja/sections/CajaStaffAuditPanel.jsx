@@ -10,9 +10,10 @@ import { getCashStatusLabel } from './cashStatusLabel';
 import { Money } from '../../../utils/moneyMath';
 import { formatCurrencyMXN } from '../../../utils/formatCurrencyMXN';
 import { addBusinessCalendarDays, businessDateKeyToStart, getBusinessDateKey } from '../../../utils/businessTime';
-import { chooseCashSessionSnapshot, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
+import { chooseCashSessionSnapshots, getCashSessionStationLabel } from '../../../services/cash/businessCashSummary';
 import { resolveExpectedCashAmount } from '../../../services/cajaProjection';
 import { buildCashCloseReceipt } from '../../../services/cash/cashCloseReceipt';
+import { compareCashCloseReceiptEvidence } from '../../../services/cash/cashCloseReceiptSnapshotEvidence';
 import LazyCashCloseReceiptDialog from '../LazyCashCloseReceiptDialog';
 import BusinessInstantValue from '../BusinessInstantValue';
 import { getCashClosingModeLabel } from './cashClosingPresentation';
@@ -115,6 +116,27 @@ const matchesDateFilter = (session = {}, dateFrom, dateTo, timeZone) => {
 
 const getStatusLabel = (session = {}) => getCashStatusLabel(session.estado || session.status || 'N/A');
 
+const groupCashSessionsById = (sessions = [], unidentifiedPrefix = 'session') => {
+  const groups = new Map();
+  sessions.forEach((session, index) => {
+    const id = session?.id || session?.cash_session_id;
+    const key = id ? String(id) : `${unidentifiedPrefix}-unidentified-${index}`;
+    const group = groups.get(key) || [];
+    group.push(session);
+    groups.set(key, group);
+  });
+  return groups;
+};
+
+const resolveCashSessionList = (sessions = [], options = {}) => (
+  [...groupCashSessionsById(sessions).values()].map((rows) => chooseCashSessionSnapshots(rows, options))
+);
+
+const snapshotOptions = (cashAuthority) => ({
+  cashAuthority,
+  resolveClosedReceiptEvidence: compareCashCloseReceiptEvidence
+});
+
 const hasPartialAuditCoverage = (coverage = null) => Boolean(coverage && (
   coverage.complete === false
   || coverage.syncDeferred === true
@@ -188,16 +210,21 @@ const CajaStaffAuditPanel = ({
     ? auditResult
     : null;
   const sessions = useMemo(() => {
-    if (!currentAuditResult) return adminCashSessions;
-    const adminById = new Map(adminCashSessions.map((session) => [String(session.id || session.cash_session_id), session]));
-    return currentAuditResult.sessions.map((session) => {
-      const adminSession = adminById.get(String(session.id || session.cash_session_id));
-      if (!adminSession) return session;
-      if (currentAuditResult.source === 'cloud' && adminCashSessionsSource === 'cached') return session;
-      if (currentAuditResult.source !== 'cloud' && adminCashSessionsSource === 'cloud') return adminSession;
-      return chooseCashSessionSnapshot(session, adminSession);
+    const options = snapshotOptions(cashAuthority);
+    if (!currentAuditResult) return resolveCashSessionList(adminCashSessions, options);
+    const adminById = groupCashSessionsById(adminCashSessions, 'admin');
+    return [...groupCashSessionsById(currentAuditResult.sessions, 'audit').entries()].map(([id, auditRows]) => {
+      const adminRows = adminById.get(id);
+      if (!adminRows?.length) return chooseCashSessionSnapshots(auditRows, options);
+      if (currentAuditResult.source === 'cloud' && adminCashSessionsSource === 'cached') {
+        return chooseCashSessionSnapshots(auditRows, options);
+      }
+      if (currentAuditResult.source !== 'cloud' && adminCashSessionsSource === 'cloud') {
+        return chooseCashSessionSnapshots(adminRows, options);
+      }
+      return chooseCashSessionSnapshots([...auditRows, ...adminRows], options);
     });
-  }, [adminCashSessions, adminCashSessionsSource, currentAuditResult]);
+  }, [adminCashSessions, adminCashSessionsSource, cashAuthority, currentAuditResult]);
 
   const staffOptions = useMemo(
     () => buildStaffOptions([...adminCashSessions, ...sessions]),
@@ -212,6 +239,12 @@ const CajaStaffAuditPanel = ({
     )),
     [sessions, status, staffFilter, dateFrom, dateTo, businessTimezone]
   );
+  const selectedReceiptSession = receipt?.queryKey === queryKey
+    ? visibleSessions.find((session) => String(session.id ?? session.cash_session_id ?? '') === receipt.sessionId)
+    : null;
+  const selectedCloseReceipt = selectedReceiptSession
+    ? buildCashCloseReceipt({ ...receipt.input, session: selectedReceiptSession })
+    : null;
 
   const refreshAudit = async (append = false) => {
     if (!listCashSessionsForAudit) return;
@@ -468,7 +501,17 @@ const CajaStaffAuditPanel = ({
               verificationStatus
             }) : null;
             const closeDifference = closeReceipt?.amounts?.difference;
-            const conflicting = closeDifference?.status === 'conflicting';
+            const conflicting = closeReceipt?.hasContradictoryEvidence === true;
+            const needsCloseReview = closeReceipt?.hasUnresolvedFinancialEvidence === true;
+            const closeConflictFields = Array.isArray(session.cashCloseReceiptConflictFields)
+              ? session.cashCloseReceiptConflictFields : [];
+            const closeIncompleteFields = Array.isArray(session.cashCloseReceiptIncompleteFields)
+              ? session.cashCloseReceiptIncompleteFields : [];
+            const closeIdentityUnresolved = session.cashIdentityConflict === true || closeConflictFields.includes('identity');
+            const closeFieldLabel = (field, value) => closeIdentityUnresolved || closeConflictFields.includes(field)
+              ? 'Datos contradictorios'
+              : closeIncompleteFields.includes(field) || closeIncompleteFields.includes('status')
+                ? 'Dato no disponible' : value;
             const difference = isClosedSession
               ? closeDifference?.status === 'available' ? closeDifference.amount : null
               : hasSessionCount ? amountOrNull(session.diferencia ?? session.cash_difference) : null;
@@ -482,13 +525,23 @@ const CajaStaffAuditPanel = ({
                   : isExplicitUnverifiedClose
                     ? 'Cierre sin conteo · Diferencia no determinada'
                     : 'Dato no disponible';
-            const countDisplay = hasSessionCount
-              ? formatMoney(countedSafe)
+            const countDisplay = isClosedSession
+              ? closeFieldLabel('counted', hasSessionCount ? formatMoney(countedSafe)
+                : isExplicitUnverifiedClose ? 'No contado' : 'Dato no disponible')
+              : hasSessionCount
+                ? formatMoney(countedSafe)
               : !hasCountValue && isOpenSession
                 ? 'Pendiente de conteo'
                 : isExplicitUnverifiedClose
                   ? 'No contado'
                   : 'Dato no disponible';
+            const expectedDisplay = isClosedSession
+              ? closeFieldLabel('expected', formatExpectedCash(session)) : formatExpectedCash(session);
+            const openingFundDisplay = isClosedSession
+              ? closeFieldLabel('openingFund', formatMoney(session.monto_inicial ?? session.opening_amount))
+              : formatMoney(session.monto_inicial ?? session.opening_amount);
+            const auditedClosingModeLabel = isClosedSession
+              ? closeFieldLabel('closingMode', closingModeLabel) : closingModeLabel;
             const movementCount = getMovementCount(session);
             const cashSales = session.ventas_efectivo ?? session.cash_sales_total;
 
@@ -515,7 +568,7 @@ const CajaStaffAuditPanel = ({
                   </span>}
                   <span className="staff-audit-primary-field staff-audit-primary-field--expected">
                     <small>{isClosedSession ? 'Esperado al cierre' : 'Efectivo esperado'}</small>
-                    <strong>{formatExpectedCash(session)}</strong>
+                    <strong>{expectedDisplay}</strong>
                   </span>
                   <span className="staff-audit-primary-field staff-audit-primary-field--difference">
                     <small>Diferencia de cierre</small>
@@ -532,10 +585,12 @@ const CajaStaffAuditPanel = ({
 
                 <div className="staff-audit-actions">
                   {isClosedSession ? (
-                    <button type="button" className="business-cash-review" disabled={Boolean(conflicting)}
+                    <button type="button" className="business-cash-review"
                       onClick={event => setReceipt({
-                        queryKey, trigger: event.currentTarget,
-                        input: { session, businessName, businessTimezone,
+                        queryKey,
+                        sessionId: String(session.id ?? session.cash_session_id ?? ''),
+                        trigger: event.currentTarget,
+                        input: { businessName, businessTimezone,
                           cashAuthority,
                           source: displayedSource === 'cloud' ? 'history_cloud' : 'history_local',
                           historyCoverage: currentAuditResult?.historyCoverage,
@@ -546,7 +601,8 @@ const CajaStaffAuditPanel = ({
                             displayedSource,
                             currentAuditResult?.historyCoverage
                           ) }
-                      })}>Ver comprobante</button>
+                      })}>{conflicting ? 'Revisar datos contradictorios'
+                        : needsCloseReview ? 'Revisar evidencia incompleta' : 'Ver comprobante'}</button>
                   ) : onReviewSession && (
                     <button type="button" className="business-cash-review" onClick={() => onReviewSession(session)} disabled={isReadOnly}>
                       {isReadOnly ? 'Sin conexion' : 'Revisar'}
@@ -555,10 +611,10 @@ const CajaStaffAuditPanel = ({
                   <details className="caja-disclosure staff-audit-details">
                     <summary>Detalles</summary>
                     <div className="staff-audit-secondary">
-                      <span><small>Modalidad del cierre</small><strong>{closingModeLabel}</strong></span>
+                      <span><small>Modalidad del cierre</small><strong>{auditedClosingModeLabel}</strong></span>
                       <span><small>Cierre</small><strong>{formatDate(session.fecha_cierre || session.closed_at, businessTimezone)}</strong></span>
                       <span><small>Conteo físico</small><strong>{countDisplay}</strong></span>
-                      <span><small>Monto inicial</small><strong>{formatMoney(session.monto_inicial ?? session.opening_amount)}</strong></span>
+                      <span><small>Monto inicial</small><strong>{openingFundDisplay}</strong></span>
                       <span><small>Ventas en efectivo netas</small><strong>{formatMoney(cashSales)}</strong></span>
                       <span><small>Entradas</small><strong>{formatMoney(session.entradas_efectivo)}</strong></span>
                       <span><small>Salidas</small><strong>{formatMoney(session.salidas_efectivo)}</strong></span>
@@ -580,8 +636,11 @@ const CajaStaffAuditPanel = ({
         </button>
       )}
       {status !== 'closed' && <p className="staff-audit-meta">Selecciona Revisar para cargar movimientos y eventos de auditoria de una sola caja.</p>}
-      {receipt?.queryKey === queryKey && visibleSessions.includes(receipt.input.session) && (
-        <LazyCashCloseReceiptDialog receiptInput={receipt.input}
+      {selectedReceiptSession && selectedCloseReceipt && (
+        <LazyCashCloseReceiptDialog receiptInput={{
+          ...receipt.input,
+          session: selectedReceiptSession
+        }} receipt={selectedCloseReceipt}
           returnFocusRef={{ current: receipt.trigger }} onClose={() => setReceipt(null)} />
       )}
     </section>

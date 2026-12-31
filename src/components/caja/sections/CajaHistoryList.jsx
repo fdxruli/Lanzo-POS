@@ -277,6 +277,9 @@ const CajaHistoryList = ({
       businessTimezone
     })
     : null, [businessName, businessTimezone, currentReceiptSource, isCloudCash, selectedReceiptCoverage, selectedReceiptSession]);
+  const selectedCloseReceipt = useMemo(() => selectedReceiptInput
+    ? buildCashCloseReceipt(selectedReceiptInput)
+    : null, [selectedReceiptInput]);
   useLayoutEffect(() => {
     setSelectedReceipt(null);
   }, [currentReceiptSource, isCloudCash, isReadOnly, preferenceScopeHash]);
@@ -765,6 +768,7 @@ const CajaHistoryList = ({
       {selectedReceiptInput && (
         <LazyCashCloseReceiptDialog
           receiptInput={selectedReceiptInput}
+          receipt={selectedCloseReceipt}
           returnFocusRef={{ current: selectedReceipt?.trigger || null }}
           onClose={() => setSelectedReceipt(null)}
         />

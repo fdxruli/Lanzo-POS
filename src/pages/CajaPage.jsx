@@ -2,7 +2,7 @@ import { operationalSurface, protectedSurface, recoverySurface } from '../pwa/bo
 import { registerAdminUpdateBlocker } from '../pwa/adminUpdateSafety';
 import { usePublishBotScreen } from '../hooks/useBotScreenContext';
 // src/pages/CajaPage.jsx
-import { useState, useEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Clock3, LockKeyhole } from 'lucide-react';
 import { useCaja } from '../hooks/useCaja';
@@ -51,8 +51,6 @@ import {
   CajaActionsCard,
   CajaMovementsList,
   CajaHistoryList,
-  CajaStaffAuditPanel,
-  CajaBusinessCashSummary,
   CajaAdminCashAuditModal,
   CajaPostDowngradeReconciliationPanel,
   CajaOpeningPanel,
@@ -72,6 +70,18 @@ import {
 
 import './CajaPage.css';
 import './CajaPage.redesign.css';
+
+const LazyCajaBusinessCashSummary = lazy(() => import('../components/caja/sections/CajaBusinessCashSummary.jsx'));
+const LazyCajaStaffAuditPanel = lazy(() => import('../components/caja/sections/CajaStaffAuditPanel.jsx'));
+const BusinessCashSummaryBoundary = (props) => (
+  <Suspense fallback={(
+    <div className="caja-card business-cash-card" role="status" aria-live="polite" aria-busy="true">
+      Cargando efectivo esperado del negocio…
+    </div>
+  )}>
+    <LazyCajaBusinessCashSummary {...props} />
+  </Suspense>
+);
 
 const CLOUD_CASH_READ_ONLY_MESSAGE = 'Caja cloud requiere conexión para proteger el dinero y evitar descuadres. Puedes consultar el último estado, pero no registrar movimientos.';
 const CASH_SESSION_ATTENTION_REFRESH_EVENT = 'lanzo:cash-sync-updated';
@@ -285,6 +295,25 @@ const notifyCashSessionAttentionRefresh = () => {
   window.dispatchEvent(new CustomEvent(CASH_SESSION_ATTENTION_REFRESH_EVENT));
 };
 
+// Presentation only. The existing preflight and recovery locks own authorization.
+const CashVerificationNotice = () => {
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setDelayed(true), 5000);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div className="cash-verification" role="status">
+      <span aria-hidden="true" />
+      <div>
+        <strong>{delayed ? 'La verificación de Caja continúa' : 'Verificación de Caja pendiente'}</strong>
+        <p>{delayed ? 'Los movimientos y el corte siguen protegidos hasta confirmar el saldo.'
+          : 'Estamos actualizando el saldo y las operaciones del turno.'}</p>
+      </div>
+    </div>
+  );
+};
+
 const CashNetworkRecoveryBanner = ({ onRetry, isRetrying = false }) => (
   <div className="ui-alert ui-alert--warning caja-network-recovery" role="alert" aria-live="polite">
     <div className="caja-network-recovery__content">
@@ -427,6 +456,12 @@ export default function CajaPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const settingsAccess = useSettingsAccess();
+  const cashHistoryGeneration = useSyncExternalStore(
+    actorRuntimeController.subscribe,
+    () => actorRuntimeController.getState().generation
+  );
+  const runtimeCashContext = actorRuntimeController.getState();
+  const runtimeKey = getCashPresentationRuntimeKey(runtimeCashContext);
 
   // ============================================================
   // ESTADO GLOBAL (useCaja)
@@ -448,6 +483,8 @@ export default function CajaPage() {
     isRetrying,
     cashActor,
     cashHistoryPreferenceScope,
+    adminCoverage,
+    adminContextCurrent,
     adminCashSessions,
     legacyAdminCashSessions,
     legacyCashAdoptionRecoveries,
@@ -469,18 +506,14 @@ export default function CajaPage() {
     descargarReporteCaja,
     verificarExcesoLiquidez,
     CAJA_CONFIG
-  } = useCaja();
+  } = useCaja({ runtimeKey });
 
-  const [isLegacyCashAdoptionInFlight, setIsLegacyCashAdoptionInFlight] = useState(false);
-  const legacyCashAdoptionInFlightRef = useRef(false);
+  const [legacyCashAdoptionContextKey, setLegacyCashAdoptionContextKey] = useState(null);
+  const legacyCashAdoptionInFlightRef = useRef(null);
 
   // ============================================================
   // ESTADO GLOBAL (useAppStore)
   // ============================================================
-  const cashHistoryGeneration = useSyncExternalStore(
-    actorRuntimeController.subscribe,
-    () => actorRuntimeController.getState().generation
-  );
   const isBackupLoading = useAppStore((state) => state.isBackupLoading);
   const businessName = useAppStore((state) => state.companyProfile?.name || null);
   const businessTimezone = useAppStore((state) => state.companyProfile?.timezone || null);
@@ -527,7 +560,7 @@ export default function CajaPage() {
   const [cashAttentionFocusToken, setCashAttentionFocusToken] = useState(0);
   const handledCashAttentionLocationKeyRef = useRef(null);
   const focusedCashAttentionRef = useRef(null);
-  const runtimeCashContext = actorRuntimeController.getState();
+
   const cashClosePresentationScope = JSON.stringify([
     cashHistoryGeneration,
     isCloudCash ? 'cloud' : 'local',
@@ -734,6 +767,12 @@ export default function CajaPage() {
     if (sourceSessionId && resultSessionId && sourceSessionId !== resultSessionId) return false;
     if (activeSessionId === sourceSessionId) return true;
     return Boolean(sourceSessionId && activeSessionId === null && resultSessionId === sourceSessionId);
+  };
+  const isLegacyCashAdoptionInFlight = legacyCashAdoptionContextKey === currentCashPresentationContext.contextKey;
+  const handleCajaOpening = async (openingInput) => {
+    const openingContext = captureCashPresentationContext();
+    const result = await abrirCaja(openingInput);
+    return isCurrentCashPresentationContext(openingContext) ? result : undefined;
   };
 
   const isCashMovementScopePending = Boolean(
@@ -1307,9 +1346,19 @@ export default function CajaPage() {
     modal.open();
     return true;
   }, [cashMovementDisabled, financialFormOpen]);
-  const showAdminAuditPanel = Boolean(isCloudCash && !cashActor?.isStaff && listCashSessionsForAudit);
+  const adminAuthorized = isCloudCash && adminContextCurrent
+    && runtimeCashContext.status === 'granted' && runtimeCashContext.actorType === 'admin'
+    && cashActor?.isStaff === false && Boolean(cashActor.actorKey)
+    && runtimeCashContext.actorKey === cashActor.actorKey;
+  const showAdminAuditPanel = Boolean(adminAuthorized && listCashSessionsForAudit);
+  const checkingCash = isCloudCash && !operationDisabled
+    && (cashMovementState === 'checking_financial_intents'
+      || (isCashMovementScopePending && cashMovementState === 'idle'));
+  const balancePending = cashMovementDisabled || estadoCaja !== 'open' || !cajaActual || totalTeorico === null;
+  const businessCoverage = adminCoverage && !cashMovementDisabled
+    && (estadoCaja !== 'open' || Boolean(cajaActual?.id));
   const canUseOwnerClose = !isCloudCash || isCashSessionOwnedByActor(cajaActual, cashActor);
-  const showBusinessCashSummary = canShowBusinessCashSummary({
+  const showBusinessCashSummary = adminAuthorized && canShowBusinessCashSummary({
     isCloudCash,
     isReadOnly: isCloudCashReadOnly,
     cashActor,
@@ -1319,19 +1368,21 @@ export default function CajaPage() {
     && showAdminAuditPanel
     && !showBusinessCashSummary;
   const staffAuditPanel = showAdminAuditPanel ? (
-    <CajaStaffAuditPanel
-      key={JSON.stringify([currentCashPresentationContext.contextKey, isCloudCashReadOnly])}
-      businessName={businessName}
-      isCloudCash={isCloudCash}
-      initialStatus={showBusinessCashSummary ? 'closed' : 'open'}
-      businessTimezone={businessTimezone}
-      adminCashSessions={adminCashSessions}
-      adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
-      auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
-      listCashSessionsForAudit={listCashSessionsForAudit}
-      isReadOnly={isCloudCashReadOnly}
-      onReviewSession={(session) => setReviewCashSessionId(session.id)}
-    />
+    <Suspense fallback={<div className="ui-loading-state" role="status">Cargando auditoría de Caja…</div>}>
+      <LazyCajaStaffAuditPanel
+        key={JSON.stringify([currentCashPresentationContext.contextKey, isCloudCashReadOnly])}
+        businessName={businessName}
+        isCloudCash={isCloudCash}
+        initialStatus={showBusinessCashSummary ? 'closed' : 'open'}
+        businessTimezone={businessTimezone}
+        adminCashSessions={adminCashSessions}
+        adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+        auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
+        listCashSessionsForAudit={listCashSessionsForAudit}
+        isReadOnly={isCloudCashReadOnly}
+        onReviewSession={(session) => setReviewCashSessionId(session.id)}
+      />
+    </Suspense>
   ) : null;
   const cajaSections = [
     { id: 'turno', label: 'Turno' },
@@ -1489,19 +1540,23 @@ export default function CajaPage() {
   ), [refreshCashMovementLock]);
 
   const handleAdoptLegacyCashSession = async (session) => {
-    if (!session || isCloudCashReadOnly || legacyCashAdoptionInFlightRef.current) return;
+    const adoptionContext = captureCashPresentationContext();
+    if (!session || isCloudCashReadOnly || !isCurrentCashPresentationContext(adoptionContext)) return;
+    if (legacyCashAdoptionInFlightRef.current?.contextKey === adoptionContext.contextKey) return;
+    const adoptionAttempt = { contextKey: adoptionContext.contextKey };
     const pending = legacyCashAdoptionRecoveries.find((item) => String(item.cashSessionId) === String(session.id));
-    legacyCashAdoptionInFlightRef.current = true;
-    setIsLegacyCashAdoptionInFlight(true);
+    legacyCashAdoptionInFlightRef.current = adoptionAttempt;
+    setLegacyCashAdoptionContextKey(adoptionContext.contextKey);
     try {
       if (!pending) {
         const confirmed = await showConfirmModal(
           buildLegacyCashAdoptionConfirmation(session),
           { title: 'Continuar caja anterior', confirmButtonText: 'Continuar esta caja', cancelButtonText: 'Cancelar' }
         );
-        if (!confirmed) return;
+        if (!isCurrentCashPresentationContext(adoptionContext) || !confirmed) return;
       }
       const result = await adoptarCajaLegacy(session.id, pending ? null : (session.server_version || null));
+      if (!isCurrentCashPresentationContext(adoptionContext) || result?.contextStale) return;
       if (result?.success) {
         showMessageModal('La caja fue vinculada a tu identidad. Las demás cajas anteriores siguen pendientes de revisión.', null, { type: 'success' });
       } else if (result?.remoteOutcome === 'confirmed' && result?.projectionPending) {
@@ -1512,8 +1567,12 @@ export default function CajaPage() {
         showMessageModal(result?.message || 'No se pudo continuar la caja anterior.', null, { type: 'error' });
       }
     } finally {
-      legacyCashAdoptionInFlightRef.current = false;
-      setIsLegacyCashAdoptionInFlight(false);
+      if (legacyCashAdoptionInFlightRef.current === adoptionAttempt) {
+        legacyCashAdoptionInFlightRef.current = null;
+        setLegacyCashAdoptionContextKey((current) => (
+          current === adoptionContext.contextKey ? null : current
+        ));
+      }
     }
   };
 
@@ -2321,10 +2380,12 @@ export default function CajaPage() {
   if (isLoading) {
     return (
       <CajaPageShell status="Sincronizando" statusTone="info" cashClosePresentation={cashClosePresentation}>
-        <div className="ui-loading-state caja-loading" role="status" aria-live="polite">
-          <div className="ui-spinner spinner-loader"></div>
-          <p>Sincronizando caja inteligente...</p>
-        </div>
+        {isCloudCash ? <CashVerificationNotice key={runtimeKey} /> : (
+          <div className="ui-loading-state caja-loading" role="status" aria-live="polite">
+            <div className="ui-spinner spinner-loader"></div>
+            <p>Sincronizando caja inteligente...</p>
+          </div>
+        )}
       </CajaPageShell>
     );
   }
@@ -2401,7 +2462,8 @@ export default function CajaPage() {
             </div>
           )}
           {showBusinessCashSummary && (
-            <CajaBusinessCashSummary
+            <BusinessCashSummaryBoundary
+              coverage={businessCoverage}
               adminOpenSessions={adminCashSessions}
               cajaActual={cajaActual}
               currentStationId={aperturaPendiente?.cashStationId || aperturaPendiente?.localStationKey}
@@ -2412,34 +2474,37 @@ export default function CajaPage() {
               businessTimezone={businessTimezone}
             />
           )}
-          <CajaLegacyCashTransition sessions={legacyAdminCashSessions} pendingAdoptions={legacyCashAdoptionRecoveries} isReadOnly={isCloudCashReadOnly} isAdopting={isLegacyCashAdoptionInFlight} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onRecover={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />
+          {adminAuthorized && <CajaLegacyCashTransition sessions={legacyAdminCashSessions} pendingAdoptions={legacyCashAdoptionRecoveries} isReadOnly={isCloudCashReadOnly} isAdopting={isLegacyCashAdoptionInFlight} businessTimezone={businessTimezone} onAdopt={handleAdoptLegacyCashSession} onRecover={handleAdoptLegacyCashSession} onReview={(session) => setReviewCashSessionId(session.id)} />}
           <CajaHistoryList key={`${cashHistoryGeneration}:${isCloudCashReadOnly}`} historial={historialCajas} isCloudCash={isCloudCash} isReadOnly={isCloudCashReadOnly} readCashHistory={readCashHistory} historyPreferenceScope={cashHistoryPreferenceScope} businessName={businessName} businessTimezone={businessTimezone} />
           <FinancialDiagnosticsPanel
+            balancePending={balancePending}
             enabled={Boolean(isCloudCash)}
             onFinancialIntentUpdated={handleFinancialIntentUpdated}
             onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
           />
           {showAdminAuditPanel && (
-            <CajaStaffAuditPanel
-              key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
-              businessTimezone={businessTimezone}
-              isCloudCash={isCloudCash}
-              adminCashSessions={adminCashSessions}
-              adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
-              auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
-              listCashSessionsForAudit={listCashSessionsForAudit}
-              isReadOnly={isCloudCashReadOnly}
-              onReviewSession={(session) => setReviewCashSessionId(session.id)}
-            />
+            <Suspense fallback={<div className="ui-loading-state" role="status">Cargando auditoría de Caja…</div>}>
+              <LazyCajaStaffAuditPanel
+                key={`staff-audit:${cashHistoryGeneration}:${isCloudCashReadOnly}`}
+                businessTimezone={businessTimezone}
+                isCloudCash={isCloudCash}
+                adminCashSessions={adminCashSessions}
+                adminCashSessionsSource={isCloudCashReadOnly ? 'cached' : 'cloud'}
+                auditContextKey={cashHistoryPreferenceScope || cashActor?.actorKey || 'cloud-audit'}
+                listCashSessionsForAudit={listCashSessionsForAudit}
+                isReadOnly={isCloudCashReadOnly}
+                onReviewSession={(session) => setReviewCashSessionId(session.id)}
+              />
+            </Suspense>
           )}
-          <CajaAdminCashAuditModal
+          {adminAuthorized && <CajaAdminCashAuditModal
             cashSessionId={reviewCashSessionId}
             onClose={handleAdminCashAuditClose}
             getCashSessionDetailForAudit={getCashSessionDetailForAudit}
             cerrarCajaAdministrativamente={closeAdminCashSessionForPresentation}
             isReadOnly={isCloudCashReadOnly}
             businessTimezone={businessTimezone}
-          />
+          />}
       </CajaPageShell>
     );
   }
@@ -2478,12 +2543,12 @@ export default function CajaPage() {
           <div className="caja-opening-layout">
             <CajaOpeningPanel
               aperturaPendiente={aperturaPendiente}
-              onOpen={abrirCaja}
+              onOpen={handleCajaOpening}
               cashActor={cashActor}
               isCloudCash={isCloudCash}
               isReadOnly={isCloudCashReadOnly}
             />
-            <CajaLegacyCashTransition
+            {adminAuthorized && <CajaLegacyCashTransition
               sessions={legacyAdminCashSessions}
               pendingAdoptions={legacyCashAdoptionRecoveries}
               isReadOnly={isCloudCashReadOnly}
@@ -2492,8 +2557,9 @@ export default function CajaPage() {
               onAdopt={handleAdoptLegacyCashSession}
               onRecover={handleAdoptLegacyCashSession}
               onReview={(session) => setReviewCashSessionId(session.id)}
-            />
+            />}
             <FinancialDiagnosticsPanel
+              balancePending={balancePending}
               enabled={Boolean(isCloudCash)}
               onFinancialIntentUpdated={handleFinancialIntentUpdated}
               onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
@@ -2544,8 +2610,9 @@ export default function CajaPage() {
           >
             {visibleVisitedSections.has('negocio') && (
               <div className="caja-business-layout">
-                <CajaBusinessCashSummary
+                <BusinessCashSummaryBoundary
                   businessTimezone={businessTimezone}
+                  coverage={businessCoverage}
                   adminOpenSessions={adminCashSessions}
                   cajaActual={cajaActual}
                   currentStationId={aperturaPendiente?.cashStationId || aperturaPendiente?.localStationKey}
@@ -2582,14 +2649,14 @@ export default function CajaPage() {
           </div>
         )}
 
-        <CajaAdminCashAuditModal
+        {adminAuthorized && <CajaAdminCashAuditModal
           cashSessionId={reviewCashSessionId}
           onClose={handleAdminCashAuditClose}
           getCashSessionDetailForAudit={getCashSessionDetailForAudit}
           cerrarCajaAdministrativamente={cerrarCajaAdministrativamente}
           isReadOnly={isCloudCashReadOnly}
           businessTimezone={businessTimezone}
-        />
+        />}
       </CajaPageShell>
     );
   }
@@ -2598,12 +2665,13 @@ export default function CajaPage() {
   // RENDER PRINCIPAL (progressive disclosure)
   return (
     <CajaPageShell
-      surface={operationalSurface} status={isCloudCashReadOnly
+      surface={operationalSurface}
+      status={checkingCash ? 'Verificando Caja…' : isCloudCashReadOnly
         ? 'Solo consulta'
         : isCashMovementLocked || stateKnown === false
           ? 'Verificación pendiente'
           : estadoCaja === 'open' ? 'Turno activo' : 'Estado no disponible'}
-      statusTone={isCloudCashReadOnly || isCashMovementLocked || stateKnown === false || estadoCaja !== 'open' ? 'warning' : 'success'}
+      statusTone={checkingCash ? 'info' : isCloudCashReadOnly || isCashMovementLocked || stateKnown === false || estadoCaja !== 'open' ? 'warning' : 'success'}
       sectionLabel="Gestión de Caja"
       cashClosePresentation={cashClosePresentation}
     >
@@ -2617,16 +2685,15 @@ export default function CajaPage() {
             <p>Los movimientos, la apertura y el cierre están bloqueados hasta confirmar el estado financiero. Puedes consultar el saldo, los movimientos y el historial. Revisa Diagnóstico financiero y sigue solo las acciones que estén habilitadas.</p>
           </div>
         )}
-        {!isCloudCashReadOnly && (isCashMovementScopePending || cashMovementState === 'checking_financial_intents') && (
-          <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="status">
-            <strong>Verificación de Caja pendiente</strong>
-            <p>Las acciones están bloqueadas mientras se verifica la identidad de la sesión y si hay operaciones financieras pendientes.</p>
-          </div>
-        )}
+        {checkingCash && <CashVerificationNotice key={currentCashPresentationContext.contextKey} />}
         {['receipt_pending', 'projection_pending', 'diagnostic_unavailable'].includes(cashMovementState)
           && !cashEntryModal.isOpen && !cashExitModal.isOpen && !cashAdjustmentModal.isOpen && (
           <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="alert">
-            <strong>Movimiento pendiente de verificación</strong>
+            <strong>{cashMovementState === 'diagnostic_unavailable'
+              ? 'Diagnóstico de movimientos no disponible'
+              : cashMovementState === 'projection_pending'
+                ? 'Actualización local pendiente'
+                : 'Movimiento pendiente de verificación'}</strong>
             <p>{cashMovementPageMessage || CASH_MOVEMENT_PENDING_MESSAGE}</p>
             <button type="button" className="ui-button ui-button--secondary" onClick={handleReviewPendingCashMovement}>
               Revisar diagnóstico financiero
@@ -2642,7 +2709,9 @@ export default function CajaPage() {
           && !cashEntryModal.isOpen && !cashExitModal.isOpen && !cashAdjustmentModal.isOpen && (
           <div className="ui-alert ui-alert--warning caja-cash-operation-pending" role="alert">
             <strong>Saldo de Caja sin verificar</strong>
-            <p>{cashMovementPageMessage || CASH_MOVEMENT_REFRESH_PENDING_MESSAGE}</p>
+            <p>{currentCashMovementLock?.intentIds?.length || currentCashMovementLock?.idempotencyKey
+              ? cashMovementPageMessage || CASH_MOVEMENT_REFRESH_PENDING_MESSAGE
+              : 'Caja no pudo verificar el saldo actualizado. Vuelve a verificar antes de registrar movimientos.'}</p>
             <button type="button" className="ui-button ui-button--secondary" onClick={handleRetryCashMovementVerification}>
               Reintentar verificación de Caja
             </button>
@@ -2688,6 +2757,7 @@ export default function CajaPage() {
               isBackupLoading={isBackupLoading}
               isCloudCash={isCloudCash}
               isReadOnly={isCloudCashReadOnly}
+              balancePending={balancePending}
               showReadOnlyStatus={false}
               cashActor={cashActor}
               onEditarFondoInicial={editInitialModal.open}
@@ -2713,7 +2783,7 @@ export default function CajaPage() {
               onAjuste={() => beginCashMovementForm('manual_adjustment', cashAdjustmentModal)}
             />
 
-            <CajaLegacyCashTransition
+            {adminAuthorized && <CajaLegacyCashTransition
               sessions={legacyAdminCashSessions}
               pendingAdoptions={legacyCashAdoptionRecoveries}
               isReadOnly={isCloudCashReadOnly}
@@ -2722,10 +2792,11 @@ export default function CajaPage() {
               onAdopt={handleAdoptLegacyCashSession}
               onRecover={handleAdoptLegacyCashSession}
               onReview={(session) => setReviewCashSessionId(session.id)}
-            />
+            />}
 
             {isCloudCash && !showBusinessCashSummary && (
               <FinancialDiagnosticsPanel
+                balancePending={balancePending}
                 enabled
                 onFinancialIntentUpdated={handleFinancialIntentUpdated}
                 onDiagnosticsRefreshed={handleFinancialDiagnosticsRefreshed}
@@ -2779,8 +2850,9 @@ export default function CajaPage() {
           >
             {visibleVisitedSections.has('negocio') && (
               <div className="caja-business-layout">
-                <CajaBusinessCashSummary
+                <BusinessCashSummaryBoundary
                   businessTimezone={businessTimezone}
+                  coverage={businessCoverage}
                   adminOpenSessions={adminCashSessions}
                   cajaActual={cajaActual}
                   onReviewSession={(session) => setReviewCashSessionId(session.id)}
@@ -2801,6 +2873,7 @@ export default function CajaPage() {
                 )}
 
                 <FinancialDiagnosticsPanel
+                  balancePending={balancePending}
                   enabled={Boolean(isCloudCash)}
                   initiallyExpanded={false}
                   onFinancialIntentUpdated={handleFinancialIntentUpdated}
@@ -2861,14 +2934,14 @@ export default function CajaPage() {
           calcularTeorico={calcularTotalTeorico}
           isProcessing={isBackupLoading}
         />
-        <CajaAdminCashAuditModal
+        {adminAuthorized && <CajaAdminCashAuditModal
           cashSessionId={reviewCashSessionId}
           onClose={handleAdminCashAuditClose}
           getCashSessionDetailForAudit={getCashSessionDetailForAudit}
           cerrarCajaAdministrativamente={cerrarCajaAdministrativamente}
           isReadOnly={isCloudCashReadOnly}
           businessTimezone={businessTimezone}
-        />
+        />}
 
         <ResumenEstadisticoModal
           show={showResumen}

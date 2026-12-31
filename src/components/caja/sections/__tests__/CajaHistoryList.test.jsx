@@ -661,8 +661,9 @@ describe('closed movement selection', () => {
     expect(screen.getByText('Diferencia: Dato contradictorio')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /Ver comprobante/ }));
 
-    const dialog = await screen.findByRole('dialog', { name: 'Comprobante de corte' });
+    const dialog = await screen.findByRole('dialog', { name: 'Revisión del cierre' });
     expect(dialog).toHaveTextContent('Dato contradictorio');
+    expect(dialog).toHaveTextContent('Datos contradictorios; cierre no confirmado');
     expect(dialog).not.toHaveTextContent('Caja cuadrada · $0.00');
   });
 
