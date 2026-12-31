@@ -83,6 +83,7 @@ const importAndPublish = async (page, supplierName, suffix) => {
   return { validCount, query };
 };
 const mountHarness = async (page, expected = 'Proveedores') => {
+  await page.waitForLoadState('networkidle');
   await page.evaluate(async ({ entry, styles }) => {
     if (!document.getElementById('supplier-qa-root')) {
       const root = document.createElement('div');
@@ -102,7 +103,11 @@ const mountHarness = async (page, expected = 'Proveedores') => {
   }, { entry: assetsForOffline.harnessScript,
     styles: assetsForOffline.harnessStyles });
   await page.waitForFunction(() => window.__supplierR12QA?.ready === true, null, { timeout: 60_000 });
-  await page.getByRole('heading', { name: expected, exact: true }).waitFor({ timeout: 60_000 });
+  await page.getByRole('heading', { name: expected, exact: true }).waitFor({ timeout: 15000 }).catch(async error => {
+    throw new Error(String(error) + await page.evaluate(() => JSON.stringify({
+      path: location.pathname, access: window.__supplierR12QA.access().allowed, view: document.body.innerText.slice(0, 300)
+    })));
+  });
 };
 
 try {
@@ -166,6 +171,7 @@ try {
     styles: assetsForOffline.harnessStyles, moduleStyle: assetsForOffline.moduleStyle, worker: assetsForOffline.worker });
   if (!cachedEvidence.ready) throw new Error(`R12_OFFLINE_CACHE_INCOMPLETE:${JSON.stringify(cachedEvidence)}`);
   const online = await importAndPublish(page, 'Proveedor R12 online', 'online');
+  await page.goto('about:blank');
   await context.close();
   context = await chromium.launchPersistentContext(profileDirectory, {
     headless: true,
@@ -254,7 +260,16 @@ try {
     pageWidth: document.documentElement.scrollWidth,
     viewportWidth: innerWidth
   }));
-  const report = { cachedEvidence, online, offline, retainedAfterRestart: retained,
+  const offlineSurfaces = {};
+  for (const [path, selector] of [['/caja', '.caja-page'], ['/', '.pos-page-layout']]) {
+    await page.evaluate(pathname => {
+      history.pushState(null, '', pathname);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }, path);
+    await page.locator(selector).first().waitFor({ timeout: 15000 });
+    offlineSurfaces[path] = await page.evaluate(() => window.__supplierR12QA.access().allowed);
+  }
+  const report = { offlineSurfaces, cachedEvidence, online, offline, retainedAfterRestart: retained,
     cleanProfileOffline: { beforeOffline: unpreparedBeforeOffline, result: cleanProfileOffline,
       pageErrors: cleanPageErrors, requestFailures: cleanRequestFailures },
     externalRequests: [...new Set(externalRequests)], pageErrors };
