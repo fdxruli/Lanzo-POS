@@ -82,7 +82,7 @@ const importAndPublish = async (page, supplierName, suffix) => {
   if (query.exactCount !== 1 || query.nameCount !== 1) throw new Error(`R12_OFFLINE_ONLINE_QUERY:${JSON.stringify(query)}`);
   return { validCount, query };
 };
-const mountHarness = async (page) => {
+const mountHarness = async (page, expected = 'Proveedores') => {
   await page.evaluate(async ({ entry, styles }) => {
     if (!document.getElementById('supplier-qa-root')) {
       const root = document.createElement('div');
@@ -102,7 +102,7 @@ const mountHarness = async (page) => {
   }, { entry: assetsForOffline.harnessScript,
     styles: assetsForOffline.harnessStyles });
   await page.waitForFunction(() => window.__supplierR12QA?.ready === true, null, { timeout: 60_000 });
-  await page.getByRole('heading', { name: 'Proveedores', exact: true }).waitFor({ timeout: 60_000 });
+  await page.getByRole('heading', { name: expected, exact: true }).waitFor({ timeout: 60_000 });
 };
 
 try {
@@ -117,7 +117,7 @@ try {
   let page = context.pages()[0] || await context.newPage();
   page.on('pageerror', (error) => pageErrors.push(String(error)));
   page.on('requestfailed', (request) => pageErrors.push(`requestfailed:${request.url()}:${request.failure()?.errorText || 'unknown'}`));
-  await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${origin}/proveedores`, { waitUntil: 'domcontentloaded' });
   await page.evaluate(async () => {
     await navigator.serviceWorker.register('/sw.js', { type: 'module' });
     await navigator.serviceWorker.ready;
@@ -179,7 +179,7 @@ try {
   page = context.pages()[0] || await context.newPage();
   page.on('pageerror', (error) => pageErrors.push(String(error)));
   page.on('requestfailed', (request) => pageErrors.push(`requestfailed:${request.url()}:${request.failure()?.errorText || 'unknown'}`));
-  await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await page.goto(`${origin}/proveedores`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), null, { timeout: 30_000 });
   try { await mountHarness(page); }
   catch (error) { throw new Error(`R12_OFFLINE_HARNESS_MOUNT:${String(error)}:${JSON.stringify(pageErrors)}`); }
@@ -215,6 +215,23 @@ try {
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), null, { timeout: 30_000 });
+  // Warm only the synthetic identity fixture and its static dependencies.
+  await page.evaluate(async (urls) => {
+    for (const url of urls) {
+      const link = document.createElement('link');
+      link.rel = url.endsWith('.css') ? 'stylesheet' : 'modulepreload';
+      link.href = url;
+      await new Promise((resolve, reject) => {
+        link.onload = resolve;
+        link.onerror = reject;
+        document.head.append(link);
+      });
+    }
+  }, harnessStyles);
+  await page.evaluate(async (entry) => {
+    history.replaceState(null, '', '/');
+    await import(entry);
+  }, assetsForOffline.harnessScript);
   const unpreparedBeforeOffline = await page.evaluate(async () => {
     const names = await caches.keys();
     const cached = (await Promise.all(names.map(async (name) => (await caches.open(name)).keys()))).flat();
@@ -226,7 +243,8 @@ try {
   });
   await context.setOffline(true);
   await page.goto(`${origin}/proveedores`, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
-  await page.waitForTimeout(1_000);
+  await mountHarness(page, 'Proveedores no preparado');
+  if (!await page.evaluate(() => window.__supplierR12QA.access().allowed)) throw new Error('Unauthorized');
   const cleanProfileOffline = await page.evaluate(() => ({
     pathname: location.pathname,
     title: document.title,

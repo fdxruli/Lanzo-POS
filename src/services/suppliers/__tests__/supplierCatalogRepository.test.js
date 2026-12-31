@@ -132,6 +132,7 @@ describe('supplier catalog repository', () => {
     const rows = [offer(2, '000123', 'Producto uno', '1234.50'), offer(3, '000124', 'Producto dos', '99.25')];
     const { started, prepared } = await prepare({ supplierId: supplier.id, fileHash: 'sha256-file-a', rows });
 
+    expect(prepared.review.evidenceDigest).toBe(await reviewedDigest(prepared));
     expect(prepared.list).toMatchObject({ status: 'staging', sourceRowCount: 3, rowCount: 2,
       counts: { total: 2, valid: 2, incomplete: 0, invalid: 0 } });
     await expect(getSupplierOfferPage(handle, prepared.list.id)).resolves.toMatchObject({ list: null, rows: [] });
@@ -276,6 +277,53 @@ describe('supplier catalog repository', () => {
     expect(await db.table('supplier_price_lists').get(current.prepared.list.id)).toMatchObject({ status: 'published' });
     expect(await db.table('supplier_price_lists').get(next.prepared.list.id)).toMatchObject({ status: 'published' });
   });
+
+  it.each([{ description: 'otro' }, { currency: 'USD' }, { promotion: '2x1' },
+    { 'finalPrice.amount': '999' }])('rejects a change before the activation transaction %j', async (patch) => {
+    const supplier = await createSupplier(handle, 'Cambio');
+    const { started, prepared } = await prepare({ supplierId: supplier.id, fileHash: 'changed',
+      rows: [offer(2, '01', 'Uno', '10'), offer(3, '02', 'Dos', '20')] });
+    const listId = prepared.list.id;
+    const confirmationEvidenceDigest = await reviewedDigest(prepared);
+    const transaction = db.transaction.bind(db);
+    const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(async (...args) => {
+      const result = await transaction(...args);
+      await db.table('supplier_price_offers').update(`${listId}:2`, patch);
+      return result;
+    });
+    try {
+      await expect(publishSupplierList(handle, { listId, jobId: started.job.id, leaseOwner: started.leaseOwner,
+        confirmation: true, confirmationEvidenceDigest })).rejects.toMatchObject({ code: expect.stringMatching(/^SUPPLIER_/) });
+      expect(await db.table('supplier_price_lists').get(listId)).toMatchObject({ status: 'staging' });
+    } finally { spy.mockRestore(); }
+  });
+
+  it.each([199, 200, 201, 400, 20000])('rejects surplus after READY at %i rows', async (size) => {
+    const supplier = await createSupplier(handle, 'Límite');
+    const totalRows = size + 1;
+    const started = await startSupplierImport(handle, { supplierId: supplier.id,
+      analysis: { ...analysis('boundary'), rowCount: totalRows }, mapping, headerRow: 1,
+      sheetName: 'CSV', currency: 'MXN', validFrom: '2026-12-21', validTo: '2026-12-26', validityConfirmed: true });
+    const owner = { jobId: started.job.id, leaseOwner: started.leaseOwner };
+    for (let offset = 0; offset < totalRows; offset += 200) {
+      const nextOffset = Math.min(offset + 200, totalRows);
+      const start = Math.max(1, offset);
+      const rows = Array.from({ length: nextOffset - start }, (_, i) =>
+        offer(start + i + 1, String(start + i), 'Producto', '10'));
+      await stageSupplierImportBatch(handle, { ...owner, offset, nextOffset, totalRows, rows,
+        summary: { total: nextOffset - 1, valid: nextOffset - 1, incomplete: 0, invalid: 0,
+          ignored: 0, duplicateRows: 0, conflictCodes: 0 }, conflictBarcodes: [] });
+    }
+    const prepared = await finishSupplierImportStaging(handle, owner);
+    const confirmationEvidenceDigest = await reviewedDigest(prepared);
+    const listId = prepared.list.id;
+    const offers = db.table('supplier_price_offers');
+    await offers.add({ ...await offers.get(`${listId}:2`), id: `${listId}:${size + 2}`,
+      barcode: '000000', sourceRow: size + 2, rowNumber: size + 2 });
+    await expect(publishSupplierList(handle, { ...owner, listId, confirmation: true, confirmationEvidenceDigest }))
+      .rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_COUNTS_INVALID' });
+    expect(await db.table('supplier_price_lists').get(listId)).toMatchObject({ status: 'staging' });
+  }, 90000);
 
   it('rolls back publication when the lease expires during the final offer audit', async () => {
     const supplier = await createSupplier(handle, 'Proveedor lease vencido');

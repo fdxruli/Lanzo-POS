@@ -1,4 +1,3 @@
-import React from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../../src/index.css';
 import { actorRuntimeController } from '../../../src/services/auth/actorRuntimeController.js';
@@ -17,7 +16,6 @@ import {
   readSupplierCatalogAccess
 } from '../../../src/services/suppliers/supplierCatalogPolicy.js';
 import { useAppStore } from '../../../src/store/useAppStore.js';
-import { collectSupplierModuleAssets } from '../../../src/pwa/supplierOfflineResources.js';
 
 const licenseKey = 'SUPPLIER-CATALOG-R12-CHROMIUM-SYNTHETIC';
 const actorId = 'supplier-r12-admin';
@@ -66,24 +64,23 @@ await initializeLocalTenantGuard('supplier-r12-browser-acceptance');
 await assertLocalTenantAccess({ license_key: licenseKey }, { reason: 'supplier_r12_synthetic_authorized_admin' });
 grant('admin');
 
-const root = createRoot(document.getElementById('supplier-qa-root'));
-const moduleLoadStartedAt = window.__supplierR12ModuleLoadStartedAt ?? performance.now();
-const preexistingLinks = new Set(Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
-  .map((link) => link.href));
-const { default: SupplierCatalogPage, SUPPLIER_CATALOG_MODULE_URL } = await import('../../../src/pages/SupplierCatalogPage.jsx');
-const moduleLoadCompletedAt = performance.now();
-const moduleAssetUrls = Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
-  .map((link) => link.href).filter((href) => !preexistingLinks.has(href));
-const render = () => root.render(<SupplierCatalogPage moduleLoadStartedAt={moduleLoadStartedAt}
-  moduleLoadCompletedAt={moduleLoadCompletedAt} moduleAssetUrls={moduleAssetUrls} />);
-render();
+// On app routes only provision the actor. The production router owns the DOM and lazy import.
+if (location.pathname.endsWith('r12-runtime-harness.html')) {
+  const root = createRoot(document.getElementById('supplier-qa-root'));
+  const moduleLoadStartedAt = window.__supplierR12ModuleLoadStartedAt ?? performance.now();
+  const preexistingLinks = new Set(Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
+    .map((link) => link.href));
+  const { default: SupplierCatalogPage } = await import('../../../src/pages/SupplierCatalogPage.jsx');
+  const moduleLoadCompletedAt = performance.now();
+  const moduleAssetUrls = Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
+    .map((link) => link.href).filter((href) => !preexistingLinks.has(href));
+  const render = () => root.render(<SupplierCatalogPage moduleLoadStartedAt={moduleLoadStartedAt}
+    moduleLoadCompletedAt={moduleLoadCompletedAt} moduleAssetUrls={moduleAssetUrls} />);
+  render();
+}
 
 window.__supplierR12QA = Object.freeze({
   ready: true,
-  offlineAssets: () => collectSupplierModuleAssets({
-    moduleUrl: SUPPLIER_CATALOG_MODULE_URL, preloadedAssetUrls: moduleAssetUrls,
-    startedAt: moduleLoadStartedAt, resourceEntries: performance.getEntriesByType('resource')
-  }),
   access: () => readSupplierCatalogAccess(),
   storeState: () => {
     const state = useAppStore.getState();

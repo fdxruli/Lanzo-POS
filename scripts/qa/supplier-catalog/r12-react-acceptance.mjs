@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { stat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -136,6 +136,57 @@ try {
     } catch { return false; }
   });
 
+  await page.evaluate(() => {
+    const add = (key, duration) => {
+      const times = window.supplierTimes;
+      if (times) times[key] = (times[key] || 0) + duration;
+    };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+      const start = performance.now();
+      const done = ({ data }) => {
+        if (data.requestId !== message.requestId || data.type === 'PROGRESS') return;
+        this.removeEventListener('message', done);
+        add(message.type, performance.now() - start);
+      };
+      this.addEventListener('message', done);
+      post.call(this, message, ...args);
+      add('postMessage', performance.now() - start);
+    };
+    const read = FileReader.prototype.readAsArrayBuffer;
+    FileReader.prototype.readAsArrayBuffer = function (...args) {
+      const start = performance.now();
+      this.addEventListener('loadend', () => add('fileRead', performance.now() - start), { once: true });
+      return read.apply(this, args);
+    };
+    const seen = new WeakSet();
+    for (const method of ['add', 'getAll']) {
+      const run = IDBObjectStore.prototype[method];
+      IDBObjectStore.prototype[method] = function (...args) {
+        if (this.name === 'supplier_price_offers' && !seen.has(this.transaction)) {
+          const start = performance.now();
+          seen.add(this.transaction);
+          this.transaction.addEventListener('complete', () => add(method + 'Transaction', performance.now() - start));
+        }
+        return run.apply(this, args);
+      };
+    }
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (...args) {
+      const tx = transaction.apply(this, args);
+      if (tx.objectStoreNames.contains('supplier_price_offers')) {
+        const start = performance.now();
+        tx.addEventListener('complete', () => add(tx.mode + tx.objectStoreNames.length + window.__r12Phase, performance.now() - start));
+      }
+      return tx;
+    };
+    new PerformanceObserver(list => {
+      for (const frame of list.getEntries()) {
+        if (frame.renderStart) add('slowFrameRender', frame.startTime + frame.duration - frame.renderStart);
+        for (const script of frame.scripts) add(script.sourceURL.split('/').pop() || script.invoker, script.duration);
+      }
+    }).observe({ type: 'long-animation-frame' });
+  });
   let scenarioIndex = 0;
   for (const cpuRate of requestedCpuRates) {
     for (const rowCount of requestedRows) {
@@ -144,6 +195,14 @@ try {
       const scenarioName = `r${scenarioIndex}-cpu${cpuRate}-${rowCount}`;
       process.stdout.write(`R12 React acceptance: ${scenarioName} start\n`);
       const csv = makeCsv(rowCount, scenarioName);
+      const format = process.env.SUPPLIER_XLSX ? 'xlsx' : 'csv';
+      const filePath = path.join(profileDirectory, scenarioName + '.' + format);
+      if (format === 'xlsx') {
+        const XLSX = await import('xlsx');
+        const book = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(csv.split('\r\n').map(line => line.split(';'))), 'Lista');
+        await writeFile(filePath, XLSX.write(book, { type: 'buffer', bookType: 'xlsx', compression: true }));
+      } else await writeFile(filePath, csv);
       const cdp = await context.newCDPSession(page);
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
       try {
@@ -154,13 +213,13 @@ try {
         await supplierSelect.selectOption('');
         await page.getByLabel('Nombre del proveedor').fill(`Proveedor ${scenarioName}`);
         await page.evaluate((phase) => { window.__r12Phase = phase; window.__r12PhaseMarkers.push({ phase, at: performance.now() }); }, 'analysis');
-        const analysisStartedAt = Date.now();
-        await page.locator('input[type="file"]').setInputFiles({
-          name: `${scenarioName}.csv`,
-          mimeType: 'text/csv',
-          buffer: Buffer.from(csv, 'utf8')
+        await page.evaluate(() => {
+          window.supplierTimes = {};
+          window.__r12LongTasks.length = window.__r12FrameGaps.length = 0;
         });
-        await page.getByText(/CSV validado:/).waitFor({ timeout: 60_000 });
+        const analysisStartedAt = Date.now();
+        await page.locator('input[type="file"]').setInputFiles(filePath);
+        await page.getByText(/(CSV|XLSX) validado:/).waitFor({ timeout: 60_000 });
         const analysisMs = Date.now() - analysisStartedAt;
         process.stdout.write(`R12 React acceptance: ${scenarioName} analyzed in ${analysisMs} ms\n`);
         await page.getByLabel('Vigencia desde').fill('2026-12-21');
@@ -168,15 +227,17 @@ try {
         await page.evaluate((phase) => { window.__r12Phase = phase; window.__r12PhaseMarkers.push({ phase, at: performance.now() }); }, 'staging-review');
         const prepareStartedAt = Date.now();
         await page.getByRole('button', { name: 'Validar y preparar lista' }).click();
-        await page.getByRole('heading', { name: 'Revisión antes de publicar' }).waitFor({ timeout: 180_000 });
+        const reviewHeading = page.getByRole('heading', { name: 'Revisión antes de publicar' });
+        await reviewHeading.or(page.getByRole('alert')).first().waitFor({ timeout: 180_000 });
+        if (!await reviewHeading.isVisible()) throw new Error(await page.getByRole('alert').first().innerText());
         const reviewAndStagingMs = Date.now() - prepareStartedAt;
         process.stdout.write(`R12 React acceptance: ${scenarioName} staged and reviewed in ${reviewAndStagingMs} ms\n`);
         const validCount = Number(await page.locator('.supplier-catalog-counts dd').nth(0).innerText());
         if (validCount !== rowCount) throw new Error(`R12_VALID_COUNT_MISMATCH:${rowCount}:${validCount}`);
         await page.evaluate((phase) => { window.__r12Phase = phase; window.__r12PhaseMarkers.push({ phase, at: performance.now() }); }, 'publication');
-        await cdp.send('Profiler.enable');
-        await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
-        await cdp.send('Profiler.start');
+        if (process.env.SUPPLIER_PROFILE) await cdp.send('Profiler.enable');
+        if (process.env.SUPPLIER_PROFILE) await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
+        if (process.env.SUPPLIER_PROFILE) await cdp.send('Profiler.start');
         const publishStartedAt = Date.now();
         await page.getByLabel(/Revisé el mapeo/).check();
         await page.getByRole('button', { name: 'Publicar versión local' }).click();
@@ -191,7 +252,7 @@ try {
           throw new Error(`R12_PUBLICATION_REJECTED:${await publicationError.innerText()}:${JSON.stringify(debug)}`);
         }
         const publishMs = Date.now() - publishStartedAt;
-        const publicationProfile = await cdp.send('Profiler.stop');
+        const publicationProfile = process.env.SUPPLIER_PROFILE ? await cdp.send('Profiler.stop') : { profile: { nodes: [], samples: [] } };
         const sampledMicros = new Map();
         for (let index = 0; index < (publicationProfile.profile.samples || []).length; index += 1) {
           const nodeId = publicationProfile.profile.samples[index];
@@ -224,7 +285,9 @@ try {
         scenarios.push({
           cpuRate,
           rowCount,
-          fileBytes: Buffer.byteLength(csv),
+          timingsMs: await page.evaluate(() => window.supplierTimes),
+          heapAfterBytes: await page.evaluate(() => performance.memory.usedJSHeapSize),
+          format, fileBytes: (await stat(filePath)).size,
           analysisMs,
           stagingAndReviewMs: reviewAndStagingMs,
           publicationMs: publishMs,
@@ -237,6 +300,7 @@ try {
           frameGapCountOver100Ms: frameGaps.length,
           frameGapMaxMs: frameGaps.length ? Math.max(...frameGaps) : 0
         });
+        await writeFile(outputPath, JSON.stringify({ scenarios }, null, 2));
       } finally {
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => {});
         await cdp.detach();
@@ -245,6 +309,20 @@ try {
     if (scenarioIndex >= scenarioLimit) break;
   }
 
+  await page.locator('select').first().selectOption('');
+  await page.getByLabel('Nombre del proveedor').fill('Cancelar');
+  const cancelFile = path.join(profileDirectory, 'cancel.csv');
+  await writeFile(cancelFile, makeCsv(1967, 'cancel'));
+  await page.locator('input[type="file"]').setInputFiles(cancelFile);
+  await page.getByText(/CSV validado:/).waitFor();
+  await page.getByLabel('Vigencia desde').fill('2026-12-21');
+  await page.getByLabel('Vigencia hasta (inclusive)').fill('2027-12-31');
+  await page.getByRole('button', { name: 'Validar y preparar lista' }).click();
+  await page.getByText(/filas guardadas en preparación local/).waitFor();
+  const cancelStart = Date.now();
+  await page.getByRole('button', { name: 'Cancelar importación' }).click();
+  await page.getByRole('button', { name: 'Cancelar importación' }).waitFor({ state: 'hidden' });
+  const cancelMs = Date.now() - cancelStart;
   await page.evaluate(() => window.__supplierR12QA.grantStaff());
   await page.getByRole('heading', { name: 'Acceso a Proveedores bloqueado' }).waitFor();
   const staffDenied = true;
@@ -255,7 +333,7 @@ try {
     negativeAuthorization: { freeDenied, staffDenied },
     viewportChecks,
     keyboardFocus,
-    observerReady,
+    observerReady, cancelMs,
     scenarios,
     screenshots,
     externalRequests: [...new Set(externalRequests)],

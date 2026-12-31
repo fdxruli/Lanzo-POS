@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useImperativeHandle, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { useActorRuntimeSnapshot } from '../services/auth/useActorRuntimeSnapshot';
 import { readSupplierCatalogAccess, captureSupplierCatalogHandle } from '../services/suppliers/supplierCatalogPolicy';
@@ -129,6 +129,16 @@ function SupplierListHistory({ lists, timeZone, today, onOpen, onArchive }) {
   );
 }
 
+function SupplierProgress({ controller }) {
+  const [progress, setProgress] = useState({ phase: '', progress: 0, processedRows: 0 });
+  useImperativeHandle(controller, () => setProgress, []);
+  return progress.phase && <div className="supplier-catalog-progress" role="status" aria-live="polite">
+          <div><span>{PHASE_LABELS[progress.phase] || progress.phase}</span><span>{progress.progress || 0}%</span></div>
+          <progress max="100" value={progress.progress || 0} aria-label="Progreso de importación" />
+          {progress.processedRows > 0 && <small>{progress.processedRows} filas guardadas en preparación local.</small>}
+        </div>;
+}
+
 export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAssetUrls = null } = {}) {
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const licenseStatus = useAppStore((state) => state.licenseStatus);
@@ -159,7 +169,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   const [noValidity, setNoValidity] = useState(false);
   const [preview, setPreview] = useState([]);
   const [previewPage, setPreviewPage] = useState(0);
-  const [progress, setProgress] = useState({ phase: '', progress: 0, processedRows: 0 });
+  const progressRef = useRef(null);
+  const setProgress = (value) => progressRef.current?.(value);
   const [importing, setImporting] = useState(false);
   const [operationBusy, setOperationBusy] = useState(false);
   const operationLockRef = useRef(false);
@@ -197,6 +208,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const workerRef = useRef(null);
+  const publicationRef = useRef(null);
   const readGeneration = useRef(0);
   const previewGeneration = useRef(0);
   const fileInputRef = useRef(null);
@@ -229,7 +241,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         if (readyList) {
           const [review, staged] = await Promise.all([
             getSupplierPublicationReview(handle, readyList.id),
-            getStagedSupplierOfferPage(handle, readyList.id, { page: 0, pageSize: 50 })
+            getStagedSupplierOfferPage(handle, readyList.id, { page: 0, pageSize: 10 })
           ]);
           handle.assertCurrent();
           if (token !== readGeneration.current) return;
@@ -255,6 +267,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   }, [access.allowed]);
 
   useEffect(() => {
+    publicationRef.current?.abort();
     readGeneration.current += 1;
     previewGeneration.current += 1;
     workerRef.current?.cancel();
@@ -280,6 +293,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   }, [accessKey, access.allowed, refresh]);
 
   useEffect(() => () => {
+    publicationRef.current?.abort();
     readGeneration.current += 1;
     workerRef.current?.terminate();
   }, []);
@@ -397,7 +411,9 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     let client;
     try {
       handle = captureSupplierCatalogHandle();
-      client = createSupplierImportWorkerClient({ onProgress: (value) => setProgress((current) => ({ ...current, ...value })) });
+      client = createSupplierImportWorkerClient({ onProgress: (value) => {
+        if (value.phase !== 'preparing') setProgress((current) => ({ ...current, ...value }));
+      } });
       workerRef.current?.terminate();
       workerRef.current = client;
       setProgress({ phase: 'reading', progress: 0, processedRows: 0 });
@@ -510,9 +526,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         handle.assertCurrent();
         if (!client || client.isClosed) throw Object.assign(new Error('SUPPLIER_WORKER_FAILED'), { code: 'SUPPLIER_WORKER_FAILED' });
         const batch = await client.requestBatch({
-          offset, count: SUPPLIER_IMPORT_LIMITS.batchSize, mapping,
-          options: { currency, listValidFrom: validFrom || null, listValidTo: validTo || null }, headerRow, sheetName,
-          onProgress: (value) => setProgress((current) => ({ ...current, ...value }))
+          offset, count: Math.min(100, SUPPLIER_IMPORT_LIMITS.batchSize), mapping,
+          options: { currency, listValidFrom: validFrom || null, listValidTo: validTo || null }, headerRow, sheetName
         });
         handle.assertCurrent();
         const saved = await stageSupplierImportBatch(handle, {
@@ -524,13 +539,22 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         offset = batch.nextOffset;
       }
       handle.assertCurrent();
-      const result = await finishSupplierImportStaging(handle, { jobId, leaseOwner });
-      setPrepared({ jobId, leaseOwner, list: result.list, job: result.job });
-      const staged = await getStagedSupplierOfferPage(handle, result.list.id, { page: 0, pageSize: 50 });
+      // Abort the current transaction as soon as the import is cancelled or unmounted.
+      const active = { ...handle, assertCurrent: () => {
+        if (workerRef.current !== client || client.isClosed) {
+          throw Object.assign(new Error('SUPPLIER_IMPORT_CANCELLED'), { code: 'SUPPLIER_IMPORT_CANCELLED' });
+        }
+        return handle.assertCurrent();
+      } };
+      const result = await finishSupplierImportStaging(active, { jobId, leaseOwner });
+
+      const staged = await getStagedSupplierOfferPage(handle, result.list.id, { page: 0, pageSize: 10 });
       setStagedRows(staged.rows);
       setStagedPage(0);
       setProgress({ phase: 'staging', progress: 100, processedRows: result.list.counts.total });
-      const review = await getSupplierPublicationReview(handle, result.list.id);
+      const review = result.review;
+      active.assertCurrent();
+      setPrepared({ jobId, leaseOwner, list: result.list, job: result.job });
       handle.assertCurrent();
       setPublicationReview(review);
       setOverlapChoice('');
@@ -574,10 +598,17 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     if (!prepared || !publicationReview || !confirmPublication) return;
     setError(''); setMessage('');
     setProgress({ phase: 'publishing', progress: 0, processedRows: prepared.list.counts.total });
+    const controller = new AbortController();
+    publicationRef.current = controller;
     try {
       const handle = captureSupplierCatalogHandle();
       const choice = publicationReview.overlapping.length ? overlapChoice : 'none';
-      const published = await publishSupplierList(handle, {
+      const publishing = { ...handle, assertCurrent: () => {
+        if (controller.signal.aborted) throw Object.assign(new Error('SUPPLIER_IMPORT_CANCELLED'),
+          { code: 'SUPPLIER_IMPORT_CANCELLED' });
+        return handle.assertCurrent();
+      } };
+      const published = await publishSupplierList(publishing, {
         listId: prepared.list.id,
         jobId: prepared.jobId,
         leaseOwner: prepared.leaseOwner,
@@ -593,13 +624,14 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
       setMessage(`Versión ${published.version} publicada localmente.`);
       await refresh(published.supplierId);
     } catch (caught) { setError(mapError(caught)); }
+    finally { publicationRef.current = null; }
   });
 
   const updateStagedPage = async (page) => {
     if (!prepared || page < 0) return;
     try {
       const handle = captureSupplierCatalogHandle();
-      const result = await getStagedSupplierOfferPage(handle, prepared.list.id, { page, pageSize: 50 });
+      const result = await getStagedSupplierOfferPage(handle, prepared.list.id, { page, pageSize: 10 });
       handle.assertCurrent();
       setStagedRows(result.rows);
       setStagedPage(page);
@@ -615,8 +647,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         evidence: barcodeEvidenceDrafts[offer.id] || '', leaseOwner: prepared.leaseOwner
       });
       const recalculated = await finishSupplierImportStaging(handle, { jobId: prepared.jobId, leaseOwner: prepared.leaseOwner });
-      const staged = await getStagedSupplierOfferPage(handle, prepared.list.id, { page: stagedPage, pageSize: 50 });
-      const review = await getSupplierPublicationReview(handle, prepared.list.id);
+      const staged = await getStagedSupplierOfferPage(handle, prepared.list.id, { page: stagedPage, pageSize: 10 });
+      const review = recalculated.review;
       handle.assertCurrent();
       setPrepared((current) => current ? { ...current, list: recalculated.list, job: recalculated.job } : current);
       setPublicationReview(review);
@@ -644,7 +676,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     setError('');
     try {
       const handle = captureSupplierCatalogHandle();
-      const result = await getSupplierOfferPage(handle, list.id, { page: 0, pageSize: 50 });
+      const result = await getSupplierOfferPage(handle, list.id, { page: 0, pageSize: 10 });
       handle.assertCurrent();
       setQueryList(result.list);
       setOfferRows(result.rows);
@@ -656,7 +688,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     if (!queryList || page < 0) return;
     try {
       const handle = captureSupplierCatalogHandle();
-      const result = await getSupplierOfferPage(handle, queryList.id, { page, pageSize: 50 });
+      const result = await getSupplierOfferPage(handle, queryList.id, { page, pageSize: 10 });
       handle.assertCurrent();
       setOfferRows(result.rows); setOfferPage(page);
     } catch (caught) { setError(mapError(caught)); }
@@ -789,11 +821,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
           </div>
         </>}
 
-        {progress.phase && <div className="supplier-catalog-progress" role="status" aria-live="polite">
-          <div><span>{PHASE_LABELS[progress.phase] || progress.phase}</span><span>{progress.progress || 0}%</span></div>
-          <progress max="100" value={progress.progress || 0} aria-label="Progreso de importación" />
-          {progress.processedRows > 0 && <small>{progress.processedRows} filas guardadas en preparación local.</small>}
-        </div>}
+        <SupplierProgress controller={progressRef} />
         <div className="supplier-catalog-actions">
           <button type="button" className="btn btn-primary" disabled={importing || Boolean(prepared) || !analysis || (!selectedSupplierId && !newSupplierName.trim())} onClick={() => void startImport()}>
             {importing ? 'Preparando lista…' : 'Validar y preparar lista'}
@@ -814,7 +842,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         {prepared.list.counts.conflictCodes > 0 && <p className="supplier-catalog-inline-warning" role="status">Los códigos con precios o presentaciones incompatibles se conservan con evidencia y no se resolverán automáticamente.</p>}
         {prepared.list.counts.incomplete > 0 && <p className="supplier-catalog-inline-warning" role="status">Revisa las filas incompletas. Los códigos numéricos de Excel no se reconstruyen; puedes escribir una corrección con evidencia antes de publicar.</p>}
         {stagedRows.length > 0 && <>
-          <div className="supplier-catalog-preview-heading"><h3>Filas preparadas</h3><span>Página {stagedPage + 1} · máximo 50 filas visibles</span></div>
+          <div className="supplier-catalog-preview-heading"><h3>Filas preparadas</h3><span>Página {stagedPage + 1} · máximo 10 filas visibles</span></div>
           <div className="supplier-catalog-preview-wrap"><table className="supplier-catalog-preview-table"><thead><tr><th>Fila</th><th>Código de barras</th><th>Descripción</th><th>Precio final</th><th>Calidad y evidencia</th></tr></thead>
             <tbody>{stagedRows.map((offer) => <tr key={offer.id}><th scope="row">{offer.sourceRow}</th><td>
               {offer.barcodeState === 'unknown' ? <div className="supplier-catalog-barcode-correction">
@@ -824,7 +852,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
               </div> : offer.barcode || '—'}
             </td><td>{offer.description || '—'}</td><td>{moneyLabel(offer.finalPrice)} {offer.currency}</td><td>{offer.quality}<small>{offer.issues?.join(', ') || 'Sin alertas de campo'}</small>{offer.promotionPeriod && <small>Periodo fuente: {offer.promotionPeriod}</small>}</td></tr>)}</tbody>
           </table></div>
-          <div className="supplier-catalog-pager"><button type="button" className="btn btn-secondary" disabled={stagedPage === 0} onClick={() => void updateStagedPage(stagedPage - 1)}>Anterior</button><button type="button" className="btn btn-secondary" disabled={(stagedPage + 1) * 50 >= prepared.list.counts.total} onClick={() => void updateStagedPage(stagedPage + 1)}>Siguiente</button></div>
+          <div className="supplier-catalog-pager"><button type="button" className="btn btn-secondary" disabled={stagedPage === 0} onClick={() => void updateStagedPage(stagedPage - 1)}>Anterior</button><button type="button" className="btn btn-secondary" disabled={(stagedPage + 1) * 10 >= prepared.list.counts.total} onClick={() => void updateStagedPage(stagedPage + 1)}>Siguiente</button></div>
         </>}
         {publicationReview.overlapping.length > 0 && <fieldset className="supplier-catalog-overlap-choice"><legend>Se solapa con otra versión del proveedor. Elige una decisión explícita.</legend>
           <label><input type="radio" name="overlap" value="separate" checked={overlapChoice === 'separate'} onChange={() => setOverlapChoice('separate')} /> Mantener ambas listas separadas, sin afirmar precedencia.</label>
@@ -832,6 +860,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         </fieldset>}
         <label className="supplier-catalog-check"><input type="checkbox" checked={confirmPublication} disabled={operationBusy} onChange={(event) => setConfirmPublication(event.target.checked)} /> Revisé el mapeo, los conteos, la moneda y la vigencia. Confirmo publicar esta versión local.</label>
         <div className="supplier-catalog-actions"><button type="button" className="btn btn-primary" disabled={operationBusy || !confirmPublication || (publicationReview.overlapping.length > 0 && !overlapChoice)} onClick={() => void publish()}>Publicar versión local</button>
+          {operationBusy && publicationRef.current && <button type="button" className="btn btn-secondary"
+            onClick={() => publicationRef.current?.abort()}>Cancelar publicación</button>}
           <button type="button" className="btn btn-secondary" disabled={operationBusy} onClick={() => void cancelImport()}>Descartar preparación</button></div>
       </section>}
 
@@ -865,7 +895,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         <div className="supplier-catalog-preview-wrap"><table className="supplier-catalog-preview-table"><thead><tr><th>Fila</th><th>Código de barras</th><th>Descripción</th><th>Presentación</th><th>Lista</th><th>Final</th><th>Promoción</th><th>Calidad</th></tr></thead>
           <tbody>{offerRows.map((offer) => <tr key={offer.id}><th scope="row">{offer.sourceRow}</th><td>{offer.barcode || '—'}{offer.barcodeState === 'unknown' && <small>Revisión de código</small>}</td><td>{offer.description || '—'}</td><td>{offer.presentation || '—'}</td><td>{moneyLabel(offer.listPrice)} {offer.currency}</td><td>{moneyLabel(offer.finalPrice)} {offer.currency}</td><td>{offer.promotion || '—'}{offer.promotion && <small>{offer.promotionValidFrom || 'Vigencia desconocida'} · {offer.promotionValidTo || '—'}</small>}</td><td>{offer.quality}{offer.issues?.length ? <small>{offer.issues.join(', ')}</small> : null}</td></tr>)}</tbody>
         </table></div>
-        <div className="supplier-catalog-pager"><button type="button" className="btn btn-secondary" disabled={offerPage === 0} onClick={() => void changeOfferPage(offerPage - 1)}>Anterior</button><span>Página {offerPage + 1}</span><button type="button" className="btn btn-secondary" disabled={offerRows.length < 50} onClick={() => void changeOfferPage(offerPage + 1)}>Siguiente</button></div>
+        <div className="supplier-catalog-pager"><button type="button" className="btn btn-secondary" disabled={offerPage === 0} onClick={() => void changeOfferPage(offerPage - 1)}>Anterior</button><span>Página {offerPage + 1}</span><button type="button" className="btn btn-secondary" disabled={offerRows.length < 10} onClick={() => void changeOfferPage(offerPage + 1)}>Siguiente</button></div>
       </section>}
 
       <p className="supplier-catalog-device-notice">Las listas se almacenan únicamente en este dispositivo. No se sincronizan con otros equipos. Si eliminas los datos locales, tendrás que importar nuevamente tus archivos.</p>

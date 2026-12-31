@@ -1,4 +1,15 @@
-# SUPPLIER-CATALOG-01 — R1.2
+# SUPPLIER-CATALOG-01 — R1.3
+
+## R1.3 — Publicación
+
+En el flujo normal se leen las ofertas dos veces. La finalización genera la revisión en su propia transacción. La publicación vuelve a calcular la evidencia desde las filas persistidas dentro de la transacción de activación. Una revisión solicitada por separado, por ejemplo al reanudar, vuelve a inspeccionar la lista.
+
+Cada inspección contrasta la cardinalidad del índice simple de lista con la secuencia completa del índice compuesto. Verifica identidad y orden hasta una página vacía. El Worker recibe hasta 100 registros de evidencia y calcula SHA-256 sobre su JSON. Dexie.waitFor mantiene la transacción abierta hasta recibir la respuesta. El Worker carece de acceso a la base y al actor. La revisión anterior al cambio de formato del digest no sirve para publicar una preparación de R1.2. Debe descartarse y volver a prepararse. Las listas publicadas no se reescriben.
+
+Los cuatro cambios de contenido y los excedentes de 200, 400 y 20.000 fallaron en 204ca0d7 y pasan con la verificación transaccional. Los controles de 199 y 201 ya rechazaban el excedente.
+
+Para repetir la medición, compilar con vite.r12-qa.config.mjs, servir dist-r12-qa y ejecutar r12-react-acceptance.mjs con SUPPLIER_QA_BASE_URL, SUPPLIER_QA_OUTPUT y SUPPLIER_QA_SCREENSHOT_DIR separados de los informes históricos. SUPPLIER_XLSX=1 selecciona Excel. El perfilador CDP se activa solo con SUPPLIER_PROFILE=1. Los tiempos de mensajes incluyen ida y vuelta. Las medidas de fotogramas lentos se superponen con las de operaciones. La memoria informada corresponde al heap JS al terminar cada escenario.
+
 
 ## Dictamen
 
