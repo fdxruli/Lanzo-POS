@@ -522,11 +522,12 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
       setImporting(true);
       setProgress({ phase: 'preparing', progress: 0, processedRows: 0 });
       let offset = 0;
+      let lastProgress = -Infinity;
       while (offset < analysis.rowCount) {
         handle.assertCurrent();
         if (!client || client.isClosed) throw Object.assign(new Error('SUPPLIER_WORKER_FAILED'), { code: 'SUPPLIER_WORKER_FAILED' });
         const batch = await client.requestBatch({
-          offset, count: Math.min(100, SUPPLIER_IMPORT_LIMITS.batchSize), mapping,
+          offset, count: SUPPLIER_IMPORT_LIMITS.batchSize, mapping,
           options: { currency, listValidFrom: validFrom || null, listValidTo: validTo || null }, headerRow, sheetName
         });
         handle.assertCurrent();
@@ -534,7 +535,10 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
           jobId, leaseOwner, rows: batch.rows, offset, nextOffset: batch.nextOffset, totalRows: analysis.rowCount,
           summary: batch.summary, conflictBarcodes: batch.conflictBarcodes
         });
-        setProgress({ phase: 'staging', progress: saved.progress, processedRows: saved.processedRows });
+        if (performance.now() - lastProgress >= 150 || batch.nextOffset === analysis.rowCount) {
+          lastProgress = performance.now();
+          setProgress({ phase: 'staging', progress: saved.progress, processedRows: saved.processedRows });
+        }
         if (batch.nextOffset <= offset) throw Object.assign(new Error('SUPPLIER_WORKER_INVALID_MESSAGE'), { code: 'SUPPLIER_WORKER_INVALID_MESSAGE' });
         offset = batch.nextOffset;
       }
@@ -854,9 +858,10 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
           </table></div>
           <div className="supplier-catalog-pager"><button type="button" className="btn btn-secondary" disabled={stagedPage === 0} onClick={() => void updateStagedPage(stagedPage - 1)}>Anterior</button><button type="button" className="btn btn-secondary" disabled={(stagedPage + 1) * 10 >= prepared.list.counts.total} onClick={() => void updateStagedPage(stagedPage + 1)}>Siguiente</button></div>
         </>}
+        {!prepared.list.usable && <p role="status">Sin ofertas utilizables. Puedes conservar esta lista por separado.</p>}
         {publicationReview.overlapping.length > 0 && <fieldset className="supplier-catalog-overlap-choice"><legend>Se solapa con otra versión del proveedor. Elige una decisión explícita.</legend>
           <label><input type="radio" name="overlap" value="separate" checked={overlapChoice === 'separate'} onChange={() => setOverlapChoice('separate')} /> Mantener ambas listas separadas, sin afirmar precedencia.</label>
-          {publicationReview.overlapping.map((candidate) => <label key={candidate.id}><input type="radio" name="overlap" value={`replace:${candidate.id}`} checked={overlapChoice === `replace:${candidate.id}`} onChange={() => setOverlapChoice(`replace:${candidate.id}`)} /> Sustituir y archivar versión {candidate.version} ({candidate.validFrom || '—'} a {candidate.validTo || '—'}).</label>)}
+          {publicationReview.overlapping.map((candidate) => <label key={candidate.id}><input type="radio" name="overlap" disabled={!prepared.list.usable} value={`replace:${candidate.id}`} checked={overlapChoice === `replace:${candidate.id}`} onChange={() => setOverlapChoice(`replace:${candidate.id}`)} /> Sustituir y archivar versión {candidate.version} ({candidate.validFrom || '—'} a {candidate.validTo || '—'}).</label>)}
         </fieldset>}
         <label className="supplier-catalog-check"><input type="checkbox" checked={confirmPublication} disabled={operationBusy} onChange={(event) => setConfirmPublication(event.target.checked)} /> Revisé el mapeo, los conteos, la moneda y la vigencia. Confirmo publicar esta versión local.</label>
         <div className="supplier-catalog-actions"><button type="button" className="btn btn-primary" disabled={operationBusy || !confirmPublication || (publicationReview.overlapping.length > 0 && !overlapChoice)} onClick={() => void publish()}>Publicar versión local</button>

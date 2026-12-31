@@ -629,6 +629,61 @@ describe('supplier catalog repository', () => {
     expect(await db.table('supplier_price_lists').get(started.list.id)).toBeUndefined();
   });
 
+  it.each(['conflicts', 'tampered', 'invalid', 'missing-price', 'wrong-zero', 'unknown-promo', 'currency', 'usable'])(
+    'checks replacement availability from persisted offers: %s', async mode => {
+      const supplier = await createSupplier(handle, 'Reemplazo');
+      const base = { supplierId: supplier.id, validFrom: '2020-01-01', validTo: '2040-01-01' };
+      const rows = [offer(2, '01', 'Uno', '10'), offer(3, '02', 'Dos', '12')];
+      const first = await prepare({ ...base, rows, fileHash: 'original' });
+      const replaceListId = first.prepared.list.id;
+      await publishSupplierList(handle, { listId: replaceListId, jobId: first.started.job.id,
+        leaseOwner: first.started.leaseOwner, confirmation: true, confirmationEvidenceDigest: first.prepared.review.evidenceDigest });
+      const change = {
+        conflicts: { barcode: '01' }, tampered: { quality: 'invalid' }, invalid: { quality: 'invalid' },
+        'wrong-zero': { finalPrice: { state: 'zero', amount: '1' } },
+        'missing-price': { finalPrice: { state: 'absent' } },
+        'unknown-promo': { promotion: '2x1', promotionValidityState: 'unknown' },
+        currency: { currency: 'USD' }
+      }[mode];
+      const next = await prepare({ ...base, fileHash: mode, rows: rows.map(row => ({ ...row, ...change })),
+        ...(mode === 'conflicts' ? { conflictBarcodes: ['01'], summary: { total: 2, valid: 2, incomplete: 0,
+          invalid: 0, ignored: 0, duplicateRows: 1, conflictCodes: 1 } } : {}) });
+      const listId = next.prepared.list.id;
+      const lists = db.table('supplier_price_lists');
+      if (mode === 'tampered') await lists.update(listId, { usable: true });
+      const publishing = publishSupplierList(handle, { listId, jobId: next.started.job.id,
+        leaseOwner: next.started.leaseOwner, replaceListId, confirmation: true,
+        confirmationEvidenceDigest: next.prepared.review.evidenceDigest });
+      if (mode === 'usable') await expect(publishing).resolves.toMatchObject({ usable: true });
+      else await expect(publishing).rejects.toMatchObject({ code: expect.stringMatching(/^SUPPLIER_/) });
+      expect(next.prepared.list.usable).toBe(mode === 'usable');
+      expect((await lists.get(replaceListId)).status).toBe(mode === 'usable' ? 'archived' : 'published');
+      expect((await lists.get(listId)).status).toBe(mode === 'usable' ? 'published' : 'staging');
+    });
+
+  it('seeks across tied keys, skips archived and staging lists and rechecks visibility', async () => {
+    const lists = db.table('supplier_price_lists');
+    const offers = db.table('supplier_price_offers');
+    for (const [id, status] of [['a', 'archived'], ['b', 'staging'], ['c', 'published'], ['d', 'published']]) {
+      await lists.add({ id, status });
+      await offers.bulkAdd([2, 3].map(row => ({ ...offer(row, '0007', 'Cafe', '5'), listId: id, id: id + ':' + row })));
+    }
+    for (const [lookup, term] of [[querySupplierOffersByBarcode, '0007'], [searchSupplierOffersByName, 'CAFÉ']]) {
+      const first = await lookup(handle, term, { pageSize: 2 });
+      expect(first.rows.map(row => row.offer.id)).toEqual(['c:2', 'c:3']);
+      expect(first.hasNextPage).toBe(true);
+      const second = await lookup(handle, term, { pageSize: 2, page: 1, after: first.nextCursor });
+      expect(second.rows.map(row => row.offer.id)).toEqual(['d:2', 'd:3']);
+      expect(second.hasNextPage).toBe(false);
+      expect((await lookup(handle, term, { pageSize: 2, page: 1 })).rows).toEqual(second.rows);
+      await lists.update('d', { status: 'archived' });
+      expect((await lookup(handle, term, { pageSize: 2, after: first.nextCursor })).rows).toEqual([]);
+      await lists.update('d', { status: 'published' });
+    }
+    await lists.bulkUpdate(['c','d'].map(key => ({ key, changes: { status: 'archived' } })));
+    expect((await searchSupplierOffersByName(handle, 'cafe')).rows).toEqual([]);
+  });
+
   it('keeps a future overlapping list separate from a currently valid open-start list', async () => {
     const supplier = await createSupplier(handle, 'Proveedor temporal');
     const today = getBusinessDateKey(new Date(), 'America/Mexico_City');

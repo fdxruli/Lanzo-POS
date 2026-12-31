@@ -1,4 +1,62 @@
-# SUPPLIER-CATALOG-01 — R1.3
+# SUPPLIER-CATALOG-01 — R1.4
+
+## Dictamen NO-GO
+
+Sobre 41ddc51d y main 505a3e46. Se corrigió la sustitución. Quedan tiempos de búsqueda y pausas por encima de 200 ms.
+
+### Disponibilidad y seguridad
+
+La revisión conserva counts.valid como calidad estructural y acredita por separado usableOfferCount y usable. Se inspeccionan las ofertas persistidas, incluidos importes, moneda, conflictos, código, descripción y compatibilidad promocional. Se compara el día del negocio al sustituir. La activación vuelve a derivar la disponibilidad dentro de su transacción, comprueba el resumen incluido en el digest y conserva las restricciones de vigencia. Una lista incompleta puede mantenerse separada. Una nueva revisión vuelve a derivar la disponibilidad si cambió el contexto comercial.
+
+En RED se publicaron indebidamente cinco sustituciones con conflictos, bandera manipulada, precio ausente, promoción de vigencia desconocida o moneda distinta. GREEN incluye esos casos, cero contradictorio, lista inválida y sustitución válida. Las 113 pruebas focales pasaron, incluidas las mutaciones de contenido, los excedentes tras READY y la paginación con empates y cambios de estado. Lint focalizado y builds POS/Store aprobados. Precaché de 44 entradas, 6.720.461 de 6.725.000 bytes. Proveedores queda fuera del precaché.
+
+La búsqueda recorre claves de índice en una transacción de lectura con autoridad. El campo opcional after recibe nextCursor de la página anterior para continuar por clave y clave primaria. Si se usa solo page se cuentan desde el inicio las claves visibles, sin cargar el contenido descartado. El estado se lee en cada consulta. Cuando solo hay listas ocultas se consulta el índice de estado antes de continuar. Las coincidencias ocultas con muchos nombres distintos aún pueden requerir recorrer muchas claves si hay otras listas publicadas.
+
+### Alternativas reducidas
+
+El archivo R14-COMPARE conserva la exploración inicial. R14-ALTERNATIVES registra la comparación reproducible final en una base sintética aislada. En 20.000 filas a 6×, los lotes de 100, 200 y 200 divididos en cuatro grupos de 50 dieron respectivamente 22.434, 19.651 y 19.169 ms, con 103, 95 y 70 tareas largas. Se eligieron 200 por mensaje y transacción con grupos de 50 y progreso visual como máximo cada 150 ms salvo el cierre.
+
+En la misma muestra, esperar al Worker por página consumió 5.067 ms y 232 lecturas internas. El SHA-256 síncrono en porciones de 25 consumió 16.881 ms y cero lecturas internas. Solapar el Worker con una lectura real del índice consumió 3.868 ms y 33 lecturas internas. Se eligió esta última alternativa con una sola petición en vuelo. La última respuesta se incorpora antes de activar. Dexie.waitFor sigue siendo necesario si la lectura termina primero. Las cifras aisladas no son las del flujo completo. En particular el solapamiento no redujo las lecturas internas en todos los escenarios.
+
+### Matriz integrada en Chromium
+
+Cada fila incluye análisis, preparación con revisión, publicación, transacciones de inserción, tiempo acumulado de esas transacciones, tiempo de CPU del hilo medido por CDP durante preparación, lecturas internas de espera de ambas inspecciones, mayor P95 entre código y nombre, número de tareas largas, tarea máxima, pausa máxima entre fotogramas y heap JS final. Tiempos en ms y memoria en MB decimales. El tiempo de transacción es de pared e incluye trabajo y espera. CPU e IndexedDB se superponen y no se suman. El heap final no es un pico. El observador incluye al entorno de prueba, sin atribución concluyente por tarea.
+
+|Formato|CPU|Filas|Análisis|Prep.|Publ.|Tx|Tx ms|CPU ms|Espera lecturas|P95|Largas|Máx.|Pausa|MB|
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|CSV|4|1967|859|4858|2113|10|2016|4384|57|59.8|18|216|300|25.2|
+|CSV|4|10000|665|18241|6677|50|8394|15432|244|160.4|38|213|450|15.9|
+|CSV|4|20000|1153|49157|9656|100|31231|37674|337|184.2|117|322|383|21.2|
+|CSV|6|1967|911|10081|3934|10|4380|8813|39|179.9|37|346|433|15.6|
+|CSV|6|10000|1286|35849|10802|50|18514|30386|157|267.1|111|228|417|24.3|
+|CSV|6|20000|1665|71574|17913|100|40845|57526|334|221.2|204|574|583|14.4|
+|XLSX|4|1967|1268|5589|2273|10|2259|4884|60|56.4|20|180|300|24.9|
+|XLSX|4|10000|2190|20526|4965|50|11665|17199|182|55|44|152|367|35.4|
+|XLSX|4|20000|1608|51778|10959|100|31253|38728|334|91|115|226|250|42.4|
+|XLSX|6|1967|903|12892|4007|10|6139|11069|50|149|50|250|350|27.2|
+|XLSX|6|10000|2375|35071|9779|50|18813|28977|183|226.4|97|268|400|36.6|
+|XLSX|6|20000|3068|79141|15674|100|47351|62565|368|211.4|244|319|583|14.5|
+
+La referencia CSV R1.3 de 20.000 filas a 6× registró 87.685 ms de preparación, 17.536 de publicación, 249 tareas largas, 425 ms de tarea máxima y 220,6 ms de P95. R1.4 reduce la preparación y la cantidad de tareas, pero el máximo empeora a 574 ms y el P95 sigue fuera del objetivo. No se acredita que todas las pausas pertenezcan al módulo. No hay referencia histórica XLSX completa.
+
+Los informes R14-CSV y R14-XLSX incluyen fases de FileReader, postMessage, ANALYZE, BATCH, HASH_EVIDENCE_BATCH y renderizado de fotogramas lentos. Los tiempos de mensajes incluyen ida y vuelta. La cancelación de staging ocultó el control en 140 y 117 ms respectivamente. R14-CANCEL pulsa el control durante el hash de revisión y publicación y comprueba cero resultados visibles. clickMs mide despacho, no duración del rollback. R14-OFFLINE acredita reinicio preparado con consulta e importación y perfil autorizado sin preparación con fallback y navegación a Caja y POS. Las peticiones fallidas a qa.invalid pertenecen al arranque sintético y se conservan en el informe.
+
+### Reproducción
+
+Con Chromium y UPDATE_QA_PLAYWRIGHT apuntando al módulo index.mjs de Playwright, ejecutar desde la raíz en una copia de trabajo. Usar el perfil sintético de CI. La matriz corre en serie sin compilaciones paralelas. El servidor de vista previa se ejecuta en otra terminal.
+
+```sh
+export VITE_SUPABASE_URL=https://qa.invalid
+export VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-qa
+node scripts/qa/supplier-catalog/r14-compare.mjs
+npm run build
+npm run build:store
+SUPPLIER_QA_PRECACHE_OUTPUT=docs/reports/SUPPLIER-CATALOG-01-R14-PRECACHE.json node scripts/qa/supplier-catalog/r12-precache-report.mjs
+npx vite build --config vite.r12-qa.config.mjs
+npx vite preview --outDir dist-r12-qa --port 4178 --strictPort
+# Segunda terminal
+node scripts/qa/supplier-catalog/r14-matrix.mjs
+```
 
 ## R1.3 — Publicación
 
