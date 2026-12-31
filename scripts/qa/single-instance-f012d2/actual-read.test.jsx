@@ -71,7 +71,12 @@ it('actual Local cash repository/projection/Dexie: next initial load reads the c
   const nextScheduled = [];
   const b = createSyncExecutionScope({ timerApi: { setTimeout: fn => { nextScheduled.push(fn); return nextScheduled.length; }, clearTimeout() {} } });
   scopes.push(b); hook.rerender({ executionScope: b });
-  await waitFor(() => expect(Number(hook.result.current.totalesTurno.ventasContado)).toBe(0));
+  // Context changes intentionally expose empty placeholder totals until B's read applies.
+  await waitFor(() => {
+    expect(Number(hook.result.current.totalesTurno.ventasContado)).toBe(0);
+    expect(hook.result.current.cajaActual?.id).toBe('synthetic-cash');
+    expect(hook.result.current.isLoading).toBe(false);
+  });
   expect(hook.result.current.cajaActual.id).toBe('synthetic-cash'); expect(read).toHaveBeenCalledTimes(2);
   act(() => publishCancellationCashUpdate(a));
   expect(nextScheduled).toHaveLength(0);

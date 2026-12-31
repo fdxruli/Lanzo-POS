@@ -27,7 +27,9 @@ const statusLabel = (status) => backupStatusLabels[status] || 'No disponible';
 const ReceiptDocument = ({ receipt }) => (
   <article className="cash-close-receipt" id="cash-close-receipt-print-root">
     <header className="cash-close-receipt__header">
-      <p className="cash-close-receipt__eyebrow">Comprobante de corte de caja</p>
+      <p className="cash-close-receipt__eyebrow">
+        {receipt.hasUnresolvedFinancialEvidence ? 'Revisión de datos del cierre' : 'Comprobante de corte de caja'}
+      </p>
       <h1>{receipt.businessName || 'Comprobante de corte'}</h1>
       <p className="cash-close-receipt__status">
         {receipt.operationStatus === 'confirmed'
@@ -163,7 +165,27 @@ const CashCloseReceiptDialog = ({
 }) => {
   const receipt = useMemo(() => suppliedReceipt || (receiptInput ? buildCashCloseReceipt(receiptInput) : null), [receiptInput, suppliedReceipt]);
   const printReceiptKey = receipt
-    ? JSON.stringify([receipt.sessionId, receipt.source, receipt.latestVerificationLabel, receipt.businessName, receipt.closedAt, receipt.cashType])
+    ? JSON.stringify([
+      receipt.sessionId,
+      receipt.source,
+      receipt.latestVerificationLabel,
+      receipt.businessName,
+      receipt.closedAt,
+      receipt.cashType,
+      receipt.hasUnresolvedFinancialEvidence,
+      receipt.financialEvidenceStatus,
+      receipt.financialEvidenceConflictFields,
+      receipt.financialEvidenceIncompleteFields,
+      receipt.openingFundLabel,
+      receipt.amounts?.expected?.status,
+      receipt.amounts?.expected?.label,
+      receipt.amounts?.counted?.status,
+      receipt.amounts?.counted?.label,
+      receipt.amounts?.difference?.status,
+      receipt.amounts?.difference?.label,
+      receipt.amounts?.nextShiftFund?.status,
+      receipt.amounts?.nextShiftFund?.label
+    ])
     : null;
   const dialogRef = useRef(null);
   const backdropRef = useRef(null);
@@ -292,6 +314,10 @@ const CashCloseReceiptDialog = ({
   }, [isOpen, isReceiptView]);
 
   const printReceipt = () => {
+    if (receipt?.hasUnresolvedFinancialEvidence) {
+      setPrintMessage('No se puede imprimir como confirmado: revisa los datos del cierre.');
+      return;
+    }
     if (printAttemptRef.current) {
       setPrintMessage('La impresión anterior todavía no se ha restablecido. Cierra el diálogo de impresión o restablece la vista.');
       return;
@@ -376,7 +402,8 @@ const CashCloseReceiptDialog = ({
             <ArrowLeft size={16} aria-hidden="true" /> Volver al resultado
           </button>
         )}
-        <button type="button" className="ui-button ui-button--primary" onClick={printReceipt} disabled={printPreparationPending}>
+        <button type="button" className="ui-button ui-button--primary" onClick={printReceipt}
+          disabled={printPreparationPending || receipt.hasUnresolvedFinancialEvidence}>
           <Printer size={16} aria-hidden="true" /> Imprimir / guardar PDF
         </button>
         {printPreparationPending && (
@@ -394,8 +421,12 @@ const CashCloseReceiptDialog = ({
   if (!isOpen) {
     return hasActionWarning || isPresentationControlled ? (
       <aside className="cash-close-outcome-notice" role="status" aria-live="polite">
-        <div><strong>Corte confirmado</strong><span>{sync?.status === 'pending' ? sync.message : safeBackup?.message || 'El resultado financiero sigue disponible para consulta.'}</span></div>
-        <button type="button" className="ui-button ui-button--secondary" onClick={() => requestPresentationChange('result')}>Ver resultado</button>
+        <div><strong>{receipt.hasUnresolvedFinancialEvidence ? 'Cierre por revisar' : 'Corte confirmado'}</strong>
+          <span>{receipt.hasUnresolvedFinancialEvidence ? receipt.operationStatusLabel
+            : sync?.status === 'pending' ? sync.message : safeBackup?.message || 'El resultado financiero sigue disponible para consulta.'}</span></div>
+        <button type="button" className="ui-button ui-button--secondary" onClick={() => requestPresentationChange('result')}>
+          {receipt.hasUnresolvedFinancialEvidence ? 'Revisar cierre' : 'Ver resultado'}
+        </button>
       </aside>
     ) : null;
   }
@@ -414,7 +445,8 @@ const CashCloseReceiptDialog = ({
           <div>
             <p className="cash-close-receipt-dialog__eyebrow">Caja</p>
             <h2 id="cash-close-receipt-dialog-title" ref={titleRef} tabIndex={-1}>
-              {safeBackup && !isReceiptView ? 'Corte confirmado' : 'Comprobante de corte'}
+              {receipt.hasUnresolvedFinancialEvidence ? 'Revisión del cierre'
+                : safeBackup && !isReceiptView ? 'Corte confirmado' : 'Comprobante de corte'}
             </h2>
           </div>
           <button type="button" className="cash-close-receipt-dialog__close" onClick={handleClose} aria-label="Cerrar comprobante">
@@ -422,7 +454,7 @@ const CashCloseReceiptDialog = ({
           </button>
         </header>
         <div className="cash-close-receipt-dialog__body">
-          {safeBackup && !isReceiptView ? (
+          {safeBackup && !isReceiptView && !receipt.hasUnresolvedFinancialEvidence ? (
             <>
               <OutcomeSummary
                 receipt={receipt}

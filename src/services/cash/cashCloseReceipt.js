@@ -1,8 +1,8 @@
 import { Money } from '../../utils/moneyMath';
 import { formatBusinessInstant, resolveBusinessTimeZone } from '../../utils/businessTime';
 import { formatCurrencyMXN } from '../../utils/formatCurrencyMXN';
-import { resolveExpectedCashAmount } from '../cajaProjection';
 import { getCashSessionStationLabel } from './businessCashSummary';
+import { resolveCashCloseFinancialEvidence } from './cashCloseReceiptEvidence';
 import { getCashClosingModeLabel } from '../../components/caja/sections/cashClosingPresentation';
 
 const hasValue = (value) => value !== null
@@ -16,39 +16,6 @@ const firstPresent = (record, keys) => {
     }
   }
   return { present: false, value: null };
-};
-
-const parseAmount = (value) => {
-  if (!hasValue(value)) return { status: 'missing', amount: null };
-  try {
-    return { status: 'available', amount: Money.init(value) };
-  } catch {
-    return { status: 'invalid', amount: null };
-  }
-};
-
-const resolveAmount = (record, keys, fallbackValue = undefined, allowFallback = false) => {
-  const candidates = keys
-    .map((key) => record && Object.prototype.hasOwnProperty.call(record, key)
-      ? parseAmount(record[key])
-      : { status: 'missing', amount: null })
-    .filter((candidate) => candidate.status !== 'missing');
-
-  if (candidates.some((candidate) => candidate.status === 'invalid')) {
-    return { status: 'invalid', amount: null };
-  }
-  if (candidates.length > 1 && candidates.some(({ amount }) => !amount.eq(candidates[0].amount))) {
-    return { status: 'conflicting', amount: null };
-  }
-
-  const primary = candidates[0] || { status: 'missing', amount: null };
-  const fallback = allowFallback ? parseAmount(fallbackValue) : { status: 'missing', amount: null };
-  if (primary.status !== 'missing' && fallback.status === 'available'
-    && !primary.amount.eq(fallback.amount)) {
-    return { status: 'conflicting', amount: null };
-  }
-  if (primary.status !== 'missing') return primary;
-  return fallback;
 };
 
 const formatAmount = (result) => {
@@ -68,9 +35,6 @@ const isClosedSession = (session) => {
   const statuses = [session?.status, session?.estado].filter(hasValue);
   return statuses.length > 0 && statuses.every((status) => ['closed', 'cerrada'].includes(String(status).trim().toLowerCase()));
 };
-
-const nonNegativeAmount = (result) => result.status === 'available' && result.amount.lt(0)
-  ? { status: 'invalid', amount: null } : result;
 
 const formatInstant = (value, label, timeZone) => {
   if (!hasValue(value)) return `${label} no disponible`;
@@ -129,15 +93,55 @@ export const buildCashCloseReceipt = ({
   const summaryMatches = Boolean(operationConfirmed && summarySessionId && expectedOperationId
     && summarySessionId === expectedOperationId
     && (!closedSnapshot || snapshotMatchesOperation));
-  const explicitMode = firstPresent(trustedSession, ['closing_mode', 'closingMode']);
   const operationMatchesSnapshot = Boolean(operationConfirmed && expectedOperationId
     && (!closedSnapshot || snapshotMatchesOperation));
-  const normalizedMode = String(
-    explicitMode.present ? explicitMode.value : (operationMatchesSnapshot ? operationClosingMode : '')
-  ).trim().toLowerCase();
-  const isAdminUnverified = normalizedMode === 'admin_unverified';
   const isCloud = cashAuthority === 'cloud'
     || (cashAuthority !== 'local' && (source === 'close_cloud' || source === 'history_cloud'));
+  const hasExplicitMode = hasValue(trustedSession?.closing_mode) || hasValue(trustedSession?.closingMode);
+  const evidenceSession = trustedSession && !hasExplicitMode && operationMatchesSnapshot
+    ? { ...trustedSession, closing_mode: operationClosingMode }
+    : trustedSession || (operationMatchesSnapshot ? { closing_mode: operationClosingMode } : null);
+  const financialEvidence = resolveCashCloseFinancialEvidence({
+    session: evidenceSession,
+    cashAuthority: isCloud ? 'cloud' : 'local',
+    summary,
+    summaryMatches
+  });
+  const normalizedMode = financialEvidence.mode.status === 'available'
+    ? financialEvidence.mode.value
+    : financialEvidence.mode.status === 'conflicting' ? 'conflicting' : '';
+  const isAdminUnverified = financialEvidence.isAdminUnverified;
+  const groupConflictFields = Array.isArray(trustedSession?.cashCloseReceiptConflictFields)
+    ? trustedSession.cashCloseReceiptConflictFields : [];
+  const groupIncompleteFields = Array.isArray(trustedSession?.cashCloseReceiptIncompleteFields)
+    ? trustedSession.cashCloseReceiptIncompleteFields : [];
+  const directConflictFields = ['expected', 'openingFund', 'counted', 'difference', 'nextShiftFund']
+    .filter((field) => financialEvidence[field].status === 'conflicting');
+  const directInvalidFields = ['expected', 'openingFund', 'counted', 'difference', 'nextShiftFund']
+    .filter((field) => financialEvidence[field].status === 'invalid');
+  if (financialEvidence.mode.status === 'conflicting') directConflictFields.push('closingMode');
+  const receiptConflictFields = [...new Set([...groupConflictFields, ...directConflictFields])];
+  const receiptIncompleteFields = [...new Set([...groupIncompleteFields, ...directInvalidFields])];
+  const hasContradictoryEvidence = conflictingIdentity
+    || trustedSession?.cashCloseReceiptEvidenceStatus === 'conflicting'
+    || receiptConflictFields.length > 0;
+  const hasUnresolvedFinancialEvidence = hasContradictoryEvidence
+    || trustedSession?.cashCloseReceiptUnresolved === true
+    || trustedSession?.cashCloseReceiptEvidenceStatus === 'incomplete'
+    || receiptIncompleteFields.length > 0;
+  const financialAmount = (field) => {
+    if (groupConflictFields.includes(field)) return { status: 'conflicting', amount: null };
+    if (groupIncompleteFields.includes(field)) return { status: 'missing', amount: null };
+    return financialEvidence[field];
+  };
+  const openingFund = financialAmount('openingFund');
+  const expected = financialAmount('expected');
+  const counted = financialAmount('counted');
+  let difference = financialAmount('difference');
+  const nextShiftFund = financialAmount('nextShiftFund');
+  if (hasContradictoryEvidence) difference = { status: 'conflicting', amount: null };
+  else if (hasUnresolvedFinancialEvidence) difference = { status: 'missing', amount: null };
+  const canReconcile = counted.status === 'available' && expected.status === 'available';
   const omittedHistoricalRecords = Math.max(
     Number.isSafeInteger(omittedCount) && omittedCount > 0 ? omittedCount : 0,
     Number.isSafeInteger(historyCoverage?.omittedCount) && historyCoverage.omittedCount > 0
@@ -151,51 +155,6 @@ export const buildCashCloseReceipt = ({
     || historyCoverage?.complete === false
     || omittedHistoricalRecords > 0
   );
-
-  let expected = { status: 'missing', amount: null };
-  if (trustedSession && isCloud) {
-    const cloudExpected = resolveExpectedCashAmount(trustedSession);
-    expected = cloudExpected.status === 'available'
-      ? { status: 'available', amount: Money.init(cloudExpected.amount) }
-      : cloudExpected.status === 'conflicting'
-        ? { status: 'conflicting', amount: null }
-        : { status: cloudExpected.reason === 'invalid_amount' ? 'invalid' : 'missing', amount: null };
-  } else if (trustedSession) {
-    const closeDetail = trustedSession.detalle_cierre || trustedSession.close_detail || {};
-    expected = resolveAmount(closeDetail, ['total_teorico', 'expected_cash_total']);
-  }
-  if (expected.status === 'missing' && summaryMatches) {
-    expected = resolveAmount({}, [], summary?.teorico, true);
-  }
-
-  const openingFund = nonNegativeAmount(resolveAmount(
-    trustedSession,
-    ['monto_inicial', 'opening_amount'],
-    summary?.fondoInicial,
-    summaryMatches
-  ));
-  const counted = isAdminUnverified
-    ? { status: 'missing', amount: null }
-    : nonNegativeAmount(resolveAmount(trustedSession, ['monto_cierre', 'closing_counted_amount'], summary?.contado, summaryMatches));
-  let difference = isAdminUnverified
-    ? { status: 'missing', amount: null }
-    : resolveAmount(trustedSession, ['diferencia', 'cash_difference'], summary?.diferencia, summaryMatches);
-  const canReconcile = counted.status === 'available' && expected.status === 'available';
-  if (canReconcile) {
-    const calculated = Money.subtract(counted.amount, expected.amount);
-    if (difference.status === 'missing') {
-      difference = { status: 'available', amount: calculated, derived: true };
-    } else if (difference.status === 'available' && !difference.amount.eq(calculated)) {
-      difference = { status: 'conflicting', amount: null };
-    }
-  }
-  let nextShiftFund = isAdminUnverified
-    ? { status: 'missing', amount: null }
-    : nonNegativeAmount(resolveAmount(trustedSession, ['monto_fondo_siguiente_turno', 'next_shift_fund'], summary?.fondoSiguiente, summaryMatches));
-  if (nextShiftFund.status === 'available' && counted.status === 'available'
-    && nextShiftFund.amount.gt(counted.amount)) {
-    nextShiftFund = { status: 'conflicting', amount: null };
-  }
 
   const openedAt = firstPresent(trustedSession, ['fecha_apertura', 'opened_at']);
   const closedAt = firstPresent(trustedSession, ['fecha_cierre', 'closed_at']);
@@ -221,6 +180,11 @@ export const buildCashCloseReceipt = ({
     : summaryComments.present ? summaryComments.value : '';
 
   const warnings = [];
+  if (hasContradictoryEvidence) {
+    warnings.push('Se detectaron datos del cierre contradictorios. Este comprobante no confirma el resultado financiero.');
+  } else if (hasUnresolvedFinancialEvidence) {
+    warnings.push('La evidencia financiera del cierre está incompleta. Este comprobante no confirma el resultado financiero.');
+  }
   const hasUnknownFinancialAmount = [openingFund, expected, counted, difference, nextShiftFund]
     .some((amount) => ['missing', 'invalid', 'conflicting'].includes(amount.status));
   if (hasUnknownFinancialAmount) {
@@ -276,11 +240,21 @@ export const buildCashCloseReceipt = ({
     closedAtLabel: formatInstant(closedAt.value, 'Fecha de cierre', timezone),
     cashType: isCloud ? 'Caja Cloud' : 'Caja Local',
     closingMode: normalizedMode || null,
-    closingModeLabel: getCashClosingModeLabel(normalizedMode),
-    operationStatus: operationConfirmed ? 'confirmed'
+    closingModeLabel: normalizedMode === 'conflicting' ? 'Datos contradictorios' : getCashClosingModeLabel(normalizedMode),
+    hasContradictoryEvidence,
+    hasUnresolvedFinancialEvidence,
+    financialEvidenceStatus: hasContradictoryEvidence ? 'conflicting'
+      : hasUnresolvedFinancialEvidence ? 'incomplete' : 'available',
+    financialEvidenceConflictFields: Object.freeze(receiptConflictFields),
+    financialEvidenceIncompleteFields: Object.freeze(receiptIncompleteFields),
+    operationStatus: hasContradictoryEvidence ? 'conflicting'
+      : hasUnresolvedFinancialEvidence ? 'unverified'
+        : operationConfirmed ? 'confirmed'
       : source === 'history_cloud' && ['failed', 'pending', 'unverified'].includes(verificationStatus) ? 'unverified'
         : source === 'history_cloud' ? 'confirmed' : 'local_history_copy',
-    operationStatusLabel: operationConfirmed
+    operationStatusLabel: hasContradictoryEvidence ? 'Datos contradictorios; cierre no confirmado'
+      : hasUnresolvedFinancialEvidence ? 'Evidencia incompleta; cierre no confirmado'
+        : operationConfirmed
       ? 'Corte confirmado'
       : source === 'history_cloud' && verificationStatus === 'failed' ? 'Última copia histórica Cloud; consulta actual fallida'
         : source === 'history_cloud' && verificationStatus === 'pending' ? 'Copia histórica Cloud; verificación actual en curso'
