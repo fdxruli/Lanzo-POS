@@ -1837,6 +1837,51 @@ it.each([
   expect(await db.inventory_events.count()).toBe(0);
 });
 
+it.each(['saleId', 'sale_id'])('D08.4 rejects a contradictory original intent root %s', async alias => {
+  const fixture = await createAppliedVisualReconciliation();
+  const contradictoryIntent = { ...fixture.linkedIntent, [alias]: 'different-local-sale' };
+  await db.intents.put(contradictoryIntent);
+  const durableBefore = await appliedReconciliationStoreSnapshot();
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+  expect((await db.intents.get(fixture.linkedIntent.id)).responsePayload.sale.id).toBe('cloud-sale-d08');
+});
+
+it('D08.4 catches an original intent root alias changed before final reconciliation', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  await db.intents.update(fixture.linkedIntent.id, { sale_id: order.id });
+  const transact = db.transaction.bind(db);
+  let changed = false;
+  let durableBeforeFinalReconciliation;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.intents.update(fixture.linkedIntent.id, { sale_id: 'different-local-sale' });
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(changed).toBe(true);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+});
+
+it('D08.4 accepts matching local sale aliases while preserving the Cloud receipt identity', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const matchingIntent = { ...fixture.linkedIntent, saleId: order.id, sale_id: order.id };
+  await db.intents.put(matchingIntent);
+  const durableBefore = await appliedReconciliationStoreSnapshot();
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'converged' });
+  expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(false);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+  expect((await db.intents.get(fixture.linkedIntent.id)).responsePayload.sale.id).toBe('cloud-sale-d08');
+});
+
 it('D08 catches a related intent inserted after receipt evidence was read', async () => {
   const related = { id: 'related-arrived-late', status: 'PENDING_RECEIPT',
     requestPayload: { sale: { localSaleId: order.id } } };

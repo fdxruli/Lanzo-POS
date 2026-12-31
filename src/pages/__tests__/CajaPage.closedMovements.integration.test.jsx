@@ -915,14 +915,18 @@ describe('CajaPage business navigation', () => {
 
     renderPage();
     const businessTab = await screen.findByRole('tab', { name: 'Negocio' });
+    await act(async () => { await Promise.resolve(); });
     fireEvent.click(businessTab);
 
-    expect(await screen.findByText('$397.00')).toBeVisible();
-    expect(screen.getByText('Efectivo esperado del negocio')).toBeVisible();
-    expect(screen.getByText('$385.00')).toBeVisible();
-    expect(screen.getByText('$12.00')).toBeVisible();
-    expect(screen.getByText('Staff QA')).toBeVisible();
-    expect(screen.queryByText('$400.00')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(businessTab).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByText('$397.00')).toBeVisible();
+      expect(screen.getByText('Efectivo esperado del negocio')).toBeVisible();
+      expect(screen.getByText('$385.00')).toBeVisible();
+      expect(screen.getByText('$12.00')).toBeVisible();
+      expect(screen.getByText('Staff QA')).toBeVisible();
+      expect(screen.queryByText('$400.00')).not.toBeInTheDocument();
+    });
     expect(fx.getCurrentCashSession).toHaveBeenCalled();
   });
 
@@ -1028,14 +1032,19 @@ describe('CajaPage business navigation', () => {
     });
 
     renderPage();
-    fireEvent.click(await screen.findByRole('tab', { name: 'Negocio' }));
+    const businessTab = await screen.findByRole('tab', { name: 'Negocio' });
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(businessTab);
 
-    expect(await screen.findByText('Total no disponible')).toBeVisible();
-    expect(screen.getByText('Propietaria')).toBeVisible();
-    expect(screen.getByText('$385.00')).toBeVisible();
-    expect(screen.queryByText('Staff QA')).not.toBeInTheDocument();
-    expect(screen.queryByText('$12.00')).not.toBeInTheDocument();
-    expect(screen.queryByText('$397.00')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(businessTab).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByText('Total no disponible')).toBeVisible();
+      expect(screen.getByText('Propietaria')).toBeVisible();
+      expect(screen.getByText('$385.00')).toBeVisible();
+      expect(screen.queryByText('Staff QA')).not.toBeInTheDocument();
+      expect(screen.queryByText('$12.00')).not.toBeInTheDocument();
+      expect(screen.queryByText('$397.00')).not.toBeInTheDocument();
+    });
   });
 
   it('does not leave CajaPage loading when the previous generation resolves after the new one', async () => {

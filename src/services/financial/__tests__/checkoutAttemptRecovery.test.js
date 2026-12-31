@@ -11,6 +11,7 @@ import {
   isPendingEcommerceFinancialReviewFence,
   preferredCommercialOrderId,
   checkoutIntentsForOrder,
+  checkoutIntentLocalSaleReferences,
   verifyCheckoutAbort,
   releaseCheckoutWithoutIntent
 } from '../checkoutAttemptRecovery';
@@ -212,6 +213,15 @@ it('D08.2 keeps a root-only incomplete reference active and ignores another orde
   const unrelated = { id: 'root-unrelated', orderId: 'other-order' };
   await intents.bulkPut([related, unrelated]);
   expect(await checkoutIntentsForOrder(intents, orderId, await sales.get(orderId))).toEqual([related]);
+});
+
+it('D08.4 classifies local intent aliases separately from the Cloud receipt sale id', () => {
+  expect(checkoutIntentLocalSaleReferences({
+    saleId: orderId,
+    sale_id: 'contradictory-local-sale',
+    requestPayload: { sale: { id: orderId } },
+    responsePayload: { sale: { id: 'cloud-sale-a', local_sale_id: orderId } }
+  })).toEqual([orderId, 'contradictory-local-sale', orderId, orderId]);
 });
 
 const verifiedAbort = async overrides => {

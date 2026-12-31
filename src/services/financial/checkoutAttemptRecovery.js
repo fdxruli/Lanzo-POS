@@ -405,11 +405,28 @@ export const checkoutDispatchSaleIds = intent => [...new Set(
     .flatMap(sale => [sale?.local_sale_id, sale?.localSaleId, sale?.id]).filter(present)
 )];
 
-const checkoutSaleReferenceIds = intent => [...new Set([
-  ...CHECKOUT_SALE_REFERENCE_FIELDS.map(field => intent?.[field]),
-  ...[intent?.requestPayload?.sale, intent?.canonicalRequest?.sale, intent?.responsePayload?.sale]
-    .flatMap(sale => [...CHECKOUT_SALE_REFERENCE_FIELDS, 'id'].map(field => sale?.[field]))
-].filter(present))];
+const checkoutSaleReferenceEvidence = intent => {
+  const references = [
+    ...CHECKOUT_SALE_REFERENCE_FIELDS.map(field => ({ value: intent?.[field], kind: 'local' })),
+    ...CHECKOUT_SALE_REFERENCE_FIELDS.map(field => ({ value: intent?.checkoutBinding?.[field], kind: 'local' })),
+    ...[intent?.requestPayload?.sale, intent?.canonicalRequest?.sale]
+      .flatMap(sale => [...CHECKOUT_SALE_REFERENCE_FIELDS, 'id'].map(field => ({ value: sale?.[field], kind: 'local' }))),
+    ...CHECKOUT_SALE_REFERENCE_FIELDS.map(field => ({ value: intent?.responsePayload?.sale?.[field], kind: 'local' })),
+    { value: intent?.responsePayload?.sale?.id, kind: 'cloud' }
+  ];
+  return references.filter(reference => present(reference.value));
+};
+
+// A Cloud receipt's sale.id identifies the remote sale. Its local_sale_id and
+// the intent/request aliases identify the local checkout order. Keep relation
+// discovery conservative while exposing only role-aware local refs as proof.
+export const checkoutIntentLocalSaleReferences = intent => checkoutSaleReferenceEvidence(intent)
+  .filter(reference => reference.kind === 'local')
+  .map(reference => reference.value);
+
+const checkoutSaleReferenceIds = intent => [...new Set(
+  checkoutSaleReferenceEvidence(intent).map(reference => reference.value)
+)];
 
 const isDispatchTime = value => present(value) && Number.isFinite(Date.parse(value))
   && new Date(value).toISOString() === value;
