@@ -38,7 +38,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { hasBoundDispatchedDirectReview, ownsDurableCheckout, checkoutAttemptFields, clearedCheckoutAttempt, releaseCheckoutWithoutIntent, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout, checkoutIntentsForOrder, checkoutIntentLocalSaleReferences, CHECKOUT_SALE_REFERENCE_FIELDS, CHECKOUT_ATTEMPT_FIELDS, CHECKOUT_INTENT_FIELDS, CHECKOUT_KEY_FIELDS } from '../../services/financial/checkoutAttemptRecovery';
+import { hasBoundDispatchedDirectReview, ownsDurableCheckout, checkoutAttemptFields, clearedCheckoutAttempt, releaseCheckoutWithoutIntent, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout, checkoutIntentsForOrder, claimsCheckoutCloudSale, CHECKOUT_CLOUD_FIELDS, checkoutIntentLocalSaleReferences, CHECKOUT_SALE_REFERENCE_FIELDS, CHECKOUT_ATTEMPT_FIELDS, CHECKOUT_INTENT_FIELDS, CHECKOUT_KEY_FIELDS } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -59,7 +59,7 @@ const CHECKOUT_PROOF_IDENTITY_FIELDS = [
   'checkoutDeviceRef', 'deviceRef', 'originDeviceRef',
   'checkoutTenantOpaqueId', 'tenantOpaqueId', 'originTenantOpaqueId',
   'checkoutTenantDatabaseName', 'tenantDatabaseName', 'originTenantDatabaseName',
-  'cloudSaleId', 'cloud_sale_id', 'responseSaleId'
+  ...CHECKOUT_CLOUD_FIELDS
 ];
 
 const CHECKOUT_SALE_PROOF_FIELDS = [
@@ -1157,7 +1157,7 @@ export const useActiveOrders = create(
           || conflicts(intent.originDeviceRef, 'checkoutDeviceRef', 'deviceRef', 'originDeviceRef')
           || conflicts(intent.originTenantOpaqueId, 'checkoutTenantOpaqueId', 'tenantOpaqueId', 'originTenantOpaqueId')
           || conflicts(intent.originTenantDatabaseName, 'checkoutTenantDatabaseName', 'tenantDatabaseName', 'originTenantDatabaseName')
-          || conflicts(cloud.id, 'cloudSaleId', 'cloud_sale_id', 'responseSaleId')
+          || conflicts(cloud.id, ...CHECKOUT_CLOUD_FIELDS)
           || checkoutIntentLocalSaleReferences(intent).some(id => id !== orderId)
           || sale.id !== orderId) return 'mismatch';
         if (!(sale.checkoutAttemptId || sale.localCheckoutAttemptId || sale.checkoutBinding?.attemptId)
@@ -1216,7 +1216,13 @@ export const useActiveOrders = create(
           }
           if (canonicalJsonV1(appliedCheckoutProofSnapshot(finalProof)) !== verifiedEvidence) return result('mismatch');
 
-          const relatedIntents = await checkoutIntentsForOrder(tables[2], orderId, finalOrder, actorHandle);
+          const cloudId = finalProof.intent.responsePayload.sale.id;
+          // The cloudSaleId index alone misses partial rows using legacy aliases.
+          const competitor = await tables[0].filter(row =>
+            row.id !== orderId && claimsCheckoutCloudSale(row, cloudId)).first();
+          if (!isStillCurrent()) return result('stale');
+          if (competitor) return result('related_conflict');
+          const relatedIntents = await checkoutIntentsForOrder(tables[2], orderId, finalOrder, actorHandle, cloudId);
           if (!isStillCurrent()) return result('stale');
           const latestIntent = relatedIntents.find(row => row.id === intentId);
           if (!latestIntent

@@ -478,14 +478,15 @@ export const CHECKOUT_KEY_FIELDS = [
 const references = (row, fields) => [row, row?.checkoutBinding]
   .flatMap(source => fields.map(field => source?.[field])).filter(defined);
 
-const referencesSale = (intent, orderId) => checkoutSaleReferenceIds(intent).includes(orderId)
+const referencesSale = (intent, orderId, cloudId = null) => (cloudId
+  ? checkoutIntentLocalSaleReferences(intent) : checkoutSaleReferenceIds(intent)).includes(orderId)
   || references(intent, CHECKOUT_KEY_FIELDS).some(value => CLOUD_SALE_PREFIXES.some(prefix => {
     const key = prefix + ':' + orderId;
     return value === key || value?.startsWith?.(key + ':');
   }));
 
-const referencesCheckoutOrder = (intent, orderId, order = null) => {
-  if (referencesSale(intent, orderId)) return true;
+const referencesCheckoutOrder = (intent, orderId, order = null, cloudId = null) => {
+  if (referencesSale(intent, orderId, cloudId)) return true;
   if (!order) return false;
   const { checkoutFinancialIntentId: id, checkoutFinancialIdempotencyKey: key, checkoutAttemptId: attempt } = order;
   return (present(id) && (intent.id === id || references(intent, CHECKOUT_INTENT_FIELDS).includes(id)))
@@ -548,27 +549,46 @@ export const verifyCheckoutAbort = async (row, orderId, owner, expectedKey) => {
   });
 };
 
+export const CHECKOUT_CLOUD_FIELDS = ['cloudSaleId', 'cloud_sale_id', 'responseSaleId'];
+
+export const claimsCheckoutCloudSale = (row, cloudId) => present(cloudId) && (
+  row.responsePayload?.sale?.id === cloudId
+  || [row, row.checkoutBinding, row.responsePayload, row.responsePayload?.sale,
+    row.requestPayload?.sale, row.canonicalRequest?.sale].some(source =>
+    source && CHECKOUT_CLOUD_FIELDS.some(field => source[field] === cloudId))
+);
+
+const activeCheckoutIntents = async (rows, order, fallbackOwner, cloudId) => {
+  const owner = checkoutOwner(order, fallbackOwner);
+  const active = [];
+  for (const row of rows) {
+    // Only the final APPLIED proof supplies a verified remote identity.
+    // An abort claiming that receipt cannot be an unrelated historical release.
+    if (cloudId && claimsCheckoutCloudSale(row, cloudId)) {
+      active.push(row);
+      continue;
+    }
+    if (!referencesCheckoutOrder(row, order.id, order, cloudId)) continue;
+    if (row.status !== 'ABORTED' || !owner
+        || references(row, CHECKOUT_ATTEMPT_FIELDS).includes(order.checkoutAttemptId)
+        || (present(order.checkoutAttemptId) && row.idempotencyKey?.endsWith?.(ATTEMPT_KEY_SEPARATOR + order.checkoutAttemptId))
+        || !await verifyCheckoutAbort(row, order.id, owner)) active.push(row);
+  }
+  return active;
+};
+
 export const checkoutIntentsForOrders = async (table, orders = [], fallbackOwner = null) => {
   const rows = await table.toArray();
   const relatedByOrder = new Map();
   for (const order of orders) {
     if (!present(order?.id)) continue;
-    const related = rows.filter(row => referencesCheckoutOrder(row, order.id, order));
-    const owner = checkoutOwner(order, fallbackOwner);
-    const active = [];
-    for (const row of related) {
-      if (row.status !== 'ABORTED' || !owner
-          || references(row, CHECKOUT_ATTEMPT_FIELDS).includes(order.checkoutAttemptId)
-          || (present(order.checkoutAttemptId) && row.idempotencyKey?.endsWith?.(ATTEMPT_KEY_SEPARATOR + order.checkoutAttemptId))
-          || !await verifyCheckoutAbort(row, order.id, owner)) active.push(row);
-    }
-    relatedByOrder.set(order.id, active);
+    relatedByOrder.set(order.id, await activeCheckoutIntents(rows, order, fallbackOwner));
   }
   return relatedByOrder;
 };
 
-export const checkoutIntentsForOrder = async (table, orderId, order = null, owner = null) => (
-  (await checkoutIntentsForOrders(table, [{ ...(order || {}), id: orderId }], owner)).get(orderId) || []
+export const checkoutIntentsForOrder = async (table, orderId, order = null, owner = null, cloudId = null) => (
+  present(orderId) ? activeCheckoutIntents(await table.toArray(), { ...order, id: orderId }, owner, cloudId) : []
 );
 
 // Only called inside the SALES + FINANCIAL_INTENTS + TRANSACTION_LOG write

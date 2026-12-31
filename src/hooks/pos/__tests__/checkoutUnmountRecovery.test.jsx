@@ -1851,6 +1851,55 @@ it.each(['attemptId', 'checkout_attempt_id', 'localCheckoutAttemptId', 'binding'
   });
 
 it.each([
+  'intent', 'sale', 'late intent', 'late sale', 'partial sale', 'partial intent',
+  'conflicting sale', 'conflicting intent', 'binding', 'original', 'unrelated'
+])('D08.9 requires exclusive Cloud identity: %s', async kind => {
+  const fixture = await createAppliedVisualReconciliation();
+  const cloudId = fixture.committedSale.cloudSaleId;
+  // Local and Cloud IDs occupy different namespaces.
+  const other = kind === 'unrelated' ? order.id : 'another-cloud';
+  const insert = async () => {
+    const sale = { id: 'another-order', cloudSaleId: other };
+    const intent = { id: 'another-intent', orderId: sale.id, responsePayload: { sale: { id: other } } };
+    switch (kind) {
+      case 'original': return;
+      case 'unrelated':
+        await db.sales.add(sale);
+        await db.intents.add(intent);
+        return db.transaction_log.add({ ...fixture.log, id: 'another-log', saleId: sale.id, cloudSaleId: other });
+      case 'partial sale': return db.sales.add({ id: sale.id, cloud_sale_id: cloudId });
+      case 'partial intent': return db.intents.add({ id: intent.id, responseSaleId: cloudId });
+      case 'binding': return db.intents.add({ ...intent, checkoutBinding: { cloudSaleId: cloudId } });
+      case 'conflicting sale': return db.sales.add({ ...sale, responseSaleId: cloudId });
+      case 'conflicting intent': return db.intents.add({ ...intent, cloud_sale_id: cloudId });
+      case 'sale':
+      case 'late sale': return db.sales.add({ ...sale, cloudSaleId: cloudId });
+      default: return db.intents.add({ ...intent, responsePayload: { sale: { id: cloudId } } });
+    }
+  };
+  let before;
+  if (kind.startsWith('late')) {
+    const transact = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      if (!before && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+        await insert();
+        before = await appliedReconciliationStoreSnapshot();
+      }
+      return transact(...args);
+    });
+  } else {
+    await insert();
+    before = await appliedReconciliationStoreSnapshot();
+  }
+  const valid = kind === 'original' || kind === 'unrelated';
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: valid ? 'converged' : 'related_conflict' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(valid ? undefined : fixture.parked);
+  expect(useActiveOrders.getState().activeOrders.get(fixture.independentCart.id)).toEqual(fixture.independentCart);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(before);
+  expect((await db.intents.get(fixture.linkedIntent.id)).dispatchAttemptCount).toBe(1);
+});
+
+it.each([
   ['Cloud', { cloudSaleId: 'cloud-sale-d08' }],
   ['deterministic', { id: `txn_cloud_sale_${order.id}` }],
   ['attempt', { checkout_attempt_id: 'attempt-d08' }],
