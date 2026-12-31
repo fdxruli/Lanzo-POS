@@ -240,6 +240,9 @@ jobs:
 
       - name: Build BASE validation artifacts
         working-directory: subject
+        env:
+          VITE_SUPABASE_URL: https://qa.invalid
+          VITE_SUPABASE_PUBLISHABLE_KEY: synthetic-qa
         run: |
           npm run build
           npm run build:store
@@ -328,6 +331,9 @@ jobs:
 
       - name: Build CANDIDATE validation artifacts
         working-directory: subject
+        env:
+          VITE_SUPABASE_URL: https://qa.invalid
+          VITE_SUPABASE_PUBLISHABLE_KEY: synthetic-qa
         run: |
           npm run build
           npm run build:store

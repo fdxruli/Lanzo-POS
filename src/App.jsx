@@ -101,19 +101,23 @@ const lazyRetry = (importFn, componentName = 'Component') => (
 
 function SupplierCatalogRouteGate() {
   const [online, setOnline] = useState(typeof navigator === 'undefined' || navigator.onLine !== false);
-  const [route, setRoute] = useState({ status: 'loading', Component: null, moduleLoadStartedAt: 0 });
+  const [route, setRoute] = useState({ status: 'loading', Component: null, moduleLoadStartedAt: 0, moduleAssetUrls: [] });
   const loadToken = useRef(0);
   const loadModule = useCallback(async () => {
     const token = ++loadToken.current;
     const moduleLoadStartedAt = globalThis.performance?.now?.() ?? 0;
-    setRoute({ status: 'loading', Component: null, moduleLoadStartedAt });
+    const existingPreloads = new Set(Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
+      .map((link) => link.href));
+    setRoute({ status: 'loading', Component: null, moduleLoadStartedAt, moduleAssetUrls: [] });
     try {
       const module = await loadSupplierCatalogPage();
       if (token !== loadToken.current) return;
-      setRoute({ status: 'ready', Component: module.default, moduleLoadStartedAt });
+      const moduleAssetUrls = Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
+        .map((link) => link.href).filter((href) => !existingPreloads.has(href));
+      setRoute({ status: 'ready', Component: module.default, moduleLoadStartedAt, moduleAssetUrls });
     } catch {
       if (token !== loadToken.current) return;
-      setRoute({ status: 'unavailable', Component: null, moduleLoadStartedAt });
+      setRoute({ status: 'unavailable', Component: null, moduleLoadStartedAt, moduleAssetUrls: [] });
     }
   }, []);
 
@@ -132,7 +136,7 @@ function SupplierCatalogRouteGate() {
 
   if (route.status === 'ready' && route.Component) {
     const SupplierCatalogPage = route.Component;
-    return <SupplierCatalogPage moduleLoadStartedAt={route.moduleLoadStartedAt} />;
+    return <SupplierCatalogPage moduleLoadStartedAt={route.moduleLoadStartedAt} moduleAssetUrls={route.moduleAssetUrls} />;
   }
   if (route.status === 'loading') return <PageLoader />;
   return (

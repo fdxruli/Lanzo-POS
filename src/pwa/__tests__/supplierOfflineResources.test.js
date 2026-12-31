@@ -20,6 +20,22 @@ describe('optional supplier offline resources', () => {
     ] })).toEqual([page, dependency, style]);
   });
 
+  it('excludes unrelated requests that finish after the lazy route import', () => {
+    const lateAsset = `${origin}/assets/AssistantBot-Abc123.js`;
+    expect(collectSupplierModuleAssets({ moduleUrl: page, startedAt: 10, completedAt: 20, origin, resourceEntries: [
+      { name: dependency, startTime: 11, responseEnd: 18 },
+      { name: style, startTime: 12, responseEnd: 19 },
+      { name: lateAsset, startTime: 15, responseEnd: 21 }
+    ] })).toEqual([page, dependency, style]);
+  });
+
+  it('uses only the lazy-import preload links as the bounded dependency manifest', () => {
+    expect(collectSupplierModuleAssets({ moduleUrl: page, preloadedAssetUrls: [dependency, style], resourceEntries: [
+      { name: `${origin}/assets/AssistantBot-Abc123.js`, startTime: 11, responseEnd: 12 },
+      { name: `${origin}/assets/stats.worker-Abc123.js`, startTime: 11, responseEnd: 12 }
+    ], origin })).toEqual([page, dependency, style]);
+  });
+
   it('does not trust a preparation flag when a module, dependency, style, or worker is absent from Cache Storage', async () => {
     const match = vi.fn(async (value) => value === page || value === dependency || value === style ? response() : undefined);
     const cacheStorage = { open: vi.fn(async () => ({ match })) };

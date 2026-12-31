@@ -22,6 +22,13 @@ const cleanText = (value, maxLength = SUPPLIER_IMPORT_LIMITS.maxFieldLength) => 
   return text;
 };
 
+const stableJson = (value) => {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') return `{${Object.keys(value).sort()
+    .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+  return JSON.stringify(value);
+};
+
 const sha256 = async (buffer) => {
   const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -626,6 +633,15 @@ self.addEventListener('message', (event) => {
     type: 'PROGRESS', requestId: message.requestId, jobId: message.jobId, payload: progress
   });
   Promise.resolve().then(async () => {
+    if (message.type === 'HASH_EVIDENCE_BATCH') {
+      if (!Array.isArray(message.records) || message.records.length < 1 || message.records.length > 250) {
+        throw fail('SUPPLIER_EVIDENCE_BATCH_INVALID');
+      }
+      const bytes = new TextEncoder().encode(message.records.map(stableJson).join('\n'));
+      const result = await sha256(bytes.buffer);
+      sendResult(event, 'RESULT', { digest: result });
+      return;
+    }
     if (message.type === 'ANALYZE') {
       if (activeJob) throw fail(FAILURE.WORKER_CONTEXT);
       const result = await analyzeFile(message, postProgress);

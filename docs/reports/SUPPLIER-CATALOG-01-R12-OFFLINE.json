@@ -1,0 +1,81 @@
+{
+  "cachedEvidence": {
+    "controller": true,
+    "results": [
+      {
+        "url": "/assets/r12-runtime-harness-B4pnITre.js",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/SupplierCatalogPage-PHFhyFkJ.js",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/SupplierCatalogPage-BrXdasau.css",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/supplierImport.worker-BEIprdGA.js",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/index-T2aNnHCQ.css",
+        "cache": "any-required-runtime-cache",
+        "cached": true
+      }
+    ],
+    "ready": true
+  },
+  "online": {
+    "validCount": 2,
+    "query": {
+      "barcodeMs": 2.100000001490116,
+      "nameMs": 8.600000001490116,
+      "exactCount": 1,
+      "nameCount": 1
+    }
+  },
+  "offline": {
+    "validCount": 2,
+    "query": {
+      "barcodeMs": 2.9000000059604645,
+      "nameMs": 1.5,
+      "exactCount": 1,
+      "nameCount": 1
+    }
+  },
+  "retainedAfterRestart": {
+    "barcodeMs": 3.5,
+    "nameMs": 5.100000001490116,
+    "exactCount": 1,
+    "nameCount": 1
+  },
+  "cleanProfileOffline": {
+    "beforeOffline": {
+      "controller": true,
+      "supplierAssetsCached": false,
+      "requiredCacheNames": [
+        "workbox-precache-v2-http://127.0.0.1:4182/",
+        "lanzo-admin-upgrade-bridge-v1",
+        "lanzo-admin-static-v1"
+      ]
+    },
+    "result": {
+      "pathname": "/proveedores",
+      "title": "Lanzo POS",
+      "bodyText": "Lanzo POS\n\nCentro de recuperación\n\nNo pudimos mostrar esta sección\n\nOcurrió un problema inesperado. Puedes recuperar esta sección sin reiniciar todo Lanzo POS.\n\nEstás trabajando sin conexión.\n\nReintentar sección\nVolver al inicio\n¿Necesitas ayuda?\n\nSi el problema continúa, comparte el diagnóstico con soporte.\n\nReportar problema\nCopiar diagnóstico\n\nDetalles del problema\n+",
+      "offlineLicenseExplanation": false,
+      "supplierUnavailableGate": false,
+      "pageWidth": 390,
+      "viewportWidth": 390
+    },
+    "pageErrors": [],
+    "requestFailures": []
+  },
+  "externalRequests": [],
+  "pageErrors": []
+}

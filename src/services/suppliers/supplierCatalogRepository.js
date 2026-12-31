@@ -4,12 +4,15 @@ import { db, STORES } from '../db/dexie';
 import { bindActorTransaction } from '../auth/bindActorTransaction';
 import storageManager from '../storageManager';
 import { useAppStore } from '../../store/useAppStore';
+import { createSupplierEvidenceWorkerClient } from './supplierEvidenceWorkerClient';
 import { supplierNameKey, normalizeSupplierName, dateRangesOverlap, SUPPLIER_IMPORT_LIMITS,
   getSupplierListValidityStatus, validateCalendarDateKey } from './supplierImportRules';
 import { getBusinessDateKey, isValidTimeZone } from '../../utils/businessTime';
 
 const LEASED_JOB_STATUSES = Object.freeze(['reading', 'analyzing', 'staging', 'publishing']);
 const LEASE_MS = 45_000;
+const FINAL_PUBLICATION_LEASE_MS = 120_000;
+const INTEGRITY_AUDIT_PAGE_SIZE = 200;
 const TABLES = Object.freeze({
   suppliers: STORES.SUPPLIERS,
   lists: STORES.SUPPLIER_PRICE_LISTS,
@@ -62,6 +65,102 @@ const stableJson = (value) => {
   return JSON.stringify(value);
 };
 
+const stableDigest = (value) => {
+  const hasher = sha256.create();
+  hasher.update(new TextEncoder().encode(stableJson(value)));
+  return Array.from(hasher.digest(), (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
+
+const digestEvidenceBatchOnMainThread = (records) => {
+  const hasher = sha256.create();
+  hasher.update(new TextEncoder().encode(records.map(stableJson).join('\n')));
+  return Array.from(hasher.digest(), (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
+
+const confirmedListCurrency = (list) => {
+  if (Object.prototype.hasOwnProperty.call(list || {}, 'currency')) return list.currency;
+  try { return JSON.parse(list?.mappingSignature || '{}')?.currency || null; }
+  catch { return null; }
+};
+
+const overlapEvidenceRecord = (list) => ({
+  id: list.id,
+  supplierId: list.supplierId,
+  version: list.version,
+  status: list.status,
+  currency: confirmedListCurrency(list),
+  validFrom: list.validFrom || null,
+  validTo: list.validTo || null,
+  validityConfirmed: list.validityConfirmed === true,
+  businessTimeZone: list.businessTimeZone || '',
+  fingerprint: list.fingerprint || null,
+  fileHash: list.fileHash || null
+});
+
+const publicationEvidenceDigest = ({ context, job, list, supplier, inspected, overlapping }) => stableDigest({
+  contract: 'supplier-publication-review-v1',
+  authority: {
+    tenantOpaqueId: context.tenant.opaqueId,
+    tenantDatabaseName: context.tenant.databaseName,
+    tenantGeneration: context.tenant.generation,
+    actorKey: context.actorKey,
+    actorGeneration: context.generation,
+    actorSessionId: context.sessionId,
+    actorDeviceRef: context.deviceRef
+  },
+  supplier: {
+    id: supplier.id,
+    name: supplier.name,
+    nameKey: supplier.nameKey,
+    status: supplier.status,
+    createdAt: supplier.createdAt || null
+  },
+  list: {
+    id: list.id,
+    supplierId: list.supplierId,
+    version: list.version,
+    status: list.status,
+    createdByActorKey: list.createdByActorKey,
+    fileHash: list.fileHash,
+    fingerprint: list.fingerprint,
+    currency: confirmedListCurrency(list),
+    validFrom: list.validFrom || null,
+    validTo: list.validTo || null,
+    validityConfirmed: list.validityConfirmed === true,
+    businessTimeZone: list.businessTimeZone || '',
+    mappingSignature: list.mappingSignature || null,
+    sourceRowCount: list.sourceRowCount,
+    sourceStartRow: list.sourceStartRow,
+    rowCount: list.rowCount,
+    offerCount: list.offerCount,
+    counts: list.counts,
+    evidenceRevision: list.evidenceRevision
+  },
+  job: {
+    id: job.id,
+    listId: job.listId,
+    supplierId: job.supplierId,
+    fileHash: job.fileHash,
+    headerRow: job.headerRow,
+    totalRows: job.totalRows,
+    processedRows: job.processedRows,
+    counts: job.counts,
+    preparedEvidenceDigest: job.preparedEvidenceDigest,
+    evidenceRevision: job.evidenceRevision
+  },
+  offerEvidenceDigest: inspected.evidenceDigest,
+  offerRows: inspected.rowsSeen,
+  overlaps: overlapping.map(overlapEvidenceRecord).sort((left, right) => left.id.localeCompare(right.id))
+});
+
+const readSupplierOverlaps = async (lists, list) => {
+  const overlapping = [];
+  await lists.where('[supplierId+status]').equals([list.supplierId, 'published']).each((candidate) => {
+    if (candidate.id !== list.id && dateRangesOverlap(list, candidate)) overlapping.push(candidate);
+  });
+  return overlapping;
+};
+
 const offerEvidenceRecord = (offer) => ({
   id: offer.id,
   importJobId: offer.importJobId,
@@ -92,49 +191,36 @@ const sameCounts = (left, right) => Object.keys(emptyCounts()).every((key) => (
   Number(left?.[key] || 0) === Number(right?.[key] || 0)
 ));
 
-/** Walk only this list's ordered index; never materialize a full table or offer array. */
-const inspectStagedOffers = async (offers, { id: jobId, listId, headerRow, totalRows }) => {
-  const expectedRows = Number(totalRows) - Number(headerRow);
-  if (!Number.isInteger(expectedRows) || expectedRows < 1 || expectedRows > SUPPLIER_IMPORT_LIMITS.maxRows) {
+const inspectOfferRow = (offer, { jobId, listId, headerRow, rowsSeen, counts, barcodeGroups }) => {
+  const expectedRowNumber = Number(headerRow) + rowsSeen + 1;
+  if (offer?.listId !== listId || offer.importJobId !== jobId
+    || offer.id !== `${listId}:${expectedRowNumber}`
+    || offer.rowNumber !== expectedRowNumber || offer.sourceRow !== expectedRowNumber
+    || !['valid', 'incomplete', 'invalid', 'ignored'].includes(offer.quality)) {
     throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
   }
-  const counts = emptyCounts();
-  const barcodeGroups = new Map();
-  const hasher = sha256.create();
-  const encoder = new TextEncoder();
-  let rowsSeen = 0;
-  await offers.where('[listId+rowNumber]')
-    .between([listId, Dexie.minKey], [listId, Dexie.maxKey]).each((offer) => {
-      const expectedRowNumber = Number(headerRow) + rowsSeen + 1;
-      if (offer?.listId !== listId || offer.importJobId !== jobId
-        || offer.id !== `${listId}:${expectedRowNumber}`
-        || offer.rowNumber !== expectedRowNumber || offer.sourceRow !== expectedRowNumber
-        || !['valid', 'incomplete', 'invalid', 'ignored'].includes(offer.quality)) {
-        throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
-      }
-      rowsSeen += 1;
-      counts.total += 1;
-      counts[offer.quality] += 1;
-      if (offer.barcodeState === 'valid') {
-        if (typeof offer.barcode !== 'string' || !/^\d{1,64}$/.test(offer.barcode)) {
-          throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
-        }
-        let group = barcodeGroups.get(offer.barcode);
-        if (!group) {
-          group = { count: 0, signatures: new Set(), unresolved: 0 };
-          barcodeGroups.set(offer.barcode, group);
-        }
-        group.count += 1;
-        group.signatures.add(offerConflictSignature(offer));
-        if (offer.conflictState === 'unresolved') group.unresolved += 1;
-      } else if (offer.barcode && offer.barcodeState !== 'valid') {
-        // An unverified code must not silently participate in an identity group.
-        if (!['unknown', 'absent', 'invalid'].includes(offer.barcodeState)) {
-          throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
-        }
-      }
-      hasher.update(encoder.encode(`${stableJson(offerEvidenceRecord(offer))}\n`));
-    });
+  counts.total += 1;
+  counts[offer.quality] += 1;
+  if (offer.barcodeState === 'valid') {
+    if (typeof offer.barcode !== 'string' || !/^\d{1,64}$/.test(offer.barcode)) {
+      throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
+    }
+    let group = barcodeGroups.get(offer.barcode);
+    if (!group) {
+      group = { count: 0, signatures: new Set(), unresolved: 0 };
+      barcodeGroups.set(offer.barcode, group);
+    }
+    group.count += 1;
+    group.signatures.add(offerConflictSignature(offer));
+    if (offer.conflictState === 'unresolved') group.unresolved += 1;
+  } else if (offer.barcode && offer.barcodeState !== 'valid') {
+    if (!['unknown', 'absent', 'invalid'].includes(offer.barcodeState)) {
+      throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
+    }
+  }
+};
+
+const finishOfferInspection = ({ counts, barcodeGroups, rowsSeen, expectedRows, evidenceDigest = null }) => {
   if (rowsSeen !== expectedRows) throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
   for (const group of barcodeGroups.values()) {
     if (group.count > 1) counts.duplicateRows += group.count - 1;
@@ -144,8 +230,90 @@ const inspectStagedOffers = async (offers, { id: jobId, listId, headerRow, total
       throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
     }
   }
-  const evidenceDigest = Array.from(hasher.digest(), (byte) => byte.toString(16).padStart(2, '0')).join('');
   return { counts, evidenceDigest, rowsSeen };
+};
+
+/** Worker-hash bounded pages through this list's ordered index, yielding between reads. */
+const inspectStagedOffers = async (offers, { id: jobId, listId, headerRow, totalRows }, {
+  assertCurrent = () => {},
+  renewLease = null
+} = {}) => {
+  const expectedRows = Number(totalRows) - Number(headerRow);
+  if (!Number.isInteger(expectedRows) || expectedRows < 1 || expectedRows > SUPPLIER_IMPORT_LIMITS.maxRows) {
+    throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
+  }
+  const counts = emptyCounts();
+  const barcodeGroups = new Map();
+  const hasher = sha256.create();
+  const encoder = new TextEncoder();
+  const evidenceBatchSize = 200;
+  const evidenceWorker = typeof Worker === 'function' ? createSupplierEvidenceWorkerClient() : null;
+  if (!evidenceWorker && typeof window !== 'undefined') throw supplierError('SUPPLIER_EVIDENCE_WORKER_UNAVAILABLE');
+  let rowsSeen = 0;
+  let lower = [listId, Dexie.minKey];
+  let includeLower = true;
+  let batchesSinceLeaseRenewal = 0;
+  try {
+    while (rowsSeen < expectedRows) {
+      assertCurrent();
+      const page = await offers.where('[listId+rowNumber]')
+        .between(lower, [listId, Dexie.maxKey], includeLower, true)
+        .limit(evidenceBatchSize).toArray();
+      if (!page.length) break;
+      const records = [];
+      for (const offer of page) {
+        inspectOfferRow(offer, { jobId, listId, headerRow, rowsSeen, counts, barcodeGroups });
+        rowsSeen += 1;
+        records.push(offerEvidenceRecord(offer));
+      }
+      const batchStartRow = page[0].rowNumber;
+      const batchEndRow = page[page.length - 1].rowNumber;
+      const digestValue = evidenceWorker
+        ? await evidenceWorker.hashBatch({ jobId, records })
+        : digestEvidenceBatchOnMainThread(records);
+      hasher.update(encoder.encode(`${batchStartRow}:${batchEndRow}:${digestValue}\n`));
+      lower = [listId, batchEndRow];
+      includeLower = false;
+      batchesSinceLeaseRenewal += 1;
+      assertCurrent();
+      if (renewLease && batchesSinceLeaseRenewal >= 5 && rowsSeen < expectedRows) {
+        await renewLease();
+        batchesSinceLeaseRenewal = 0;
+        assertCurrent();
+      }
+    }
+  } finally {
+    evidenceWorker?.terminate();
+  }
+  const evidenceDigest = Array.from(hasher.digest(), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return finishOfferInspection({ counts, barcodeGroups, rowsSeen, expectedRows, evidenceDigest });
+};
+
+/** Cheap synchronous validation inside the final Dexie transaction. The full evidence digest is
+ * prepared on the Worker before the transaction; this cursor binds row identity and summaries
+ * atomically while all sanctioned edits are serialized behind the same readwrite transaction. */
+const inspectStagedOfferIntegrity = async (offers, { id: jobId, listId, headerRow, totalRows }) => {
+  const expectedRows = Number(totalRows) - Number(headerRow);
+  if (!Number.isInteger(expectedRows) || expectedRows < 1 || expectedRows > SUPPLIER_IMPORT_LIMITS.maxRows) {
+    throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
+  }
+  const counts = emptyCounts();
+  const barcodeGroups = new Map();
+  let rowsSeen = 0;
+  let lower = [listId, Dexie.minKey];
+  let includeLower = true;
+  while (rowsSeen < expectedRows) {
+    const page = await offers.where('[listId+rowNumber]')
+      .between(lower, [listId, Dexie.maxKey], includeLower, true).limit(INTEGRITY_AUDIT_PAGE_SIZE).toArray();
+    if (!page.length) break;
+    for (const offer of page) {
+      inspectOfferRow(offer, { jobId, listId, headerRow, rowsSeen, counts, barcodeGroups });
+      rowsSeen += 1;
+    }
+    lower = [listId, page.at(-1).rowNumber];
+    includeLower = false;
+  }
+  return finishOfferInspection({ counts, barcodeGroups, rowsSeen, expectedRows });
 };
 
 const sanitizeMoney = (money) => {
@@ -461,7 +629,7 @@ export const startSupplierImport = async (handle, {
     const list = {
       id: listId, supplierId, version, status: 'staging', usable: false,
       filename: cleanFilename(analysis.fileName), format: analysis.format,
-      fileHash: analysis.fileHash, fingerprint, businessTimeZone,
+      fileHash: analysis.fileHash, fingerprint, businessTimeZone, currency,
       validFrom, validTo, validityConfirmed: validityConfirmed === true && Boolean(validFrom || validTo),
       importedAt, sourceRowCount: analysis.rowCount, sourceStartRow: headerRow + 1,
       rowCount: 0, offerCount: 0,
@@ -566,6 +734,18 @@ export const stageSupplierImportBatch = async (handle, {
 
 export const finishSupplierImportStaging = async (handle, { jobId, leaseOwner }) => {
   const context = handle.assertCurrent();
+  const preflightJob = await table('jobs').get(jobId);
+  handle.assertCurrent();
+  if (!preflightJob || !jobMatchesCurrentContext(preflightJob, context)
+    || preflightJob.leaseOwner !== leaseOwner || preflightJob.cancelRequested
+    || Number(preflightJob.leaseExpiresAt) <= Date.now()) {
+    throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+  }
+  const preflight = await inspectStagedOffers(table('offers'), preflightJob, {
+    assertCurrent: () => handle.assertCurrent(),
+    renewLease: () => renewSupplierImportLease(handle, { jobId, leaseOwner })
+  });
+  handle.assertCurrent();
   const current = await withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
     const job = await jobs.get(jobId);
     if (!job || !jobMatchesCurrentContext(job, context) || !['staging', 'ready'].includes(job.status)
@@ -579,7 +759,11 @@ export const finishSupplierImportStaging = async (handle, { jobId, leaseOwner })
       || list.sourceStartRow !== Number(job.headerRow) + 1) throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
     const supplier = await suppliers.get(list.supplierId);
     if (supplier?.status !== 'active') throw supplierError('SUPPLIER_NOT_AVAILABLE');
-    const inspected = await inspectStagedOffers(offers, job);
+    const inspected = await inspectStagedOfferIntegrity(offers, job);
+    if (inspected.rowsSeen !== preflight.rowsSeen || !sameCounts(inspected.counts, preflight.counts)) {
+      throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
+    }
+    inspected.evidenceDigest = preflight.evidenceDigest;
     const correctionPending = job.correctionPending === true;
     const readySnapshotMismatch = job.status === 'ready' && (!sameCounts(list.counts, inspected.counts)
       || Number(list.offerCount) !== inspected.rowsSeen || Number(list.rowCount) !== inspected.rowsSeen
@@ -614,6 +798,17 @@ export const finishSupplierImportStaging = async (handle, { jobId, leaseOwner })
 
 export const getSupplierPublicationReview = async (handle, listId) => {
   const context = handle.assertCurrent();
+  const preflightList = await table('lists').get(listId);
+  const preflightJob = preflightList ? await table('jobs').where('listId').equals(listId).first() : null;
+  handle.assertCurrent();
+  if (!preflightList || preflightList.status !== 'staging' || preflightJob?.status !== 'ready'
+    || !jobMatchesCurrentContext(preflightJob, context)
+    || Number(preflightJob.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_LIST_NOT_STAGED');
+  const preflight = await inspectStagedOffers(table('offers'), preflightJob, {
+    assertCurrent: () => handle.assertCurrent(),
+    renewLease: () => renewSupplierImportLease(handle, { jobId: preflightJob.id, leaseOwner: preflightJob.leaseOwner })
+  });
+  handle.assertCurrent();
   return withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
     const list = await lists.get(listId);
     const job = list ? await jobs.where('listId').equals(listId).first() : null;
@@ -627,7 +822,11 @@ export const getSupplierPublicationReview = async (handle, listId) => {
     }
     const supplier = await suppliers.get(list.supplierId);
     if (supplier?.status !== 'active') throw supplierError('SUPPLIER_NOT_AVAILABLE');
-    const inspected = await inspectStagedOffers(offers, job);
+    const inspected = await inspectStagedOfferIntegrity(offers, job);
+    if (inspected.rowsSeen !== preflight.rowsSeen || !sameCounts(inspected.counts, preflight.counts)) {
+      throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
+    }
+    inspected.evidenceDigest = preflight.evidenceDigest;
     if (list.supplierId !== job.supplierId || list.createdByActorKey !== job.actorKey
       || Number(job.processedRows) !== inspected.rowsSeen
       || !sameCounts(job.counts, inspected.counts) || !sameCounts(list.counts, inspected.counts)
@@ -639,13 +838,20 @@ export const getSupplierPublicationReview = async (handle, listId) => {
       || Number(list.evidenceRevision) !== Number(job.evidenceRevision)) {
       throw supplierError('SUPPLIER_PUBLICATION_EVIDENCE_CHANGED');
     }
+    const overlapping = await readSupplierOverlaps(lists, list);
+    const evidenceDigest = publicationEvidenceDigest({ context, job, list, supplier, inspected, overlapping });
+    const currentContext = handle.assertCurrent();
+    const currentJob = await jobs.get(job.id);
+    if (!currentJob || !jobMatchesCurrentContext(currentJob, currentContext)
+      || currentJob.status !== 'ready' || currentJob.leaseOwner !== job.leaseOwner || currentJob.cancelRequested
+      || Number(currentJob.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
     const leaseExpiresAt = Date.now() + LEASE_MS;
     await jobs.update(job.id, { leaseExpiresAt, updatedAt: nowIso() });
-    const overlapping = [];
-    await lists.where('[supplierId+status]').equals([list.supplierId, 'published']).each((candidate) => {
-      if (candidate.id !== listId && dateRangesOverlap(list, candidate)) overlapping.push(candidate);
-    });
-    return { list, overlapping, evidenceDigest: job.preparedEvidenceDigest,
+    const renewedJob = await jobs.get(job.id);
+    if (!renewedJob || renewedJob.leaseOwner !== job.leaseOwner
+      || Number(renewedJob.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+    handle.assertCurrent();
+    return { list, overlapping, evidenceDigest,
       evidenceRevision: job.evidenceRevision, leaseExpiresAt };
   });
 };
@@ -656,6 +862,21 @@ export const publishSupplierList = async (handle, {
 }) => {
   if (confirmation !== true) throw supplierError('SUPPLIER_PUBLICATION_CONFIRMATION_REQUIRED');
   const context = handle.assertCurrent();
+  const preflightJob = await table('jobs').get(jobId);
+  handle.assertCurrent();
+  if (!preflightJob || preflightJob.listId !== listId || preflightJob.leaseOwner !== leaseOwner
+    || preflightJob.status !== 'ready' || !jobMatchesCurrentContext(preflightJob, context)
+    || preflightJob.cancelRequested) throw supplierError('SUPPLIER_LIST_NOT_READY');
+  if (Number(preflightJob.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+  const preflight = await inspectStagedOffers(table('offers'), preflightJob, {
+    assertCurrent: () => handle.assertCurrent(),
+    renewLease: () => renewSupplierImportLease(handle, { jobId, leaseOwner })
+  });
+  handle.assertCurrent();
+  // The final atomic integrity pass can cover 20,000 rows. Extend only an unexpired
+  // lease owned by this exact actor/runtime; publication still aborts if this window ends.
+  await renewSupplierImportLease(handle, { jobId, leaseOwner, leaseDurationMs: FINAL_PUBLICATION_LEASE_MS });
+  handle.assertCurrent();
   return withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
     const list = await lists.get(listId);
     const job = await jobs.get(jobId);
@@ -672,22 +893,26 @@ export const publishSupplierList = async (handle, {
     }
     const supplier = await suppliers.get(list.supplierId);
     if (supplier?.status !== 'active') throw supplierError('SUPPLIER_NOT_AVAILABLE');
-    const inspected = await inspectStagedOffers(offers, job);
+    const inspected = await inspectStagedOfferIntegrity(offers, job);
+    if (inspected.rowsSeen !== preflight.rowsSeen || !sameCounts(inspected.counts, preflight.counts)) {
+      throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
+    }
+    inspected.evidenceDigest = preflight.evidenceDigest;
     if (!sameCounts(job.counts, inspected.counts) || !sameCounts(list.counts, inspected.counts)
       || Number(job.processedRows) !== inspected.rowsSeen
       || Number(list.offerCount) !== inspected.rowsSeen || Number(list.rowCount) !== inspected.rowsSeen) {
       throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
     }
-    if (!confirmationEvidenceDigest || confirmationEvidenceDigest !== job.preparedEvidenceDigest
-      || job.preparedEvidenceDigest !== inspected.evidenceDigest
+    if (!confirmationEvidenceDigest || job.preparedEvidenceDigest !== inspected.evidenceDigest
       || list.preparedEvidenceDigest !== inspected.evidenceDigest
       || Number(list.evidenceRevision) !== Number(job.evidenceRevision)) {
       throw supplierError('SUPPLIER_PUBLICATION_EVIDENCE_CHANGED');
     }
-    const overlaps = [];
-    await lists.where('[supplierId+status]').equals([list.supplierId, 'published']).each((candidate) => {
-      if (dateRangesOverlap(list, candidate)) overlaps.push(candidate);
-    });
+    const overlaps = await readSupplierOverlaps(lists, list);
+    const reviewedDigest = publicationEvidenceDigest({ context, job, list, supplier, inspected, overlapping: overlaps });
+    if (confirmationEvidenceDigest !== reviewedDigest) {
+      throw supplierError('SUPPLIER_PUBLICATION_EVIDENCE_CHANGED');
+    }
     if (overlaps.length && !keepSeparate && !replaceListId) throw supplierError('SUPPLIER_OVERLAP_DECISION_REQUIRED');
     if (keepSeparate && replaceListId) throw supplierError('SUPPLIER_OVERLAP_DECISION_INVALID');
     if (replaceListId && !overlaps.some((candidate) => candidate.id === replaceListId)) {
@@ -700,6 +925,31 @@ export const publishSupplierList = async (handle, {
       if (nextStatus === 'future') throw supplierError('SUPPLIER_FUTURE_LIST_CANNOT_REPLACE_CURRENT');
       if (nextStatus !== 'current') throw supplierError('SUPPLIER_REPLACEMENT_VALIDITY_NOT_CURRENT');
     }
+    const latestContext = handle.assertCurrent();
+    const latestJob = await jobs.get(jobId);
+    const latestList = await lists.get(listId);
+    const latestSupplier = await suppliers.get(list.supplierId);
+    if (!latestJob || !jobMatchesCurrentContext(latestJob, latestContext)
+      || latestJob.status !== 'ready' || latestJob.leaseOwner !== leaseOwner || latestJob.cancelRequested
+      || Number(latestJob.leaseExpiresAt) <= Date.now()) {
+      throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+    }
+    if (!latestList || latestList.status !== 'staging' || latestSupplier?.status !== 'active') {
+      throw supplierError('SUPPLIER_LIST_NOT_READY');
+    }
+    if (publicationEvidenceDigest({ context: latestContext, job: latestJob, list: latestList,
+      supplier: latestSupplier, inspected, overlapping: overlaps }) !== confirmationEvidenceDigest) {
+      throw supplierError('SUPPLIER_PUBLICATION_EVIDENCE_CHANGED');
+    }
+    // The final cursor and overlap checks may outlive the lease. Recheck authority and lease
+    // immediately before the first publication write; a later expiry still rolls back below.
+    handle.assertCurrent();
+    const commitJob = await jobs.get(jobId);
+    if (!commitJob || !jobMatchesCurrentContext(commitJob, handle.assertCurrent())
+      || commitJob.status !== 'ready' || commitJob.leaseOwner !== leaseOwner || commitJob.cancelRequested
+      || Number(commitJob.leaseExpiresAt) <= Date.now()) {
+      throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+    }
     const at = nowIso();
     if (replaceListId) await lists.update(replaceListId, { status: 'archived', archivedAt: at, updatedAt: at });
     const published = { ...list, status: 'published', publishedAt: at, updatedAt: at,
@@ -708,6 +958,8 @@ export const publishSupplierList = async (handle, {
     await lists.put(published);
     await jobs.update(jobId, { status: 'completed', phase: 'published', progress: 100,
       leaseExpiresAt: 0, completedAt: at, updatedAt: at });
+    if (Number(latestJob.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+    handle.assertCurrent();
     return published;
   });
 };
@@ -731,8 +983,10 @@ export const cancelSupplierImport = async (handle, { jobId, leaseOwner }) => {
   return cleanupStagedSupplierImport(handle, jobId);
 };
 
-export const renewSupplierImportLease = async (handle, { jobId, leaseOwner }) => {
+export const renewSupplierImportLease = async (handle, { jobId, leaseOwner, leaseDurationMs = LEASE_MS }) => {
   const context = handle.assertCurrent();
+  const extension = Number.isSafeInteger(leaseDurationMs)
+    ? Math.min(FINAL_PUBLICATION_LEASE_MS, Math.max(LEASE_MS, leaseDurationMs)) : LEASE_MS;
   return withTransaction(handle, 'rw', ['jobs'], async ({ jobs }) => {
     const job = await jobs.get(jobId);
     if (!job || !jobMatchesCurrentContext(job, context) || !['staging', 'ready'].includes(job.status)
@@ -740,7 +994,7 @@ export const renewSupplierImportLease = async (handle, { jobId, leaseOwner }) =>
       throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
     }
     const at = nowIso();
-    const leaseExpiresAt = Date.now() + LEASE_MS;
+    const leaseExpiresAt = Date.now() + extension;
     await jobs.update(jobId, { leaseExpiresAt, updatedAt: at });
     return { leaseExpiresAt, updatedAt: at };
   });

@@ -1,10 +1,37 @@
-# SUPPLIER-CATALOG-01 — R1.1
+# SUPPLIER-CATALOG-01 — R1.2
 
 ## Dictamen
 
-**NO-GO para cerrar la fundación.** Las siete correcciones auditadas pasan las regresiones locales y los recursos opcionales abren en Chromium offline. Faltan la aceptación de la superficie protegida con una sesión Pro/admin real, las pruebas responsive/accesibles indicadas y la comparación BASE/CANDIDATE del tráfico normal. El harness sintético registró long tasks de hasta 364 ms a CPU 6x; requiere seguimiento en la UI real.
+**NO-GO para cerrar la fundación.** Los escenarios UI pasan publicación y consulta local con 1.967, 10.000 y 20.000 ofertas. Sin embargo, bajo CPU 4x/6x se observan long tasks del hilo de ventana de hasta 3.174 ms (sin atribución fiable a un frame JS concreto); la condición de evitar bloqueos de interfaz no queda satisfecha. Los P95 calientes de búsqueda quedan bajo 200 ms. El tráfico anónimo de arranque/navegación BASE/CANDIDATE y el flujo Supplier Pro/admin sintético no presentan requests externos nuevos; la comparación del tráfico real de licencia/sync con una sesión autorizada queda pendiente.
 
-La rama `feat/supplier-catalog-01-local-foundation` conserva el R1 `7f6f5137` e integra `origin/main` `505a3e465bea290dc3804039bc669890b4f0bd74` (#771 Caja). El HEAD exacto y el estado de CI se reportan en PR #774 después del push.
+La rama `feat/supplier-catalog-01-local-foundation` conserva el R1.2 sobre `ba5ab7d0` e integra `origin/main` `505a3e465bea290dc3804039bc669890b4f0bd74` (#771 Caja), que es ancestro de la rama. Consultar el PR #774 para el HEAD y CI finales.
+
+## R1.2 — RED/GREEN y aceptación
+
+- **Evidencia de publicación:** RED de oferta eliminada después de READY y de corrección/cambios de lista después de revisar; GREEN rechaza conteos/evidencia obsoletos y conserva la lista anterior. El digest incluye identidad del proveedor/lista, ofertas, moneda, vigencia, zona, mapeo/revisión y snapshot de solapamientos; la decisión del operador se comprueba dentro de la transacción.
+- **Lease y autoridad:** GREEN para expiración durante el cursor de publicación, rechazo sin publicación parcial, actor generation, dueño, sesión, tenant y lease vigente. No se renueva un lease vencido ni se adopta READY desde otra autoridad.
+- **Offline:** Chromium 156 preparó JS, dependencias, estilos y Worker, cerró el contexto, reabrió el mismo perfil sin red, consultó datos durables e importó/publicó CSV mediante el Worker cacheado. La comprobación usa Cache Storage real. El reporte offline registra además RPC sintéticas normales de arranque del harness (`get_business_profile_anon`, `get_legal_policy_state`) a `qa.invalid`; no son tráfico de Proveedores.
+- **Perfil limpio sin preparar:** el Service Worker tomó control y el caché no contenía assets de Proveedores. Al entrar offline a `/proveedores` sin licencia/admin, la app cayó en la vista local de recuperación con texto de modo offline; no hubo `pageerror` ni requests fallidos. Ese perfil no tenía autoridad para atravesar `SupplierCatalogRouteGate`, así que no demuestra el mensaje específico de preparación ni que POS/Caja funcionen con una sesión autorizada; esos dos puntos quedan pendientes.
+- **Autorización/UI:** el componente React se montó con `actorRuntimeController`, política y tenant runtime reales más licencia/admin sintéticos; Pro/admin pasó y Free/Staff fueron bloqueados. Diez capturas cubren 320, 360, 390, 1024 y 1280 px, tema claro/oscuro; no se observó overflow de página y el enfoque por teclado tiene outline sólido de 3 px.
+- **Moneda/promoción:** pasan USD/€, EUR/£ como contradicciones con evidencia conservada; MXN, USD, EUR válidos y `$` contextual. La fila Farmalive `7509546039152;CREMA DENT COLGATE MFP 22 ML;18.20;N/A;N/A;17.84` es utilizable a 17.84 y conserva N/A sin inventar fechas.
+- **Importación real en React (ms):**
+
+  | CPU | Ofertas | Análisis | Staging + revisión | Publicación | P95 código/nombre | Long task máx. |
+  | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 4x | 1.967 | 1.400 | 6.105 | 3.120 | 44,7 / 44,9 | 485 |
+  | 4x | 10.000 | 2.757 | 26.969 | 9.999 | 37,1 / 46,7 | 1.916 |
+  | 4x | 20.000 | 3.918 | 53.137 | 18.423 | 65,5 / 36,3 | 2.650 |
+  | 6x | 1.967 | 947 | 8.350 | 4.093 | 156,2 / 141,1 | 686 |
+  | 6x | 10.000 | 5.001 | 48.821 | 17.339 | 147,1 / 165,0 | 2.979 |
+  | 6x | 20.000 | 4.451 | 104.658 | 28.888 | 105,6 / 104,9 | 3.174 |
+
+  Todas las búsquedas P95 medidas quedaron debajo de 200 ms. El observer informa `containerType: window` y `name: unknown`; el perfil de publicación muestra coste en callbacks Dexie/IndexedDB, política/runtime y consultas del harness. Por ello no atribuyo la tarea de análisis a un archivo sin evidencia. Los máximos y gaps de frame sí son bloqueantes para GO hasta aislar y resolver su causa. Artefacto: [SUPPLIER-CATALOG-01-R12-REACT.json](reports/SUPPLIER-CATALOG-01-R12-REACT.json).
+- **Offline y capturas:** [SUPPLIER-CATALOG-01-R12-OFFLINE.json](reports/SUPPLIER-CATALOG-01-R12-OFFLINE.json); diez PNG en `reports/SUPPLIER-CATALOG-01-R12-SCREENSHOTS/`.
+- **PWA/builds:** POS y Store compilaron limpios con las variables sintéticas de CI. El Service Worker tiene exactamente 44 URLs únicas y **6.720.461 / 6.725.000 bytes**, margen **4.539 bytes**. Ningún asset Supplier entra al precaché; `bot.worker` es el único worker de arranque. JS y CSS de `CashCloseReceiptDialog` están presentes. Store no emite assets de Proveedores. Inventario: [SUPPLIER-CATALOG-01-R12-PRECACHE.json](reports/SUPPLIER-CATALOG-01-R12-PRECACHE.json).
+- **Caja BASE/CANDIDATE:** `CajaPage.closedMovements.integration.test.jsx` pasó 26/26 en ambos worktrees con el mismo comando y carga serial. No se reprodujo regresión en los dos casos intermitentes; no se modificó lógica financiera.
+- **PR127 Global Comparison:** los dos tests históricos fallan en BASE (`505a3e46`) y CANDIDATE por el mismo assert: `verify-dry-run` encuentra 16 ocurrencias globales y espera 2. Los archivos de esos workflows/tests no cambian en esta rama. La corrección necesaria es acotar la aserción al bloque/comando del overlay probado y contar sus dos modos; requiere trabajo separado en pruebas históricas. No se tocaron workflows de liberación ni SQL.
+- **Red BASE/CANDIDATE:** builds POS con el mismo perfil sintético, Chromium aislado, arranque y navegación a `/caja`: 0 intentos externos por perfil y ninguna diferencia. El flujo React Supplier Pro/admin también registró 0 externos. El harness offline que monta el App shell registra RPC sintéticas normales de licencia/estado legal a `qa.invalid`; el tráfico de una sesión autorizada no se ejercitó. Evidencia: [SUPPLIER-CATALOG-01-R12-TRAFFIC.json](reports/SUPPLIER-CATALOG-01-R12-TRAFFIC.json).
+- **Suites locales:** suite de proveedores/PWA/layout/arquitectura focal: 93/93; suites de proveedores, DB, tenant, backup/restore/transfer y auth: 952 pasaron, 1 omitida. El comparador PR127: 29/31 tanto en BASE como CANDIDATE por los dos fallos compartidos descritos arriba.
 
 ## Contratos locales
 

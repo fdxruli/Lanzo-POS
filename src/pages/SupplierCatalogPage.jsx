@@ -129,7 +129,7 @@ function SupplierListHistory({ lists, timeZone, today, onOpen, onArchive }) {
   );
 }
 
-export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
+export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAssetUrls = null } = {}) {
   const licenseDetails = useAppStore((state) => state.licenseDetails);
   const licenseStatus = useAppStore((state) => state.licenseStatus);
   const currentDeviceRole = useAppStore((state) => state.currentDeviceRole);
@@ -163,6 +163,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
   const [importing, setImporting] = useState(false);
   const [operationBusy, setOperationBusy] = useState(false);
   const operationLockRef = useRef(false);
+  const operationBusyRef = useRef(false);
+  const publishedJobIdRef = useRef(null);
   const [prepared, setPrepared] = useState(null);
   const [stagedRows, setStagedRows] = useState([]);
   const [stagedPage, setStagedPage] = useState(0);
@@ -183,9 +185,14 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
   const withOperationLock = async (operation) => {
     if (operationLockRef.current) return false;
     operationLockRef.current = true;
+    operationBusyRef.current = true;
     setOperationBusy(true);
     try { return await operation(); }
-    finally { operationLockRef.current = false; setOperationBusy(false); }
+    finally {
+      operationLockRef.current = false;
+      operationBusyRef.current = false;
+      setOperationBusy(false);
+    }
   };
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -200,7 +207,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
     ? `${access.actorKey}:${access.sessionId}:${access.deviceRef}:${access.tenant.opaqueId}:${access.tenant.generation}:${runtimeSnapshot?.generation}:${licenseDetails?.license_key}:${licenseDetails?.valid}:${licenseStatus}:${currentDeviceRole}:${currentAdminUser?.id || currentAdminUser?.admin_user_id || ''}:${gracePeriodEnds || ''}:${appStatus}:${businessTimeZone}`
     : `blocked:${access.code}`;
 
-  const refresh = useCallback(async (supplierId = '') => {
+  const refresh = useCallback(async (supplierId = '', { skipReadyJobId = null } = {}) => {
     if (!access.allowed) return;
     const token = ++readGeneration.current;
     setLoading(true);
@@ -216,7 +223,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
       handle.assertCurrent();
       if (token !== readGeneration.current) return;
       const readyJob = nextJobs.find((job) => job.status === 'ready');
-      if (readyJob) {
+      if (readyJob && readyJob.id !== skipReadyJobId) {
         const ready = await getSupplierReadyImport(handle, readyJob.id);
         const readyList = ready?.list;
         if (readyList) {
@@ -289,7 +296,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
         await renewSupplierImportLease(handle, { jobId: prepared.jobId, leaseOwner: prepared.leaseOwner });
         handle.assertCurrent();
       } catch (caught) {
-        if (active) {
+        if (active && !operationBusyRef.current && publishedJobIdRef.current !== prepared.jobId) {
           setPrepared(null);
           setPublicationReview(null);
           setConfirmPublication(false);
@@ -313,7 +320,9 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
     let active = true;
     const inspect = async () => {
       const assetUrls = collectSupplierModuleAssets({ moduleUrl: SUPPLIER_CATALOG_MODULE_URL,
-        startedAt: moduleLoadStartedAt, resourceEntries: globalThis.performance?.getEntriesByType?.('resource') || [] });
+        preloadedAssetUrls: moduleAssetUrls,
+        startedAt: moduleLoadStartedAt,
+        resourceEntries: globalThis.performance?.getEntriesByType?.('resource') || [] });
       const result = await inspectSupplierOfflineResources({ assetUrls, workerUrl: getSupplierImportWorkerUrl() });
       if (!active) return;
       setOfflinePrepared(result.ready);
@@ -338,7 +347,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
       window.removeEventListener('online', onConnectionChange);
       window.removeEventListener('offline', onConnectionChange);
     };
-  }, [moduleLoadStartedAt]);
+  }, [moduleLoadStartedAt, moduleAssetUrls]);
 
   useEffect(() => {
     if (!access.allowed || !selectedSupplierId) { setLists([]); return; }
@@ -527,7 +536,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
       setOverlapChoice('');
       setConfirmPublication(false);
       setMessage('La preparación local terminó. Revisa los conteos, la vigencia y cualquier solapamiento antes de publicar.');
-      await refresh(supplierId);
+      await refresh(supplierId, { skipReadyJobId: jobId });
     } catch (caught) {
       if (caught?.code === 'SUPPLIER_IMPORT_CANCELLED') setMessage(ERROR_MESSAGES.SUPPLIER_IMPORT_CANCELLED);
       else setError(mapError(caught));
@@ -578,6 +587,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
         confirmationEvidenceDigest: publicationReview.evidenceDigest
       });
       handle.assertCurrent();
+      publishedJobIdRef.current = prepared.jobId;
       setPrepared(null); setPublicationReview(null); setConfirmPublication(false);
       setProgress({ phase: 'publishing', progress: 100, processedRows: published.offerCount });
       setMessage(`Versión ${published.version} publicada localmente.`);
@@ -668,7 +678,9 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0 } = {}) {
     try {
       await prepareSupplierImportWorker();
       const assetUrls = collectSupplierModuleAssets({ moduleUrl: SUPPLIER_CATALOG_MODULE_URL,
-        startedAt: moduleLoadStartedAt, resourceEntries: globalThis.performance?.getEntriesByType?.('resource') || [] });
+        preloadedAssetUrls: moduleAssetUrls,
+        startedAt: moduleLoadStartedAt,
+        resourceEntries: globalThis.performance?.getEntriesByType?.('resource') || [] });
       const result = await inspectSupplierOfflineResources({ assetUrls, workerUrl: getSupplierImportWorkerUrl() });
       setOfflinePrepared(result.ready);
       if (!result.ready) {
