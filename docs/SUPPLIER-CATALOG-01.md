@@ -60,7 +60,7 @@ Las muestras cubren 1.967 filas tanto en CSV como en XLSX, 10.000 y 20.000 filas
 ## Límites pendientes
 
 - La cobertura sintética no sustituye una prueba con un Excel real del proveedor ni un navegador móvil de capacidad limitada.
-- CI del nuevo commit se debe leer después del push. La arquitectura PWA local conserva el fallo de Caja descrito arriba.
+- CI observado para HEAD `5f85f6fe945fa7446ea4a7c73f9741d70e78ec17`: PWA update validation, POS boot in Chromium, License admin onboarding, Store Git Runtime Validation, Ecommerce Public Phase 4 Validation y HOTFIX Dexie Recovery Validation terminaron en verde. Al registrar este resultado seguían en curso PR127 Global Comparison, Shared Terminal Actor Runtime Validation, Shared Terminal Actor Scoped Storage Validation y Financial Checkout Recovery Acceptance. La arquitectura PWA local conserva el fallo de Caja descrito arriba.
 - Un job READY de un runtime anterior no se puede reanudar tras recargar la pestaña; se ofrece limpieza segura y explícita. Esto mantiene D02: otro runtime no obtiene la autoridad de publicación.
 - La importación permite publicar una versión incompleta tras revisión explícita, pero `usable=false` impide su uso comercial futuro. Conflictos se preservan como evidencia y quedan excluidos por el contrato puro de utilidad.
 - Comparador, historial analítico de variaciones, favoritos, avisos de vencimiento y PDF quedan para fases posteriores.
