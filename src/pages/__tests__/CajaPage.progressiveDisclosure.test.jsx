@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +10,17 @@ const fx = vi.hoisted(() => ({
   cashAge: { level: 'normal', label: 'Abierta hace 1 h' }
 }));
 
+vi.mock('../../services/auth/actorRuntimeController', async (importOriginal) => ({
+  ...await importOriginal(),
+  actorRuntimeController: {
+    subscribe: () => () => {},
+    getState: () => ({
+      generation: 1, status: 'granted', actorType: fx.hook?.cashActor?.isStaff ? 'staff' : 'admin',
+      actorKey: fx.hook?.cashActor?.actorKey
+    }),
+    capture: () => { throw new Error('No financial handle in navigation fixture'); }
+  }
+}));
 vi.mock('../../hooks/useCaja', () => ({ useCaja: () => fx.hook }));
 vi.mock('../../hooks/useModal', () => ({
   useModal: () => {
@@ -123,8 +135,22 @@ vi.mock('../../components/caja/sections', () => ({
   CajaLegacyCashTransition: () => null, CajaPostDowngradeReconciliationPanel: () => null,
   FinancialDiagnosticsPanel: () => null
 }));
+vi.mock('../../components/caja/sections/CajaStaffAuditPanel.jsx', () => ({
+  default: function StaffAuditPanelMock({ listCashSessionsForAudit, isReadOnly }) {
+    React.useEffect(() => { listCashSessionsForAudit(); }, [listCashSessionsForAudit]);
+    return <div data-testid="staff-audit" data-read-only={String(Boolean(isReadOnly))}>
+      <button type="button" onClick={listCashSessionsForAudit}>Actualizar</button>
+    </div>;
+  }
+}));
+vi.mock('../../components/caja/sections/CajaBusinessCashSummary.jsx', () => ({
+  default: ({ attentionSessionId }) => (
+    <div data-testid="business-summary" data-attention-session-id={attentionSessionId || ''}>
+      Efectivo del negocio
+    </div>
+  )
+}));
 
-import React from 'react';
 import CajaPage from '../CajaPage';
 
 const renderCajaPage = (initialEntry = '/caja') => render(
@@ -142,6 +168,7 @@ const makeState = ({
   aperturaPendiente: null, error: null, totalesTurno: { ventasContado: '0', abonosFiado: '0' },
   isCloudCash, isCloudCashReadOnly, networkUnavailable, stateKnown,
   isRetrying: false, reintentarVerificacion: fx.retry,
+  adminContextCurrent: true,
   cashActor: { actorKey, isStaff, responsibleName: 'Responsable A' },
   adminCashSessions: [], legacyAdminCashSessions: [], listCashSessionsForAudit: fx.audit,
   getCashSessionDetailForAudit: vi.fn(), cerrarCajaAdministrativamente: vi.fn(),
@@ -190,7 +217,7 @@ describe('CajaPage progressive disclosure', () => {
     expect(tabLabels()).toEqual(['Turno', 'Movimientos', 'Historial', 'Negocio']);
     expect(screen.queryByTestId('business-summary')).not.toBeInTheDocument();
     clickTab('Negocio');
-    expect(screen.getByTestId('business-summary')).toBeVisible();
+    expect(await screen.findByTestId('business-summary')).toBeVisible();
     expect(screen.queryByTestId('staff-audit')).not.toBeInTheDocument();
     expect(fx.audit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Auditoría de cajas'));
@@ -274,13 +301,13 @@ describe('CajaPage progressive disclosure', () => {
     expect(screen.queryByRole('tab', { name: 'Negocio' })).not.toBeInTheDocument();
   });
 
-  it('shows Negocio for a cloud Admin with business visibility and lazy-mounts content', () => {
+  it('shows Negocio for a cloud Admin with business visibility and lazy-mounts content', async () => {
     fx.business = true; fx.hook = makeState({ isCloudCash: true, actorKey: 'admin:one' });
     renderCajaPage();
     expect(tabLabels()).toEqual(['Turno', 'Movimientos', 'Historial', 'Negocio']);
     expect(screen.queryByTestId('business-summary')).not.toBeInTheDocument();
     clickTab('Negocio');
-    expect(screen.getByTestId('business-summary')).toBeVisible();
+    expect(await screen.findByTestId('business-summary')).toBeVisible();
     expect(screen.queryByTestId('staff-audit')).not.toBeInTheDocument();
     expect(fx.audit).not.toHaveBeenCalled();
   });
@@ -300,7 +327,7 @@ describe('CajaPage progressive disclosure', () => {
     await waitFor(() => {
       expect(screen.getByRole('tab', { name: 'Negocio' })).toHaveAttribute('aria-selected', 'true');
     });
-    expect(screen.getByTestId('business-summary')).toBeVisible();
+    expect(await screen.findByTestId('business-summary')).toBeVisible();
     expect(screen.getByTestId('business-summary')).toHaveAttribute('data-attention-session-id', 'cash-old');
   });
 
@@ -351,7 +378,7 @@ describe('CajaPage progressive disclosure', () => {
   it('falls back to Turno and unmounts business content on authority loss', async () => {
     fx.business = true; fx.hook = makeState({ isCloudCash: true, actorKey: 'admin:one' });
     const view = renderCajaPage(); clickTab('Negocio');
-    expect(screen.getByTestId('business-summary')).toBeVisible();
+    expect(await screen.findByTestId('business-summary')).toBeVisible();
     fx.business = false; fx.hook = makeState({ isCloudCash: true, isStaff: true, actorKey: 'staff:two' });
     view.rerender(<MemoryRouter><CajaPage /></MemoryRouter>);
     await waitFor(() => expect(screen.queryByRole('tab', { name: 'Negocio' })).not.toBeInTheDocument());

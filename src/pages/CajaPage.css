@@ -2056,3 +2056,33 @@
     width: 100%;
   }
 }
+
+.business-cash-total,
+.cash-verification {
+  display: grid;
+  min-width: 0;
+  gap: .35rem;
+  padding: 1rem;
+  border-radius: .75rem;
+  background: var(--light-background);
+  color: var(--text-dark);
+  overflow-wrap: anywhere;
+}
+.business-cash-total strong {
+  font-size: clamp(1.35rem, 5vw, 2rem);
+  font-variant-numeric: tabular-nums;
+}
+.cash-verification { grid-template-columns: auto minmax(0, 1fr); gap: .8rem; }
+.cash-verification p { margin: .25rem 0 0; }
+.cash-verification > span {
+  width: 1rem;
+  height: 1rem;
+  margin-top: .2rem;
+  border: 2px solid var(--primary-color);
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cash-verification > span { animation: cash-verification-spin 1s linear infinite; }
+}
+@keyframes cash-verification-spin { to { transform: rotate(360deg); } }

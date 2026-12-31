@@ -283,6 +283,12 @@ describe('buildCashCloseReceipt', () => {
     });
     expect(receipt.amounts.expected.label).toBe('Dato contradictorio');
     expect(receipt.amounts.expected.status).toBe('conflicting');
+    expect(receipt).toMatchObject({
+      hasContradictoryEvidence: true,
+      hasUnresolvedFinancialEvidence: true,
+      operationStatus: 'conflicting',
+      operationStatusLabel: 'Datos contradictorios; cierre no confirmado'
+    });
   });
 
   it('retains Cloud authority and cash type for a local historical copy', () => {
@@ -330,6 +336,54 @@ describe('buildCashCloseReceipt', () => {
 });
 
 describe('cash close evidence boundaries', () => {
+  it('keeps counted, difference, and next-shift conflicts unconfirmed instead of certifying an outcome', () => {
+    const countedConflict = buildCashCloseReceipt({
+      session: cloudSession({
+        expected_cash_total: '100', total_teorico_cloud: '100',
+        closing_counted_amount: '90', cash_difference: '0'
+      }),
+      source: 'history_cloud'
+    });
+    expect(countedConflict).toMatchObject({
+      hasContradictoryEvidence: true,
+      operationStatus: 'conflicting',
+      operationStatusLabel: 'Datos contradictorios; cierre no confirmado'
+    });
+    expect(countedConflict.amounts.difference).toMatchObject({ status: 'conflicting', label: 'Dato contradictorio' });
+    expect(countedConflict.amounts.difference.label).not.toContain('Caja cuadrada');
+
+    const nextFundConflict = buildCashCloseReceipt({
+      session: cloudSession({
+        expected_cash_total: '100', total_teorico_cloud: '100',
+        closing_counted_amount: '100', cash_difference: '0', next_shift_fund: '101'
+      }),
+      source: 'history_cloud'
+    });
+    expect(nextFundConflict.hasContradictoryEvidence).toBe(true);
+    expect(nextFundConflict.operationStatus).toBe('conflicting');
+    expect(nextFundConflict.amounts.difference.label).not.toContain('Caja cuadrada');
+  });
+
+  it('does not equate an evidenced zero with a missing field across snapshots', () => {
+    const receipt = buildCashCloseReceipt({
+      session: {
+        ...cloudSession(),
+        cashCloseReceiptEvidenceStatus: 'incomplete',
+        cashCloseReceiptUnresolved: true,
+        cashCloseReceiptIncompleteFields: ['counted', 'difference']
+      },
+      source: 'history_cloud'
+    });
+
+    expect(receipt).toMatchObject({
+      hasContradictoryEvidence: false,
+      hasUnresolvedFinancialEvidence: true,
+      operationStatus: 'unverified',
+      operationStatusLabel: 'Evidencia incompleta; cierre no confirmado'
+    });
+    expect(receipt.amounts.difference.label).not.toContain('Caja cuadrada');
+  });
+
   it.each(['history_cloud', 'history_local'])('refuses false balanced cash in %s', (source) => {
     const session = source === 'history_cloud'
       ? cloudSession({ expected_cash_total: '125', total_teorico_cloud: '125', closing_counted_amount: '120', cash_difference: '0' })
