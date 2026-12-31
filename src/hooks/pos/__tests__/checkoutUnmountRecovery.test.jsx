@@ -1752,7 +1752,7 @@ const createAppliedVisualReconciliation = async ({ related = null } = {}) => {
     ledgerVersion: 1, requestContractVersion: 1,
     requestPayload,
     status: 'COMPLETED', lastReceiptStatus: 'COMPLETED', projectionStatus: 'APPLIED',
-    responsePayload: { sale: { id: 'cloud-sale-d08' } },
+    responsePayload: { sale: { id: 'cloud-sale-d08' }, inventory_effects: [{ id: 'inventory-effect-d08' }] },
     firstDispatchAt: now, lastDispatchAt: now, dispatchAttemptCount: 1,
     originActorKey: actor.actorKey, originActorId: actor.actorId, originActorType: actor.actorType,
     originActorGeneration: actor.generation, originActorSessionId: actor.sessionId,
@@ -1770,7 +1770,11 @@ const createAppliedVisualReconciliation = async ({ related = null } = {}) => {
   const committedSale = {
     ...order, status: 'closed', isLockedForCheckout: true, checkoutAttemptId: attemptId,
     sourceMode: 'cloud_committed', cloudSalesSyncStatus: 'synced', cloudSaleId: 'cloud-sale-d08',
-    payments: [{ amount: 20 }]
+    items: [{ id: 'line-d08', productId: 'product-d08', product_id: 'product-d08', variantId: 'variant-d08', batchId: 'batch-d08',
+      quantity: 1, price: 20, discountAmount: 0, taxAmount: 0, lineSubtotal: 20, lineTotal: 20, line_total: 20,
+      batchesUsed: [{ batchId: 'batch-d08', quantity: 1 }], inventoryReservation: { id: 'reservation-d08' } }],
+    payments: [{ amount: 20, method: 'cash', cashMovementId: 'cash-d08' }],
+    inventoryEffectStatus: 'applied'
   };
   const log = { id: 'log-d08', saleId: order.id, type: 'CLOUD_SALE', status: 'COMPLETED',
     sourceMode: 'cloud_committed', cloudSaleId: 'cloud-sale-d08' };
@@ -1806,6 +1810,10 @@ const appliedReconciliationStoreSnapshot = async () => {
 it.each([
   ['pending linked attempt', { id: 'related-pending', status: 'PENDING_RECEIPT',
     requestPayload: { sale: { local_sale_id: order.id } } }],
+  ['root saleId alias', { id: 'related-root-sale-id', saleId: order.id }],
+  ['root orderId alias', { id: 'related-root-order-id', orderId: order.id }],
+  ['root localSaleId alias', { id: 'related-root-local-sale-id', localSaleId: order.id }],
+  ['root local_sale_id alias', { id: 'related-root-local-sale-id-snake', local_sale_id: order.id }],
   ['incomplete alias without operation type', { id: 'related-alias', status: 'PENDING_RECEIPT',
     canonicalRequest: { sale: { localSaleId: order.id } } }],
   ['incomplete checkout binding', { id: 'related-binding', status: 'BLOCKED', checkoutBinding: { orderId: order.id } }],
@@ -1972,6 +1980,65 @@ it('D08.1 ignores a nonfinancial sale metadata update before final proof', async
   expect((await db.sales.get(order.id)).updatedAt).toBe('2031-01-01T00:00:00.000Z');
 });
 
+it.each([
+  ['projected product identity', sale => ({ items: [{ ...sale.items[0], product_id: 'different-product' }] })],
+  ['quantity', sale => ({ items: [{ ...sale.items[0], quantity: 2 }] })],
+  ['lot assignment', sale => ({ items: [{ ...sale.items[0], batchId: 'different-batch' }] })],
+  ['projected line amount', sale => ({ items: [{ ...sale.items[0], line_total: 19 }] })],
+  ['payment', sale => ({ payments: [{ ...sale.payments[0], amount: 19 }] })],
+  ['inventory effect status', () => ({ inventoryEffectStatus: 'pending' })],
+  ['inventory assignment reference', sale => ({ items: [{ ...sale.items[0], inventoryReservation: { id: 'different-reservation' } }] })]
+])('D08.3 retains protection when %s changes between proof reads', async (_label, mutate) => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let durableBeforeFinalReconciliation;
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.SALES).update(order.id, mutate(fixture.committedSale));
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(changed).toBe(true);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+  expect(await db.intents.toArray()).toEqual([fixture.linkedIntent]);
+  expect(await db.transaction_log.toArray()).toEqual([fixture.log]);
+  expect(await db.table(STORES.MOVIMIENTOS_CAJA).toArray()).toEqual([fixture.cashMovement]);
+  expect(await db.inventory_events.count()).toBe(0);
+});
+
+it('D08.3 retains protection when the receipt inventory effect reference changes', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let durableBeforeFinalReconciliation;
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.FINANCIAL_INTENTS).update(fixture.linkedIntent.id, {
+        responsePayload: { ...fixture.linkedIntent.responsePayload,
+          inventory_effects: [{ id: 'different-inventory-effect' }] }
+      });
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(changed).toBe(true);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+  expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
+  expect(await db.transaction_log.toArray()).toEqual([fixture.log]);
+  expect(await db.table(STORES.MOVIMIENTOS_CAJA).toArray()).toEqual([fixture.cashMovement]);
+  expect(await db.inventory_events.count()).toBe(0);
+});
+
 it('D08 excludes only a cryptographically verified ABORTED intent and ignores another order', async () => {
   const actor = actorRuntimeController.capture('pos');
   const abortRequest = { sale: { local_sale_id: order.id }, items: [], payments: [] };
@@ -2006,8 +2073,9 @@ it('D08 excludes only a cryptographically verified ABORTED intent and ignores an
   expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
 });
 
-it.each(['matching', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read failure', 'refresh failure',
-  'missing log', 'key', 'actor', 'hash', 'hash race', 'attempt race', 'slow', 'revoked', 'tenant', 'alias', 'actor race', 'tenant race', 'canonical', 'historical', 'missing attempt'])(
+it.each(['matching', 'matching inventory', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read failure', 'refresh failure',
+  'missing log', 'key', 'actor', 'hash', 'hash race', 'attempt race', 'slow', 'revoked', 'tenant', 'alias', 'actor race', 'tenant race', 'canonical', 'historical', 'missing attempt',
+  'related-root-manual', 'related-root-auto'])(
   'S3 reconciles APPLIED locally with %s and never re-enters FIN01', async scenario => {
     const actor = actorRuntimeController.capture('pos');
     const originalTenant = tenantState.current;
@@ -2033,12 +2101,18 @@ it.each(['matching', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read fail
     }
     const sale = { ...order, status: 'closed', sourceMode: 'cloud_committed', cloudSalesSyncStatus: 'synced',
       cloudSaleId: scenario === 'mismatch' ? 'other' : 'cloud', payments: [{amount: 20}] };
+    if (scenario === 'matching inventory') Object.assign(sale, {
+      inventoryEffectStatus: 'applied', items: [{ id: 'line-proven', productId: 'product-proven', quantity: 1, price: 20 }]
+    });
     if (scenario !== 'missing attempt') sale.checkoutAttemptId = 'original';
     const field = { key: 'checkoutFinancialIdempotencyKey', actor: 'checkoutActorKey',
       hash: 'checkoutDirectReviewHashV1', alias: 'localCheckoutAttemptId' }[scenario];
     if (field) sale[field] = 'other';
     await db.sales.put(sale);
     await db.intents.put(intent);
+    const relatedRootIntent = scenario.startsWith('related-root')
+      ? { id: 'related-root-intent', saleId: order.id, status: 'PENDING_RECEIPT' } : null;
+    if (relatedRootIntent) await db.intents.put(relatedRootIntent);
     if (scenario !== 'missing log') await db.transaction_log.put({ id: 'log', saleId: order.id, status: 'COMPLETED',
       type: 'CLOUD_SALE', sourceMode: 'cloud_committed', cloudSaleId: sale.cloudSaleId });
     const other = { ...order, id: 'independent', isSaved: false,
@@ -2056,6 +2130,11 @@ it.each(['matching', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read fail
       if (['refresh failure', 'revoked', 'tenant'].includes(scenario)) throw new Error('inventory unavailable');
     });
     const hook = mount(undefined, { refreshOutOfStock });
+    let recoveredInventoryRefresh;
+    if (scenario === 'matching inventory') {
+      const cashier = await import('../../../services/salesCloud/salesCloudCashierService');
+      recoveredInventoryRefresh = vi.spyOn(cashier, 'refreshRecoveredCloudInventory').mockResolvedValue(true);
+    }
     if (scenario === 'read failure') vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('storage'));
     if (scenario.endsWith('race')) {
       const read = db.transaction.bind(db);
@@ -2071,7 +2150,7 @@ it.each(['matching', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read fail
     }
     let result;
     await act(async () => {
-      if (scenario.startsWith('auto')) {
+      if (scenario.startsWith('auto') || scenario === 'related-root-auto') {
         result = (await hook.result.current.recoverInterruptedCheckouts({ reason: 'restore' })).results.at(-1);
       } else {
         const task = hook.result.current.handleInitiateCheckout();
@@ -2092,10 +2171,19 @@ it.each(['matching', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read fail
     expect(useActiveOrders.getState().activeOrders.get(other.id)).toEqual(other);
     if (['actor race', 'tenant race'].includes(scenario)) expect(messages).toHaveLength(0);
     if (['revoked', 'tenant'].includes(scenario)) expect(messages).toHaveLength(1);
-    const success = ['matching', 'refresh failure', 'auto', 'auto unparked', 'unparked', 'slow', 'revoked', 'tenant', 'historical'].includes(scenario);
-    if (!['revoked', 'tenant'].includes(scenario) && !scenario.endsWith('race')) expect(result.code).toBe(success ? 'CHECKOUT_RECOVERED_COMMITTED' : field || ['mismatch', 'canonical'].includes(scenario)
+    const success = ['matching', 'matching inventory', 'refresh failure', 'auto', 'auto unparked', 'unparked', 'slow', 'revoked', 'tenant', 'historical'].includes(scenario);
+    if (!['revoked', 'tenant'].includes(scenario) && !scenario.endsWith('race') && !scenario.startsWith('related-root')) expect(result.code).toBe(success ? 'CHECKOUT_RECOVERED_COMMITTED' : field || ['mismatch', 'canonical'].includes(scenario)
       ? 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED' : 'CHECKOUT_VIEW_PENDING');
     if (success) expect(messages[0].message).toContain('Venta confirmada · Folio no disponible');
+    if (scenario === 'matching inventory') {
+      await vi.waitFor(() => expect(recoveredInventoryRefresh).toHaveBeenCalledTimes(1));
+      expect(recoveredInventoryRefresh.mock.calls[0][0]).toEqual(['product-proven']);
+      expect(recoveredInventoryRefresh.mock.calls[0][1]).toMatchObject({
+        actorKey: actor.actorKey, deviceRef: actor.deviceRef, tenant: actor.tenant
+      });
+      expect(refreshOutOfStock).toHaveBeenCalledTimes(1);
+      recoveredInventoryRefresh.mockRestore();
+    }
     if (scenario === 'refresh failure') expect(messages.at(-1).message).toContain('inventario pendiente');
     if (!field && !['revoked', 'tenant', 'mismatch', 'canonical'].includes(scenario) && !scenario.endsWith('race')) expect(result.message).not.toContain('no coinciden');
     // A real actor handoff hides the original operator's parked reviews.
@@ -2105,7 +2193,9 @@ it.each(['matching', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read fail
     useActiveOrders.setState({ removeOrder: remove.getMockImplementation() });
     expect(recoveryHarness.calls).toHaveLength(0);
     expect(hook.modal.openModal).not.toHaveBeenCalled();
-    expect(await db.intents.toArray()).toEqual([intent]);
+    expect((await db.intents.toArray()).map(row => row.id).sort()).toEqual(relatedRootIntent
+      ? ['intent', 'related-root-intent'].sort() : ['intent']);
+    if (relatedRootIntent) expect(result?.success).not.toBe(true);
     expect(await db.sales.get(order.id)).toEqual(sale);
     expect(await db.transaction_log.count()).toBe(scenario === 'missing log' ? 0 : 1);
     expect(await db.inventory_events.count()).toBe(0);

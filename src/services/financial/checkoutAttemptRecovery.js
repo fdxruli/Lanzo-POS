@@ -20,6 +20,7 @@ const CLOUD_SALE_OPERATION_PREFIX = Object.freeze({
   'sale.credit': 'sales.cloud_credit'
 });
 const CLOUD_SALE_PREFIXES = Object.values(CLOUD_SALE_OPERATION_PREFIX);
+const CHECKOUT_SALE_REFERENCE_FIELDS = 'saleId sale_id orderId order_id localSaleId local_sale_id'.split(' ');
 const RELEASE_MISMATCH = 'release_mismatch';
 const CHECKOUT_PROJECTION_STATUSES = ['PENDING', 'NOT_REQUIRED'];
 
@@ -404,6 +405,12 @@ export const checkoutDispatchSaleIds = intent => [...new Set(
     .flatMap(sale => [sale?.local_sale_id, sale?.localSaleId, sale?.id]).filter(present)
 )];
 
+const checkoutSaleReferenceIds = intent => [...new Set([
+  ...CHECKOUT_SALE_REFERENCE_FIELDS.map(field => intent?.[field]),
+  ...[intent?.requestPayload?.sale, intent?.canonicalRequest?.sale, intent?.responsePayload?.sale]
+    .flatMap(sale => [...CHECKOUT_SALE_REFERENCE_FIELDS, 'id'].map(field => sale?.[field]))
+].filter(present))];
+
 const isDispatchTime = value => present(value) && Number.isFinite(Date.parse(value))
   && new Date(value).toISOString() === value;
 export const hasSingleCheckoutDispatch = row => row.dispatchAttemptCount === 1
@@ -442,8 +449,7 @@ const matchesCheckoutKey = (row, id, attempt) => {
   return deviceKey === base || (deviceKey.startsWith(base + ':') && present(deviceKey.slice(base.length + 1)));
 };
 
-const referencesSale = (intent, orderId) => checkoutDispatchSaleIds(intent).includes(orderId)
-  || intent.responsePayload?.sale?.id === orderId
+const referencesSale = (intent, orderId) => checkoutSaleReferenceIds(intent).includes(orderId)
   || CLOUD_SALE_PREFIXES.some(prefix => {
     const key = prefix + ':' + orderId;
     return intent.idempotencyKey === key || intent.idempotencyKey?.startsWith?.(key + ':');
@@ -490,6 +496,7 @@ export const verifyCheckoutAbort = async (row, orderId, owner, expectedKey) => {
   let actorKey;
   try { actorKey = createActorKey(originActorType, originActorId); } catch { return false; }
   if (!hasReleaseFields(row) || requestPayload.sale.local_sale_id !== orderId
+      || checkoutSaleReferenceIds(row).some(reference => reference !== orderId)
       || actorKey !== originActorKey
       || !idempotencyKey.startsWith(CLOUD_SALE_KEY_PREFIX)
       || idempotencyKey.endsWith(':') || idempotencyKey.split(ATTEMPT_KEY_SEPARATOR).length > 2

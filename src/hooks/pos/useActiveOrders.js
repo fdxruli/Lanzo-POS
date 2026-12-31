@@ -66,7 +66,30 @@ const CHECKOUT_SALE_PROOF_FIELDS = [
   'id', 'status', 'sourceMode', 'cloudSalesSyncStatus', 'cloudSaleId',
   'checkoutAttemptId', 'localCheckoutAttemptId', 'payments', 'total', 'subtotal', 'subTotal',
   'tax', 'taxes', 'taxTotal', 'discount', 'discounts', 'discountTotal', 'currency',
-  'folio', 'posFolio', 'cloudFolio'
+  'folio', 'posFolio', 'cloudFolio', 'effectsStatus', 'inventoryEffectStatus', 'inventory_effect_status',
+  'inventoryReversalStatus', 'inventory_reversal_status', 'cashEffectStatus', 'cash_effect_status',
+  'cashMovementId', 'cash_movement_id', 'cashSessionId', 'cash_session_id',
+  'creditEffectStatus', 'credit_effect_status', 'customerLedgerId', 'creditLedgerChargeId', 'creditLedgerPaymentId',
+  'creditCustomerDebtBefore', 'creditCustomerDebtAfter'
+];
+
+const CHECKOUT_SALE_ITEM_PROOF_FIELDS = [
+  'id', 'lineId', 'line_id', 'cartLineId', 'cart_line_id', 'productId', 'product_id', 'parentId',
+  'variantId', 'variant_id', 'size', 'talla', 'color', 'colorName', 'attributes',
+  'variantAttributes', 'variant_attributes', 'batchId', 'batch_id', 'batchSku', 'batch_sku',
+  'batchExpiryDate', 'batch_expiry_date', 'batchesUsed', 'batches_used', 'stockSource', 'stock_source',
+  'inventoryReservation', 'inventory_reservation', 'stockDeducted', 'stock_deducted',
+  'selectedModifiers', 'selected_modifiers', 'quantity', 'qty', 'price', 'unitPrice', 'unit_price',
+  'cost', 'unitCost', 'unit_cost', 'inventoryCostTotal', 'costCapturedAtSale',
+  'inventory_cost_total', 'cost_captured_at_sale', 'lineTotal', 'line_total', 'lineSubtotal', 'line_subtotal',
+  'subtotal', 'total', 'exactTotal', 'exact_total', 'discountAmount', 'discount_amount', 'discount',
+  'discountReason', 'discount_reason', 'tax', 'taxAmount', 'tax_amount'
+];
+
+const CHECKOUT_SALE_ITEM_METADATA_PROOF_FIELDS = [
+  'parentId', 'lineId', 'cartLineId', 'batchesUsed', 'batches_used', 'stockDeducted',
+  'inventoryReservation', 'inventory_reservation', 'discount', 'discountReason', 'discount_reason',
+  'stockSource', 'stock_source', 'selectedModifiers', 'selected_modifiers'
 ];
 
 const CHECKOUT_LOG_PROOF_FIELDS = [
@@ -91,6 +114,21 @@ const selectCheckoutProofFields = (row, fields) => {
   return selected;
 };
 
+const checkoutSaleProofSnapshot = sale => {
+  const snapshot = selectCheckoutProofFields(sale, CHECKOUT_SALE_PROOF_FIELDS);
+  if (Object.prototype.hasOwnProperty.call(sale || {}, 'items')) {
+    snapshot.items = Array.isArray(sale.items) ? sale.items.map(item => {
+      const line = selectCheckoutProofFields(item, CHECKOUT_SALE_ITEM_PROOF_FIELDS);
+      if (Object.prototype.hasOwnProperty.call(item || {}, 'metadata')) {
+        line.metadata = item.metadata && typeof item.metadata === 'object'
+          ? selectCheckoutProofFields(item.metadata, CHECKOUT_SALE_ITEM_METADATA_PROOF_FIELDS) : item.metadata;
+      }
+      return line;
+    }) : sale.items;
+  }
+  return snapshot;
+};
+
 const checkoutIntentProofSnapshot = intent => ({
   financial: selectCheckoutProofFields(intent, CHECKOUT_INTENT_PROOF_FIELDS),
   identities: [
@@ -104,7 +142,7 @@ const checkoutIntentProofSnapshot = intent => ({
 });
 
 const appliedCheckoutProofSnapshot = ({ sale, logs, intent }) => ({
-  sale: selectCheckoutProofFields(sale, CHECKOUT_SALE_PROOF_FIELDS),
+  sale: checkoutSaleProofSnapshot(sale),
   logs: (logs || []).map(log => ({
     proof: selectCheckoutProofFields(log, CHECKOUT_LOG_PROOF_FIELDS),
     identity: selectCheckoutProofFields(log, CHECKOUT_PROOF_IDENTITY_FIELDS)
