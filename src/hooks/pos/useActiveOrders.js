@@ -1109,8 +1109,26 @@ export const useActiveOrders = create(
       };
       if (!current() || !intentId) return result('stale');
       const tables = [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS].map(name => db.table(name));
-      const relatedLog = log => log?.type === 'CLOUD_SALE' && log.status === 'COMPLETED'
-        && CHECKOUT_SALE_REFERENCE_FIELDS.some(field => log[field] === orderId);
+      const deterministicLogId = `txn_cloud_sale_${orderId}`;
+      // A matching reference selects evidence, even on an incomplete row.
+      // Only hasCommittedCheckoutReceipt can establish the local/Cloud pair.
+      const readAppliedProof = async () => {
+        const sale = await tables[0].get(orderId);
+        const intent = await tables[2].get(intentId);
+        const cloudId = intent?.responsePayload?.sale?.id;
+        const relatedReference = row => row && (
+          CHECKOUT_SALE_REFERENCE_FIELDS.some(field => row[field] === orderId)
+          || [row.cloudSaleId, row.cloud_sale_id, row.responseSaleId].some(id =>
+            id && (id === cloudId || id === sale?.cloudSaleId))
+          || CHECKOUT_ATTEMPT_FIELDS.some(field => row[field] === attempt)
+          || CHECKOUT_INTENT_FIELDS.some(field => row[field] === intentId)
+          || (key && CHECKOUT_KEY_FIELDS.some(field => row[field] === key))
+        );
+        const logs = await tables[1].filter(log => log.id === deterministicLogId
+          || ((!log.type || log.type === 'CLOUD_SALE')
+            && (relatedReference(log) || relatedReference(log.checkoutBinding)))).toArray();
+        return { sale, logs, intent };
+      };
       const validateAppliedProof = ({ sale, logs, intent }, order) => {
         const receipt = intent?.responsePayload;
         const cloud = receipt?.sale;
@@ -1123,8 +1141,9 @@ export const useActiveOrders = create(
         const rows = [...localRows, intent, intent.checkoutBinding, intent.requestPayload?.sale,
           intent.canonicalRequest?.sale, receipt, cloud].filter(Boolean);
         const conflicts = (value, ...keys) => rows.some(row => keys.some(key => ![null, undefined].includes(row[key]) && row[key] !== value));
-        if (localRows.some(row => CHECKOUT_SALE_REFERENCE_FIELDS.some(field =>
-          ![null, undefined].includes(row[field]) && row[field] !== orderId))
+        if (logs.length > 1 || logs.some(log => log.id?.startsWith?.('txn_cloud_sale_') && log.id !== deterministicLogId)
+          || localRows.some(row => CHECKOUT_SALE_REFERENCE_FIELDS.some(field =>
+            ![null, undefined].includes(row[field]) && row[field] !== orderId))
           || conflicts(orderId, 'localSaleId', 'local_sale_id', 'orderId', 'order_id')
           || conflicts(attempt, ...CHECKOUT_ATTEMPT_FIELDS)
           || conflicts(intentId, ...CHECKOUT_INTENT_FIELDS)
@@ -1149,11 +1168,7 @@ export const useActiveOrders = create(
       };
       let proof;
       try {
-        proof = await db.transaction('r', ...tables, async () => ({
-          sale: await tables[0].get(orderId),
-          logs: await tables[1].filter(relatedLog).toArray(),
-          intent: await tables[2].get(intentId)
-        }));
+        proof = await db.transaction('r', ...tables, readAppliedProof);
       } catch {
         return result(current() ? 'unreadable' : 'stale');
       }
@@ -1189,11 +1204,7 @@ export const useActiveOrders = create(
         finalOutcome = await db.transaction('rw', ...tables, async () => {
           const isStillCurrent = currentSafely;
           if (!isStillCurrent()) return result('stale');
-          const finalProof = {
-            sale: await tables[0].get(orderId),
-            logs: await tables[1].filter(relatedLog).toArray(),
-            intent: await tables[2].get(intentId)
-          };
+          const finalProof = await readAppliedProof();
           if (!isStillCurrent()) return result('stale');
           const finalOrder = get().activeOrders.get(orderId);
           const invalidFinalProof = validateAppliedProof(finalProof, finalOrder);

@@ -1850,6 +1850,43 @@ it.each(['attemptId', 'checkout_attempt_id', 'localCheckoutAttemptId', 'binding'
     expect(await appliedReconciliationStoreSnapshot()).toEqual(before);
   });
 
+it.each([
+  ['Cloud', { cloudSaleId: 'cloud-sale-d08' }],
+  ['deterministic', { id: `txn_cloud_sale_${order.id}` }],
+  ['attempt', { checkout_attempt_id: 'attempt-d08' }],
+  ['FIN01', { financialIntentId: 'intent-d08' }],
+  ['binding', { checkoutBinding: { localCheckoutAttemptId: 'attempt-d08' }, status: undefined }],
+  ['key', { idempotency_key: `sales.cloud_commit:${order.id}:device-a` }],
+  ['late', { cloud_sale_id: 'cloud-sale-d08' }],
+  ['single', null],
+  ['unrelated', {}]
+])('D08.8 checks projection log relation by %s', async (kind, patch) => {
+  const fixture = await createAppliedVisualReconciliation();
+  const insert = () => db.transaction_log.add({
+    ...fixture.log, id: 'second', saleId: 'another-order', cloudSaleId: 'another-cloud', ...patch
+  });
+  let before;
+  if (kind === 'late') {
+    const transact = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      if (!before && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+        await insert();
+        before = await appliedReconciliationStoreSnapshot();
+      }
+      return transact(...args);
+    });
+  } else {
+    if (patch) await insert();
+    before = await appliedReconciliationStoreSnapshot();
+  }
+  const valid = kind === 'single' || kind === 'unrelated';
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: valid ? 'converged' : 'mismatch' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(valid ? undefined : fixture.parked);
+  expect(useActiveOrders.getState().activeOrders.get(fixture.independentCart.id)).toEqual(fixture.independentCart);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(before);
+  expect((await db.intents.get(fixture.linkedIntent.id)).dispatchAttemptCount).toBe(1);
+});
+
 it.each(['initial', 'late', 'folio', 'creditLedgerChargeId'])('D08.6 rejects conflicting log %s', async kind => {
   const fixture = await createAppliedVisualReconciliation();
   const change = () => db.transaction_log.update(fixture.log.id, {
