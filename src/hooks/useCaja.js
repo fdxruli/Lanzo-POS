@@ -225,6 +225,11 @@ const normalizeRepositoryResult = (result = {}) => {
     : [];
   const ownSession = result.cashSession ?? result.cash_session;
   const financialState = result.financialState || result.financial_state || null;
+  const financialStatus = result.financialStatus || financialState?.status || null;
+  const stationFinancialStatus = result.stationFinancialStatus ?? result.station_financial_status ?? null;
+  const stationFinancialStatusConflict = result.stationFinancialStatusConflict === true;
+  const cashStationId = result.cashStationId || result.cash_station_id || null;
+  const stationOpenCashSession = result.stationOpenCashSession || result.station_open_cash_session || null;
   const networkUnavailable = Boolean(
     result.networkUnavailable
     || financialState?.networkUnavailable
@@ -240,7 +245,13 @@ const normalizeRepositoryResult = (result = {}) => {
     && !result.readOnly
     && !networkUnavailable
     && adminStateKnown
-    && hasCompleteBusinessCashCoverage(raw, rows, ownSession, license)
+    && hasCompleteBusinessCashCoverage(raw, rows, ownSession, license, {
+      cashStationId,
+      financialStatus: stationFinancialStatus,
+      stationStatusConflict: stationFinancialStatusConflict,
+      stationOpenCashSession,
+      actorKey: result.actor?.actorKey || result.actor?.actor_key || mode.actor?.actorKey || null
+    })
   );
 
   return {
@@ -259,12 +270,12 @@ const normalizeRepositoryResult = (result = {}) => {
     networkUnavailable,
     actor: result.actor || mode.actor,
     mode,
-    financialStatus: result.financialStatus || financialState?.status || null,
+    financialStatus,
     financialCode: result.financialCode || financialState?.code || null,
     financialState,
-    cashStationId: result.cashStationId || result.cash_station_id || null,
+    cashStationId,
     localStationKey: result.localStationKey || result.local_station_key || null,
-    stationOpenCashSession: result.stationOpenCashSession || result.station_open_cash_session || null,
+    stationOpenCashSession,
     previousShiftClose: result.previousShiftClose || result.previous_shift_close || null,
     previousShiftCloseStatus: result.previousShiftCloseStatus || result.previous_shift_close_status || null,
     adminCoverage,

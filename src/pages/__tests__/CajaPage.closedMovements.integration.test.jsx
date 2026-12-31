@@ -900,6 +900,9 @@ describe('CajaPage business navigation', () => {
       stateKnown: true,
       networkUnavailable: false,
       cashSession: ownerRow,
+      stationOpenCashSession: ownerRow,
+      financialStatus: 'OWN_SESSION_OPEN',
+      stationFinancialStatus: 'OWN_SESSION_OPEN',
       cashSessions: [ownerRow],
       adminOpenSessions: [ownerRow, staffRow],
       response: { admin_open_sessions: [ownerRow, staffRow] },
@@ -923,6 +926,81 @@ describe('CajaPage business navigation', () => {
     expect(fx.getCurrentCashSession).toHaveBeenCalled();
   });
 
+  it('keeps individual rows visible but withholds the total when the station read is newer than the administrative list', async () => {
+    const stationId = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
+    const mode = {
+      cloudEnabled: true, online: true, readOnly: false, stateKnown: false, networkUnavailable: false,
+      licenseKey: 'business-a', licenseDetails: { license_id: 'business-a' }, authority: 'cloud',
+      actor: { actorKey: 'admin:a', actorType: 'admin', isStaff: false, responsibleName: 'Propietaria' }
+    };
+    const ownerV4 = {
+      id: 'owner-station-race', status: 'open', server_version: 4, actor_key: 'admin:a',
+      cash_station_id: stationId, license_id: 'business-a', responsible_name: 'Propietaria',
+      expected_cash_total: '100.00', total_teorico_cloud: '100.00'
+    };
+    const ownerV5 = { ...ownerV4, server_version: 5, expected_cash_total: '120.00', total_teorico_cloud: '120.00' };
+    const staff = {
+      id: 'staff-station-race', status: 'open', actor_key: 'staff:qa', device_role: 'staff', staff_user_id: 'qa',
+      cash_station_id: stationId, license_id: 'business-a', responsible_name: 'Staff QA',
+      expected_cash_total: '12.00', total_teorico_cloud: '12.00', sales_total: '15.00'
+    };
+    fx.useRealCaja = true;
+    fx.cashMode = mode;
+    fx.getCurrentCashSession.mockResolvedValue({
+      success: true, readOnly: false, stateKnown: true, networkUnavailable: false,
+      financialStatus: 'OWN_SESSION_OPEN', financialState: { status: 'OWN_SESSION_OPEN', stateKnown: true },
+      stationFinancialStatus: 'OWN_SESSION_OPEN',
+      cashSession: ownerV4, stationOpenCashSession: ownerV5, cashSessions: [ownerV4],
+      adminOpenSessions: [ownerV4, staff], response: { admin_open_sessions: [ownerV4, staff] },
+      cashStationId: stationId, actor: mode.actor, mode: { ...mode, stateKnown: true },
+      totals: { ventasContado: '100.00', abonosFiado: '0' }, movements: []
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Negocio' }));
+
+    expect(await screen.findByText('Total no disponible')).toBeVisible();
+    expect(screen.getByText('Propietaria')).toBeVisible();
+    expect(screen.getByText('Staff QA')).toBeVisible();
+    expect(screen.getByText('$100.00')).toBeVisible();
+    expect(screen.getByText('$12.00')).toBeVisible();
+    expect(screen.queryByText('$112.00')).not.toBeInTheDocument();
+    expect(screen.queryByText('Sin cajas abiertas')).not.toBeInTheDocument();
+    // CajaPage keeps its existing startup and section-context reads; the pure coverage check adds no third read.
+    expect(fx.getCurrentCashSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not show an empty-business message when the station read reports an unlisted open session', async () => {
+    const stationId = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
+    const mode = {
+      cloudEnabled: true, online: true, readOnly: false, stateKnown: false, networkUnavailable: false,
+      licenseKey: 'business-a', licenseDetails: { license_id: 'business-a' }, authority: 'cloud',
+      actor: { actorKey: 'admin:a', actorType: 'admin', isStaff: false, responsibleName: 'Propietaria' }
+    };
+    const stationSession = {
+      id: 'station-only-open', status: 'open', actor_key: 'admin:a', cash_station_id: stationId,
+      license_id: 'business-a', expected_cash_total: '100.00', total_teorico_cloud: '100.00'
+    };
+    fx.useRealCaja = true;
+    fx.cashMode = mode;
+    fx.getCurrentCashSession.mockResolvedValue({
+      success: true, readOnly: false, stateKnown: true, networkUnavailable: false,
+      financialStatus: 'OWN_SESSION_OPEN', financialState: { status: 'OWN_SESSION_OPEN', stateKnown: true },
+      stationFinancialStatus: 'OWN_SESSION_OPEN',
+      cashSession: null, stationOpenCashSession: stationSession, cashSessions: [],
+      adminOpenSessions: [], response: { admin_open_sessions: [] }, cashStationId: stationId,
+      actor: mode.actor, mode: { ...mode, stateKnown: true },
+      totals: { ventasContado: '0', abonosFiado: '0' }, movements: []
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Negocio' }));
+
+    expect(await screen.findByText('Total no disponible')).toBeVisible();
+    expect(screen.queryByText('Sin cajas abiertas')).not.toBeInTheDocument();
+    expect(screen.getByText(/Información incompleta o pendiente de verificación/)).toBeVisible();
+  });
+
   it('keeps individual valid details but withholds the total when a source row is discarded', async () => {
     const stationId = 'cash_station_device_550e8400-e29b-41d4-a716-446655440000';
     const mode = {
@@ -942,7 +1020,9 @@ describe('CajaPage business navigation', () => {
     fx.cashMode = mode;
     fx.getCurrentCashSession.mockResolvedValue({
       success: true, readOnly: false, stateKnown: true, networkUnavailable: false,
-      cashSession: ownerRow, cashSessions: [ownerRow], adminOpenSessions: [ownerRow, discardedStaff],
+      cashSession: ownerRow, stationOpenCashSession: ownerRow, financialStatus: 'OWN_SESSION_OPEN',
+      stationFinancialStatus: 'OWN_SESSION_OPEN',
+      cashSessions: [ownerRow], adminOpenSessions: [ownerRow, discardedStaff],
       response: { admin_open_sessions: [ownerRow, discardedStaff] }, cashStationId: stationId,
       actor: mode.actor, mode: { ...mode, stateKnown: true }, totals: { ventasContado: '385', abonosFiado: '0' }, movements: []
     });
@@ -980,7 +1060,9 @@ describe('CajaPage business navigation', () => {
     };
     const response = (cashSession, rows) => ({
       success: true, readOnly: false, stateKnown: true, networkUnavailable: false,
-      cashSession, cashSessions: [cashSession], adminOpenSessions: rows,
+      cashSession, stationOpenCashSession: cashSession, financialStatus: 'OWN_SESSION_OPEN',
+      stationFinancialStatus: 'OWN_SESSION_OPEN',
+      cashSessions: [cashSession], adminOpenSessions: rows,
       response: { admin_open_sessions: rows }, cashStationId: stationId, actor: mode.actor,
       mode: { ...mode, stateKnown: true }, totals: { ventasContado: '385.00', abonosFiado: '0' }, movements: []
     });

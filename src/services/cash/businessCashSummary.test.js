@@ -6,6 +6,7 @@ import {
   getCashSessionStationLabel,
   hasCompleteBusinessCashCoverage,
   getUniqueOpenBusinessCashSessions,
+  isStaffCashSession,
   isOpenBusinessCashSession,
   chooseCashSessionSnapshots
 } from './businessCashSummary';
@@ -240,9 +241,34 @@ describe('administrative coverage integrity', () => {
     actor_key: 'staff:staff-1', staff_user_id: 'staff-1', device_role: 'staff',
     cash_station_id: station, license_id: 'business-a', sales_total: '15.00'
   });
-  const covered = (rows, current = null, projected = rows) => (
-    hasCompleteBusinessCashCoverage(rows, projected, current, 'business-a')
-  );
+  const covered = (rows, current = null, projected = rows, stationSession = null) => {
+    if (!stationSession) {
+      const candidates = [...(Array.isArray(rows) ? rows : []), current].filter(Boolean);
+      const administratorSnapshots = candidates.filter((candidate) => !isStaffCashSession(candidate));
+      const stationCandidates = administratorSnapshots.length > 0 ? administratorSnapshots : candidates;
+      const idFor = (candidate) => candidate?.id ?? candidate?.cash_session_id ?? null;
+      const anchor = (current && stationCandidates.some((candidate) => idFor(candidate) === idFor(current))
+        ? current : stationCandidates[0]);
+      const selectedGroup = stationCandidates.filter((candidate) => idFor(candidate) === idFor(anchor));
+      stationSession = selectedGroup.sort((left, right) => {
+        const leftStaff = isStaffCashSession(left) ? 1 : 0;
+        const rightStaff = isStaffCashSession(right) ? 1 : 0;
+        if (leftStaff !== rightStaff) return leftStaff - rightStaff;
+        const leftVersion = Number(left.server_version ?? left.serverVersion ?? -1);
+        const rightVersion = Number(right.server_version ?? right.serverVersion ?? -1);
+        return rightVersion - leftVersion;
+      })[0] || null;
+    }
+    const stationId = stationSession?.cash_station_id || stationSession?.cashStationId || station;
+    const actorKey = current?.actor_key || current?.actorKey || 'admin:owner';
+    return hasCompleteBusinessCashCoverage(rows, projected, current, 'business-a', {
+      cashStationId: stationId,
+      financialStatus: stationSession ? (actorKey === (stationSession.actor_key || stationSession.actorKey)
+        ? 'OWN_SESSION_OPEN' : 'HANDOFF_REQUIRED') : 'NO_SESSION',
+      stationOpenCashSession: stationSession,
+      actorKey
+    });
+  };
 
   it('confirms the expected cash, not sales, and deduplicates the current owner session', () => {
     expect(covered([owner, staff], owner)).toBe(true);
@@ -270,6 +296,106 @@ describe('administrative coverage integrity', () => {
     expect(covered([owner, staff], owner, [owner])).toBe(false);
     expect(covered([], null, [])).toBe(true);
     expect(covered(null, [], null)).toBe(false);
+  });
+
+  it('requires the station read to explicitly corroborate an empty administrative list', () => {
+    const stationSession = session('station-only', '100', {
+      actor_key: 'admin:owner', cash_station_id: station, license_id: 'business-a'
+    });
+    const stationEvidence = {
+      cashStationId: station,
+      financialStatus: 'OWN_SESSION_OPEN',
+      stationOpenCashSession: stationSession,
+      actorKey: 'admin:owner'
+    };
+
+    expect(hasCompleteBusinessCashCoverage([], [], null, 'business-a', stationEvidence)).toBe(false);
+    expect(hasCompleteBusinessCashCoverage([], [], null, 'business-a', {
+      cashStationId: station, financialStatus: 'NO_SESSION', stationOpenCashSession: null, actorKey: 'admin:owner'
+    })).toBe(true);
+    expect(hasCompleteBusinessCashCoverage([], [], null, 'business-a', {
+      cashStationId: station, financialStatus: null, stationOpenCashSession: null, actorKey: 'admin:owner'
+    })).toBe(false);
+  });
+
+  it('rejects contradictory aliases for the station read status', () => {
+    const stationEvidence = {
+      cashStationId: station,
+      financialStatus: 'NO_SESSION',
+      stationOpenCashSession: null,
+      stationStatusConflict: true,
+      actorKey: 'admin:owner'
+    };
+
+    expect(hasCompleteBusinessCashCoverage([], [], null, 'business-a', stationEvidence)).toBe(false);
+  });
+
+  it('does not let a newer station snapshot replace or add to the administrative total', () => {
+    const listed = { ...owner, server_version: 4, expected_cash_total: '100', total_teorico_cloud: '100' };
+    const stationSnapshot = { ...listed, server_version: 5, expected_cash_total: '120', total_teorico_cloud: '120' };
+    const evidence = {
+      cashStationId: station,
+      financialStatus: 'OWN_SESSION_OPEN',
+      stationOpenCashSession: stationSnapshot,
+      actorKey: 'admin:owner'
+    };
+
+    expect(hasCompleteBusinessCashCoverage([listed], [listed], null, 'business-a', evidence)).toBe(false);
+  });
+
+  it('accepts a station snapshot that agrees with the higher current snapshot already in the first read', () => {
+    const listed = { ...owner, server_version: 4, expected_cash_total: '100', total_teorico_cloud: '100' };
+    const current = { ...owner, server_version: 5, expected_cash_total: '120', total_teorico_cloud: '120' };
+    const evidence = {
+      cashStationId: station,
+      financialStatus: 'OWN_SESSION_OPEN',
+      stationOpenCashSession: current,
+      actorKey: 'admin:owner'
+    };
+
+    expect(hasCompleteBusinessCashCoverage([listed], [listed], current, 'business-a', evidence)).toBe(true);
+    expect(buildBusinessCashSummary([listed], current)).toMatchObject({ expectedCashTotal: '120', expectedCashStatus: 'confirmed' });
+  });
+
+  it('keeps listed sessions at other stations and rejects an explicit empty station that contradicts an open row', () => {
+    const otherStation = 'cash_station_device_650e8400-e29b-41d4-a716-446655440001';
+    const staffAtOtherStation = { ...staff, cash_station_id: otherStation };
+    expect(covered([owner, staffAtOtherStation], owner, [owner, staffAtOtherStation], owner)).toBe(true);
+
+    expect(hasCompleteBusinessCashCoverage([owner], [owner], owner, 'business-a', {
+      cashStationId: station,
+      financialStatus: 'NO_SESSION',
+      stationOpenCashSession: null,
+      actorKey: 'admin:owner'
+    })).toBe(false);
+  });
+
+  it('accepts a listed Staff session as the authenticated station session without adding it twice', () => {
+    const staffAtCurrentStation = { ...staff, cash_station_id: station };
+    const stationEvidence = {
+      cashStationId: station,
+      financialStatus: 'HANDOFF_REQUIRED',
+      stationOpenCashSession: staffAtCurrentStation,
+      actorKey: 'admin:owner'
+    };
+
+    expect(hasCompleteBusinessCashCoverage(
+      [owner, staffAtCurrentStation],
+      [owner, staffAtCurrentStation],
+      owner,
+      'business-a',
+      stationEvidence
+    )).toBe(true);
+    expect(buildBusinessCashSummary([owner, staffAtCurrentStation], owner)).toMatchObject({
+      openCount: 2,
+      expectedCashTotal: '397',
+      staffTotal: '12'
+    });
+  });
+
+  it('rejects a closed current projection that contradicts a listed open session', () => {
+    const closedCurrent = { ...owner, status: 'closed', estado: 'cerrada', server_version: 5 };
+    expect(covered([owner], closedCurrent, [owner], owner)).toBe(false);
   });
 
   it.each([

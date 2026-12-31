@@ -1505,6 +1505,10 @@ export const cashRepository = {
       const stationOpenCashSession = assertSessionForStation(stationState?.station_open_cash_session
         || stationState?.stationOpenCashSession
         || null, stationId);
+      const stationStatusAliases = [stationState?.financial_status, stationState?.financialStatus]
+        .filter((status) => status !== null && status !== undefined);
+      const stationFinancialStatus = stationStatusAliases[0] ?? null;
+      const stationFinancialStatusConflict = stationStatusAliases.some((status) => status !== stationFinancialStatus);
 
       await assertCashStationCurrent({
         mode,
@@ -1624,6 +1628,8 @@ export const cashRepository = {
           mode,
           response,
           stateKnown: true,
+          stationFinancialStatus,
+          stationFinancialStatusConflict,
           financialStatus: stationState?.financial_status || stationState?.financialStatus || null,
           financialCode: stationState?.financial_code || stationState?.financialCode || null,
           previousShiftClose,

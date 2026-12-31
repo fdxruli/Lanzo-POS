@@ -139,11 +139,18 @@ const validResult = () => ({
   stateKnown: true,
   networkUnavailable: false,
   financialStatus: 'OWN_SESSION_OPEN',
+  stationFinancialStatus: 'OWN_SESSION_OPEN',
   cashSession: cachedSession,
+  stationOpenCashSession: {
+    ...cachedSession,
+    license_id: 'license-test',
+    expected_cash_total: '100',
+    total_teorico_cloud: '100'
+  },
+  cashStationId: STATION_A,
   cashSessions: [cachedSession],
   movements: [],
   totals: { ventasContado: '0', abonosFiado: '0' },
-  cashStationId: STATION_A,
   actor: runtime.mode.actor,
   mode: { ...runtime.mode, stateKnown: true }
 });
@@ -151,6 +158,9 @@ const validResult = () => ({
 const resultForSession = (session, mode = runtime.mode) => ({
   ...validResult(),
   cashSession: session,
+  stationOpenCashSession: session,
+  financialStatus: session ? 'OWN_SESSION_OPEN' : 'NO_SESSION',
+  stationFinancialStatus: session ? 'OWN_SESSION_OPEN' : 'NO_SESSION',
   cashSessions: session ? [session] : [],
   actor: mode.actor,
   cashStationId: STATION_A,
@@ -915,7 +925,7 @@ it('rejects late administrative results across runtime generations and detects f
   let finish;
   runtime.getCurrent.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
     .mockResolvedValueOnce({ ...validResult(), response: { admin_open_sessions: [null] }, adminOpenSessions: [] })
-    .mockResolvedValueOnce({ ...validResult(), cashSession: null, response: { admin_open_sessions: [] }, adminOpenSessions: [] });
+    .mockResolvedValueOnce({ ...resultForSession(null), response: { admin_open_sessions: [] }, adminOpenSessions: [] });
   const view = renderHook(runtimeKey => useCaja({ runtimeKey }), { initialProps: 'tenant-a' });
   view.rerender('tenant-b');
   await flush();
@@ -992,6 +1002,7 @@ it('keeps current coverage and the business total when the latest snapshot is sp
     ...validResult(),
     stateKnown: true,
     cashSession: ownerV5,
+    stationOpenCashSession: ownerV5,
     adminOpenSessions: rows,
     response: { admin_open_sessions: rows },
     financialState: { stateKnown: true },
@@ -1122,6 +1133,118 @@ it('keeps an unknown-status source row from validating a partial business total'
   expect(result.current.adminCashSessions.map((row) => row.id)).toEqual([administrativeSession.id]);
 });
 
+describe('administrative station read consistency', () => {
+  const stationSession = (id, version, amount, overrides = {}) => ({
+    ...administrativeSession,
+    id,
+    status: 'open',
+    server_version: version,
+    expected_cash_total: amount,
+    total_teorico_cloud: amount,
+    ...overrides
+  });
+
+  const stationResult = ({ current, rows, station, status }) => ({
+    ...validResult(),
+    stateKnown: true,
+    cashSession: current,
+    cashSessions: current ? [current] : [],
+    adminOpenSessions: rows,
+    response: { admin_open_sessions: rows },
+    cashStationId: STATION_A,
+    stationOpenCashSession: station,
+    financialStatus: status,
+    stationFinancialStatus: status,
+    financialState: { status, stateKnown: true },
+    mode: { ...runtime.mode, stateKnown: true }
+  });
+
+  it('does not treat an empty admin list as empty when the station read identifies an open session', async () => {
+    const station = stationSession('station-only', 1, '100');
+    runtime.getCurrent.mockResolvedValueOnce(stationResult({
+      current: null, rows: [], station, status: 'OWN_SESSION_OPEN'
+    }));
+
+    const { result } = renderHook(() => useCaja({ runtimeKey: 'station-only' }));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.adminCoverage).toBe(false);
+    expect(result.current.adminCashSessions).toEqual([]);
+  });
+
+  it('withholds a stale total until a later existing read returns a coherent current snapshot', async () => {
+    const listedV4 = stationSession('station-versioned', 4, '100');
+    const stationV5 = stationSession('station-versioned', 5, '120');
+    const currentV5 = stationV5;
+    runtime.getCurrent.mockResolvedValueOnce(stationResult({
+      current: listedV4, rows: [listedV4], station: stationV5, status: 'OWN_SESSION_OPEN'
+    })).mockResolvedValueOnce(stationResult({
+      current: currentV5, rows: [listedV4], station: currentV5, status: 'OWN_SESSION_OPEN'
+    }));
+
+    const { result } = renderHook(() => useCaja({ runtimeKey: 'station-version-recovery' }));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.adminCoverage).toBe(false);
+    expect(result.current.estadoCaja).toBe('open');
+    expect(result.current.cajaActual?.id).toBe(listedV4.id);
+
+    await act(async () => result.current.sincronizarEstadoCaja({ force: true }));
+    await waitFor(() => expect(result.current.adminCoverage).toBe(true));
+    expect(result.current.estadoCaja).toBe('open');
+    expect(result.current.cajaActual).toMatchObject({ id: currentV5.id, expected_cash_total: '120' });
+  });
+
+  it('does not certify a listed open session after the current projection reports it closed', async () => {
+    const listedV4 = stationSession('station-closed', 4, '100');
+    const closedV5 = stationSession('station-closed', 5, '100', { status: 'closed', estado: 'cerrada' });
+    runtime.getCurrent.mockResolvedValueOnce(stationResult({
+      current: closedV5, rows: [listedV4], station: null, status: 'NO_SESSION'
+    }));
+
+    const { result } = renderHook(() => useCaja({ runtimeKey: 'station-closed-projection' }));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.adminCoverage).toBe(false);
+  });
+
+  it('does not infer explicit no-session evidence from a derived operational status', async () => {
+    const incomplete = {
+      ...resultForSession(null),
+      financialStatus: 'NO_SESSION',
+      stationOpenCashSession: null,
+      response: { admin_open_sessions: [] },
+      adminOpenSessions: []
+    };
+    delete incomplete.stationFinancialStatus;
+    runtime.getCurrent.mockResolvedValueOnce(incomplete);
+
+    const { result } = renderHook(() => useCaja({ runtimeKey: 'station-status-missing' }));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.aperturaPendiente.financialStatus).toBe('NO_SESSION');
+    expect(result.current.adminCoverage).toBe(false);
+  });
+
+  it('rejects contradictory aliases on the station read even when the operational status is usable', async () => {
+    const inconsistent = {
+      ...resultForSession(null),
+      financialStatus: 'NO_SESSION',
+      stationFinancialStatus: 'NO_SESSION',
+      stationFinancialStatusConflict: true,
+      stationOpenCashSession: null,
+      response: { admin_open_sessions: [] },
+      adminOpenSessions: []
+    };
+    runtime.getCurrent.mockResolvedValueOnce(inconsistent);
+
+    const { result } = renderHook(() => useCaja({ runtimeKey: 'station-status-alias-conflict' }));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.aperturaPendiente.financialStatus).toBe('NO_SESSION');
+    expect(result.current.adminCoverage).toBe(false);
+  });
+});
+
 it.each([
   ['false', { stateKnown: false }],
   ['absent', {}],
@@ -1137,6 +1260,7 @@ it.each([
   const base = {
     ...validResult(), ...statePatch,
     cashSession: owner,
+    stationOpenCashSession: owner,
     response: { admin_open_sessions: [owner, staff] },
     adminOpenSessions: [owner, staff]
   };
@@ -1167,6 +1291,7 @@ it.each([
   runtime.getCurrent.mockResolvedValueOnce({
     ...validResult(),
     stateKnown: true,
+    stationOpenCashSession: administrativeSession,
     financialState,
     response: { admin_open_sessions: [administrativeSession] },
     adminOpenSessions: [administrativeSession]

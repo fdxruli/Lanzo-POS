@@ -263,7 +263,13 @@ describe('cashRepository cloud station alignment', () => {
     });
 
     const result = await cashRepository.getCurrentCashSession({ force: true });
-    expect(result).toMatchObject({ success: true, cashStationId: STATION_A, stateKnown: true });
+    expect(result).toMatchObject({
+      success: true,
+      cashStationId: STATION_A,
+      stateKnown: true,
+      stationFinancialStatus: 'NO_SESSION',
+      stationFinancialStatusConflict: false
+    });
 
     expect(runtime.persistBinding).toHaveBeenCalledWith(expect.objectContaining({
       cashStationId: STATION_A,

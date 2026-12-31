@@ -366,8 +366,65 @@ export const chooseCashSessionSnapshots = (snapshots = [], options = {}) => (
   resolveCashSessionSnapshotGroup(Array.isArray(snapshots) ? snapshots : [], options)
 );
 
+const hasConsistentCashStationEvidence = ({
+  stationEvidence,
+  snapshotsById,
+  resolvedById,
+  currentCashSession,
+  currentSessionId,
+  actorKey,
+  licenseId
+}) => {
+  if (!stationEvidence
+    || stationEvidence.stationStatusConflict === true
+    || !isCanonicalCashStation(stationEvidence.cashStationId)) return false;
+
+  const status = stationEvidence.financialStatus;
+  const stationId = stationEvidence.cashStationId;
+  const stationSession = stationEvidence.stationOpenCashSession || null;
+
+  if (status === 'NO_SESSION') {
+    if (stationSession) return false;
+    if ([...snapshotsById.values()].some((snapshots) => snapshots.some((snapshot) => (
+      areCashStationsEquivalent(sessionStationId(snapshot), stationId)
+    )))) return false;
+    return !(currentSessionId && areCashStationsEquivalent(sessionStationId(currentCashSession), stationId));
+  }
+
+  if (status !== 'OWN_SESSION_OPEN' && status !== 'HANDOFF_REQUIRED') return false;
+  if (!stationSession || !actorKey) return false;
+
+  const stationIdentity = integrityIdentity(stationSession);
+  if (!stationIdentity.valid
+    || hasUnusableVersionEvidence(stationSession)
+    || !areCashStationsEquivalent(stationIdentity.stationId, stationId)
+    || (licenseId && stationIdentity.licenseId && stationIdentity.licenseId !== String(licenseId))
+    || (status === 'OWN_SESSION_OPEN' && stationIdentity.actorKey !== String(actorKey))
+    || (status === 'HANDOFF_REQUIRED' && stationIdentity.actorKey === String(actorKey))) return false;
+
+  const snapshots = snapshotsById.get(stationIdentity.id);
+  const resolved = resolvedById.get(stationIdentity.id);
+  if (!snapshots || !resolved) return false;
+  const resolvedIdentity = integrityIdentity(resolved);
+  if (!resolvedIdentity.valid
+    || hasIdentityContradiction(stationSession, resolved)
+    || !areCashStationsEquivalent(resolvedIdentity.stationId, stationId)) return false;
+
+  const stationExpectedCash = resolveExpectedCashAmount(stationSession);
+  const resolvedExpectedCash = resolveExpectedCashAmount(resolved);
+  return stationExpectedCash.status === 'available'
+    && resolvedExpectedCash.status === 'available'
+    && Money.toExactString(stationExpectedCash.amount) === Money.toExactString(resolvedExpectedCash.amount);
+};
+
 /** Validate the original administrative rows before the repository projection can hide a row. */
-export const hasCompleteBusinessCashCoverage = (rawSessions, projectedSessions, currentCashSession = null, licenseId = null) => {
+export const hasCompleteBusinessCashCoverage = (
+  rawSessions,
+  projectedSessions,
+  currentCashSession = null,
+  licenseId = null,
+  stationEvidence = null
+) => {
   if (!Array.isArray(rawSessions) || !Array.isArray(projectedSessions)) return false;
   if (rawSessions.length !== projectedSessions.length) return false;
   const rawIdentities = [];
@@ -406,6 +463,11 @@ export const hasCompleteBusinessCashCoverage = (rawSessions, projectedSessions, 
     if (hasExplicitIdentityConflict(currentCashSession) || hasUnusableVersionEvidence(currentCashSession)) return false;
     const currentStatus = sessionStatusEvidence(currentCashSession);
     if (!currentStatus.valid) return false;
+    if (currentStatus.status === 'closed') {
+      const currentId = canonicalSessionId(currentCashSession);
+      const listedSnapshots = currentId ? rawSnapshotsById.get(currentId) : null;
+      if (listedSnapshots?.some(isOpenBusinessCashSession)) return false;
+    }
   }
   let currentSessionId = null;
   if (isOpenBusinessCashSession(currentCashSession)) {
@@ -415,12 +477,22 @@ export const hasCompleteBusinessCashCoverage = (rawSessions, projectedSessions, 
       || (licenseId && current.licenseId && current.licenseId !== String(licenseId))) return false;
     currentSessionId = current.id;
   }
+  const resolvedById = new Map();
   for (const [id, group] of rawSnapshotsById.entries()) {
     const snapshots = currentSessionId === id ? [...group, currentCashSession] : group;
     const resolved = resolveCashSessionSnapshotGroup(snapshots);
     if (resolveExpectedCashAmount(resolved).status !== 'available') return false;
+    resolvedById.set(id, resolved);
   }
-  return true;
+  return hasConsistentCashStationEvidence({
+    stationEvidence,
+    snapshotsById: rawSnapshotsById,
+    resolvedById,
+    currentCashSession,
+    currentSessionId,
+    actorKey: stationEvidence?.actorKey,
+    licenseId
+  });
 };
 
 const conflictingCashSnapshot = (session, {
