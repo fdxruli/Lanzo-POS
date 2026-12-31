@@ -263,6 +263,18 @@ describe('ECOM.PUBLIC.PWA.1 architecture', () => {
     }
   });
 
+  itWithAdminBuild('keeps Supplier views and import worker out of startup precache', async () => {
+    const [inventory, assets] = await Promise.all([
+      precacheInventory(),
+      readdir(path.join(projectRoot, 'dist', 'assets')),
+    ]);
+    const supplierAssets = assets.filter((name) => /^(?:SupplierCatalogPage|supplierImport\.worker)-[^/]+\.(?:js|css)$/.test(name));
+    expect(supplierAssets.some((name) => /^SupplierCatalogPage-.*\.js$/.test(name))).toBe(true);
+    expect(supplierAssets.some((name) => /^SupplierCatalogPage-.*\.css$/.test(name))).toBe(true);
+    expect(supplierAssets.some((name) => /^supplierImport\.worker-.*\.js$/.test(name))).toBe(true);
+    expect(supplierAssets.every((name) => !inventory.uniqueUrls.includes(`assets/${name}`))).toBe(true);
+  });
+
   itWithAdminBuild('keeps the reviewed administrative offline precache within the legacy production envelope', async () => {
     const [inventory, manifestSource] = await Promise.all([
       precacheInventory(),

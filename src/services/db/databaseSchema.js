@@ -19,8 +19,11 @@ export const FINANCIAL_INTENT_DEXIE_VERSION = 33;
 // Pharmacy active ingredients are a distinct catalog from recipe supplies.
 export const PHARMACY_CATALOG_DEXIE_VERSION = 34;
 export const PHARMACY_LABORATORY_DEXIE_VERSION = 35;
+// Supplier offers are tenant-local purchase references, separate from menu
+// products and inventory. This is a forward-only additive schema version.
+export const SUPPLIER_CATALOG_DEXIE_VERSION = 36;
 export const CURRENT_NATIVE_DATABASE_VERSION =
-  PHARMACY_LABORATORY_DEXIE_VERSION * DEXIE_NATIVE_VERSION_MULTIPLIER;
+  SUPPLIER_CATALOG_DEXIE_VERSION * DEXIE_NATIVE_VERSION_MULTIPLIER;
 
 export const RECOVERY_STORES = Object.freeze({
   SALES_BACKUP: '__lanzo_sales_backup_v30',
@@ -258,6 +261,26 @@ export const registerCanonicalDexieExtensions = (db, stores) => {
     });
   }
 
+  if (stores.SUPPLIERS && stores.SUPPLIER_PRICE_LISTS
+    && stores.SUPPLIER_PRICE_OFFERS && stores.SUPPLIER_IMPORT_JOBS) {
+    db.version(SUPPLIER_CATALOG_DEXIE_VERSION).stores({
+      [stores.SUPPLIERS]: 'id, nameKey, status, createdAt, updatedAt',
+      [stores.SUPPLIER_PRICE_LISTS]: [
+        'id', 'supplierId', 'status', 'importedAt', 'validFrom', 'validTo',
+        'fileHash', '[supplierId+fingerprint]', '[supplierId+status]',
+        '[supplierId+importedAt]', '[supplierId+status+importedAt]'
+      ].join(', '),
+      [stores.SUPPLIER_PRICE_OFFERS]: [
+        'id', 'listId', 'barcode', 'normalizedName', 'quality', 'rowNumber',
+        '[listId+rowNumber]', '[listId+barcode]', '[listId+quality]'
+      ].join(', '),
+      [stores.SUPPLIER_IMPORT_JOBS]: [
+        'id', 'status', 'phase', 'listId', 'supplierId', 'leaseExpiresAt',
+        'updatedAt', '[status+leaseExpiresAt]'
+      ].join(', ')
+    });
+  }
+
   registeredDatabases.add(db);
   return db;
 };
@@ -329,6 +352,36 @@ export const NATIVE_CURRENT_STORE_DEFINITIONS = Object.freeze({
       index('deletedAt'),
       index('cash_session_id'),
       index('[cash_session_id+deletedAt]', ['cash_session_id', 'deletedAt'])
+    ]
+  },
+  suppliers: {
+    keyPath: 'id', autoIncrement: false,
+    indexes: [index('nameKey'), index('status'), index('createdAt'), index('updatedAt')]
+  },
+  supplier_price_lists: {
+    keyPath: 'id', autoIncrement: false,
+    indexes: [
+      index('supplierId'), index('status'), index('importedAt'), index('validFrom'), index('validTo'), index('fileHash'),
+      index('[supplierId+fingerprint]', ['supplierId', 'fingerprint']),
+      index('[supplierId+status]', ['supplierId', 'status']),
+      index('[supplierId+importedAt]', ['supplierId', 'importedAt']),
+      index('[supplierId+status+importedAt]', ['supplierId', 'status', 'importedAt'])
+    ]
+  },
+  supplier_price_offers: {
+    keyPath: 'id', autoIncrement: false,
+    indexes: [
+      index('listId'), index('barcode'), index('normalizedName'), index('quality'), index('rowNumber'),
+      index('[listId+rowNumber]', ['listId', 'rowNumber']),
+      index('[listId+barcode]', ['listId', 'barcode']),
+      index('[listId+quality]', ['listId', 'quality'])
+    ]
+  },
+  supplier_import_jobs: {
+    keyPath: 'id', autoIncrement: false,
+    indexes: [
+      index('status'), index('phase'), index('listId'), index('supplierId'), index('leaseExpiresAt'), index('updatedAt'),
+      index('[status+leaseExpiresAt]', ['status', 'leaseExpiresAt'])
     ]
   }
 });

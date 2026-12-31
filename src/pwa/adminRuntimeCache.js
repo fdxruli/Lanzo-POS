@@ -5,6 +5,7 @@ export const ADMIN_MEDIA_CACHE = 'lanzo-admin-media-v1';
 export const ADMIN_RUNTIME_CACHE_NAMES = Object.freeze([ADMIN_STATIC_CACHE, ADMIN_MEDIA_CACHE]);
 
 const HASHED_STATIC_PATH = /^\/assets\/[^/]+-[A-Za-z0-9_-]+\.(?:js|css)$/;
+const HASHED_SUPPLIER_WORKER_PATH = /^\/assets\/supplierImport\.worker-[A-Za-z0-9_-]+\.js$/;
 const HASHED_MEDIA_PATH = /^\/assets\/[^/]+-[A-Za-z0-9_-]+\.(?:woff2?|png|jpe?g|svg|webp|avif)$/;
 
 function hasPublicReferrer(request) {
@@ -24,9 +25,12 @@ function isSafeAdminAsset({ request, url, serviceWorkerOrigin }) {
 }
 
 export function isAdminStaticRequest(context) {
-  return isSafeAdminAsset(context)
-    && ['script', 'style'].includes(context.request.destination)
-    && HASHED_STATIC_PATH.test(context.url.pathname);
+  if (!isSafeAdminAsset(context)) return false;
+  if (['script', 'style'].includes(context.request.destination)) {
+    return HASHED_STATIC_PATH.test(context.url.pathname);
+  }
+  return context.request.destination === 'worker'
+    && HASHED_SUPPLIER_WORKER_PATH.test(context.url.pathname);
 }
 
 export function isAdminMediaRequest(context) {
