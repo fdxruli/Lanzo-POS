@@ -92,5 +92,32 @@ function Checkout({ session, product, walletOtherProduct, scenario = 'local' }) 
 export function mountVisualCheckout({ session, product, walletOtherProduct, scenario = 'local' }) {
   const container = document.createElement('div');
   document.body.append(container);
-  createRoot(container).render(<MemoryRouter><Checkout session={session} product={product} walletOtherProduct={walletOtherProduct} scenario={scenario} /></MemoryRouter>);
+  const root = createRoot(container);
+  globalThis.mountProjectedHistory = async id => {
+    const { default: SalesHistory } = await import('../../../src/components/dashboard/SalesHistory');
+    const { actorRuntimeController } = await import('../../../src/services/auth/actorRuntimeController');
+    const { buildSalesHistoryContextKey } = await import('../../../src/services/auth/salesPermissionPolicy');
+    const { salesRepository } = await import('../../../src/services/db/sales');
+    const { useAppStore } = await import('../../../src/store/useAppStore');
+    actorRuntimeController.capture('reports').assertCurrent('reports');
+    const sales = await salesRepository.getSalesByIds([id]);
+    const context = buildSalesHistoryContextKey({ authority: actorRuntimeController.getState(),
+      licenseKey: useAppStore.getState().licenseDetails.license_key });
+    root.render(<MemoryRouter><SalesHistory sales={sales} source={{ mode: 'local', final: false }}
+      salesHistoryContextKey={context} /></MemoryRouter>);
+  };
+  globalThis.mountGuidedPos = async dark => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.querySelector('#status').hidden = true;
+    document.querySelector('meta[name=viewport]')?.remove();
+    const meta = document.createElement('meta');
+    meta.name = 'viewport';
+    meta.content = 'width=device-width, initial-scale=1';
+    document.head.append(meta);
+    await Promise.all([import('../../../src/index.css'), import('../../../src/styles/design-tokens.css'),
+      import('../../../src/styles/buttons.css'), import('../../../src/styles/ui-modal.css')]);
+    const { default: PosPage } = await import('../../../src/pages/PosPage');
+    root.render(<MemoryRouter><PosPage /><GlobalToaster /></MemoryRouter>);
+  };
+  root.render(<MemoryRouter><Checkout session={session} product={product} walletOtherProduct={walletOtherProduct} scenario={scenario} /></MemoryRouter>);
 }

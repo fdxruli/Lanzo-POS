@@ -144,14 +144,10 @@ const stationAliasesAgree = (session = {}) => {
       && areCashStationsEquivalent(stations[0], station));
 };
 const hasExplicitIdentityConflict = (session = {}) => {
-  const status = presentAliasValues(session, ['status', 'estado']).map(normalizedSessionStatus);
-  const actor = presentAliasValues(session, ['actor_key', 'actorKey']);
   const station = sessionStationAliases(session);
-  const license = presentAliasValues(session, ['license_id', 'licenseId']);
   const role = presentAliasValues(session, ['device_role', 'deviceRole']).map((value) => value.toLowerCase());
   const explicitActorKey = session.actor_key ?? session.actorKey ?? null;
   const staffIds = presentAliasValues(session, ['staff_user_id', 'staffUserId']);
-  const closingActors = presentAliasValues(session, ['closed_by_actor_key', 'closedByActorKey']);
   const staffRoleContradiction = role.some((value) => ['staff', 'admin', 'owner'].includes(value))
     && explicitActorKey
     && role.some((value) => value === 'staff') !== String(explicitActorKey).startsWith('staff:');
@@ -164,12 +160,7 @@ const hasExplicitIdentityConflict = (session = {}) => {
     || (station.length > 0 && !stationAliasesAgree(session))
     || !aliasesAgree(session, ['license_id', 'licenseId'])
     || !aliasesAgree(session, ['device_role', 'deviceRole'], (left, right) => left.toLowerCase() === right.toLowerCase())
-    || status.length > 1 && status.some((value) => value !== status[0])
-    || actor.length > 1 && actor.some((value) => value !== actor[0])
-    || station.length > 1 && station.some((value) => !areCashStationsEquivalent(station[0], value))
-    || license.length > 1 && license.some((value) => value !== license[0])
     || staffIds.length > 1 && staffIds.some((value) => value !== staffIds[0])
-    || closingActors.length > 1 && closingActors.some((value) => value !== closingActors[0])
     || staffRoleContradiction
     || actorStaffIdContradiction;
 };

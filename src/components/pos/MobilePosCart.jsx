@@ -21,6 +21,7 @@ export default function MobilePosCart(props) {
             <div className="modal-content" style={{ borderRadius: '20px 20px 0 0', width: '100%', height: '85vh', maxWidth: '100%', padding: '0', animation: 'slideUp 0.3s ease-out', overflow: 'hidden' }} onClick={(event) => event.stopPropagation()}>
                 <div className={`mobile-pos-cart-stack${props.showRestaurantActions ? ' mobile-pos-cart-stack--restaurant' : ''}${isEcommerceDraft ? ' mobile-pos-cart-stack--ecommerce' : ''}`}>
                     <OrderSummary
+                        recovery={props.recovery}
                         checkoutPresentation={props.checkoutPresentation}
                         onOpenPayment={props.onOpenPayment}
                         onOpenSplit={props.onOpenSplit}
@@ -51,6 +52,7 @@ export default function MobilePosCart(props) {
 }
 
 MobilePosCart.propTypes = {
+    recovery: PropTypes.object,
     isOpen: PropTypes.bool.isRequired,
     checkoutPresentation: PropTypes.object,
     checkoutModalOwner: PropTypes.shape({

@@ -11,9 +11,9 @@ vi.mock('../../../services/db/dexie', async () => {
   const { default: Dexie } = await import('dexie');
   const db = new Dexie('checkout-unmount-recovery');
   db.version(1).stores({ intents: 'id,operationType', sales: 'id,status', menu: 'id', product_batches: 'id,productId',
-    transaction_log: 'id', inventory_events: 'id,[saleId+productId]', sequences: 'id', company: 'id' });
+    transaction_log: 'id', movimientos_caja: 'id,saleId', inventory_events: 'id,[saleId+productId]', sequences: 'id', company: 'id' });
   return { db, STORES: { FINANCIAL_INTENTS: 'intents', SALES: 'sales', MENU: 'menu', PRODUCT_BATCHES: 'product_batches',
-    TRANSACTION_LOG: 'transaction_log', INVENTORY_EVENTS: 'inventory_events', SEQUENCES: 'sequences', COMPANY: 'company' } };
+    TRANSACTION_LOG: 'transaction_log', MOVIMIENTOS_CAJA: 'movimientos_caja', INVENTORY_EVENTS: 'inventory_events', SEQUENCES: 'sequences', COMPANY: 'company' } };
 });
 vi.mock('../../../store/useAppStore', () => ({ useAppStore: { getState: () => ({
   licenseDetails: { valid: true }, enableMultipleOrders: true
@@ -46,7 +46,8 @@ vi.mock('../../../services/financial/financialIntentRecoveryCoordinator', async 
 });
 
 import { webcrypto } from 'node:crypto';
-import { countCommercialOrders, checkoutAttemptFields } from '../../../services/financial/checkoutAttemptRecovery';
+import { countCommercialOrders, checkoutAttemptFields, hasBoundDispatchedDirectReview, ownsDurableCheckout } from '../../../services/financial/checkoutAttemptRecovery';
+import { hasCommittedCheckoutReceipt } from '../../../services/auth/committedCheckoutLockReconciliation';
 import { financialRequestHashV1 } from '../../../services/financial/financialCanonicalV1';
 import { salesRepository } from '../../../services/db/sales';
 import { db, STORES } from '../../../services/db/dexie';
@@ -60,12 +61,12 @@ import { runTrackedActorOperationWithHandle, getActorCheckoutOwnerships, registe
 const order = { id: 'order-a', items: [{ id: 'p', quantity: 1, price: 20 }], total: 20,
   isSaved: true, createdAt: '2026-08-30T00:00:00.000Z' };
 const mount = (verifySessionIntegrity = async () => true, { hasLabFields = false, initialActiveModal = null,
-  activeOrderId = order.id, abrirCaja, asegurarCajaAbierta } = {}) => {
+  activeOrderId = order.id, refreshOutOfStock = vi.fn(), abrirCaja, asegurarCajaAbierta } = {}) => {
   const modal = { activeModal: initialActiveModal, openModal: vi.fn(), closeModal: vi.fn() };
   return { modal, ...renderHook(() => usePosCheckout({
     pos: { activeOrderId, order: order.items, verifySessionIntegrity, abrirCaja, asegurarCajaAbierta },
     posSearch: { menuVisual: [{ id: 'p', price: 20, cost: 8, stock: 10, trackStock: false,
-      ...(hasLabFields ? { requiresPrescription: true } : {}) }], refreshOutOfStock: vi.fn() }, modal,
+      ...(hasLabFields ? { requiresPrescription: true } : {}) }], refreshOutOfStock }, modal,
     mobileCart: { closeCart: vi.fn() }, prescription: { setTempPrescriptionData: vi.fn(), setPrescriptionItems: vi.fn() },
     features: { hasLabFields }, fetchActiveTablesCount: vi.fn()
   })) };
@@ -976,12 +977,6 @@ it.each(['automatic', 'manual'])(
 
   const hook = mount();
   let firstRecovery;
-  if (recoveryMode === 'manual') {
-    await act(async () => {
-      await expect(hook.result.current.handleInitiateCheckout())
-        .resolves.toMatchObject({ success: false, code: 'CHECKOUT_BLOCKED_REQUIRES_REVIEW' });
-    });
-  }
   await act(async () => {
     firstRecovery = recoveryMode === 'automatic'
       ? hook.result.current.recoverInterruptedCheckouts({ reason: 'projection-test' })
@@ -989,6 +984,13 @@ it.each(['automatic', 'manual'])(
     await Promise.resolve();
   });
   await waitFor(() => expect(coordinated).toHaveLength(1), { timeout: 2000 });
+  if (recoveryMode === 'manual') {
+    expect(hook.result.current.handleInitiateCheckout()).toBe(firstRecovery);
+    expect(hook.result.current.checking?.attemptId).toBe(lockedA.checkoutAttemptId);
+    expect((await db.sales.get(order.id)).checkoutParkedAttemptId).toBe(lockedA.checkoutAttemptId);
+    expect((await db.intents.get(intent.id)).dispatchAttemptCount).toBe(1);
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+  }
   const receipt = { sale: { id: 'remote-sale-a', folio: 'F-REMOTE-A' } };
   await db.intents.update(intent.id, { status: 'COMPLETED', lastReceiptStatus: 'COMPLETED',
     responsePayload: receipt, projectionStatus: 'PENDING' });
@@ -1191,6 +1193,9 @@ it('manual checkout verification reconciles a durable release without FIN01 or a
   await db.sales.put({ ...directOrder, status: 'open' });
   useActiveOrders.setState({ activeOrders: new Map([[directOrder.id, directOrder]]), currentOrderId: directOrder.id,
     isCurrentOrderLocked: false });
+  const notices = [];
+  const record = e => notices.push(e.detail);
+  window.addEventListener('lanzo:checkout-recovery-result', record);
   const hook = mount();
   await act(async () => { expect(await hook.result.current.handleInitiateCheckout()).toMatchObject({ success: true }); });
   const originalLoad = useActiveOrders.getState().loadOrdersFromDB;
@@ -1199,6 +1204,8 @@ it('manual checkout verification reconciles a durable release without FIN01 or a
     await expect(hook.result.current.recoverInterruptedCheckouts({ reason: 'manual-release-projection-failure' }))
       .resolves.toMatchObject({ scanned: 1, protected: 1, recoveredEditable: 0 });
   });
+  const protectedNotice = notices.at(-1);
+  expect(protectedNotice.state).toBe('protected');
   const released = await db.sales.get(directOrder.id);
   expect(released).toMatchObject({ isLockedForCheckout: false, checkoutAttemptId: null });
   expect(useActiveOrders.getState().activeOrders.get(directOrder.id).isLockedForCheckout).toBe(true);
@@ -1210,6 +1217,10 @@ it('manual checkout verification reconciles a durable release without FIN01 or a
   expect(useActiveOrders.getState().activeOrders.get(directOrder.id)).toMatchObject({
     isLockedForCheckout: false, checkoutAttemptId: null, items: directOrder.items, total: directOrder.total
   });
+  window.removeEventListener('lanzo:checkout-recovery-result', record);
+  expect(notices.at(-1)).toMatchObject({ state: 'recovered', orderId: directOrder.id,
+    checkoutAttemptId: protectedNotice.checkoutAttemptId, contextIdentity: protectedNotice.contextIdentity });
+  expect(notices.at(-1).message).toMatch(/pago externo/);
   expect(await db.sales.count()).toBe(1);
   expect((await db.sales.get(directOrder.id)).items[0]).toMatchObject(directOrder.items[0]);
   expect(await db.intents.count()).toBe(0);
@@ -1726,3 +1737,647 @@ it.each(['case22', 'orphan', 'alias', 'clean'])('R2 D01 modal cleanup %s', async
   hook.unmount();
   forgetPrepaymentCheckout(order.id, locked.checkoutAttemptId);
 });
+
+const createAppliedVisualReconciliation = async ({ related = null } = {}) => {
+  const actor = actorRuntimeController.capture('pos');
+  const attemptId = 'attempt-d08';
+  const now = new Date().toISOString();
+  const requestPayload = { sale: { local_sale_id: order.id }, items: [], payments: [] };
+  const financialProof = await financialRequestHashV1({ operationType: 'sale.cashier', request: requestPayload,
+    actorKey: actor.actorKey });
+  const linkedIntent = {
+    ...financialProof,
+    id: 'intent-d08', operationType: 'sale.cashier',
+    idempotencyKey: `sales.cloud_commit:${order.id}:device-a`,
+    ledgerVersion: 1, requestContractVersion: 1,
+    requestPayload,
+    status: 'COMPLETED', lastReceiptStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+    responsePayload: { sale: { id: 'cloud-sale-d08' }, inventory_effects: [{ id: 'inventory-effect-d08' }] },
+    firstDispatchAt: now, lastDispatchAt: now, dispatchAttemptCount: 1,
+    originActorKey: actor.actorKey, originActorId: actor.actorId, originActorType: actor.actorType,
+    originActorGeneration: actor.generation, originActorSessionId: actor.sessionId,
+    originDeviceRef: actor.deviceRef, originTenantOpaqueId: actor.tenant.opaqueId,
+    originTenantDatabaseName: actor.tenant.databaseName
+  };
+  const draft = { ...order, status: 'open', isSaved: false, checkoutDraft: true, isLockedForCheckout: true };
+  const parked = {
+    ...draft, ...checkoutAttemptFields(draft, attemptId, actor, now),
+    checkoutFinancialIntentId: linkedIntent.id,
+    checkoutFinancialIdempotencyKey: linkedIntent.idempotencyKey,
+    checkoutParkedAttemptId: attemptId,
+    checkoutDirectReviewHashV1: linkedIntent.requestHash
+  };
+  const committedSale = {
+    ...order, status: 'closed', isLockedForCheckout: true, checkoutAttemptId: attemptId,
+    sourceMode: 'cloud_committed', cloudSalesSyncStatus: 'synced', cloudSaleId: 'cloud-sale-d08',
+    items: [{ id: 'line-d08', productId: 'product-d08', product_id: 'product-d08', variantId: 'variant-d08', batchId: 'batch-d08',
+      quantity: 1, price: 20, discountAmount: 0, taxAmount: 0, lineSubtotal: 20, lineTotal: 20, line_total: 20,
+      batchesUsed: [{ batchId: 'batch-d08', quantity: 1 }], inventoryReservation: { id: 'reservation-d08' } }],
+    paymentMethod: 'efectivo', payments: [{ amount: 20, method: 'cash', cashMovementId: 'cash-d08' }],
+    inventoryEffectStatus: 'applied'
+  };
+  const log = { id: 'log-d08', saleId: order.id, type: 'CLOUD_SALE', status: 'COMPLETED',
+    sourceMode: 'cloud_committed', cloudSaleId: 'cloud-sale-d08' };
+  const cashMovement = { id: 'cash-d08', saleId: order.id, amount: 20, type: 'sale' };
+  const independentCart = { ...order, id: 'cart-d08-b', isSaved: false };
+  await db.sales.put(committedSale);
+  await db.intents.put(linkedIntent);
+  await db.transaction_log.put(log);
+  await db.table(STORES.MOVIMIENTOS_CAJA).put(cashMovement);
+  if (related) await db.intents.put(related);
+  useActiveOrders.setState({ activeOrders: new Map([[order.id, parked], [independentCart.id, independentCart]]),
+    currentOrderId: independentCart.id });
+
+  const reconcile = () => useActiveOrders.getState().reconcileParkedCloudCheckout({
+    orderId: order.id, intentId: linkedIntent.id, actorHandle: actor, checkoutAttemptId: attemptId
+  });
+  return { actor, attemptId, linkedIntent, committedSale, log, cashMovement, parked, independentCart, reconcile };
+};
+
+const isFinalAppliedReconciliation = args => {
+  const tables = args.slice(1, -1).flat();
+  return args[0] === 'rw' && [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS]
+    .every(name => tables.some(table => table?.name === name));
+};
+
+const appliedReconciliationStoreSnapshot = async () => {
+  const names = [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS,
+    STORES.MOVIMIENTOS_CAJA, STORES.INVENTORY_EVENTS];
+  const rows = await Promise.all(names.map(name => db.table(name).toArray()));
+  return Object.fromEntries(names.map((name, index) => [name, rows[index]]));
+};
+
+it.each([
+  ['pending linked attempt', { id: 'related-pending', status: 'PENDING_RECEIPT',
+    requestPayload: { sale: { local_sale_id: order.id } } }],
+  ['root saleId alias', { id: 'related-root-sale-id', saleId: order.id }],
+  ['root orderId alias', { id: 'related-root-order-id', orderId: order.id }],
+  ['root localSaleId alias', { id: 'related-root-local-sale-id', localSaleId: order.id }],
+  ['root local_sale_id alias', { id: 'related-root-local-sale-id-snake', local_sale_id: order.id }],
+  ['incomplete alias without operation type', { id: 'related-alias', status: 'PENDING_RECEIPT',
+    canonicalRequest: { sale: { localSaleId: order.id } } }],
+  ['incomplete checkout binding', { id: 'related-binding', status: 'BLOCKED', checkoutBinding: { orderId: order.id } }],
+  ['invalid historical abort', { id: 'related-invalid-abort', operationType: 'sale.cashier',
+    idempotencyKey: `sales.cloud_commit:${order.id}:device-a`, status: 'ABORTED',
+    requestPayload: { sale: { local_sale_id: order.id } }, lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_UNSENT',
+    lastProtocolCode: 'CHECKOUT_ABORTED_BEFORE_DISPATCH', lastReceiptStatus: 'NOT_DISPATCHED' }]
+])('D08 protects APPLIED reconciliation when a second %s references the order', async (_label, related) => {
+  const fixture = await createAppliedVisualReconciliation({ related });
+  expect(ownsDurableCheckout(fixture.parked, fixture.attemptId, fixture.actor)).toBe(true);
+  expect(hasBoundDispatchedDirectReview(fixture.parked, fixture.linkedIntent)).toBe(true);
+  expect(hasCommittedCheckoutReceipt({ ...fixture.committedSale, isLockedForCheckout: true }, [fixture.log])).toBe(true);
+  const beforeIntentRows = await db.intents.toArray();
+  const result = await fixture.reconcile();
+  expect(result).toMatchObject({ outcome: 'related_conflict' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(useActiveOrders.getState().activeOrders.get(fixture.independentCart.id)).toEqual(fixture.independentCart);
+  expect(await db.intents.toArray()).toEqual(beforeIntentRows);
+  expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
+  expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
+  expect(await db.inventory_events.count()).toBe(0);
+});
+
+it.each(['attemptId', 'checkout_attempt_id', 'localCheckoutAttemptId', 'binding', 'operation'])(
+  'D08.5 protects against a pending intent linked by %s', async alias => {
+    const reference = alias === 'binding' ? { checkoutBinding: { checkoutAttemptId: 'attempt-d08' } }
+      : alias === 'operation' ? { financialIntentId: 'intent-d08' } : { [alias]: 'attempt-d08' };
+    const fixture = await createAppliedVisualReconciliation({ related: {
+      id: 'pending', status: 'PENDING_RECEIPT', ...reference
+    } });
+    const before = await appliedReconciliationStoreSnapshot();
+    await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'related_conflict' });
+    expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+    expect(await appliedReconciliationStoreSnapshot()).toEqual(before);
+  });
+
+it.each([
+  'intent', 'sale', 'late intent', 'late sale', 'partial sale', 'partial intent',
+  'conflicting sale', 'conflicting intent', 'binding', 'original', 'unrelated'
+])('D08.9 requires exclusive Cloud identity: %s', async kind => {
+  const fixture = await createAppliedVisualReconciliation();
+  const cloudId = fixture.committedSale.cloudSaleId;
+  // Local and Cloud IDs occupy different namespaces.
+  const other = kind === 'unrelated' ? order.id : 'another-cloud';
+  const insert = async () => {
+    const sale = { id: 'another-order', cloudSaleId: other };
+    const intent = { id: 'another-intent', orderId: sale.id, responsePayload: { sale: { id: other } } };
+    switch (kind) {
+      case 'original': return;
+      case 'unrelated':
+        await db.sales.add(sale);
+        await db.intents.add(intent);
+        return db.transaction_log.add({ ...fixture.log, id: 'another-log', saleId: sale.id, cloudSaleId: other });
+      case 'partial sale': return db.sales.add({ id: sale.id, cloud_sale_id: cloudId });
+      case 'partial intent': return db.intents.add({ id: intent.id, responseSaleId: cloudId });
+      case 'binding': return db.intents.add({ ...intent, checkoutBinding: { cloudSaleId: cloudId } });
+      case 'conflicting sale': return db.sales.add({ ...sale, responseSaleId: cloudId });
+      case 'conflicting intent': return db.intents.add({ ...intent, cloud_sale_id: cloudId });
+      case 'sale':
+      case 'late sale': return db.sales.add({ ...sale, cloudSaleId: cloudId });
+      default: return db.intents.add({ ...intent, responsePayload: { sale: { id: cloudId } } });
+    }
+  };
+  let before;
+  if (kind.startsWith('late')) {
+    const transact = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      if (!before && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+        await insert();
+        before = await appliedReconciliationStoreSnapshot();
+      }
+      return transact(...args);
+    });
+  } else {
+    await insert();
+    before = await appliedReconciliationStoreSnapshot();
+  }
+  const valid = kind === 'original' || kind === 'unrelated';
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: valid ? 'converged' : 'related_conflict' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(valid ? undefined : fixture.parked);
+  expect(useActiveOrders.getState().activeOrders.get(fixture.independentCart.id)).toEqual(fixture.independentCart);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(before);
+  expect((await db.intents.get(fixture.linkedIntent.id)).dispatchAttemptCount).toBe(1);
+});
+
+it.each([
+  ['Cloud', { cloudSaleId: 'cloud-sale-d08' }],
+  ['deterministic', { id: `txn_cloud_sale_${order.id}` }],
+  ['attempt', { checkout_attempt_id: 'attempt-d08' }],
+  ['FIN01', { financialIntentId: 'intent-d08' }],
+  ['binding', { checkoutBinding: { localCheckoutAttemptId: 'attempt-d08' }, status: undefined }],
+  ['key', { idempotency_key: `sales.cloud_commit:${order.id}:device-a` }],
+  ['late', { cloud_sale_id: 'cloud-sale-d08' }],
+  ['single', null],
+  ['unrelated', {}]
+])('D08.8 checks projection log relation by %s', async (kind, patch) => {
+  const fixture = await createAppliedVisualReconciliation();
+  const insert = () => db.transaction_log.add({
+    ...fixture.log, id: 'second', saleId: 'another-order', cloudSaleId: 'another-cloud', ...patch
+  });
+  let before;
+  if (kind === 'late') {
+    const transact = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      if (!before && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+        await insert();
+        before = await appliedReconciliationStoreSnapshot();
+      }
+      return transact(...args);
+    });
+  } else {
+    if (patch) await insert();
+    before = await appliedReconciliationStoreSnapshot();
+  }
+  const valid = kind === 'single' || kind === 'unrelated';
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: valid ? 'converged' : 'mismatch' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(valid ? undefined : fixture.parked);
+  expect(useActiveOrders.getState().activeOrders.get(fixture.independentCart.id)).toEqual(fixture.independentCart);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(before);
+  expect((await db.intents.get(fixture.linkedIntent.id)).dispatchAttemptCount).toBe(1);
+});
+
+it.each(['initial', 'late', 'folio', 'creditLedgerChargeId'])('D08.6 rejects conflicting log %s', async kind => {
+  const fixture = await createAppliedVisualReconciliation();
+  const change = () => db.transaction_log.update(fixture.log.id, {
+    [kind === 'initial' || kind === 'late' ? 'sale_id' : kind]: 'other'
+  });
+  let before;
+  if (kind === 'initial') {
+    await change();
+    before = await appliedReconciliationStoreSnapshot();
+  } else {
+    const transact = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      if (!before && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+        await change();
+        before = await appliedReconciliationStoreSnapshot();
+      }
+      return transact(...args);
+    });
+  }
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(before);
+});
+
+it.each(['saleId', 'sale_id'])('D08.4 rejects a contradictory original intent root %s', async alias => {
+  const fixture = await createAppliedVisualReconciliation();
+  const contradictoryIntent = { ...fixture.linkedIntent, [alias]: 'different-local-sale' };
+  await db.intents.put(contradictoryIntent);
+  const durableBefore = await appliedReconciliationStoreSnapshot();
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+  expect((await db.intents.get(fixture.linkedIntent.id)).responsePayload.sale.id).toBe('cloud-sale-d08');
+});
+
+it('D08.4 catches an original intent root alias changed before final reconciliation', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  await db.intents.update(fixture.linkedIntent.id, { sale_id: order.id });
+  const transact = db.transaction.bind(db);
+  let changed = false;
+  let durableBeforeFinalReconciliation;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.intents.update(fixture.linkedIntent.id, { sale_id: 'different-local-sale' });
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(changed).toBe(true);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+});
+
+it('D08.4 accepts matching local sale aliases while preserving the Cloud receipt identity', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const matchingIntent = { ...fixture.linkedIntent, saleId: order.id, sale_id: order.id };
+  await db.intents.put(matchingIntent);
+  await db.transaction_log.update(fixture.log.id, { sale_id: order.id });
+  const durableBefore = await appliedReconciliationStoreSnapshot();
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'converged' });
+  expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(false);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+  expect((await db.intents.get(fixture.linkedIntent.id)).responsePayload.sale.id).toBe('cloud-sale-d08');
+});
+
+it.each([true, false])('D08 catches a related intent inserted late (alias %s)', async alias => {
+  const related = { id: 'related-arrived-late', status: 'PENDING_RECEIPT',
+    ...(alias ? { attemptId: 'attempt-d08' } : { requestPayload: { sale: { localSaleId: order.id } } }) };
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let inserted = false;
+  let durableBeforeFinalReconciliation;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    const result = await transact(...args);
+    const scope = args.slice(1, -1).flat();
+    const initialEvidenceRead = args[0] === 'r' && [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS]
+      .every(name => scope.some(table => table?.name === name));
+    if (!inserted && initialEvidenceRead) {
+      inserted = true;
+      await db.intents.put(related);
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return result;
+  });
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'related_conflict' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await db.intents.get(related.id)).toEqual(related);
+  expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
+  expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+});
+
+it('D08 preserves the parked cart when the final related-intent read fails', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  const durableBefore = await appliedReconciliationStoreSnapshot();
+  vi.spyOn(db, 'transaction').mockImplementation((...args) => {
+    if (isFinalAppliedReconciliation(args)) {
+      return Promise.reject(new Error('local intent table unavailable'));
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'unreadable' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await db.intents.get(fixture.linkedIntent.id)).toEqual(fixture.linkedIntent);
+  expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
+  expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+});
+
+it.each(['actor', 'tenant', 'attempt'])('D08.1 rechecks %s during the final reconciliation', async kind => {
+  const originalTenant = tenantState.current;
+  const fixture = await createAppliedVisualReconciliation();
+  const durableBefore = await appliedReconciliationStoreSnapshot();
+  let changed = false;
+  let changedOrder;
+  let saleReads = 0;
+  const salesTable = db.table(STORES.SALES);
+  const readSale = salesTable.get.bind(salesTable);
+  vi.spyOn(salesTable, 'get').mockImplementation(async (...args) => {
+    const sale = await readSale(...args);
+    if (args[0] === order.id) {
+      saleReads += 1;
+      if (!changed && saleReads === 2) {
+        changed = true;
+      if (kind === 'actor') {
+        actorRuntimeController.refreshStaffPermissions({
+          captured: fixture.actor, actorId: fixture.actor.actorId, permissions: []
+        });
+      } else if (kind === 'tenant') {
+        tenantState.current = { opaqueId: 'tenant-after-final-read', databaseName: 'LanzoDB_after_final_read', generation: 2 };
+      } else {
+        changedOrder = { ...fixture.parked, checkoutParkedAttemptId: 'replacement-attempt' };
+        useActiveOrders.setState({ activeOrders: new Map([[order.id, changedOrder], [fixture.independentCart.id, fixture.independentCart]]) });
+      }
+      }
+    }
+    return sale;
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'stale' });
+  expect(changed).toBe(true);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(changedOrder || fixture.parked);
+  expect(await db.intents.get(fixture.linkedIntent.id)).toEqual(fixture.linkedIntent);
+  expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
+  expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+  tenantState.current = originalTenant;
+});
+
+it('D08.1 retains protection when the durable sale identity changes before final proof', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let durableBeforeFinalReconciliation;
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.SALES).update(order.id, { cloudSaleId: 'different-cloud-sale' });
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect((await db.sales.get(order.id)).cloudSaleId).toBe('different-cloud-sale');
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+});
+
+it('D08.1 retains protection when the confirmed log is removed before final proof', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let durableBeforeFinalReconciliation;
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.TRANSACTION_LOG).delete('log-d08');
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'unreadable' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await db.table(STORES.TRANSACTION_LOG).get('log-d08')).toBeUndefined();
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+});
+
+it('D08.1 ignores a nonfinancial sale metadata update before final proof', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.SALES).update(order.id, { updatedAt: '2031-01-01T00:00:00.000Z', saldoPendiente: '12', assignedPaymentsTotal: '8' });
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'converged' });
+  expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(false);
+  expect((await db.sales.get(order.id)).updatedAt).toBe('2031-01-01T00:00:00.000Z');
+});
+
+it.each([
+  ['paymentMethod', () => ({ paymentMethod: 'tarjeta' })],
+  ...['paymentStatus', 'abono', 'originalBalanceDue', 'customerId', 'soldAt', 'salesChannel', 'committedAt', 'cashReversalStatus'].map(key => [key, () => ({ [key]: 'changed' })]),
+  ['projected product identity', sale => ({ items: [{ ...sale.items[0], product_id: 'different-product' }] })],
+  ['quantity', sale => ({ items: [{ ...sale.items[0], quantity: 2 }] })],
+  ['lot assignment', sale => ({ items: [{ ...sale.items[0], batchId: 'different-batch' }] })],
+  ['projected line amount', sale => ({ items: [{ ...sale.items[0], line_total: 19 }] })],
+  ['payment', sale => ({ payments: [{ ...sale.payments[0], amount: 19 }] })],
+  ['inventory effect status', () => ({ inventoryEffectStatus: 'pending' })],
+  ['inventory assignment reference', sale => ({ items: [{ ...sale.items[0], inventoryReservation: { id: 'different-reservation' } }] })]
+])('D08.3 retains protection when %s changes between proof reads', async (_label, mutate) => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let durableBeforeFinalReconciliation;
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.SALES).update(order.id, mutate(fixture.committedSale));
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(changed).toBe(true);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+  expect(await db.intents.toArray()).toEqual([fixture.linkedIntent]);
+  expect(await db.transaction_log.toArray()).toEqual([fixture.log]);
+  expect(await db.table(STORES.MOVIMIENTOS_CAJA).toArray()).toEqual([fixture.cashMovement]);
+  expect(await db.inventory_events.count()).toBe(0);
+});
+
+it('D08.3 retains protection when the receipt inventory effect reference changes', async () => {
+  const fixture = await createAppliedVisualReconciliation();
+  const transact = db.transaction.bind(db);
+  let durableBeforeFinalReconciliation;
+  let changed = false;
+  vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    if (!changed && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+      changed = true;
+      await db.table(STORES.FINANCIAL_INTENTS).update(fixture.linkedIntent.id, {
+        responsePayload: { ...fixture.linkedIntent.responsePayload,
+          inventory_effects: [{ id: 'different-inventory-effect' }] }
+      });
+      durableBeforeFinalReconciliation = await appliedReconciliationStoreSnapshot();
+    }
+    return transact(...args);
+  });
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(changed).toBe(true);
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBeforeFinalReconciliation);
+  expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
+  expect(await db.transaction_log.toArray()).toEqual([fixture.log]);
+  expect(await db.table(STORES.MOVIMIENTOS_CAJA).toArray()).toEqual([fixture.cashMovement]);
+  expect(await db.inventory_events.count()).toBe(0);
+});
+
+it.each([false, true])('D08 checks historical abort aliases (contradictory %s) and ignores another order', async conflict => {
+  const actor = actorRuntimeController.capture('pos');
+  const abortRequest = { sale: { local_sale_id: order.id }, items: [], payments: [] };
+  const abortProof = await financialRequestHashV1({ operationType: 'sale.cashier', request: abortRequest,
+    actorKey: actor.actorKey });
+  const verifiedAbort = {
+    attemptId: 'previous', checkoutAttemptId: conflict ? 'different' : 'previous',
+    ...abortProof, id: 'verified-abort', operationType: 'sale.cashier',
+    idempotencyKey: `sales.cloud_commit:${order.id}:device-a`,
+    ledgerVersion: 1, requestContractVersion: 1, status: 'ABORTED', projectionStatus: 'NOT_REQUIRED',
+    originActorKey: actor.actorKey, originActorId: actor.actorId, originActorType: actor.actorType,
+    originActorGeneration: actor.generation, originActorSessionId: actor.sessionId,
+    originDeviceRef: actor.deviceRef, originTenantOpaqueId: actor.tenant.opaqueId,
+    originTenantDatabaseName: actor.tenant.databaseName,
+    requestPayload: abortRequest, responsePayload: null, completedAt: null,
+    dispatchAttemptCount: 0, firstDispatchAt: null, lastDispatchAt: null,
+    lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_UNSENT',
+    lastProtocolCode: 'CHECKOUT_ABORTED_BEFORE_DISPATCH', lastReceiptStatus: 'NOT_DISPATCHED'
+  };
+  const otherOrderIntent = { id: 'other-order-intent', status: 'PENDING_RECEIPT',
+    requestPayload: { sale: { local_sale_id: 'order-other' } } };
+  const fixture = await createAppliedVisualReconciliation({ related: verifiedAbort });
+  await db.intents.put(otherOrderIntent);
+  const durableBefore = await appliedReconciliationStoreSnapshot();
+  if (conflict) {
+    await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'related_conflict' });
+    expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+    expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+    return;
+  }
+
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'converged' });
+  expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(false);
+  expect(useActiveOrders.getState().activeOrders.get(fixture.independentCart.id)).toEqual(fixture.independentCart);
+  expect(await db.intents.get(verifiedAbort.id)).toEqual(verifiedAbort);
+  expect(await db.intents.get(otherOrderIntent.id)).toEqual(otherOrderIntent);
+  expect(await db.sales.get(order.id)).toEqual(fixture.committedSale);
+  expect(await db.transaction_log.get('log-d08')).toEqual(fixture.log);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+});
+
+it.each(['matching', 'matching inventory', 'unparked', 'auto', 'auto unparked', 'mismatch', 'read failure', 'refresh failure',
+  'missing log', 'key', 'actor', 'hash', 'hash race', 'attempt race', 'slow', 'revoked', 'tenant', 'alias', 'actor race', 'tenant race', 'canonical', 'historical', 'missing attempt',
+  'related-root-manual', 'related-root-auto'])(
+  'S3 reconciles APPLIED locally with %s and never re-enters FIN01', async scenario => {
+    const actor = actorRuntimeController.capture('pos');
+    const originalTenant = tenantState.current;
+    const changeTenant = () => { tenantState.current = { opaqueId: 'other', databaseName: 'other', generation: 2 }; };
+    const draft = { ...order, isSaved: false, checkoutDraft: true, status: 'open', isLockedForCheckout: true };
+    const now = new Date().toISOString();
+    const requestPayload = { sale: { local_sale_id: order.id }, items: [], payments: [] };
+    const proof = await financialRequestHashV1({ operationType: 'sale.cashier', request: requestPayload, actorKey: actor.actorKey });
+    const parked = { ...draft, ...checkoutAttemptFields(draft, 'original', actor, now),
+      checkoutParkedAttemptId: scenario.includes('unparked') ? null : 'original',
+      checkoutDirectReviewHashV1: scenario.includes('unparked') ? null : proof.requestHash, checkoutFinancialIntentId: 'intent', checkoutFinancialIdempotencyKey: 'key' };
+    const intent = { ...proof, originActorId: actor.actorId, originActorType: actor.actorType, id: 'intent', operationType: 'sale.cashier', idempotencyKey: 'key', ledgerVersion: 1,
+      requestContractVersion: 1, status: 'COMPLETED', lastReceiptStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      requestPayload, responsePayload: { sale: { id: 'cloud' } },
+      firstDispatchAt: now, lastDispatchAt: now, dispatchAttemptCount: 1,
+      originActorKey: actor.actorKey, originActorGeneration: actor.generation, originActorSessionId: actor.sessionId,
+      originDeviceRef: actor.deviceRef, originTenantOpaqueId: actor.tenant.opaqueId,
+      originTenantDatabaseName: actor.tenant.databaseName };
+    if (scenario === 'canonical') intent.requestPayload.sale.total = 99;
+    if (scenario === 'historical') {
+      intent.originActorGeneration = parked.checkoutActorGeneration = actor.generation - 1;
+      intent.originActorSessionId = 'old-session';
+    }
+    const sale = { ...order, status: 'closed', sourceMode: 'cloud_committed', cloudSalesSyncStatus: 'synced',
+      cloudSaleId: scenario === 'mismatch' ? 'other' : 'cloud', payments: [{amount: 20}] };
+    if (scenario === 'matching inventory') Object.assign(sale, {
+      inventoryEffectStatus: 'applied', items: [{ id: 'line-proven', productId: 'product-proven', quantity: 1, price: 20 }]
+    });
+    if (scenario !== 'missing attempt') sale.checkoutAttemptId = 'original';
+    const field = { key: 'checkoutFinancialIdempotencyKey', actor: 'checkoutActorKey',
+      hash: 'checkoutDirectReviewHashV1', alias: 'localCheckoutAttemptId' }[scenario];
+    if (field) sale[field] = 'other';
+    await db.sales.put(sale);
+    await db.intents.put(intent);
+    const relatedRootIntent = scenario.startsWith('related-root')
+      ? { id: 'related-root-intent', saleId: order.id, status: 'PENDING_RECEIPT' } : null;
+    if (relatedRootIntent) await db.intents.put(relatedRootIntent);
+    if (scenario !== 'missing log') await db.transaction_log.put({ id: 'log', saleId: order.id, status: 'COMPLETED',
+      type: 'CLOUD_SALE', sourceMode: 'cloud_committed', cloudSaleId: sale.cloudSaleId });
+    const other = { ...order, id: 'independent', isSaved: false,
+      items: scenario.startsWith('auto') ? order.items : [] };
+    useActiveOrders.setState({ activeOrders: new Map([[other.id, other], [order.id, parked]]), currentOrderId: order.id });
+    const remove = vi.fn(useActiveOrders.getState().removeOrder);
+    useActiveOrders.setState({ removeOrder: remove });
+    const messages = [];
+    const listen = e => messages.push(e.detail);
+    window.addEventListener('lanzo:checkout-recovery-result', listen);
+    let release;
+    const barrier = new Promise(resolve => { release = resolve; });
+    const refreshOutOfStock = vi.fn(async () => {
+      if (['slow', 'revoked', 'tenant'].includes(scenario)) await barrier;
+      if (['refresh failure', 'revoked', 'tenant'].includes(scenario)) throw new Error('inventory unavailable');
+    });
+    const hook = mount(undefined, { refreshOutOfStock });
+    let recoveredInventoryRefresh;
+    if (scenario === 'matching inventory') {
+      const cashier = await import('../../../services/salesCloud/salesCloudCashierService');
+      recoveredInventoryRefresh = vi.spyOn(cashier, 'refreshRecoveredCloudInventory').mockResolvedValue(true);
+    }
+    if (scenario === 'read failure') vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('storage'));
+    if (scenario.endsWith('race')) {
+      const read = db.transaction.bind(db);
+      vi.spyOn(db, 'transaction').mockImplementationOnce(async (...args) => {
+        const proof = await read(...args);
+        if (scenario === 'actor race') grantTestActor({ actorId: 'staff-b', permissions: ['pos'] });
+        else if (scenario === 'tenant race') changeTenant();
+        if (scenario === 'actor race' || scenario === 'tenant race') return proof;
+        const changed = { ...parked, [scenario === 'hash race' ? 'checkoutDirectReviewHashV1' : 'checkoutAttemptId']: 'replacement' };
+        useActiveOrders.setState({ activeOrders: new Map([[other.id, other], [order.id, changed]]) });
+        return proof;
+      });
+    }
+    let result;
+    await act(async () => {
+      if (scenario.startsWith('auto') || scenario === 'related-root-auto') {
+        result = (await hook.result.current.recoverInterruptedCheckouts({ reason: 'restore' })).results.at(-1);
+      } else {
+        const task = hook.result.current.handleInitiateCheckout();
+        if (['slow', 'revoked', 'tenant'].includes(scenario)) {
+          await vi.waitFor(() => expect(refreshOutOfStock).toHaveBeenCalled());
+          const confirmed = messages.at(-1)?.state;
+          if (scenario === 'revoked') actorRuntimeController.refreshStaffPermissions({
+            captured: actor, actorId: actor.actorId, permissions: [] });
+          if (scenario === 'tenant') changeTenant();
+          release();
+          expect(confirmed).toBe('confirmed');
+        }
+        result = await task;
+      }
+    });
+    tenantState.current = originalTenant;
+    window.removeEventListener('lanzo:checkout-recovery-result', listen);
+    expect(useActiveOrders.getState().activeOrders.get(other.id)).toEqual(other);
+    if (['actor race', 'tenant race'].includes(scenario)) expect(messages).toHaveLength(0);
+    if (['revoked', 'tenant'].includes(scenario)) expect(messages).toHaveLength(1);
+    const success = ['matching', 'matching inventory', 'refresh failure', 'auto', 'auto unparked', 'unparked', 'slow', 'revoked', 'tenant', 'historical'].includes(scenario);
+    if (!['revoked', 'tenant'].includes(scenario) && !scenario.endsWith('race') && !scenario.startsWith('related-root')) expect(result.code).toBe(success ? 'CHECKOUT_RECOVERED_COMMITTED' : field || ['mismatch', 'canonical'].includes(scenario)
+      ? 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED' : 'CHECKOUT_VIEW_PENDING');
+    if (success) expect(messages[0].message).toContain('Venta confirmada · Folio no disponible');
+    if (scenario === 'matching inventory') {
+      await vi.waitFor(() => expect(recoveredInventoryRefresh).toHaveBeenCalledTimes(1));
+      expect(recoveredInventoryRefresh.mock.calls[0][0]).toEqual(['product-proven']);
+      expect(recoveredInventoryRefresh.mock.calls[0][1]).toMatchObject({
+        actorKey: actor.actorKey, deviceRef: actor.deviceRef, tenant: actor.tenant
+      });
+      expect(refreshOutOfStock).toHaveBeenCalledTimes(1);
+      recoveredInventoryRefresh.mockRestore();
+    }
+    if (scenario === 'refresh failure') expect(messages.at(-1).message).toContain('inventario pendiente');
+    if (!field && !['revoked', 'tenant', 'mismatch', 'canonical'].includes(scenario) && !scenario.endsWith('race')) expect(result.message).not.toContain('no coinciden');
+    // A real actor handoff hides the original operator's parked reviews.
+    // The old verification must never call removeOrder on behalf of the new session.
+    expect(remove).toHaveBeenCalledTimes(success ? 1 : 0);
+    if (scenario !== 'actor race') expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(!success);
+    useActiveOrders.setState({ removeOrder: remove.getMockImplementation() });
+    expect(recoveryHarness.calls).toHaveLength(0);
+    expect(hook.modal.openModal).not.toHaveBeenCalled();
+    expect((await db.intents.toArray()).map(row => row.id).sort()).toEqual(relatedRootIntent
+      ? ['intent', 'related-root-intent'].sort() : ['intent']);
+    if (relatedRootIntent) expect(result?.success).not.toBe(true);
+    expect(await db.sales.get(order.id)).toEqual(sale);
+    expect(await db.transaction_log.count()).toBe(scenario === 'missing log' ? 0 : 1);
+    expect(await db.inventory_events.count()).toBe(0);
+    expect((await db.menu.get('p')).stock).toBe(10);
+    hook.unmount();
+  }
+);

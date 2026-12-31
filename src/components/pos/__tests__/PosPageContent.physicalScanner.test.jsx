@@ -178,7 +178,7 @@ it('starts passive checkout recovery after durable order restoration and reports
 
   renderPos();
   await waitFor(() => expect(actions.recoverInterruptedCheckouts).toHaveBeenCalledWith({ reason: 'pos-restore' }));
-  expect(screen.getByRole('status')).toHaveTextContent('Verificando pedidos interrumpidos');
+  expect(screen.queryByText(/Verificando pedidos interrumpidos/)).toBeNull();
   await act(async () => finishRecovery({ scanned: 1, recoveredEditable: 1, confirmed: 0, parked: 0, protected: 0,
     results: [{ orderId: 'order-a', checkoutAttemptId: 'attempt-a', contextIdentity: currentContextIdentity(),
       state: 'recovered', viewConverged: true,
@@ -222,6 +222,21 @@ it('keeps one protected attempt visible while another attempt confirms and conve
   expect(screen.getAllByRole('status')).toHaveLength(2);
   expect(screen.getByText('Hay una venta protegida para revisión. No repitas el cobro.')).toBeInTheDocument();
   expect(screen.getByText('La venta quedó confirmada y se actualizó el pedido.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Cerrar confirmación' }));
+  expect(screen.getByRole('status')).toHaveTextContent('Hay una venta protegida');
+  expect(screen.queryByText(/La venta quedó confirmada/)).toBeNull();
+  await act(async () => {
+    for (const detail of [
+      { orderId: 'other-order', checkoutAttemptId: 'attempt-3', state: 'confirmed',
+        auxiliary: true, message: 'Inventario pendiente' },
+      { orderId: 'active-order', checkoutAttemptId: 'attempt-1', state: 'recovered',
+        message: 'Borrador recuperado' }
+    ]) window.dispatchEvent(new CustomEvent(CHECKOUT_RECOVERY_RESULT_EVENT, {
+      detail: { ...detail, contextIdentity: currentContextIdentity(), viewConverged: true }
+    }));
+  });
+  expect(screen.getByRole('status')).toHaveTextContent('Borrador recuperado');
+  expect(screen.queryByText('Inventario pendiente')).toBeNull();
 });
 
 it('hides prior-context recovery data and ignores its delayed notification after an actor change', async () => {

@@ -106,6 +106,27 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
           : name === 'pos_get_cash_station_state' ? 'preIntent' : null;
       calls.push(call);
       try {
+        // This fixture has the financial tables but no catalog delta RPC.
+        // Mirror the PostgreSQL quantities through the catalog transport only.
+        if (automaticRecovery && !multiWindow && name === 'pos_pull_product_catalog_changes') {
+          const sale = calls.find(entry => entry.sale)?.sale;
+          const snapshot = effects(sale || 'none', 'none');
+          call.catalogStock = snapshot.stock;
+          call.committed = snapshot.committed;
+          return res.end(JSON.stringify({ data: { success: true, has_more: false,
+            latest_change_seq: 2, products: [{ id: 'loy-r3-product-cancel', name: 'LOY R3 cancel product',
+              stock: snapshot.stock, committed_stock: snapshot.committed, track_stock: true, price: testPrice,
+              cost: 2, is_active: true, status: 'active', server_version: 2,
+              license_id: '00000000-0000-0000-0000-000000000001', name_key: 'loy r3 cancel product',
+              category_id: null, description: null, barcode: null, barcode_key: '', sku: null, sku_key: '',
+              image_ref: null, image_url: null, location: null, min_stock: null, max_stock: null,
+              product_type: 'sellable', sale_type: 'unit', bulk_data: null, conversion_factor: null,
+              batch_management: null, recipe: null, modifiers: [], wholesale_tiers: null, prescription_type: null,
+              active_substance: null, laboratory: null, laboratory_id: null, requires_prescription: false,
+              presentation: null, expiration_mode: 'NONE', shelf_life_value: null, shelf_life_unit: null,
+              low_stock_alert_status: null, active_stock_status: 1, deleted_at: null, metadata: {},
+              created_at: '2026-12-01T00:00:00.000Z', updated_at: new Date().toISOString() }] } }));
+        }
         let cmd;
         if (name === 'staff_login_on_device')
           cmd = `select public.staff_login_on_device_unlimited(${q(a.p_license_key)},${q(a.p_device_fingerprint)},${q(a.p_device_name)},${q(JSON.stringify(a.p_device_info))}::jsonb,${q(a.p_username)},${q(a.p_password)})`;
@@ -114,8 +135,21 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         else cmd = rpcSql(name, a);
         const data = JSON.parse(sql(cmd));
         call.success = data.success;
+        if (automaticRecovery && !multiWindow && name === 'pos_snapshot_sync_contract_v1'
+            && data.reason === 'SNAPSHOT_ENDPOINT_SET_INCOMPLETE') {
+          // Only the catalog transport is simulated. Preserve the real tenant and auth check.
+          call.simulatedCatalogDiscovery = true;
+          return res.end(JSON.stringify({ data: {
+            contract_version: data.contract_version, contract_kind: data.contract_kind, tenant_id: data.tenant_id,
+            server_status: 'SUPPORTED',
+            capabilities: ['historical_credit_preservation_v1', 'customer_projection_safe_apply_v1', 'snapshot_keyset_reference_v1'],
+            endpoint_families: ['customer_directory', 'customer_credit', 'product_catalog', 'sales', 'cash_register'],
+            endpoints: ['pos_pull_product_catalog_snapshot_v2', 'pos_pull_customers_snapshot_v3',
+              'pos_pull_customer_credit_snapshot_v3', 'pos_pull_sales_snapshot_v2', 'pos_pull_cash_snapshot_v2']
+          } }));
+        }
         if (recovery && (stage === 'writer' || (stage === 'receipt' && !verifying
-            && !automaticRecovery && !automaticInterrupt && !rollbackResponseLost))) {
+            && (!automaticRecovery || !multiWindow) && !automaticInterrupt && !rollbackResponseLost))) {
           call.responseSent = true;
           return res
             .writeHead(502)
@@ -172,7 +206,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
   const observeFinancialBrowserErrors = (target, label) => {
     target.on('console', message => {
       const value = message.text();
-      if (/Checkout recovery|FINANCIAL|projection|Projection|TransactionInactive/i.test(value)) {
+      if (/Checkout recovery|FINANCIAL|projection|Projection|TransactionInactive|Stock confirmado|catalog/i.test(value)) {
         console.log(`browser ${label} ${message.type()}: ${value.slice(0, 240)}`);
       }
     });
@@ -261,7 +295,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
   const snap = async (tag, id) => {
     const { intent, ...local } = await state(id);
     const reviewVisible =
-      (await page.locator('.order-tab-name').filter({ hasText: 'Cobro pendiente' }).count()) > 0;
+      (await page.locator('.order-tab-name').filter({ hasText: 'En revisión' }).count()) > 0;
     const record = {
       tag,
       id,
@@ -704,7 +738,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
             && !s.pending.length;
         }, 'automatic recovery after interrupted receipt read');
         const recovered = await snap('automatic-interrupt-recovered', rejectedId);
-        await wait(() => page.getByRole('status').filter({ hasText: 'La venta quedó confirmada y su pedido se actualizó' }).count().then(count => count === 1),
+        await wait(() => page.getByRole('status').filter({ hasText: 'Venta confirmada ·' }).count().then(count => count === 1),
           'confirmed status replaces the protected notice after automatic projection');
         for (const field of ['sales', 'payments', 'cash', 'inventory', 'receipts'])
           assert.equal(recovered.effects[field], 1, field);
@@ -716,13 +750,22 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         return;
       }
       if (automaticRecovery) {
+        // FIN01 can resolve the lost write inline. Keep its receipt unavailable
+        // until the POS actually exposes the protected review under test.
+        await wait(async () => {
+          const current = await state(rejectedId);
+          return current.parked && current.locked && current.intent?.status === 'PENDING_RECEIPT';
+        }, 'protected before reconnect');
+        const original = await snap('before-reconnect', rejectedId);
+        verifying = true;
+        await page.evaluate(() => window.dispatchEvent(new Event('online')));
         await wait(async () => {
           const s = await state(rejectedId);
           return s.intent?.status === 'COMPLETED' && s.intent?.projectionStatus === 'APPLIED'
             && !s.pending.length;
         }, 'passive receipt and projection recovery');
         const recovered = await snap('automatic-recovery', rejectedId);
-        await wait(() => page.getByRole('status').filter({ hasText: 'La venta quedó confirmada y su pedido se actualizó' }).count().then(count => count === 1),
+        await wait(() => page.getByRole('status').filter({ hasText: 'Venta confirmada ·' }).count().then(count => count === 1),
           'confirmed status replaces the protected notice after automatic projection');
         for (const field of ['sales', 'payments', 'cash', 'inventory', 'receipts'])
           assert.equal(recovered.effects[field], 1, field);
@@ -733,6 +776,30 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         assert.equal(recovered.ledger.projectionStatus, 'APPLIED');
         assert.equal(recovered.dispatches, 1);
         assert.ok(calls.some(call => call.name.startsWith('pos_get_financial_operation_receipt')));
+        assert.deepEqual(recovered.effects, original.effects);
+        for (const field of ['id', 'requestHash', 'idempotencyKey', 'originActorKey', 'dispatchAttemptCount'])
+          assert.equal(recovered.ledger[field], original.ledger[field]);
+        assert.equal(recovered.navigations, original.navigations);
+        assert.equal(recovered.local.inMemory, false);
+        assert.equal(await page.getByRole('link', { name: /historial y comprobantes/i }).count(), 0);
+        recovered.restricted = await page.evaluate(id => qa.checkRestrictedReceipt(id), rejectedId);
+        assert.equal(recovered.restricted.status, 'not_authorized');
+        assert.equal(recovered.restricted.hasModel, false);
+        assert.equal(recovered.restricted.payments, 1);
+        const response = (await state(rejectedId)).intent.responsePayload.sale;
+        recovered.receipt = { id: response.id, posFolio: response.pos_folio, folio: response.folio };
+        assert.equal(recovered.restricted.cloudSaleId, response.id);
+        assert.equal(recovered.restricted.folio, response.pos_folio);
+        assert.equal(recovered.effects.folio, response.folio);
+        assert.ok((await page.getByRole('status').filter({ hasText: 'Venta confirmada ·' }).innerText()).includes(response.pos_folio));
+        await page.fill('#pos-product-search', 'LOY R3 cancel product');
+        await page.getByRole('button', { name: /LOY R3 cancel product precio/i }).waitFor();
+        const available = recovered.effects.stock - recovered.effects.committed;
+        await page.getByText(new RegExp(available + ' disponibles')).first().waitFor();
+        await page.screenshot({ path: join(output, 'inventory.png') });
+        await page.getByRole('link', { name: 'Caja', exact: true }).click();
+        await page.getByText(/100[.,]00/).first().waitFor();
+        await page.screenshot({ path: join(output, 'caja.png') });
         console.log('PASS automatic recovery');
         return;
       }
@@ -904,7 +971,7 @@ export async function run({ psql, rpcSql, sqlQuote: q, output }) {
         visible ? true : 'FINANCIAL_RECOVERY_ORIGIN_MISMATCH',
       );
       assert.equal(
-        await page.locator('.order-tab-name').filter({ hasText: 'Cobro pendiente' }).count(),
+        await page.locator('.order-tab-name').filter({ hasText: 'En revisión' }).count(),
         visible ? 1 : 0,
       );
     };

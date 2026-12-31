@@ -10,13 +10,14 @@ export default function PosFloatingBar({
     hasTables,
     activeTablesCount,
     kitchenRejectedOpenCount = 0,
+    protectedCart = false,
     totalItemsCount,
     total,
     onOpenTables,
     onOpenCart
 }) {
     const openTablesShortcutTotal = activeTablesCount + kitchenRejectedOpenCount;
-    const showBar = (hasTables && openTablesShortcutTotal > 0) || totalItemsCount > 0;
+    const showBar = protectedCart || (hasTables && openTablesShortcutTotal > 0) || totalItemsCount > 0;
     if (!showBar) return null;
 
     const tablesTitle =
@@ -38,16 +39,16 @@ export default function PosFloatingBar({
                 </button>
             )}
 
-            {totalItemsCount > 0 && (
+            {(protectedCart || totalItemsCount > 0) && (
                 <button
                     type="button"
                     className="floating-btn cart-btn active"
                     onClick={onOpenCart}
                 >
-                    <div className="cart-summary-content">
+                    {protectedCart ? <span>Revisar pedido</span> : <div className="cart-summary-content">
                         <span className="cart-count">{totalItemsCount}</span>
                         <span className="cart-total">${total.toFixed(2)}</span>
-                    </div>
+                    </div>}
                 </button>
             )}
         </div>
@@ -55,6 +56,7 @@ export default function PosFloatingBar({
 }
 
 PosFloatingBar.propTypes = {
+    protectedCart: PropTypes.bool,
     hasTables: PropTypes.bool.isRequired,
     activeTablesCount: PropTypes.number.isRequired,
     kitchenRejectedOpenCount: PropTypes.number.isRequired,

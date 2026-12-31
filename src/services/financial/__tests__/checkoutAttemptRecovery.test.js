@@ -11,8 +11,11 @@ import {
   isPendingEcommerceFinancialReviewFence,
   preferredCommercialOrderId,
   checkoutIntentsForOrder,
+  checkoutIntentLocalSaleReferences,
+  verifyCheckoutAbort,
   releaseCheckoutWithoutIntent
 } from '../checkoutAttemptRecovery';
+import { financialRequestHashV1 } from '../financialCanonicalV1';
 
 const stores = { TRANSACTION_LOG: 'transaction_log', SALES: 'sales', FINANCIAL_INTENTS: 'financial_intents' };
 const actorHandle = { actorKey: 'admin:a', generation: 1, deviceRef: 'device-a',
@@ -190,10 +193,69 @@ it.each([
   { idempotencyKey: 'sales.cloud_commit:' + orderId },
   { status: 'ABORTED', dispatchAttemptCount: 0, lastReceiptStatus: 'NOT_DISPATCHED',
     lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_UNSENT', requestPayload: attempt.requestPayload }
+  , { saleId: orderId }
 ])('S1 rejects incomplete, alias or orphan evidence %j', async evidence => {
   await intents.add({ id: 'partial', ...evidence });
   expect(await release()).toMatchObject({ outcome: 'pending', reason: 'financial_evidence' });
   expect((await sales.get(orderId)).checkoutAttemptId).toBe(attemptId);
+});
+
+it.each(['saleId', 'orderId', 'localSaleId', 'local_sale_id'])(
+  'D08.2 detects an incomplete root %s reference as related evidence', async field => {
+    const row = { id: `root-${field}`, [field]: orderId };
+    await intents.add(row);
+    expect(await checkoutIntentsForOrder(intents, orderId, await sales.get(orderId))).toEqual([row]);
+  }
+);
+
+it('D08.2 keeps a root-only incomplete reference active and ignores another order', async () => {
+  const related = { id: 'root-incomplete', sale_id: orderId };
+  const unrelated = { id: 'root-unrelated', orderId: 'other-order' };
+  await intents.bulkPut([related, unrelated]);
+  expect(await checkoutIntentsForOrder(intents, orderId, await sales.get(orderId))).toEqual([related]);
+});
+
+it('D08.4 classifies local intent aliases separately from the Cloud receipt sale id', () => {
+  expect(checkoutIntentLocalSaleReferences({
+    saleId: orderId,
+    sale_id: 'contradictory-local-sale',
+    requestPayload: { sale: { id: orderId } },
+    responsePayload: { sale: { id: 'cloud-sale-a', local_sale_id: orderId } }
+  })).toEqual([orderId, 'contradictory-local-sale', orderId, orderId]);
+});
+
+const verifiedAbort = async overrides => {
+  const requestPayload = { sale: { local_sale_id: orderId }, items: [], payments: [] };
+  const proof = await financialRequestHashV1({ operationType: 'sale.cashier', request: requestPayload,
+    actorKey: actorHandle.actorKey });
+  return {
+    ...proof, id: 'verified-abort', operationType: 'sale.cashier',
+    idempotencyKey: `sales.cloud_commit:${orderId}:device-a`,
+    ledgerVersion: 1, requestContractVersion: 1, status: 'ABORTED', projectionStatus: 'NOT_REQUIRED',
+    originActorKey: actorHandle.actorKey, originActorId: 'a', originActorType: 'admin',
+    originActorGeneration: actorHandle.generation, originActorSessionId: 'session-a',
+    originDeviceRef: actorHandle.deviceRef, originTenantOpaqueId: actorHandle.tenant.opaqueId,
+    originTenantDatabaseName: actorHandle.tenant.databaseName,
+    requestPayload, responsePayload: null, completedAt: null, dispatchAttemptCount: 0,
+    firstDispatchAt: null, lastDispatchAt: null,
+    lastRecoveryCode: 'FINANCIAL_CHECKOUT_RELEASED_UNSENT',
+    lastProtocolCode: 'CHECKOUT_ABORTED_BEFORE_DISPATCH', lastReceiptStatus: 'NOT_DISPATCHED',
+    ...overrides
+  };
+};
+
+it('D08.2 excludes a cryptographically valid historical abort', async () => {
+  const abort = await verifiedAbort({ saleId: orderId });
+  expect(await verifyCheckoutAbort(abort, orderId, actorHandle)).toBe(true);
+  await intents.add(abort);
+  expect(await checkoutIntentsForOrder(intents, orderId, await sales.get(orderId), actorHandle)).toEqual([]);
+});
+
+it('D08.2 retains an abort whose root reference contradicts the hashed order', async () => {
+  const abort = await verifiedAbort({ orderId: 'other-order' });
+  expect(await verifyCheckoutAbort(abort, orderId, actorHandle)).toBe(false);
+  await intents.add(abort);
+  expect(await checkoutIntentsForOrder(intents, orderId, await sales.get(orderId), actorHandle)).toEqual([abort]);
 });
 
 it('S1 rolls back a release if the actor changes while writing', async () => {

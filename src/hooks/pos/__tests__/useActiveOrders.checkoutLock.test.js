@@ -411,8 +411,9 @@ it('retains a pending direct checkout while allowing only one commercial cart ac
   const reconcile = () => useActiveOrders.getState().reconcileParkedCloudCheckout({
     orderId: 'order-a', intentId: 'intent-a', actorHandle: { actorKey: 'actor-a', assertCurrent: vi.fn() }
   });
-  expect(await reconcile()).toBe(true);
+  // A log alone cannot authorize removal without the original FIN01 identity.
   expect(await reconcile()).toBe(false);
+  expect(useActiveOrders.getState().activeOrders.get('order-a')).toMatchObject({ ...pending, isSaved: false });
   expect(useActiveOrders.getState().currentOrderId).toBe(orderB);
   expect(useActiveOrders.getState().activeOrders.get(orderB)).toBe(restoredB);
   expect(dbState.sales.get('order-a').cloudSaleId).toBe('cloud-a');
