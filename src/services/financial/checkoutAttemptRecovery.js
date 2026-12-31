@@ -20,7 +20,7 @@ const CLOUD_SALE_OPERATION_PREFIX = Object.freeze({
   'sale.credit': 'sales.cloud_credit'
 });
 const CLOUD_SALE_PREFIXES = Object.values(CLOUD_SALE_OPERATION_PREFIX);
-const CHECKOUT_SALE_REFERENCE_FIELDS = 'saleId sale_id orderId order_id localSaleId local_sale_id'.split(' ');
+export const CHECKOUT_SALE_REFERENCE_FIELDS = 'saleId sale_id orderId order_id localSaleId local_sale_id'.split(' ');
 const RELEASE_MISMATCH = 'release_mismatch';
 const CHECKOUT_PROJECTION_STATUSES = ['PENDING', 'NOT_REQUIRED'];
 
@@ -65,6 +65,7 @@ export const hasBoundDispatchedDirectReview = (order, intent) => Boolean(
   && samePresent(intent.id, order.checkoutFinancialIntentId)
   && samePresent(intent.idempotencyKey, order.checkoutFinancialIdempotencyKey)
   && intent.requestPayload?.sale?.local_sale_id === order.id
+  && consistentCheckoutReferences(intent, order.id, order.checkoutAttemptId)
   && Number.isInteger(order.checkoutActorGeneration)
   && intent.originActorGeneration === order.checkoutActorGeneration
   && present(intent.originActorSessionId)
@@ -466,29 +467,44 @@ const matchesCheckoutKey = (row, id, attempt) => {
   return deviceKey === base || (deviceKey.startsWith(base + ':') && present(deviceKey.slice(base.length + 1)));
 };
 
+export const CHECKOUT_ATTEMPT_FIELDS = [
+  'checkoutAttemptId', 'localCheckoutAttemptId', 'attemptId', 'checkout_attempt_id', 'checkoutParkedAttemptId'
+];
+export const CHECKOUT_INTENT_FIELDS = ['checkoutFinancialIntentId', 'intentId', 'financialIntentId'];
+export const CHECKOUT_KEY_FIELDS = [
+  'checkoutFinancialIdempotencyKey', 'financialIdempotencyKey', 'idempotencyKey', 'idempotency_key'
+];
+
+const references = (row, fields) => [row, row?.checkoutBinding]
+  .flatMap(source => fields.map(field => source?.[field])).filter(defined);
+
 const referencesSale = (intent, orderId) => checkoutSaleReferenceIds(intent).includes(orderId)
-  || CLOUD_SALE_PREFIXES.some(prefix => {
+  || references(intent, CHECKOUT_KEY_FIELDS).some(value => CLOUD_SALE_PREFIXES.some(prefix => {
     const key = prefix + ':' + orderId;
-    return intent.idempotencyKey === key || intent.idempotencyKey?.startsWith?.(key + ':');
-  });
+    return value === key || value?.startsWith?.(key + ':');
+  }));
 
 const referencesCheckoutOrder = (intent, orderId, order = null) => {
   if (referencesSale(intent, orderId)) return true;
   if (!order) return false;
-  const {
-    checkoutFinancialIntentId: financialId,
-    checkoutFinancialIdempotencyKey: financialKey,
-    checkoutAttemptId: attemptId
-  } = order;
-  const { id, idempotencyKey, checkoutAttemptId, checkoutBinding } = intent || {};
-  return Boolean(
-    (present(financialId) && id === financialId)
-    || (present(financialKey) && idempotencyKey === financialKey)
-    || (present(attemptId) && (checkoutAttemptId === attemptId
-      || checkoutBinding?.attemptId === attemptId
-      || idempotencyKey?.endsWith?.(ATTEMPT_KEY_SEPARATOR + attemptId)))
-    || checkoutBinding?.orderId === orderId
-  );
+  const { checkoutFinancialIntentId: id, checkoutFinancialIdempotencyKey: key, checkoutAttemptId: attempt } = order;
+  return (present(id) && (intent.id === id || references(intent, CHECKOUT_INTENT_FIELDS).includes(id)))
+    || (present(attempt) && references(intent, CHECKOUT_ATTEMPT_FIELDS).includes(attempt))
+    || references(intent, CHECKOUT_KEY_FIELDS).some(value => (present(key) && value === key)
+      || (present(attempt) && value?.endsWith?.(ATTEMPT_KEY_SEPARATOR + attempt)));
+};
+
+// Historical attempts can differ from the current cart, but their own aliases
+// and the optional successor suffix must agree with one another.
+const consistentCheckoutReferences = (row, orderId, attempt) => {
+  const attempts = references(row, CHECKOUT_ATTEMPT_FIELDS);
+  const suffix = row.idempotencyKey?.split?.(ATTEMPT_KEY_SEPARATOR)[1];
+  const expected = attempt ?? suffix ?? attempts[0];
+  return (!defined(suffix) || suffix === expected)
+    && attempts.every(value => present(value) && value === expected)
+    && references(row, CHECKOUT_INTENT_FIELDS).every(value => value === row.id)
+    && references(row, CHECKOUT_KEY_FIELDS).every(value => value === row.idempotencyKey)
+    && checkoutIntentLocalSaleReferences(row).every(value => value === orderId);
 };
 
 const checkoutOwner = (order, fallback) => {
@@ -514,6 +530,7 @@ export const verifyCheckoutAbort = async (row, orderId, owner, expectedKey) => {
   try { actorKey = createActorKey(originActorType, originActorId); } catch { return false; }
   if (!hasReleaseFields(row) || requestPayload.sale.local_sale_id !== orderId
       || checkoutSaleReferenceIds(row).some(reference => reference !== orderId)
+      || !consistentCheckoutReferences(row, orderId)
       || actorKey !== originActorKey
       || !idempotencyKey.startsWith(CLOUD_SALE_KEY_PREFIX)
       || idempotencyKey.endsWith(':') || idempotencyKey.split(ATTEMPT_KEY_SEPARATOR).length > 2
@@ -540,7 +557,10 @@ export const checkoutIntentsForOrders = async (table, orders = [], fallbackOwner
     const owner = checkoutOwner(order, fallbackOwner);
     const active = [];
     for (const row of related) {
-      if (row.status !== 'ABORTED' || !owner || !await verifyCheckoutAbort(row, order.id, owner)) active.push(row);
+      if (row.status !== 'ABORTED' || !owner
+          || references(row, CHECKOUT_ATTEMPT_FIELDS).includes(order.checkoutAttemptId)
+          || (present(order.checkoutAttemptId) && row.idempotencyKey?.endsWith?.(ATTEMPT_KEY_SEPARATOR + order.checkoutAttemptId))
+          || !await verifyCheckoutAbort(row, order.id, owner)) active.push(row);
     }
     relatedByOrder.set(order.id, active);
   }
@@ -569,7 +589,7 @@ export const checkoutReleaseConflict = async ({ sales, intents, logs, order, bou
       || ecommerceCloudAuthorityGeneration) return 'sale_evidence';
   if (await logs.filter(log => [log.saleId, log.sale_id, log.localSaleId, log.local_sale_id, log.cloudSaleId].includes(id)
       || log.checkoutAttemptId === attempt || log.localCheckoutAttemptId === attempt
-      || referencesSale(log, id) || log.idempotencyKey?.endsWith?.(ATTEMPT_KEY_SEPARATOR + attempt)
+      || referencesCheckoutOrder(log, id, order)
       || (bound && (log.financialIntentId === bound.id || log.idempotencyKey === bound.idempotencyKey))).first()) return 'transaction_evidence';
   if (await sales.filter(other => other.id !== id && (other.checkoutAttemptId === attempt
       || other.localCheckoutAttemptId === attempt || [other.cloudSaleId, other.localSaleId, other.local_sale_id].includes(id)
@@ -588,7 +608,7 @@ export const checkoutReleaseConflict = async ({ sales, intents, logs, order, bou
       active.push(row);
       continue;
     }
-    if (row.checkoutAttemptId === attempt || row.checkoutBinding?.attemptId === attempt
+    if (references(row, CHECKOUT_ATTEMPT_FIELDS).includes(attempt)
         || !await verifyCheckoutAbort(row, id, owner) || row.idempotencyKey.endsWith(ATTEMPT_KEY_SEPARATOR + attempt)) {
       return RELEASE_MISMATCH;
     }
@@ -611,6 +631,7 @@ export const checkoutReleaseConflict = async ({ sales, intents, logs, order, bou
       || bound.ledgerVersion !== 1 || bound.requestContractVersion !== 1
       || !CHECKOUT_PROJECTION_STATUSES.includes(bound.projectionStatus)
       || (bound.checkoutBinding && (bound.checkoutBinding.attemptId !== attempt || bound.checkoutBinding.orderId !== id))
+      || !consistentCheckoutReferences(bound, id, attempt)
       || !matchesCheckoutKey(bound, id, attempt)
       || bound.responsePayload !== null || bound.completedAt !== null
       || (defined(bound.checkoutAttemptId) && bound.checkoutAttemptId !== attempt)

@@ -38,7 +38,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { hasBoundDispatchedDirectReview, ownsDurableCheckout, checkoutAttemptFields, clearedCheckoutAttempt, releaseCheckoutWithoutIntent, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout, checkoutIntentsForOrder, checkoutIntentLocalSaleReferences } from '../../services/financial/checkoutAttemptRecovery';
+import { hasBoundDispatchedDirectReview, ownsDurableCheckout, checkoutAttemptFields, clearedCheckoutAttempt, releaseCheckoutWithoutIntent, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout, checkoutIntentsForOrder, checkoutIntentLocalSaleReferences, CHECKOUT_SALE_REFERENCE_FIELDS, CHECKOUT_ATTEMPT_FIELDS, CHECKOUT_INTENT_FIELDS, CHECKOUT_KEY_FIELDS } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -47,10 +47,10 @@ import {
 } from '../../services/sales/stableSaleTimestamp';
 
 const CHECKOUT_PROOF_IDENTITY_FIELDS = [
-  'saleId', 'sale_id', 'localSaleId', 'local_sale_id', 'orderId', 'order_id',
-  'checkoutAttemptId', 'localCheckoutAttemptId', 'attemptId', 'checkout_attempt_id', 'checkoutParkedAttemptId',
-  'checkoutFinancialIntentId', 'intentId', 'financialIntentId',
-  'checkoutFinancialIdempotencyKey', 'financialIdempotencyKey', 'idempotencyKey', 'idempotency_key',
+  ...CHECKOUT_SALE_REFERENCE_FIELDS,
+  ...CHECKOUT_ATTEMPT_FIELDS,
+  ...CHECKOUT_INTENT_FIELDS,
+  ...CHECKOUT_KEY_FIELDS,
   'checkoutDirectReviewHashV1', 'requestHash', 'request_hash',
   'checkoutActorKey', 'actorKey', 'originActorKey', 'actor_key',
   'checkoutActorId', 'originActorId', 'checkoutActorType', 'originActorType',
@@ -65,6 +65,9 @@ const CHECKOUT_PROOF_IDENTITY_FIELDS = [
 const CHECKOUT_SALE_PROOF_FIELDS = [
   'id', 'status', 'sourceMode', 'cloudSalesSyncStatus', 'cloudSaleId',
   'checkoutAttemptId', 'localCheckoutAttemptId', 'payments', 'total', 'subtotal', 'subTotal',
+  'paymentMethod', 'paymentStatus', 'abono', 'originalBalanceDue', 'customerId', 'timestamp', 'soldAt', 'committedAt', 'salesChannel',
+  'ecommerceOrderId', 'ecommerceOrderCode', 'cancellationId', 'cancellationStatus', 'cancelledAt',
+  'reversalStatus', 'cashReversalStatus', 'creditReversalStatus',
   'tax', 'taxes', 'taxTotal', 'discount', 'discounts', 'discountTotal', 'currency',
   'folio', 'posFolio', 'cloudFolio', 'effectsStatus', 'inventoryEffectStatus', 'inventory_effect_status',
   'inventoryReversalStatus', 'inventory_reversal_status', 'cashEffectStatus', 'cash_effect_status',
@@ -93,6 +96,7 @@ const CHECKOUT_SALE_ITEM_METADATA_PROOF_FIELDS = [
 ];
 
 const CHECKOUT_LOG_PROOF_FIELDS = [
+  'timestamp', 'folio', 'creditEffectStatus', 'creditLedgerChargeId', 'creditLedgerPaymentId',
   'id', 'saleId', 'type', 'status', 'sourceMode', 'cloudSaleId', 'amount', 'total', 'currency', 'payments'
 ];
 
@@ -146,6 +150,7 @@ const appliedCheckoutProofSnapshot = ({ sale, logs, intent }) => ({
   sale: checkoutSaleProofSnapshot(sale),
   logs: (logs || []).map(log => ({
     proof: selectCheckoutProofFields(log, CHECKOUT_LOG_PROOF_FIELDS),
+    binding: selectCheckoutProofFields(log.checkoutBinding, CHECKOUT_PROOF_IDENTITY_FIELDS),
     identity: selectCheckoutProofFields(log, CHECKOUT_PROOF_IDENTITY_FIELDS)
   })),
   intent: checkoutIntentProofSnapshot(intent),
@@ -1104,6 +1109,8 @@ export const useActiveOrders = create(
       };
       if (!current() || !intentId) return result('stale');
       const tables = [STORES.SALES, STORES.TRANSACTION_LOG, STORES.FINANCIAL_INTENTS].map(name => db.table(name));
+      const relatedLog = log => log?.type === 'CLOUD_SALE' && log.status === 'COMPLETED'
+        && CHECKOUT_SALE_REFERENCE_FIELDS.some(field => log[field] === orderId);
       const validateAppliedProof = ({ sale, logs, intent }, order) => {
         const receipt = intent?.responsePayload;
         const cloud = receipt?.sale;
@@ -1111,13 +1118,17 @@ export const useActiveOrders = create(
           || !/^sha256:[a-f0-9]{64}$/.test(intent.requestHash) || !cloud?.id) return 'unverified';
 
         // Origin generation/session belong to the persisted attempt, even after a new login.
-        const rows = [order, sale, intent, intent.checkoutBinding, sale.checkoutBinding, intent.requestPayload?.sale,
-          intent.canonicalRequest?.sale, receipt, cloud, ...logs].filter(Boolean);
+        const localRows = [order, order.checkoutBinding, sale, sale.checkoutBinding, ...logs,
+          ...logs.map(log => log.checkoutBinding)].filter(Boolean);
+        const rows = [...localRows, intent, intent.checkoutBinding, intent.requestPayload?.sale,
+          intent.canonicalRequest?.sale, receipt, cloud].filter(Boolean);
         const conflicts = (value, ...keys) => rows.some(row => keys.some(key => ![null, undefined].includes(row[key]) && row[key] !== value));
-        if (conflicts(orderId, 'localSaleId', 'local_sale_id', 'orderId', 'order_id')
-          || conflicts(attempt, 'checkoutAttemptId', 'localCheckoutAttemptId', 'attemptId', 'checkout_attempt_id', 'checkoutParkedAttemptId')
-          || conflicts(intentId, 'checkoutFinancialIntentId', 'intentId', 'financialIntentId')
-          || conflicts(intent.idempotencyKey, 'checkoutFinancialIdempotencyKey', 'financialIdempotencyKey', 'idempotencyKey', 'idempotency_key')
+        if (localRows.some(row => CHECKOUT_SALE_REFERENCE_FIELDS.some(field =>
+          ![null, undefined].includes(row[field]) && row[field] !== orderId))
+          || conflicts(orderId, 'localSaleId', 'local_sale_id', 'orderId', 'order_id')
+          || conflicts(attempt, ...CHECKOUT_ATTEMPT_FIELDS)
+          || conflicts(intentId, ...CHECKOUT_INTENT_FIELDS)
+          || conflicts(intent.idempotencyKey, ...CHECKOUT_KEY_FIELDS)
           || conflicts(intent.requestHash, 'checkoutDirectReviewHashV1', 'requestHash', 'request_hash')
           || conflicts(intent.originActorKey, 'checkoutActorKey', 'actorKey', 'originActorKey', 'actor_key')
           || conflicts(intent.originActorId, 'checkoutActorId', 'originActorId')
@@ -1140,8 +1151,7 @@ export const useActiveOrders = create(
       try {
         proof = await db.transaction('r', ...tables, async () => ({
           sale: await tables[0].get(orderId),
-          logs: await tables[1].filter(log => log?.saleId === orderId && log.type === 'CLOUD_SALE'
-            && log.status === 'COMPLETED').toArray(),
+          logs: await tables[1].filter(relatedLog).toArray(),
           intent: await tables[2].get(intentId)
         }));
       } catch {
@@ -1181,8 +1191,7 @@ export const useActiveOrders = create(
           if (!isStillCurrent()) return result('stale');
           const finalProof = {
             sale: await tables[0].get(orderId),
-            logs: await tables[1].filter(log => log?.saleId === orderId && log.type === 'CLOUD_SALE'
-              && log.status === 'COMPLETED').toArray(),
+            logs: await tables[1].filter(relatedLog).toArray(),
             intent: await tables[2].get(intentId)
           };
           if (!isStillCurrent()) return result('stale');

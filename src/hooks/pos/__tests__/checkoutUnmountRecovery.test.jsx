@@ -1773,7 +1773,7 @@ const createAppliedVisualReconciliation = async ({ related = null } = {}) => {
     items: [{ id: 'line-d08', productId: 'product-d08', product_id: 'product-d08', variantId: 'variant-d08', batchId: 'batch-d08',
       quantity: 1, price: 20, discountAmount: 0, taxAmount: 0, lineSubtotal: 20, lineTotal: 20, line_total: 20,
       batchesUsed: [{ batchId: 'batch-d08', quantity: 1 }], inventoryReservation: { id: 'reservation-d08' } }],
-    payments: [{ amount: 20, method: 'cash', cashMovementId: 'cash-d08' }],
+    paymentMethod: 'efectivo', payments: [{ amount: 20, method: 'cash', cashMovementId: 'cash-d08' }],
     inventoryEffectStatus: 'applied'
   };
   const log = { id: 'log-d08', saleId: order.id, type: 'CLOUD_SALE', status: 'COMPLETED',
@@ -1837,6 +1837,43 @@ it.each([
   expect(await db.inventory_events.count()).toBe(0);
 });
 
+it.each(['attemptId', 'checkout_attempt_id', 'localCheckoutAttemptId', 'binding', 'operation'])(
+  'D08.5 protects against a pending intent linked by %s', async alias => {
+    const reference = alias === 'binding' ? { checkoutBinding: { checkoutAttemptId: 'attempt-d08' } }
+      : alias === 'operation' ? { financialIntentId: 'intent-d08' } : { [alias]: 'attempt-d08' };
+    const fixture = await createAppliedVisualReconciliation({ related: {
+      id: 'pending', status: 'PENDING_RECEIPT', ...reference
+    } });
+    const before = await appliedReconciliationStoreSnapshot();
+    await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'related_conflict' });
+    expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+    expect(await appliedReconciliationStoreSnapshot()).toEqual(before);
+  });
+
+it.each(['initial', 'late', 'folio', 'creditLedgerChargeId'])('D08.6 rejects conflicting log %s', async kind => {
+  const fixture = await createAppliedVisualReconciliation();
+  const change = () => db.transaction_log.update(fixture.log.id, {
+    [kind === 'initial' || kind === 'late' ? 'sale_id' : kind]: 'other'
+  });
+  let before;
+  if (kind === 'initial') {
+    await change();
+    before = await appliedReconciliationStoreSnapshot();
+  } else {
+    const transact = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      if (!before && args[0] === 'rw' && isFinalAppliedReconciliation(args)) {
+        await change();
+        before = await appliedReconciliationStoreSnapshot();
+      }
+      return transact(...args);
+    });
+  }
+  await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'mismatch' });
+  expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+  expect(await appliedReconciliationStoreSnapshot()).toEqual(before);
+});
+
 it.each(['saleId', 'sale_id'])('D08.4 rejects a contradictory original intent root %s', async alias => {
   const fixture = await createAppliedVisualReconciliation();
   const contradictoryIntent = { ...fixture.linkedIntent, [alias]: 'different-local-sale' };
@@ -1874,6 +1911,7 @@ it('D08.4 accepts matching local sale aliases while preserving the Cloud receipt
   const fixture = await createAppliedVisualReconciliation();
   const matchingIntent = { ...fixture.linkedIntent, saleId: order.id, sale_id: order.id };
   await db.intents.put(matchingIntent);
+  await db.transaction_log.update(fixture.log.id, { sale_id: order.id });
   const durableBefore = await appliedReconciliationStoreSnapshot();
 
   await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'converged' });
@@ -1882,9 +1920,9 @@ it('D08.4 accepts matching local sale aliases while preserving the Cloud receipt
   expect((await db.intents.get(fixture.linkedIntent.id)).responsePayload.sale.id).toBe('cloud-sale-d08');
 });
 
-it('D08 catches a related intent inserted after receipt evidence was read', async () => {
+it.each([true, false])('D08 catches a related intent inserted late (alias %s)', async alias => {
   const related = { id: 'related-arrived-late', status: 'PENDING_RECEIPT',
-    requestPayload: { sale: { localSaleId: order.id } } };
+    ...(alias ? { attemptId: 'attempt-d08' } : { requestPayload: { sale: { localSaleId: order.id } } }) };
   const fixture = await createAppliedVisualReconciliation();
   const transact = db.transaction.bind(db);
   let inserted = false;
@@ -2015,7 +2053,7 @@ it('D08.1 ignores a nonfinancial sale metadata update before final proof', async
   vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
     if (!changed && isFinalAppliedReconciliation(args)) {
       changed = true;
-      await db.table(STORES.SALES).update(order.id, { updatedAt: '2031-01-01T00:00:00.000Z' });
+      await db.table(STORES.SALES).update(order.id, { updatedAt: '2031-01-01T00:00:00.000Z', saldoPendiente: '12', assignedPaymentsTotal: '8' });
     }
     return transact(...args);
   });
@@ -2026,6 +2064,8 @@ it('D08.1 ignores a nonfinancial sale metadata update before final proof', async
 });
 
 it.each([
+  ['paymentMethod', () => ({ paymentMethod: 'tarjeta' })],
+  ...['paymentStatus', 'abono', 'originalBalanceDue', 'customerId', 'soldAt', 'salesChannel', 'committedAt', 'cashReversalStatus'].map(key => [key, () => ({ [key]: 'changed' })]),
   ['projected product identity', sale => ({ items: [{ ...sale.items[0], product_id: 'different-product' }] })],
   ['quantity', sale => ({ items: [{ ...sale.items[0], quantity: 2 }] })],
   ['lot assignment', sale => ({ items: [{ ...sale.items[0], batchId: 'different-batch' }] })],
@@ -2084,12 +2124,13 @@ it('D08.3 retains protection when the receipt inventory effect reference changes
   expect(await db.inventory_events.count()).toBe(0);
 });
 
-it('D08 excludes only a cryptographically verified ABORTED intent and ignores another order', async () => {
+it.each([false, true])('D08 checks historical abort aliases (contradictory %s) and ignores another order', async conflict => {
   const actor = actorRuntimeController.capture('pos');
   const abortRequest = { sale: { local_sale_id: order.id }, items: [], payments: [] };
   const abortProof = await financialRequestHashV1({ operationType: 'sale.cashier', request: abortRequest,
     actorKey: actor.actorKey });
   const verifiedAbort = {
+    attemptId: 'previous', checkoutAttemptId: conflict ? 'different' : 'previous',
     ...abortProof, id: 'verified-abort', operationType: 'sale.cashier',
     idempotencyKey: `sales.cloud_commit:${order.id}:device-a`,
     ledgerVersion: 1, requestContractVersion: 1, status: 'ABORTED', projectionStatus: 'NOT_REQUIRED',
@@ -2107,6 +2148,12 @@ it('D08 excludes only a cryptographically verified ABORTED intent and ignores an
   const fixture = await createAppliedVisualReconciliation({ related: verifiedAbort });
   await db.intents.put(otherOrderIntent);
   const durableBefore = await appliedReconciliationStoreSnapshot();
+  if (conflict) {
+    await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'related_conflict' });
+    expect(useActiveOrders.getState().activeOrders.get(order.id)).toEqual(fixture.parked);
+    expect(await appliedReconciliationStoreSnapshot()).toEqual(durableBefore);
+    return;
+  }
 
   await expect(fixture.reconcile()).resolves.toMatchObject({ outcome: 'converged' });
   expect(useActiveOrders.getState().activeOrders.has(order.id)).toBe(false);
