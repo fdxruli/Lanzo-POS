@@ -683,6 +683,39 @@ describe('supplier catalog repository', () => {
     expect((await querySupplierOffersByBarcode(handle, '7')).rows).toEqual([]);
   });
 
+  it.each([[querySupplierOffersByBarcode, '0007'], [searchSupplierOffersByName, 'Cafe']])(
+    'projects a 500-row legacy list once per query for %s', async (lookup, term) => {
+      const lists = db.table('supplier_price_lists');
+      const offers = db.table('supplier_price_offers');
+      const legacy = { id: 'old', status: 'published', counts: { valid: 500 } };
+      await lists.add(legacy);
+      await offers.bulkAdd(Array.from({ length: 500 }, (_, i) => ({
+        ...offer(i + 2, i < 10 ? '0007' : '0008', i < 10 ? 'Cafe' : 'Pan', '5'),
+        listId: legacy.id, id: 'old:' + i
+      })));
+      const where = vi.spyOn(offers, 'where');
+      const result = await lookup(handle, term, { pageSize: 10 });
+      expect(result.rows).toHaveLength(10);
+      expect(where.mock.calls.filter(([index]) => index === '[listId+rowNumber]')).toHaveLength(6);
+      expect(await lists.get(legacy.id)).toEqual(legacy);
+      await lists.update(legacy.id, { status: 'archived' });
+      expect((await lookup(handle, term)).rows).toEqual([]);
+    });
+
+  it('continues a bounded prefix page in index order after the cursor row disappears', async () => {
+    await db.table('supplier_price_lists').add({ id: 'p', status: 'published' });
+    const offers = db.table('supplier_price_offers');
+    await offers.bulkAdd(['Caja', 'Cafe', 'Cacao'].map((name, i) => ({
+      ...offer(i + 2, '000' + i, name, '5'), id: 'p:' + i, listId: 'p'
+    })));
+    const first = await searchSupplierOffersByName(handle, 'ca', { pageSize: 2 });
+    expect(first.rows.map(row => row.offer.id)).toEqual(['p:2', 'p:1']);
+    expect(first.nextCursor.key).toBe('cafe');
+    await offers.delete('p:1');
+    const last = await searchSupplierOffersByName(handle, 'ca', { after: first.nextCursor });
+    expect(last.rows.map(row => row.offer.id)).toEqual(['p:0']);
+  });
+
   it('seeks across tied keys, skips archived and staging lists and rechecks visibility', async () => {
     const lists = db.table('supplier_price_lists');
     const offers = db.table('supplier_price_offers');

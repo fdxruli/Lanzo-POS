@@ -1,3 +1,66 @@
+# SUPPLIER-CATALOG-01 — R1.6
+
+## NO-GO por tareas largas
+
+Base ba7fbda7, main 505a3e46. Intervención local sobre consultas, pruebas y mediciones. Se mantienen el digest dentro de la transacción, los límites de lease, la autorización y el aislamiento.
+
+### A/B intercalada antes del ajuste de consultas
+
+Chromium, XLSX de 20.000 ofertas, CPU 6×. Mismo escenario sintético y perfil nuevo en cada ejecución. A usa 100 filas por lectura y grupos de 50 por inserción. B usa 50 y 25. Ambas mantienen 200 filas por transacción de staging y 100 por bloque de digest. Tiempos en ms. Total suma análisis, preparación con revisión y publicación.
+
+|Orden|Análisis|Preparación|Publicación|Total|Tareas largas|Máxima|Pausa entre cuadros|
+|---|---:|---:|---:|---:|---:|---:|---:|
+|A1|3671|60114|17355|81140|251|348|533|
+|B1|2359|75261|14317|91937|206|276|333|
+|B2|2562|73334|15962|91858|199|404|450|
+|A2|3210|68734|14345|86289|287|413|467|
+
+Se mantiene B. En promedio, 202,5 frente a 269 tareas largas y 391,5 frente a 500 ms de pausa máxima entre cuadros. El coste medio adicional fue de 8.183 ms (+9,8 %). Dos repeticiones por variante permiten orientar la elección, sin asegurar que la diferencia sea estable.
+
+### Consultas y regresiones
+
+RED de lista legacy de 500 filas y página de diez resultados reproducido con 60 lecturas del índice compuesto tanto por código como por nombre. GREEN con seis por consulta, incluida la lectura que comprueba el fin del índice. El mapa por listId vive solo durante la proyección de esa página. La prueba verifica evidencia intacta y exclusión al archivar. El prefijo de nombre con hasta 128 coincidencias reutiliza la lectura de claves y los dos grupos de solicitudes de la búsqueda exacta. Las continuaciones de nombre y conjuntos mayores conservan el cursor. Se probó el orden al eliminar la fila del cursor.
+
+Además de 20 consultas sobre filas distintas de la importación, la entrada QA crea 20 códigos con ceros iniciales en cinco listas sintéticas. Se comprueban tres proveedores publicados con precios finales 11.84, 13.84 y 14.84 MXN y se excluyen una lista archivada y otra en preparación. Las búsquedas de nombre usan tildes. Se mide cada continuación junto con la primera página. Cada grupo tiene 20 muestras por índice. Los informes conservan las muestras individuales.
+
+|P95 ligero a 6×, ms|Código|Nombre|
+|---|---:|---:|
+|Importación XLSX|133,1|108,3|
+|Tres proveedores|195,6|172,0|
+|Sin coincidencias|73,8|57,5|
+|Dos páginas|189,4|199,3|
+|Conjunto antes de agrupar prefijos|134,0|260,0|
+|Conjunto final|180,7|172,0|
+
+El P95 de código aumentó en esta repetición. La variabilidad impide asegurar que el resultado se mantenga. El modo ligero final registró 2.676 ms de análisis, 81.867 de preparación y revisión, 15.504 de publicación, 245 tareas largas y un intervalo máximo de 367 ms entre cuadros. Seis tareas superaron 200 ms, con máximos de 294 en análisis, 266 en consultas y 252 en preparación. La matriz completa quedó condicionada a superar este escenario.
+
+### Diagnóstico independiente
+
+Antes del ajuste se observó un callback de cursor de nombre de 236 ms. En la compilación final instrumentada, las respuestas de Dexie tras inserciones alcanzaron 331 y 222 ms, la lectura de evidencia durante publicación 228 ms y el cierre de una transacción de consulta 226 ms. El callback de medición de cuadros también alcanzó 264 ms. El reposo de cinco segundos del modo ligero final no registró tareas largas. No se descontaron pausas ni se atribuyó la totalidad de cada callback a CPU propia de la aplicación.
+
+En el diagnóstico final las 100 transacciones de inserción acumularon 59.314 ms desde la primera inserción. El despacho síncrono de add, incluida la clonación, sumó 17.160 ms. Las lecturas de índice tardaron 18.171 ms hasta la respuesta. Dexie.waitFor acumuló 409 ms y 63 lecturas internas. Se midieron 2.746 ms en postMessage con serialización, 3.802 en verificaciones de autoridad y 284 en render React con Profiler. Son ventanas superpuestas, no medidas puras de CPU ni sumandos. No se aisló la serialización interna del navegador del resto del despacho. El diagnóstico tuvo un P95 de nombre de 316,5 ms en búsquedas fallidas. La aceptación usa el modo ligero.
+
+### Cancelación y recuperación
+
+Con una publicación anterior del mismo proveedor y CSV de 1.967 filas a 6×, se midió desde el clic hasta observar mensaje y estado durable. Preparación 747 ms y revisión 2.381,9 ms, ambas con trabajo cancelado, lista eliminada y cero filas preparadas. Publicación 472,2 ms, con reversión a READY y 1.967 filas ocultas. Se repitió la lectura 500 ms después y se verificaron la publicación anterior y cero coincidencias parciales. El tiempo incluye la detección y lectura del estado. El smoke offline verificó reinicio preparado con consulta e importación, bloqueo específico sin preparación y acceso a POS y Caja. Los fallos de arranque sintético contra qa.invalid se conservan en el informe.
+
+### Reproducción
+
+Informes en docs/reports/SUPPLIER-CATALOG-01-R16-*.json. Usar directorios de salida independientes para preservar el histórico. Para A/B partir de ba7fbda7, cambiar exclusivamente limit(50) de inspectStagedOffers a 100 y ambos pasos de 25 en stageSupplierImportBatch a 50 para A. Compilar cada variante con vite.r12-qa.config.mjs y servirlas sucesivamente en el puerto 4178 en el orden indicado. Para las consultas finales usar el HEAD de R1.6. El perfil sintético y el ejecutable Chromium son los de R1.4.
+
+```sh
+export SUPPLIER_QA_BASE_URL=http://localhost:4178 SUPPLIER_QA_SCREENSHOT_DIR=/tmp/shots16
+export SUPPLIER_QA_ROWS=20000 SUPPLIER_QA_CPU_RATES=6 SUPPLIER_XLSX=1
+# Con el servidor de vista previa de vite.r12-qa.config.mjs
+SUPPLIER_MODE=light SUPPLIER_QA_OUTPUT=/tmp/light.json node scripts/qa/supplier-catalog/r12-react-acceptance.mjs
+SUPPLIER_QA_OFFLINE_OUTPUT=/tmp/offline.json node scripts/qa/supplier-catalog/r12-offline-react-acceptance.mjs
+node scripts/qa/supplier-catalog/r16-cancel.mjs
+# Servir en su lugar la compilación de vite.r16-profile.config.mjs
+SUPPLIER_MODE=diagnostic SUPPLIER_QA_OUTPUT=/tmp/diagnostic.json node scripts/qa/supplier-catalog/r12-react-acceptance.mjs
+```
+
+Pasaron 123 pruebas focales de nueve archivos, ESLint y los builds POS y Store. Precaché de 44 entradas, 6.720.461 de 6.725.000 bytes. Margen de 4.539 bytes. Caja conserva JS y CSS y Proveedores sigue fuera del arranque.
+
 # SUPPLIER-CATALOG-01 — R1.5
 
 ## NO-GO por rendimiento

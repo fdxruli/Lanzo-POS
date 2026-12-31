@@ -175,9 +175,21 @@ try {
           if (method === 'add' && window.supplierCounters) window.supplierCounters.insertTransactions++;
           this.transaction.addEventListener('complete', () => add(method + 'Transaction', performance.now() - start));
         }
-        return run.apply(this, args);
+        const started = performance.now();
+        const result = run.apply(this, args);
+        if (this.name === 'supplier_price_offers') add(method + 'Dispatch', performance.now() - started);
+        return result;
       };
     }
+    const readIndex = IDBIndex.prototype.getAll;
+    IDBIndex.prototype.getAll = function (...args) {
+      const started = performance.now();
+      const request = readIndex.apply(this, args);
+      if (this.objectStore.name === 'supplier_price_offers') {
+        request.addEventListener('success', () => add('indexReadWall', performance.now() - started));
+      }
+      return request;
+    };
     const transaction = IDBDatabase.prototype.transaction;
     IDBDatabase.prototype.transaction = function (...args) {
       const tx = transaction.apply(this, args);
@@ -299,18 +311,29 @@ try {
             line: node?.callFrame?.lineNumber ?? null, timeMs: timeMicros / 1000 };
         }).sort((left, right) => right.timeMs - left.timeMs).slice(0, 20);
         process.stdout.write(`R12 React acceptance: ${scenarioName} published in ${publishMs} ms\n`);
-        const sampleBarcode = String(rowCount).padStart(13, '0');
+        await page.evaluate(() => window.__supplierR12QA.seedSearch());
         await page.evaluate((phase) => { window.__r12Phase = phase; window.__r12PhaseMarkers.push({ phase, at: performance.now() }); }, 'hot-query');
         const exactSamples = [];
         const nameSamples = [];
-        for (let repeat = 0; repeat < 100; repeat += 1) {
-          const sample = await page.evaluate(({ barcode, name }) => window.__supplierR12QA.query(barcode, name), {
-            barcode: sampleBarcode,
-            name: `Producto R12 ${sampleBarcode.slice(-5)} escenario ${scenarioName}`
+        const samples = { imported: [], exact: [], miss: [], paged: [] };
+        for (let repeat = 0; repeat < 20; repeat++) {
+          const barcode = String(rowCount - repeat).padStart(13, '0');
+          const imported = await page.evaluate(({ barcode, name }) => window.__supplierR12QA.query(barcode, name), {
+            barcode, name: `Producto R12 ${barcode.slice(-5)} escenario ${scenarioName}`
           });
-          exactSamples.push(sample.barcodeMs);
-          nameSamples.push(sample.nameMs);
-          if (sample.exactCount !== 1 || sample.nameCount !== 1) throw new Error(`R12_QUERY_MISS:${scenarioName}`);
+          if (imported.exactCount !== 1 || imported.nameCount !== 1) throw Error('R16_IMPORT_MISS');
+          samples.imported.push(imported);
+          for (const kind of ['exact', 'miss', 'paged']) {
+            samples[kind].push(await page.evaluate(([n, k]) => window.__supplierR12QA.multiQuery(n, k), [repeat, kind]));
+          }
+        }
+        const searchP95 = {};
+        for (const [kind, batch] of Object.entries(samples)) {
+          const code = batch.map(s => s.barcodeMs);
+          const name = batch.map(s => s.nameMs);
+          exactSamples.push(...code);
+          nameSamples.push(...name);
+          searchP95[kind] = { barcode: p95(code), normalizedName: p95(name) };
         }
         const { longTasks, phaseMarkers } = await page.evaluate(() => ({
           longTasks: window.__r12LongTasks.splice(0), phaseMarkers: [...window.__r12PhaseMarkers]
@@ -331,6 +354,7 @@ try {
           stagingAndReviewMs: reviewAndStagingMs,
           publicationMs: publishMs,
           publicationProfileTop: topProfile,
+          searchP95, samples,
           hotQueryP95Ms: { barcode: p95(exactSamples), normalizedName: p95(nameSamples) },
           longTaskCount: longTasks.length,
           longTaskMaxMs: longTasks.length ? Math.max(...longTasks.map((entry) => entry.duration)) : 0,

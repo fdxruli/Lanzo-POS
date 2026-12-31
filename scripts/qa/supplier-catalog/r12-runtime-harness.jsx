@@ -1,3 +1,4 @@
+import { db } from '../../../src/services/db/dexie.js';
 import { createRoot } from 'react-dom/client';
 import '../../../src/index.css';
 import { actorRuntimeController } from '../../../src/services/auth/actorRuntimeController.js';
@@ -97,6 +98,65 @@ window.__supplierR12QA = Object.freeze({
   setFree: () => setLicenseState('free_trial', 'admin'),
   grantStaff: () => grant('staff'),
   grantAdmin: () => grant('admin'),
+  // Only present in the synthetic QA entry. Fixtures never run on application routes.
+  seedSearch: async () => {
+    if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');
+    const handle = captureSupplierCatalogHandle();
+    const suppliers = db.table('suppliers');
+    const lists = db.table('supplier_price_lists');
+    const offers = db.table('supplier_price_offers');
+    await db.transaction('rw', suppliers, lists, offers, async () => {
+      handle.assertCurrent();
+      for (const [i, status] of ['archived', 'published', 'staging', 'published', 'published'].entries()) {
+        const id = 'fixture-' + i;
+        const supplierId = 'provider-' + i;
+        await suppliers.put({ id: supplierId, name: supplierId, status: 'active', nameKey: supplierId });
+        await lists.put({ id, status, supplierId, availabilityBasis: 'structural', currency: 'MXN' });
+        await offers.bulkPut(Array.from({ length: 20 }, (_, n) => ({
+          id: id + ':' + n, listId: id, rowNumber: n + 2, barcode: '000890' + n,
+          description: 'Café prueba ' + n + ' fin', normalizedName: 'cafe prueba ' + n + ' fin',
+          currency: 'MXN', finalPrice: { state: 'valid', amount: String(10 + i) + '.84' }
+        })));
+      }
+      handle.assertCurrent();
+    });
+  },
+  cancellationState: async () => {
+    const handle = captureSupplierCatalogHandle();
+    const jobs = await getSupplierImportJobs(handle);
+    const states = [];
+    for (const job of jobs) {
+      const list = await db.table('supplier_price_lists').get(job.listId);
+      const rows = await db.table('supplier_price_offers').where('listId').equals(job.listId).count();
+      states.push({ job: job.status, list: list?.status || null, rows, id: job.listId });
+    }
+    handle.assertCurrent();
+    return states;
+  },
+  multiQuery: async (n, kind) => {
+    const handle = captureSupplierCatalogHandle();
+    const result = {};
+    for (const [key, lookup, term] of [
+      ['barcode', querySupplierOffersByBarcode, '000890' + n],
+      ['name', searchSupplierOffersByName, 'CAFÉ prueba ' + n + ' fin']
+    ]) {
+      const start = performance.now();
+      const options = { pageSize: kind === 'paged' ? 2 : 10 };
+      const first = await lookup(handle, kind === 'miss' ? term + '999' : term, options);
+      const second = first.hasNextPage && await lookup(handle, term, { ...options, after: first.nextCursor });
+      result[key + 'Ms'] = performance.now() - start;
+      const rows = first.rows.concat(second ? second.rows : []);
+      const expected = kind === 'miss' ? [] : [1, 3, 4];
+      if (first.hasNextPage !== (kind === 'paged') || second?.hasNextPage
+        || rows.length !== expected.length || rows.some(({ offer, list }, i) =>
+          list.supplierId !== 'provider-' + expected[i] || list.status !== 'published'
+          || offer.barcode !== '000890' + n || offer.finalPrice.amount !== (10 + expected[i]) + '.84')) {
+        throw Error('SUPPLIER_SEARCH_MISMATCH_' + key + '_' + kind);
+      }
+    }
+    handle.assertCurrent();
+    return result;
+  },
   query: async (barcode, name) => {
     const handle = captureSupplierCatalogHandle();
     const barcodeStarted = performance.now();

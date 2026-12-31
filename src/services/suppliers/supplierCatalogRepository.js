@@ -1167,10 +1167,24 @@ export const correctStagedSupplierBarcode = async (handle, { listId, offerId, ba
   });
 };
 
-// Bounded exact matches use one key read and two parallel request groups.
-// A high-fanout barcode falls back to the seeking cursor in the same snapshot.
-const exactBarcodePage = async (handle, query, size, number, resume) => {
-  const keys = await table('offers').where('barcode').equals(query).limit(129).primaryKeys();
+// A projection is only reusable within this page's read transaction.
+const projectPageLists = async (handle, rows) => {
+  const projections = new Map();
+  for (const row of rows) {
+    const id = row.list.id;
+    if (!projections.has(id)) projections.set(id, await projectSupplierList(handle, row.list));
+    row.list = projections.get(id);
+  }
+};
+
+// One key read and two request groups for small result sets. For a name
+// continuation the cursor must seek by both normalized name and primary key.
+const boundedOfferPage = async (handle, index, query, size, number, resume) => {
+  const exact = index === 'barcode';
+  if (!exact && resume) return null;
+  const where = table('offers').where(index);
+  const matches = exact ? where.equals(query) : where.between(query, query + '\uffff', true, true);
+  const keys = await matches.limit(129).primaryKeys();
   if (keys.length > 128) return null;
   handle.assertCurrent();
   const candidates = keys.filter(id => typeof id === 'string' && id.includes(':') && (!resume || id > resume.id));
@@ -1185,13 +1199,13 @@ const exactBarcodePage = async (handle, query, size, number, resume) => {
   handle.assertCurrent();
   const rows = [];
   for (const offer of records) {
-    if (!offer || offer.listId !== parent(offer.id) || offer.barcode !== query) continue;
-    const list = await projectSupplierList(handle, published.get(offer.listId));
-    rows.push({ offer, list });
+    if (!offer || offer.listId !== parent(offer.id) || !(exact ? offer.barcode === query : offer.normalizedName?.startsWith(query))) return null;
+    rows.push({ offer, list: published.get(offer.listId) });
   }
+  await projectPageLists(handle, rows);
   const hasNextPage = visible.length > start + size;
   return { rows, page: number, pageSize: size, hasNextPage,
-    nextCursor: hasNextPage ? { index: 'barcode', query, key: query, id: selected.at(-1) } : null };
+    nextCursor: hasNextPage ? { index, query, key: records.at(-1)[index], id: selected.at(-1) } : null };
 };
 
 // List status and offers are read from one snapshot. Walk index keys only for
@@ -1211,10 +1225,8 @@ const queryPublishedOfferPage = (handle, index, query, { page = 0, pageSize = 50
     const range = exact ? IDBKeyRange.only(query) : IDBKeyRange.bound(query, query + '\uffff');
     const resume = after?.index === index && after.query === query && typeof after.id === 'string'
       && typeof after.key === 'string' && range.includes(after.key) ? after : null;
-    if (exact) {
-      const fast = await exactBarcodePage(handle, query, size, number, resume);
-      if (fast) return fast;
-    }
+    const fast = await boundedOfferPage(handle, index, query, size, number, resume);
+    if (fast) return fast;
     let skip = resume ? 0 : number * size;
     const rows = [];
     let nextCursor = null;
@@ -1278,7 +1290,7 @@ const queryPublishedOfferPage = (handle, index, query, { page = 0, pageSize = 50
         read.onsuccess = () => visit(read.result);
       };
     });
-    for (const row of rows) row.list = await projectSupplierList(handle, row.list);
+    await projectPageLists(handle, rows);
     return { rows, page: number, pageSize: size, hasNextPage, nextCursor: hasNextPage ? nextCursor : null };
   });
 };

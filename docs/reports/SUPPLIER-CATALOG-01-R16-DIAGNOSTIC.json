@@ -1,0 +1,2767 @@
+{
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+  "authority": {
+    "actorType": "admin",
+    "actorKey": "admin:supplier-r12-admin",
+    "tenantDatabaseName": "LanzoDB_t_t_b544200bb1e44d0ab42c8b5cc6130c58"
+  },
+  "negativeAuthorization": {
+    "freeDenied": true,
+    "staffDenied": true
+  },
+  "viewportChecks": [
+    {
+      "width": 320,
+      "documentWidth": 320,
+      "bodyWidth": 320,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 320,
+      "documentWidth": 320,
+      "bodyWidth": 320,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 360,
+      "documentWidth": 360,
+      "bodyWidth": 360,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 360,
+      "documentWidth": 360,
+      "bodyWidth": 360,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 390,
+      "documentWidth": 390,
+      "bodyWidth": 390,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 390,
+      "documentWidth": 390,
+      "bodyWidth": 390,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1024,
+      "documentWidth": 1024,
+      "bodyWidth": 1024,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1024,
+      "documentWidth": 1024,
+      "bodyWidth": 1024,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1280,
+      "documentWidth": 1280,
+      "bodyWidth": 1280,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1280,
+      "documentWidth": 1280,
+      "bodyWidth": 1280,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    }
+  ],
+  "keyboardFocus": {
+    "tag": "BUTTON",
+    "label": "Preparar / verificar uso offline",
+    "outlineWidth": "3px",
+    "outlineStyle": "solid"
+  },
+  "observerReady": true,
+  "cancelMs": 134,
+  "scenarios": [
+    {
+      "cpuRate": 6,
+      "rowCount": 20000,
+      "mode": "diagnostic",
+      "idle": {
+        "duration": 5003.699999988079,
+        "tasks": [],
+        "gaps": [],
+        "frames": []
+      },
+      "frames": [
+        {
+          "at": 13032.40000000596,
+          "ms": 122.20000000298023,
+          "phase": "analysis",
+          "renderMs": 2.9000000059604645,
+          "scripts": []
+        },
+        {
+          "at": 13479.60000000894,
+          "ms": 114.09999999403954,
+          "phase": "analysis",
+          "renderMs": 3.7000000029802322,
+          "scripts": []
+        },
+        {
+          "at": 14504.5,
+          "ms": 269,
+          "phase": "analysis",
+          "renderMs": 13.399999991059303,
+          "scripts": [
+            {
+              "at": 14504.60000000894,
+              "ms": 69.3999999910593,
+              "invoker": "MessagePort.onmessage",
+              "source": "index-68vjzV_y.js",
+              "fn": "H",
+              "position": 2054
+            }
+          ]
+        },
+        {
+          "at": 15044.90000000596,
+          "ms": 102.5,
+          "phase": "analysis",
+          "renderMs": 14.5,
+          "scripts": [
+            {
+              "at": 15134.90000000596,
+              "ms": 10.700000002980232,
+              "invoker": "DIV#supplier-qa-root.ontransitioncancel",
+              "source": "r12-runtime-harness-O7ax-yT3.js",
+              "fn": "z0",
+              "position": 187069
+            },
+            {
+              "at": 15100.10000000894,
+              "ms": 8.399999991059303,
+              "invoker": "DIV#supplier-qa-root.oninput",
+              "source": "r12-runtime-harness-O7ax-yT3.js",
+              "fn": "gS",
+              "position": 186883
+            }
+          ]
+        },
+        {
+          "at": 15263.40000000596,
+          "ms": 124.09999999403954,
+          "phase": "staging-review",
+          "renderMs": 34.19999998807907,
+          "scripts": [
+            {
+              "at": 15361.5,
+              "ms": 16.400000005960464,
+              "invoker": "DIV#supplier-qa-root.ontransitionrun",
+              "source": "r12-runtime-harness-O7ax-yT3.js",
+              "fn": "z0",
+              "position": 187069
+            },
+            {
+              "at": 15323,
+              "ms": 11.700000002980232,
+              "invoker": "DIV#supplier-qa-root.oninput",
+              "source": "r12-runtime-harness-O7ax-yT3.js",
+              "fn": "gS",
+              "position": 186883
+            }
+          ]
+        },
+        {
+          "at": 15683.90000000596,
+          "ms": 213.09999999403954,
+          "phase": "staging-review",
+          "renderMs": 14.699999988079071,
+          "scripts": [
+            {
+              "at": 15749.10000000894,
+              "ms": 101.5,
+              "invoker": "DIV#supplier-qa-root.onclick",
+              "source": "r12-runtime-harness-O7ax-yT3.js",
+              "fn": "gS",
+              "position": 186883
+            },
+            {
+              "at": 15693.70000000298,
+              "ms": 6,
+              "invoker": "DIV#supplier-qa-root.onpointerover",
+              "source": "r12-runtime-harness-O7ax-yT3.js",
+              "fn": "oS",
+              "position": 186976
+            }
+          ]
+        },
+        {
+          "at": 15966.300000011921,
+          "ms": 197.8999999910593,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 15973.5,
+              "ms": 129.70000000298023,
+              "invoker": "IDBTransaction.oncomplete",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 79709
+            },
+            {
+              "at": 16103.20000000298,
+              "ms": 57.900000005960464,
+              "invoker": "IDBTransaction.oncomplete",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 12668
+            }
+          ]
+        },
+        {
+          "at": 16227.300000011921,
+          "ms": 131.19999998807907,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 16317.10000000894,
+              "ms": 38.79999999701977,
+              "invoker": "MessagePort.onmessage",
+              "source": "index-68vjzV_y.js",
+              "fn": "H",
+              "position": 2054
+            }
+          ]
+        },
+        {
+          "at": 17453.60000000894,
+          "ms": 106.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 2.9000000059604645,
+          "scripts": [
+            {
+              "at": 17507,
+              "ms": 41.900000005960464,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            },
+            {
+              "at": 17549,
+              "ms": 6.300000011920929,
+              "invoker": "PerformanceObserverCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 18556.90000000596,
+          "ms": 103.90000000596046,
+          "phase": "staging-review",
+          "renderMs": 0,
+          "scripts": [
+            {
+              "at": 18617.80000001192,
+              "ms": 42.79999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 18802.20000000298,
+          "ms": 102,
+          "phase": "staging-review",
+          "renderMs": 1.5999999940395355,
+          "scripts": [
+            {
+              "at": 18803.80000001192,
+              "ms": 93.19999998807907,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 22023.70000000298,
+          "ms": 139.79999999701977,
+          "phase": "staging-review",
+          "renderMs": 0.19999998807907104,
+          "scripts": [
+            {
+              "at": 22074.30000001192,
+              "ms": 86.59999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 22647.70000000298,
+          "ms": 109.20000000298023,
+          "phase": "staging-review",
+          "renderMs": 8.400000005960464,
+          "scripts": [
+            {
+              "at": 22748.60000000894,
+              "ms": 7.0999999940395355,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 23272.80000001192,
+          "ms": 126.59999999403954,
+          "phase": "staging-review",
+          "renderMs": 2,
+          "scripts": []
+        },
+        {
+          "at": 23404.20000000298,
+          "ms": 364.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 5.299999997019768,
+          "scripts": [
+            {
+              "at": 23410.40000000596,
+              "ms": 331.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 24271.20000000298,
+          "ms": 102.90000000596046,
+          "phase": "staging-review",
+          "renderMs": 1.2000000029802322,
+          "scripts": [
+            {
+              "at": 24282.10000000894,
+              "ms": 74.29999999701977,
+              "invoker": "Worker.onmessage",
+              "source": "supplierCatalogPolicy-JD8vccxx.js",
+              "fn": "S",
+              "position": 4123
+            },
+            {
+              "at": 24356.40000000596,
+              "ms": 11.799999997019768,
+              "invoker": "Worker.onmessage",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 24569.5,
+          "ms": 100.90000000596046,
+          "phase": "staging-review",
+          "renderMs": 0.9000000059604645,
+          "scripts": []
+        },
+        {
+          "at": 24670.5,
+          "ms": 132,
+          "phase": "staging-review",
+          "renderMs": 0.19999998807907104,
+          "scripts": [
+            {
+              "at": 24670.60000000894,
+              "ms": 124.59999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 24846.10000000894,
+          "ms": 110.20000000298023,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 24848.20000000298,
+              "ms": 107.79999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 25002.80000001192,
+          "ms": 110.3999999910593,
+          "phase": "staging-review",
+          "renderMs": 0,
+          "scripts": [
+            {
+              "at": 25013.30000001192,
+              "ms": 99.59999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 25149.90000000596,
+          "ms": 196.40000000596046,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 25150,
+              "ms": 196.1000000089407,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 25347.20000000298,
+          "ms": 129.79999999701977,
+          "phase": "staging-review",
+          "renderMs": 10.5,
+          "scripts": [
+            {
+              "at": 25469.10000000894,
+              "ms": 6.899999991059303,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 25849.20000000298,
+          "ms": 113,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 25886,
+              "ms": 75.90000000596046,
+              "invoker": "Worker.onmessage",
+              "source": "supplierCatalogPolicy-JD8vccxx.js",
+              "fn": "S",
+              "position": 4123
+            },
+            {
+              "at": 25852.30000001192,
+              "ms": 11.699999988079071,
+              "invoker": "MessagePort.onmessage",
+              "source": "index-68vjzV_y.js",
+              "fn": "H",
+              "position": 2054
+            }
+          ]
+        },
+        {
+          "at": 25962.40000000596,
+          "ms": 143,
+          "phase": "staging-review",
+          "renderMs": 0.5,
+          "scripts": []
+        },
+        {
+          "at": 26404.60000000894,
+          "ms": 102.29999999701977,
+          "phase": "staging-review",
+          "renderMs": 1.2999999970197678,
+          "scripts": [
+            {
+              "at": 26411.90000000596,
+              "ms": 92.09999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 27110,
+          "ms": 115.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 0.20000000298023224,
+          "scripts": [
+            {
+              "at": 27113.20000000298,
+              "ms": 110.5,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 27229,
+          "ms": 123.5,
+          "phase": "staging-review",
+          "renderMs": 0,
+          "scripts": [
+            {
+              "at": 27291.60000000894,
+              "ms": 60.70000000298023,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 27495,
+          "ms": 252,
+          "phase": "staging-review",
+          "renderMs": 8.799999997019768,
+          "scripts": [
+            {
+              "at": 27499.20000000298,
+              "ms": 221.79999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            },
+            {
+              "at": 27740.70000000298,
+              "ms": 6.100000008940697,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 29243.5,
+          "ms": 141.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 1.2000000029802322,
+          "scripts": [
+            {
+              "at": 29251.30000001192,
+              "ms": 129.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 33444.20000000298,
+          "ms": 102.6000000089407,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 33530.90000000596,
+              "ms": 15.599999994039536,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 34063.30000001192,
+          "ms": 112.8999999910593,
+          "phase": "staging-review",
+          "renderMs": 1.7000000029802322,
+          "scripts": []
+        },
+        {
+          "at": 34253.70000000298,
+          "ms": 124,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 34274.60000000894,
+              "ms": 102.59999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 36900.30000001192,
+          "ms": 149.5,
+          "phase": "staging-review",
+          "renderMs": 22.700000002980232,
+          "scripts": [
+            {
+              "at": 36950.20000000298,
+              "ms": 60.5,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 37685.90000000596,
+          "ms": 101.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 1.5,
+          "scripts": [
+            {
+              "at": 37748.30000001192,
+              "ms": 32.3999999910593,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 39059.60000000894,
+          "ms": 120.8999999910593,
+          "phase": "staging-review",
+          "renderMs": 4.0999999940395355,
+          "scripts": [
+            {
+              "at": 39068.20000000298,
+              "ms": 102.1000000089407,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 39415,
+          "ms": 103.90000000596046,
+          "phase": "staging-review",
+          "renderMs": 2.7000000029802322,
+          "scripts": []
+        },
+        {
+          "at": 40434.90000000596,
+          "ms": 134.20000000298023,
+          "phase": "staging-review",
+          "renderMs": 1.6000000089406967,
+          "scripts": [
+            {
+              "at": 40461,
+              "ms": 104.70000000298023,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 40569.5,
+          "ms": 251.5,
+          "phase": "staging-review",
+          "renderMs": 1.2999999970197678,
+          "scripts": [
+            {
+              "at": 40653.80000001192,
+              "ms": 164.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 41234.70000000298,
+          "ms": 117.79999999701977,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 41237.20000000298,
+              "ms": 99.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 49865
+            }
+          ]
+        },
+        {
+          "at": 41724.60000000894,
+          "ms": 111.8999999910593,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 41726.30000001192,
+              "ms": 50.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 42313.70000000298,
+          "ms": 101.5,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 42316.60000000894,
+              "ms": 98.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 44052.70000000298,
+          "ms": 142,
+          "phase": "staging-review",
+          "renderMs": 2.3999999910593033,
+          "scripts": [
+            {
+              "at": 44057.40000000596,
+              "ms": 133,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 45332.70000000298,
+          "ms": 148.29999999701977,
+          "phase": "staging-review",
+          "renderMs": 0.19999998807907104,
+          "scripts": [
+            {
+              "at": 45390.40000000596,
+              "ms": 88.09999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 46593.70000000298,
+          "ms": 123.79999999701977,
+          "phase": "staging-review",
+          "renderMs": 1.699999988079071,
+          "scripts": [
+            {
+              "at": 46606.30000001192,
+              "ms": 103.79999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 47210.5,
+          "ms": 132.1000000089407,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 47244.70000000298,
+              "ms": 97.70000000298023,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 50704.80000001192,
+          "ms": 166.69999998807907,
+          "phase": "staging-review",
+          "renderMs": 0.19999998807907104,
+          "scripts": [
+            {
+              "at": 50717.70000000298,
+              "ms": 143,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 51804.30000001192,
+          "ms": 144.3999999910593,
+          "phase": "staging-review",
+          "renderMs": 1.7000000029802322,
+          "scripts": []
+        },
+        {
+          "at": 52169,
+          "ms": 135.40000000596046,
+          "phase": "staging-review",
+          "renderMs": 1.5,
+          "scripts": [
+            {
+              "at": 52221.30000001192,
+              "ms": 78.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 49865
+            }
+          ]
+        },
+        {
+          "at": 52596.60000000894,
+          "ms": 109.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 52602.70000000298,
+              "ms": 103.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 52984.5,
+          "ms": 102.40000000596046,
+          "phase": "staging-review",
+          "renderMs": 0.29999999701976776,
+          "scripts": [
+            {
+              "at": 52997.70000000298,
+              "ms": 84.90000000596046,
+              "invoker": "Worker.onmessage",
+              "source": "supplierCatalogPolicy-JD8vccxx.js",
+              "fn": "S",
+              "position": 4123
+            },
+            {
+              "at": 52985.90000000596,
+              "ms": 8.5,
+              "invoker": "MessagePort.onmessage",
+              "source": "index-68vjzV_y.js",
+              "fn": "H",
+              "position": 2054
+            }
+          ]
+        },
+        {
+          "at": 59766.5,
+          "ms": 101.90000000596046,
+          "phase": "staging-review",
+          "renderMs": 3.2999999970197678,
+          "scripts": [
+            {
+              "at": 59770.30000001192,
+              "ms": 85.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 60044.20000000298,
+          "ms": 128.6000000089407,
+          "phase": "staging-review",
+          "renderMs": 0.30000001192092896,
+          "scripts": [
+            {
+              "at": 60099.60000000894,
+              "ms": 67,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 60428.20000000298,
+          "ms": 171.6000000089407,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 60430,
+              "ms": 169.40000000596046,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 49865
+            }
+          ]
+        },
+        {
+          "at": 62712.80000001192,
+          "ms": 108.5,
+          "phase": "staging-review",
+          "renderMs": 0.20000000298023224,
+          "scripts": [
+            {
+              "at": 62713.20000000298,
+              "ms": 107.70000000298023,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 62834.5,
+          "ms": 108.30000001192093,
+          "phase": "staging-review",
+          "renderMs": 1.6000000089406967,
+          "scripts": [
+            {
+              "at": 62834.5,
+              "ms": 27,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 63460.40000000596,
+          "ms": 102.09999999403954,
+          "phase": "staging-review",
+          "renderMs": 0,
+          "scripts": [
+            {
+              "at": 63517,
+              "ms": 44.1000000089407,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 63880.30000001192,
+          "ms": 137.8999999910593,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 63884.20000000298,
+              "ms": 131.20000000298023,
+              "invoker": "Worker.onmessage",
+              "source": "supplierCatalogPolicy-JD8vccxx.js",
+              "fn": "S",
+              "position": 4123
+            }
+          ]
+        },
+        {
+          "at": 64019.5,
+          "ms": 105.20000000298023,
+          "phase": "staging-review",
+          "renderMs": 2.0999999940395355,
+          "scripts": [
+            {
+              "at": 64082,
+              "ms": 37.6000000089407,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 49865
+            }
+          ]
+        },
+        {
+          "at": 64124.90000000596,
+          "ms": 125.90000000596046,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 64129.40000000596,
+              "ms": 121.09999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 64294.10000000894,
+          "ms": 105,
+          "phase": "staging-review",
+          "renderMs": 2.6000000089406967,
+          "scripts": [
+            {
+              "at": 64308.40000000596,
+              "ms": 87.90000000596046,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 66192.80000001192,
+          "ms": 109,
+          "phase": "staging-review",
+          "renderMs": 3.1000000089406967,
+          "scripts": [
+            {
+              "at": 66198.5,
+              "ms": 91.30000001192093,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 66477.20000000298,
+          "ms": 106.1000000089407,
+          "phase": "staging-review",
+          "renderMs": 4.4000000059604645,
+          "scripts": [
+            {
+              "at": 66481.10000000894,
+              "ms": 97.59999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 68636.90000000596,
+          "ms": 111.5,
+          "phase": "staging-review",
+          "renderMs": 0.20000000298023224,
+          "scripts": []
+        },
+        {
+          "at": 71589.30000001192,
+          "ms": 214.79999999701977,
+          "phase": "staging-review",
+          "renderMs": 0.20000000298023224,
+          "scripts": [
+            {
+              "at": 71664.20000000298,
+              "ms": 135.5,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            },
+            {
+              "at": 71589.40000000596,
+              "ms": 5,
+              "invoker": "PerformanceObserverCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 72475.90000000596,
+          "ms": 103.09999999403954,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 72489.20000000298,
+              "ms": 89.40000000596046,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 72579.20000000298,
+          "ms": 104.5,
+          "phase": "staging-review",
+          "renderMs": 0.29999999701976776,
+          "scripts": [
+            {
+              "at": 72585.10000000894,
+              "ms": 91.3999999910593,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 73507.40000000596,
+          "ms": 237,
+          "phase": "staging-review",
+          "renderMs": 7.0999999940395355,
+          "scripts": [
+            {
+              "at": 73534.20000000298,
+              "ms": 171.6000000089407,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 74265.60000000894,
+          "ms": 103.8999999910593,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 74277.5,
+              "ms": 86.30000001192093,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 74518.10000000894,
+          "ms": 111,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 74559.90000000596,
+              "ms": 65.90000000596046,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 75578,
+          "ms": 154,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 75581.80000001192,
+              "ms": 137.79999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 76916.10000000894,
+          "ms": 100.59999999403954,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": []
+        },
+        {
+          "at": 77030.5,
+          "ms": 110.1000000089407,
+          "phase": "staging-review",
+          "renderMs": 5.600000008940697,
+          "scripts": [
+            {
+              "at": 77030.70000000298,
+              "ms": 103.5,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 79847.90000000596,
+          "ms": 222.5,
+          "phase": "staging-review",
+          "renderMs": 17.200000002980232,
+          "scripts": [
+            {
+              "at": 80053.30000001192,
+              "ms": 16.899999991059303,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 82403.10000000894,
+          "ms": 111,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 82410.10000000894,
+              "ms": 94.70000000298023,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 82514.30000001192,
+          "ms": 105.79999999701977,
+          "phase": "staging-review",
+          "renderMs": 7.100000008940697,
+          "scripts": [
+            {
+              "at": 82518.40000000596,
+              "ms": 81,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            },
+            {
+              "at": 82613.10000000894,
+              "ms": 6.799999997019768,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 83358.10000000894,
+          "ms": 113.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 2.300000011920929,
+          "scripts": [
+            {
+              "at": 83362.40000000596,
+              "ms": 105.90000000596046,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 83477,
+          "ms": 121.20000000298023,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 83480.80000001192,
+              "ms": 25.299999997019768,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 84381.80000001192,
+          "ms": 134.29999999701977,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 84470.10000000894,
+              "ms": 43.599999994039536,
+              "invoker": "Worker.onmessage",
+              "source": "supplierCatalogPolicy-JD8vccxx.js",
+              "fn": "S",
+              "position": 4123
+            },
+            {
+              "at": 84402.5,
+              "ms": 26.5,
+              "invoker": "MessagePort.onmessage",
+              "source": "index-68vjzV_y.js",
+              "fn": "H",
+              "position": 2054
+            }
+          ]
+        },
+        {
+          "at": 84750.30000001192,
+          "ms": 118.5,
+          "phase": "staging-review",
+          "renderMs": 0.5,
+          "scripts": [
+            {
+              "at": 84752.80000001192,
+              "ms": 109,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            }
+          ]
+        },
+        {
+          "at": 84920.40000000596,
+          "ms": 311.79999999701977,
+          "phase": "staging-review",
+          "renderMs": 16.299999997019768,
+          "scripts": [
+            {
+              "at": 84927.40000000596,
+              "ms": 24,
+              "invoker": "PerformanceObserverCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            },
+            {
+              "at": 85225.30000001192,
+              "ms": 5.5999999940395355,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 85239.20000000298,
+          "ms": 149.1000000089407,
+          "phase": "staging-review",
+          "renderMs": 8.200000002980232,
+          "scripts": [
+            {
+              "at": 85266,
+              "ms": 62.80000001192093,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "tr",
+              "position": 49172
+            },
+            {
+              "at": 85380.20000000298,
+              "ms": 7.299999997019768,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 89228.5,
+          "ms": 108.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 89228.60000000894,
+              "ms": 59.79999999701977,
+              "invoker": "PerformanceObserverCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            },
+            {
+              "at": 89311.70000000298,
+              "ms": 24.600000008940697,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 89340,
+          "ms": 136.5,
+          "phase": "staging-review",
+          "renderMs": 0.699999988079071,
+          "scripts": [
+            {
+              "at": 89400.90000000596,
+              "ms": 71.09999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 89479.20000000298,
+          "ms": 101.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 89554.70000000298,
+              "ms": 20.900000005960464,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 90082.80000001192,
+          "ms": 110.59999999403954,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 90146.40000000596,
+              "ms": 44.900000005960464,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 90607.20000000298,
+          "ms": 102.29999999701977,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 90622.70000000298,
+              "ms": 86.6000000089407,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 91838.40000000596,
+          "ms": 139.90000000596046,
+          "phase": "staging-review",
+          "renderMs": 0.800000011920929,
+          "scripts": []
+        },
+        {
+          "at": 92544.10000000894,
+          "ms": 137.20000000298023,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 92562.80000001192,
+              "ms": 118.19999998807907,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 93051.40000000596,
+          "ms": 177.79999999701977,
+          "phase": "staging-review",
+          "renderMs": 0.20000000298023224,
+          "scripts": [
+            {
+              "at": 93054.30000001192,
+              "ms": 28.599999994039536,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 94333.90000000596,
+          "ms": 105.59999999403954,
+          "phase": "staging-review",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 94421.20000000298,
+              "ms": 17.900000005960464,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 94904.40000000596,
+          "ms": 110.70000000298023,
+          "phase": "staging-review",
+          "renderMs": 0.6000000089406967,
+          "scripts": [
+            {
+              "at": 94989.70000000298,
+              "ms": 24.600000008940697,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 96111.5,
+          "ms": 107.30000001192093,
+          "phase": "staging-review",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 96198.90000000596,
+              "ms": 9.200000002980232,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 98485.20000000298,
+          "ms": 111.6000000089407,
+          "phase": "staging-review",
+          "renderMs": 1.7000000029802322,
+          "scripts": []
+        },
+        {
+          "at": 99389.20000000298,
+          "ms": 112.1000000089407,
+          "phase": "staging-review",
+          "renderMs": 0.20000000298023224,
+          "scripts": [
+            {
+              "at": 99391,
+              "ms": 108.5,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 101230.10000000894,
+          "ms": 293.09999999403954,
+          "phase": "staging-review",
+          "renderMs": 14,
+          "scripts": [
+            {
+              "at": 101230.40000000596,
+              "ms": 171.09999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            },
+            {
+              "at": 101512.10000000894,
+              "ms": 11,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 102121.20000000298,
+          "ms": 226.1000000089407,
+          "phase": "staging-review",
+          "renderMs": 33.70000000298023,
+          "scripts": [
+            {
+              "at": 102121.40000000596,
+              "ms": 50.29999999701977,
+              "invoker": "MessagePort.onmessage",
+              "source": "index-68vjzV_y.js",
+              "fn": "H",
+              "position": 2054
+            }
+          ]
+        },
+        {
+          "at": 102676.40000000596,
+          "ms": 111.5,
+          "phase": "publication",
+          "renderMs": 8.900000005960464,
+          "scripts": [
+            {
+              "at": 102676.5,
+              "ms": 57.6000000089407,
+              "invoker": "MessagePort.onmessage",
+              "source": "index-68vjzV_y.js",
+              "fn": "H",
+              "position": 2054
+            }
+          ]
+        },
+        {
+          "at": 103021.60000000894,
+          "ms": 113.5,
+          "phase": "publication",
+          "renderMs": 0.20000000298023224,
+          "scripts": [
+            {
+              "at": 103063.40000000596,
+              "ms": 66.09999999403954,
+              "invoker": "DIV#supplier-qa-root.onclick",
+              "source": "r12-runtime-harness-O7ax-yT3.js",
+              "fn": "gS",
+              "position": 186883
+            }
+          ]
+        },
+        {
+          "at": 103685,
+          "ms": 150.90000000596046,
+          "phase": "publication",
+          "renderMs": 6.0999999940395355,
+          "scripts": [
+            {
+              "at": 103736.60000000894,
+              "ms": 53.20000000298023,
+              "invoker": "DIV#supplier-qa-root.onclick",
+              "source": "r12-runtime-harness-O7ax-yT3.js",
+              "fn": "gS",
+              "position": 186883
+            }
+          ]
+        },
+        {
+          "at": 104976.20000000298,
+          "ms": 105.29999999701977,
+          "phase": "publication",
+          "renderMs": 0.09999999403953552,
+          "scripts": []
+        },
+        {
+          "at": 105311.40000000596,
+          "ms": 139.40000000596046,
+          "phase": "publication",
+          "renderMs": 17.400000005960464,
+          "scripts": [
+            {
+              "at": 105318.10000000894,
+              "ms": 110.8999999910593,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            },
+            {
+              "at": 105444.80000001192,
+              "ms": 5.199999988079071,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 105532.40000000596,
+          "ms": 241.59999999403954,
+          "phase": "publication",
+          "renderMs": 6.799999997019768,
+          "scripts": [
+            {
+              "at": 105532.60000000894,
+              "ms": 227.8999999910593,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            },
+            {
+              "at": 105767.80000001192,
+              "ms": 6.0999999940395355,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 108126.5,
+          "ms": 111.5,
+          "phase": "publication",
+          "renderMs": 2.0999999940395355,
+          "scripts": [
+            {
+              "at": 108192.60000000894,
+              "ms": 29.700000002980232,
+              "invoker": "Worker.onmessage",
+              "source": "supplierCatalogPolicy-JD8vccxx.js",
+              "fn": "_",
+              "position": 7605
+            },
+            {
+              "at": 108224.80000001192,
+              "ms": 10.799999997019768,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 109344.5,
+          "ms": 103,
+          "phase": "publication",
+          "renderMs": 4.299999997019768,
+          "scripts": [
+            {
+              "at": 109355,
+              "ms": 22.200000002980232,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 111970.80000001192,
+          "ms": 101.5,
+          "phase": "publication",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 112047.30000001192,
+              "ms": 24.399999991059303,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            },
+            {
+              "at": 111971.30000001192,
+              "ms": 5.399999991059303,
+              "invoker": "Worker.onmessage",
+              "source": "supplierCatalogPolicy-JD8vccxx.js",
+              "fn": "_",
+              "position": 7605
+            }
+          ]
+        },
+        {
+          "at": 112790.60000000894,
+          "ms": 158.09999999403954,
+          "phase": "publication",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 112796.10000000894,
+              "ms": 119.5,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 114854.20000000298,
+          "ms": 107,
+          "phase": "publication",
+          "renderMs": 0.09999999403953552,
+          "scripts": [
+            {
+              "at": 114913.20000000298,
+              "ms": 47.70000000298023,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            },
+            {
+              "at": 114907.40000000596,
+              "ms": 5.700000002980232,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 118059.60000000894,
+          "ms": 236.5,
+          "phase": "publication",
+          "renderMs": 0.10000000894069672,
+          "scripts": [
+            {
+              "at": 118185.5,
+              "ms": 109.6000000089407,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            },
+            {
+              "at": 118099.40000000596,
+              "ms": 45.400000005960464,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        },
+        {
+          "at": 120161.70000000298,
+          "ms": 137.6000000089407,
+          "phase": "hot-query",
+          "renderMs": 0.20000000298023224,
+          "scripts": [
+            {
+              "at": 120167.20000000298,
+              "ms": 112.29999999701977,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "supplierCatalogPolicy-JD8vccxx.js",
+              "fn": "",
+              "position": 47566
+            }
+          ]
+        },
+        {
+          "at": 122282.40000000596,
+          "ms": 169.59999999403954,
+          "phase": "hot-query",
+          "renderMs": 4.0999999940395355,
+          "scripts": [
+            {
+              "at": 122282.40000000596,
+              "ms": 137.90000000596046,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "D",
+              "position": 49585
+            }
+          ]
+        },
+        {
+          "at": 124364.40000000596,
+          "ms": 345.09999999403954,
+          "phase": "hot-query",
+          "renderMs": 275.5,
+          "scripts": [
+            {
+              "at": 124434.90000000596,
+              "ms": 264.5,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            },
+            {
+              "at": 124364.80000001192,
+              "ms": 33.8999999910593,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 50287
+            }
+          ]
+        },
+        {
+          "at": 126598,
+          "ms": 238,
+          "phase": "hot-query",
+          "renderMs": 0.699999988079071,
+          "scripts": [
+            {
+              "at": 126598,
+              "ms": 225.6000000089407,
+              "invoker": "IDBTransaction.oncomplete",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "",
+              "position": 12668
+            }
+          ]
+        },
+        {
+          "at": 127241.5,
+          "ms": 100.80000001192093,
+          "phase": "hot-query",
+          "renderMs": 3.2000000029802322,
+          "scripts": [
+            {
+              "at": 127331.10000000894,
+              "ms": 6.200000002980232,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "D",
+              "position": 49585
+            }
+          ]
+        },
+        {
+          "at": 128772.30000001192,
+          "ms": 230.69999998807907,
+          "phase": "hot-query",
+          "renderMs": 7.899999991059303,
+          "scripts": [
+            {
+              "at": 128816.10000000894,
+              "ms": 128.8999999910593,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "D",
+              "position": 49585
+            }
+          ]
+        },
+        {
+          "at": 130922.20000000298,
+          "ms": 172.1000000089407,
+          "phase": "hot-query",
+          "renderMs": 2.800000011920929,
+          "scripts": [
+            {
+              "at": 130922.40000000596,
+              "ms": 132.59999999403954,
+              "invoker": "IDBRequest.onsuccess",
+              "source": "actorRuntimeController-CG2k4W5p.js",
+              "fn": "D",
+              "position": 49585
+            }
+          ]
+        },
+        {
+          "at": 131331.10000000894,
+          "ms": 272.8999999910593,
+          "phase": "hot-query",
+          "renderMs": 7.399999991059303,
+          "scripts": [
+            {
+              "at": 131596.60000000894,
+              "ms": 6.200000002980232,
+              "invoker": "FrameRequestCallback",
+              "source": "",
+              "fn": "",
+              "position": -1
+            }
+          ]
+        }
+      ],
+      "preparationThreadMs": 78687.665,
+      "counters": {
+        "insertTransactions": 100,
+        "waitForReads": 63
+      },
+      "timingsMs": {
+        "slowFrameRender": 1896.299999922514,
+        "r12-runtime-harness-O7ax-yT3.js": 355.0999999791384,
+        "authority": 3802.0000003427267,
+        "reactRender": 283.59999983012676,
+        "fileRead": 44.70000000298023,
+        "postMessage": 2746.300000011921,
+        "FrameRequestCallback": 622.7999999523163,
+        "ANALYZE": 2491,
+        "PREVIEW": 95.29999999701977,
+        "supplierCatalogPolicy-JD8vccxx.js": 1778.5,
+        "index-68vjzV_y.js": 801.899999961257,
+        "actorRuntimeController-CG2k4W5p.js": 24324.500000074506,
+        "storageManager-DV4ISIc_.js": 17.799999997019768,
+        "BATCH": 8432.100000053644,
+        "addDispatch": 17159.599999904633,
+        "PerformanceObserverCallback": 178.60000002384186,
+        "addTransaction": 59314.0000000149,
+        "Worker.onmessage": 17.19999998807907,
+        "indexReadWall": 18170.800000071526,
+        "HASH_EVIDENCE_BATCH": 14718.300000071526,
+        "dexieWaitWall": 408.6000000089407,
+        "IDBRequest.onsuccess": 112.40000003576279,
+        "SupplierCatalogPage-DlKT1Qzp.js": 19.599999994039536
+      },
+      "heapAfterBytes": 22281042,
+      "format": "xlsx",
+      "fileBytes": 1690217,
+      "analysisMs": 3420,
+      "stagingAndReviewMs": 87089,
+      "publicationMs": 16710,
+      "publicationProfileTop": [],
+      "searchP95": {
+        "imported": {
+          "barcode": 79.5,
+          "normalizedName": 131.1000000089407
+        },
+        "exact": {
+          "barcode": 133.29999999701977,
+          "normalizedName": 86.1000000089407
+        },
+        "miss": {
+          "barcode": 37.5,
+          "normalizedName": 316.5
+        },
+        "paged": {
+          "barcode": 172.79999999701977,
+          "normalizedName": 163.09999999403954
+        }
+      },
+      "samples": {
+        "imported": [
+          {
+            "barcodeMs": 52.20000000298023,
+            "nameMs": 37.1000000089407,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 26.400000005960464,
+            "nameMs": 20.299999997019768,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 35.79999999701977,
+            "nameMs": 50.30000001192093,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 79.5,
+            "nameMs": 38.70000000298023,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 29.299999997019768,
+            "nameMs": 35.1000000089407,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 41.30000001192093,
+            "nameMs": 237.19999998807907,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 20.299999997019768,
+            "nameMs": 21.900000005960464,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 33.79999999701977,
+            "nameMs": 42,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 21.099999994039536,
+            "nameMs": 21.30000001192093,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 82.1000000089407,
+            "nameMs": 62.5,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 51.5,
+            "nameMs": 27.799999997019768,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 33.5,
+            "nameMs": 23.299999997019768,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 44.8999999910593,
+            "nameMs": 52.1000000089407,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 43.30000001192093,
+            "nameMs": 31.299999997019768,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 35.79999999701977,
+            "nameMs": 131.1000000089407,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 63.1000000089407,
+            "nameMs": 46.599999994039536,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 63.900000005960464,
+            "nameMs": 33.099999994039536,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 58.29999999701977,
+            "nameMs": 56,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 37.19999998807907,
+            "nameMs": 32.400000005960464,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 60.3999999910593,
+            "nameMs": 38.6000000089407,
+            "exactCount": 1,
+            "nameCount": 1
+          }
+        ],
+        "exact": [
+          {
+            "barcodeMs": 42.5,
+            "nameMs": 44
+          },
+          {
+            "barcodeMs": 28.599999994039536,
+            "nameMs": 24.899999991059303
+          },
+          {
+            "barcodeMs": 57.3999999910593,
+            "nameMs": 79.30000001192093
+          },
+          {
+            "barcodeMs": 81.29999999701977,
+            "nameMs": 45.099999994039536
+          },
+          {
+            "barcodeMs": 29.200000002980232,
+            "nameMs": 45.099999994039536
+          },
+          {
+            "barcodeMs": 24.299999997019768,
+            "nameMs": 40.5
+          },
+          {
+            "barcodeMs": 24,
+            "nameMs": 22.299999997019768
+          },
+          {
+            "barcodeMs": 57,
+            "nameMs": 21.799999997019768
+          },
+          {
+            "barcodeMs": 59.19999998807907,
+            "nameMs": 55.900000005960464
+          },
+          {
+            "barcodeMs": 133.29999999701977,
+            "nameMs": 81
+          },
+          {
+            "barcodeMs": 21.399999991059303,
+            "nameMs": 19.299999997019768
+          },
+          {
+            "barcodeMs": 50.3999999910593,
+            "nameMs": 55.80000001192093
+          },
+          {
+            "barcodeMs": 52.599999994039536,
+            "nameMs": 88.90000000596046
+          },
+          {
+            "barcodeMs": 49.400000005960464,
+            "nameMs": 76.29999999701977
+          },
+          {
+            "barcodeMs": 85.5,
+            "nameMs": 85.8999999910593
+          },
+          {
+            "barcodeMs": 64.70000000298023,
+            "nameMs": 65.29999999701977
+          },
+          {
+            "barcodeMs": 376.70000000298023,
+            "nameMs": 86.1000000089407
+          },
+          {
+            "barcodeMs": 57.599999994039536,
+            "nameMs": 41.79999999701977
+          },
+          {
+            "barcodeMs": 39.900000005960464,
+            "nameMs": 77.1000000089407
+          },
+          {
+            "barcodeMs": 91.70000000298023,
+            "nameMs": 53.8999999910593
+          }
+        ],
+        "miss": [
+          {
+            "barcodeMs": 34.8999999910593,
+            "nameMs": 20.099999994039536
+          },
+          {
+            "barcodeMs": 15.899999991059303,
+            "nameMs": 18.30000001192093
+          },
+          {
+            "barcodeMs": 37.5,
+            "nameMs": 32.400000005960464
+          },
+          {
+            "barcodeMs": 20,
+            "nameMs": 18.200000002980232
+          },
+          {
+            "barcodeMs": 12.799999997019768,
+            "nameMs": 17.200000002980232
+          },
+          {
+            "barcodeMs": 8.299999997019768,
+            "nameMs": 13.599999994039536
+          },
+          {
+            "barcodeMs": 13.800000011920929,
+            "nameMs": 22.100000008940697
+          },
+          {
+            "barcodeMs": 14.699999988079071,
+            "nameMs": 11
+          },
+          {
+            "barcodeMs": 31.799999997019768,
+            "nameMs": 31.799999997019768
+          },
+          {
+            "barcodeMs": 21.5,
+            "nameMs": 404.20000000298023
+          },
+          {
+            "barcodeMs": 13,
+            "nameMs": 11.100000008940697
+          },
+          {
+            "barcodeMs": 29.5,
+            "nameMs": 35.70000000298023
+          },
+          {
+            "barcodeMs": 25.599999994039536,
+            "nameMs": 12.800000011920929
+          },
+          {
+            "barcodeMs": 30.900000005960464,
+            "nameMs": 316.5
+          },
+          {
+            "barcodeMs": 30.299999997019768,
+            "nameMs": 45.5
+          },
+          {
+            "barcodeMs": 28.5,
+            "nameMs": 31.5
+          },
+          {
+            "barcodeMs": 33.5,
+            "nameMs": 50.70000000298023
+          },
+          {
+            "barcodeMs": 37.900000005960464,
+            "nameMs": 17.599999994039536
+          },
+          {
+            "barcodeMs": 18.5,
+            "nameMs": 35
+          },
+          {
+            "barcodeMs": 27.299999997019768,
+            "nameMs": 26.100000008940697
+          }
+        ],
+        "paged": [
+          {
+            "barcodeMs": 84.5,
+            "nameMs": 299.29999999701977
+          },
+          {
+            "barcodeMs": 85.09999999403954,
+            "nameMs": 70.40000000596046
+          },
+          {
+            "barcodeMs": 118.29999999701977,
+            "nameMs": 85.5
+          },
+          {
+            "barcodeMs": 83.70000000298023,
+            "nameMs": 69.5
+          },
+          {
+            "barcodeMs": 93.79999999701977,
+            "nameMs": 70.20000000298023
+          },
+          {
+            "barcodeMs": 39.20000000298023,
+            "nameMs": 41.70000000298023
+          },
+          {
+            "barcodeMs": 42.8999999910593,
+            "nameMs": 56.099999994039536
+          },
+          {
+            "barcodeMs": 64.59999999403954,
+            "nameMs": 91.59999999403954
+          },
+          {
+            "barcodeMs": 75.8999999910593,
+            "nameMs": 149.5
+          },
+          {
+            "barcodeMs": 60.099999994039536,
+            "nameMs": 134
+          },
+          {
+            "barcodeMs": 52.30000001192093,
+            "nameMs": 60.1000000089407
+          },
+          {
+            "barcodeMs": 106.70000000298023,
+            "nameMs": 105
+          },
+          {
+            "barcodeMs": 91.09999999403954,
+            "nameMs": 107.5
+          },
+          {
+            "barcodeMs": 89.8999999910593,
+            "nameMs": 153
+          },
+          {
+            "barcodeMs": 172.79999999701977,
+            "nameMs": 163.09999999403954
+          },
+          {
+            "barcodeMs": 96.09999999403954,
+            "nameMs": 101.70000000298023
+          },
+          {
+            "barcodeMs": 75.8999999910593,
+            "nameMs": 94.90000000596046
+          },
+          {
+            "barcodeMs": 99.5,
+            "nameMs": 57.29999999701977
+          },
+          {
+            "barcodeMs": 90.1000000089407,
+            "nameMs": 154.20000000298023
+          },
+          {
+            "barcodeMs": 363.70000000298023,
+            "nameMs": 70
+          }
+        ]
+      },
+      "hotQueryP95Ms": {
+        "barcode": 118.29999999701977,
+        "normalizedName": 163.09999999403954
+      },
+      "longTaskCount": 284,
+      "longTaskMaxMs": 331,
+      "longTasks": [
+        {
+          "duration": 331,
+          "startTime": 23410.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 331,
+          "startTime": 124399,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 242,
+          "startTime": 101230.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 235,
+          "startTime": 118059.60000000894,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 229,
+          "startTime": 126598,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 228,
+          "startTime": 105532.40000000596,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 224,
+          "startTime": 27499.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 212,
+          "startTime": 14580.300000011921,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 206,
+          "startTime": 102171.80000001192,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 196,
+          "startTime": 25150,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 189,
+          "startTime": 15686.5,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 187,
+          "startTime": 15973.40000000596,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 180,
+          "startTime": 84967.70000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 177,
+          "startTime": 128782.80000001192,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 171,
+          "startTime": 60428.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 171,
+          "startTime": 73534.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 164,
+          "startTime": 40653.80000001192,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 153,
+          "startTime": 50717.30000001192,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 151,
+          "startTime": 130922.30000001192,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 148,
+          "startTime": 122282.40000000596,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        }
+      ],
+      "phaseMarkers": [
+        {
+          "phase": "analysis",
+          "at": 11546.40000000596
+        },
+        {
+          "phase": "staging-review",
+          "at": 15407.40000000596
+        },
+        {
+          "phase": "publication",
+          "at": 102735.5
+        },
+        {
+          "phase": "hot-query",
+          "at": 119707.70000000298
+        }
+      ],
+      "frameGapCountOver100Ms": 101,
+      "frameGapMaxMs": 366.59999999999854
+    }
+  ],
+  "screenshots": [
+    "/tmp/shots16/supplier-catalog-r12-320-light.png",
+    "/tmp/shots16/supplier-catalog-r12-320-dark.png",
+    "/tmp/shots16/supplier-catalog-r12-360-light.png",
+    "/tmp/shots16/supplier-catalog-r12-360-dark.png",
+    "/tmp/shots16/supplier-catalog-r12-390-light.png",
+    "/tmp/shots16/supplier-catalog-r12-390-dark.png",
+    "/tmp/shots16/supplier-catalog-r12-1024-light.png",
+    "/tmp/shots16/supplier-catalog-r12-1024-dark.png",
+    "/tmp/shots16/supplier-catalog-r12-1280-light.png",
+    "/tmp/shots16/supplier-catalog-r12-1280-dark.png"
+  ],
+  "externalRequests": [],
+  "pageErrors": []
+}
