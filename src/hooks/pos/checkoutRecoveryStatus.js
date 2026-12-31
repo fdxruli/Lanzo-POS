@@ -52,12 +52,13 @@ export const describeCheckoutRecoveryState = (intent, outcome = null) => {
 };
 
 export function appliedCheckoutState(outcome) {
-  const mismatch = outcome === 'mismatch';
+  const mismatch = ['mismatch', 'related_conflict'].includes(outcome);
   return {
     kind: mismatch ? 'projection_mismatch' : 'view',
     code: mismatch ? 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED' : 'CHECKOUT_VIEW_PENDING',
     financialStatus: 'COMPLETED', projectionStatus: 'APPLIED',
-    message: mismatch ? 'Cobro confirmado, pero los registros no coinciden. Solicita revisión.'
+    message: outcome === 'related_conflict' ? 'Cobro confirmado, pero hay otro intento relacionado. Solicita revisión.'
+      : mismatch ? 'Cobro confirmado, pero los registros no coinciden. Solicita revisión.'
       : outcome === 'pending' ? 'Cobro confirmado. Falta actualizar el carrito.'
         : 'Cobro confirmado. No pudimos comprobar los datos locales. Conserva la referencia.'
   };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkoutFolio, describeCheckoutRecoveryState } from '../checkoutRecoveryStatus';
+import { appliedCheckoutState, checkoutFolio, describeCheckoutRecoveryState } from '../checkoutRecoveryStatus';
 
 describe('protected checkout recovery status', () => {
   it.each([
@@ -21,6 +21,14 @@ describe('protected checkout recovery status', () => {
   it('distinguishes a completed financial receipt from an unreconciled local sale', () => {
     expect(describeCheckoutRecoveryState({ status: 'COMPLETED', projectionStatus: 'APPLIED' }))
       .toMatchObject({ kind: 'view', code: 'CHECKOUT_VIEW_PENDING' });
+  });
+
+  it('keeps an APPLIED confirmation while describing a second related intent', () => {
+    expect(appliedCheckoutState('related_conflict')).toMatchObject({
+      kind: 'projection_mismatch', code: 'CHECKOUT_PROJECTION_RECONCILIATION_REQUIRED',
+      financialStatus: 'COMPLETED', projectionStatus: 'APPLIED',
+      message: 'Cobro confirmado, pero hay otro intento relacionado. Solicita revisión.'
+    });
   });
 
   it('does not treat an attempted missing receipt as permission to resend', () => {

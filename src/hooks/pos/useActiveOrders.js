@@ -38,7 +38,7 @@ import {
 import { tenantScopedZustandStorage, registerTenantStorageHydrator, suspendTenantStorageWrites } from '../../services/tenant/tenantScopedStorage';
 import { captureRefundsActorHandle } from '../../services/auth/refundsActorAuthorization';
 import { actorRuntimeController } from '../../services/auth/actorRuntimeController';
-import { hasBoundDispatchedDirectReview, ownsDurableCheckout, checkoutAttemptFields, clearedCheckoutAttempt, releaseCheckoutWithoutIntent, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout } from '../../services/financial/checkoutAttemptRecovery';
+import { hasBoundDispatchedDirectReview, ownsDurableCheckout, checkoutAttemptFields, clearedCheckoutAttempt, releaseCheckoutWithoutIntent, isCheckoutPendingReview, isLinkedDirectDraft, isDirectCheckoutDraft, isEmptyUncommittedCommercialCart, isCommerciallyParkedCheckout, isParkedCloudEcommerceReview, isParkedEcommerceFinancialReview, isPendingEcommerceFinancialReviewFence, countCommercialOrders, preferredCommercialOrderId, ownsCloudEcommercePreparation, ownsDurableCloudEcommerceCheckout, checkoutIntentsForOrder } from '../../services/financial/checkoutAttemptRecovery';
 import { hasCommittedCheckoutReceipt } from '../../services/auth/committedCheckoutLockReconciliation';
 import { cancelOriginRestaurantTable } from '../../services/restaurant/restaurantOriginCancellation';
 import {
@@ -1028,22 +1028,47 @@ export const useActiveOrders = create(
         || !hasBoundDispatchedDirectReview(order, intent) || intent.lastReceiptStatus !== 'COMPLETED'
         || logs.length !== 1 || sale.sourceMode !== 'cloud_committed'
         || !hasCommittedCheckoutReceipt({ ...sale, isLockedForCheckout: true }, logs)) return result('unreadable');
+      let canonicalJsonV1;
       try {
         const { assertFinancialIntentRecoveryAuthority } = await import('../../services/financial/financialIntentLedger');
-        const { canonicalJsonV1, financialRequestHashV1 } = await import('../../services/financial/financialCanonicalV1');
+        const canonical = await import('../../services/financial/financialCanonicalV1');
+        canonicalJsonV1 = canonical.canonicalJsonV1;
         assertFinancialIntentRecoveryAuthority(intent, actorHandle);
-        const computed = await financialRequestHashV1({
+        const computed = await canonical.financialRequestHashV1({
           operationType: intent.operationType, request: intent.requestPayload, actorKey: intent.originActorKey,
           cashSessionId: intent.cashSessionId, cashStationId: intent.cashStationId
         });
         if (!current()) return result('stale');
         if (!intent.canonicalRequest) return result('unverified');
         if (computed.requestHash !== intent.requestHash
-          || canonicalJsonV1(computed.canonicalRequest) !== canonicalJsonV1(intent.canonicalRequest)) return result('mismatch');
+          || canonical.canonicalJsonV1(computed.canonicalRequest) !== canonical.canonicalJsonV1(intent.canonicalRequest)) return result('mismatch');
       } catch {
         return result(current() ? 'unverified' : 'stale');
       }
       if (!current()) return result('stale');
+      let relatedIntents;
+      try {
+        // Serialize the final related-intent scan with local FIN01 writes. This
+        // transaction reads only; it closes the gap while receipt validation
+        // runs without changing the original sale, intent, or receipt.
+        relatedIntents = await db.transaction('rw', tables[2], async () => {
+          actorHandle.assertCurrent('pos');
+          assertCurrent?.();
+          return checkoutIntentsForOrder(tables[2], orderId, order, actorHandle);
+        });
+      } catch {
+        let stillCurrent = false;
+        try { stillCurrent = current(); } catch { /* stale actor or tenant */ }
+        return result(stillCurrent ? 'unreadable' : 'stale');
+      }
+      if (!current()) return result('stale');
+      const latestIntent = relatedIntents.find(row => row.id === intentId);
+      try {
+        if (!latestIntent || canonicalJsonV1(latestIntent) !== canonicalJsonV1(intent)) return result('unreadable');
+      } catch {
+        return result('unreadable');
+      }
+      if (relatedIntents.length !== 1) return result('related_conflict');
       try {
         const removed = await get().removeOrder(orderId);
         actorHandle.assertCurrent('pos');
