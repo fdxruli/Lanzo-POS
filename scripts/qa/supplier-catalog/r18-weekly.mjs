@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import * as XLSX from 'xlsx';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { fixture } from './r110-fixture.mjs';
 const { chromium } = await import(
   process.env.UPDATE_QA_PLAYWRIGHT ||
     '/opt/codex/runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs'
@@ -15,30 +17,16 @@ const metrics = (samples) =>
 const scenarios = [];
 const external = new Set();
 const isolate = process.env.SUPPLIER_GENERATION_QA === '1';
-function fixture(i) {
-  const data = [
-    ['Código de barras', 'Descripción', 'Presentación', 'Precio lista', 'Promoción', 'Periodo', 'Precio final']
-  ];
-  for (let n = 1; n <= 1967; n++)
-    data.push([
-      String(n).padStart(13, '0'),
-      'Café semanal ' + String(n).padStart(4, '0'),
-      'pieza',
-      '18.20',
-      'N/A',
-      'N/A',
-      10 + i + '.84'
-    ]);
-  const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(data), 'Lista');
-  return {
-    name: i + '.xlsx',
-    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    buffer: XLSX.write(book, { type: 'buffer', bookType: 'xlsx', compression: true })
-  };
-}
 const files = [1, 2, 3, 4].map(fixture);
+const disk = process.env.SUPPLIER_QA_DISK === '1' ? await mkdtemp(join(tmpdir(), 'supplier-qa-')) : null;
 try {
+  if (disk) {
+    for (const [index, file] of files.entries()) {
+      const path = join(disk, file.name);
+      await writeFile(path, file.buffer);
+      files[index] = path;
+    }
+  }
   for (const cpu of rates) {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
@@ -55,6 +43,10 @@ try {
     const supplier = page.locator('.supplier-catalog-import select').first();
     const review = page.getByRole('heading', { name: 'Revisión antes de publicar' });
     const prepare = async (i) => {
+      if (disk)
+        await page.locator('input[type=file]').evaluate((input) => {
+          input.value = '';
+        });
       await page.locator('input[type=file]').setInputFiles(files[i - 1]);
       await page.getByText(/XLSX validado:/).waitFor();
       await page.getByLabel('Vigencia desde').fill(isolate ? '2026-12-28' : i === 4 ? '2027-01-04' : '2026-12-28');
@@ -164,11 +156,19 @@ try {
           };
         }
       });
+    const trace =
+      process.env.SUPPLIER_MODE === 'main-trace'
+        ? await (await import('./r110-trace.mjs')).traceMain(cdp, page)
+        : null;
     const setPhase = (phase) =>
-      page.evaluate((p) => {
-        window.phase = p;
-        return performance.now();
-      }, phase);
+      page.evaluate(
+        ([p, diagnose]) => {
+          if (diagnose) performance.mark('supplier-' + p);
+          window.phase = p;
+          return performance.now();
+        },
+        [phase, Boolean(trace)]
+      );
     const heap = () => page.evaluate(() => performance.memory.usedJSHeapSize);
     const heapBytes = [await heap()];
     await page.waitForTimeout(5000);
@@ -195,6 +195,7 @@ try {
       scenarios.push(
         await measureGeneration({ page, cpu, button, prepare, stable, setPhase, heap, history, review, snapshot })
       );
+      if (trace) scenarios.at(-1).mainTrace = await trace();
       await writeFile(output, JSON.stringify({ scenarios, external: [...external] }, null, 2) + '\n');
       await context.close();
       continue;
@@ -278,4 +279,5 @@ try {
   }
 } finally {
   await browser.close();
+  if (disk) await rm(disk, { recursive: true, force: true });
 }

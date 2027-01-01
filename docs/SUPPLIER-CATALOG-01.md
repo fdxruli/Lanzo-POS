@@ -1,3 +1,65 @@
+# SUPPLIER-CATALOG-01 — R1.10
+
+## NO-GO. La concesión mejora la paginación al activar, pero sigue por encima del límite
+
+Base bc05430d y main 029dd73e. Se conserva la aplicación de R1.8 con Dexie v38. El [parche de concesiones](../scripts/qa/supplier-catalog/r110-leases.patch) se aplica **solo en QA** sobre el piloto R1.9. No se incorpora una migración, lector, bloqueo ni cambio de interfaz a producción.
+
+### Protocolo ensayado
+
+- Un Web Lock exclusivo por base serializa publicación, archivo y reparación. Antes de verificar se toma una instantánea del manifiesto confirmado en la misma base del tenant. Un único registro en supplier_gate contiene la época, los identificadores de lista y proveedor y los almacenes de lectura. No copia ofertas. El registro de verificación solo sirve mientras el publicador mantenga el Web Lock efímero de ese intento.
+- El lector comprueba el alcance, vuelve a leer la época en la transacción de los almacenes publicados y devuelve solo la página. El cliente coteja la época durable, la concesión y la autoridad antes de entregar. El token del lector queda asociado al actor, sesión, dispositivo, tenant, base y generaciones. Un cursor incluye token y época. Se rechaza un cursor anterior y se reinicia el recorrido completo, contando también el intento descartado. No hay concesiones durables por lector ni temporizadores de renovación.
+- Tras verificar el digest completo se libera el bloqueo efímero **antes de escribir**, sin salir de la transacción que verifica y activa. La referencia anterior deja de valer. Se comprueban de nuevo autoridad y lease de importación. El cambio de puntero, archivo y activación siguen siendo atómicos. La proyección se vuelve a abrir desde el manifiesto confirmado después del commit o rollback. Un cierre deja un identificador sin bloqueo vivo, que no acredita acceso. Un lector autorizado puede reparar el registro al adquirir el bloqueo exclusivo. Si no lo logra, informa indisponibilidad. No se borran ofertas históricas al reparar.
+- La superficie QA con `?leases` identifica la última lista publicada. Relee el estado al volver de suspensión y ante cambios observados. Una pestaña sin autoridad todavía no puede usar esa referencia. Al abrir durante verificación se midieron tres lecturas de arranque de 46 almacenes entre 1.588 y 1.609 ms, incluyendo una espera inducida de 1.200 ms. Se mostró «Actualizando listas y verificando acceso…» sin precios. El control de tenant no se modificó.
+- Una variante inicial cerraba el acceso mediante otra escritura en IndexedDB durante la verificación. El ensayo con la pestaña nueva agotó los 45 s esperando confirmación. Se descartó esa dependencia circular potencial. El cierre mediante Web Lock no requiere una segunda escritura durante el digest.
+
+### Evidencia adversarial
+
+[Recuperación real y pestañas](reports/SUPPLIER-CATALOG-01-R110-RECOVERY.json). Dos procesos de Chromium en perfiles temporales distintos recibieron SIGKILL. Se comprobó el PID del perfil antes de interrumpirlo. Antes del commit se recuperaron tres generaciones completas de 1.967 ofertas y la candidata siguió en staging. Después del commit y antes de reabrir la proyección se recuperaron las tres completas con el precio nuevo y la anterior archivada. Se comprobó cardinalidad y el precio de una muestra tras el reinicio. No se simuló un corte eléctrico.
+
+Con la lectura del digest deliberadamente retenida, otra pestaña consultó el precio anterior. Después se rechazó el cursor viejo, se actualizó la consulta abierta y la pestaña congelada por CDP obtuvo la nueva generación al volver. Una respuesta pendiente admin → Staff → admin se rechazó. La política mantuvo bloqueado al actor sintético hasta recargar. No se acreditó recuperación transparente en ese caso ni pérdida forzada de toda notificación con la pestaña activa.
+
+Pasaron 11 pruebas en fake-indexeddb, incluidas cuota simulada, alteración de oferta, cancelación, expiración, generaciones obsoletas, revocación, migración y limpieza interrumpida. Cuatro reemplazos reales dejaron tres versiones activas y cuatro archivadas. La estimación de IndexedDB del perfil persistente pasó de 6.579.704 a 15.009.926 bytes. No se probó purga concurrente de archivos históricos ni agotamiento físico de disco. Los perfiles efímeros de la comparación dieron 19,56 y 26,04 MiB tanto en A como en B. Las estimaciones de Chromium no miden el coste exacto del registro.
+
+El [smoke offline de la aplicación conservada](reports/SUPPLIER-CATALOG-01-R110-OFFLINE.json) pasó con preparación, reinicio, importación, consulta, perfil sin preparar, POS y Caja. Los intentos del arranque contra qa.invalid se registran aparte. No se acredita el piloto para uso offline.
+
+### A–B–B–A en Chromium
+
+A es el piloto R1.9 y B añade concesiones. Tres proveedores con 1.967 ofertas XLSX cada uno, cancelación y sustitución semanal de uno. P95 en ms por código / nombre / recorrido de dos páginas de 10 / recorrido de dos de 50. Los JSON contienen las muestras individuales y los tiempos de cada página. Se excluyen del intervalo activo solo las solicitudes iniciadas tras terminar la acción. Ningún origen HTTP externo observado en las corridas semanales.
+
+| Corrida | CPU | Reposo | Preparación y revisión | Publicación | Grupos en publicación |
+|---|---:|---|---|---|---:|
+| [A1](reports/SUPPLIER-CATALOG-01-R110-A1.json) | 6× | 30.7 / 40.6 / 123.8 / 153.6 | 145.1 / 145.0 / 233.2 / 308.3 | 55.9 / 55.8 / 103.7 / 1378.9 | 6 |
+| [A1](reports/SUPPLIER-CATALOG-01-R110-A1.json) | 4× | 26.2 / 58.2 / 138.5 / 232.8 | 142.9 / 140.0 / 254.6 / 335.2 | 788.4 / 787.6 / 844.7 / 844.8 | 4 |
+| [B1](reports/SUPPLIER-CATALOG-01-R110-B1.json) | 6× | 68.6 / 107.2 / 156.2 / 205.9 | 376.9 / 375.2 / 816.7 / 816.8 | 226.8 / 231.1 / 816.5 / 868.3 | 7 |
+| [B1](reports/SUPPLIER-CATALOG-01-R110-B1.json) | 4× | 36.9 / 54.4 / 80.4 / 139.3 | 335.6 / 340.0 / 477.4 / 514.4 | 186.4 / 299.8 / 424.2 / 512.1 | 7 |
+| [B2](reports/SUPPLIER-CATALOG-01-R110-B2.json) | 6× | 65.7 / 76.2 / 128.5 / 179.4 | 294.2 / 309.8 / 401.8 / 643.0 | 711.7 / 738.5 / 898.1 / 898.1 | 8 |
+| [B2](reports/SUPPLIER-CATALOG-01-R110-B2.json) | 4× | 125.6 / 165.5 / 286.5 / 423.4 | 135.0 / 160.4 / 390.0 / 439.7 | 239.0 / 274.8 / 439.8 / 657.9 | 7 |
+| [A2](reports/SUPPLIER-CATALOG-01-R110-A2.json) | 6× | 29.1 / 32.7 / 81.3 / 136.2 | 208.9 / 223.9 / 384.1 / 395.8 | 1791.0 / 1865.6 / 1901.5 / 1939.3 | 4 |
+| [A2](reports/SUPPLIER-CATALOG-01-R110-A2.json) | 4× | 35.3 / 36.8 / 107.8 / 174.6 | 185.4 / 189.3 / 424.7 / 503.7 | 1226.5 / 1226.4 / 1305.7 / 1383.0 | 4 |
+
+Tiempos en ms. Cancelación visual hasta dos cuadros, durable hasta comprobar job cancelado sin lista ni filas y repetir la comprobación 500 ms después. Teclas en sonda de escritura, clics en la página de React y navegación del historial real. Máximos brutos durante el trabajo, sin descontar el control en reposo. Heap máximo de tres muestras del hilo principal. No se aisló memoria del Worker.
+
+| Corrida | CPU | Preparar / revisar / activar | Cancelar visual / durable | P95 tecla / clic | Navegar | Tarea / cuadro | Tarea control | Heap MiB | IDB inicial / final MiB |
+|---|---:|---|---|---|---:|---|---:|---:|---|
+| A1 | 6× | 8476 / 1404 / 2394 | 158 / 940 | 140 / 339 | 2942 | 444 / 550 | 124 | 47.0 | 19.56 / 26.04 |
+| A1 | 4× | 6112 / 1092 / 1413 | 228 / 1202 | 58 / 228 | 970 | 353 / 367 | 0 | 35.8 | 19.56 / 26.04 |
+| B1 | 6× | 10655 / 3023 / 3279 | 192 / 1259 | 86 / 474 | 3398 | 417 / 450 | 65 | 42.7 | 19.56 / 26.04 |
+| B1 | 4× | 7239 / 1795 / 2709 | 162 / 1019 | 75 / 192 | 1502 | 260 / 283 | 163 | 44.3 | 19.56 / 26.04 |
+| B2 | 6× | 9391 / 3148 / 4028 | 220 / 1177 | 77 / 242 | 2488 | 268 / 317 | 0 | 47.0 | 19.56 / 26.04 |
+| B2 | 4× | 6192 / 1774 / 2860 | 208 / 817 | 67 / 208 | 1294 | 156 / 217 | 0 | 30.8 | 19.56 / 26.04 |
+| A2 | 6× | 11105 / 2186 / 2828 | 283 / 1578 | 153 / 283 | 3154 | 462 / 483 | 74 | 52.0 | 19.56 / 26.04 |
+| A2 | 4× | 7790 / 2335 / 2070 | 102 / 1458 | 57 / 116 | 1329 | 299 / 317 | 146 | 39.0 | 19.56 / 26.04 |
+
+La paginación de 50 al publicar bajó de 845–1.939 ms en A a 512–898 ms en B. Los máximos de B no se explican solo por invalidaciones. En B2 a 6× el recorrido de 898 ms leyó la versión anterior sin reintento. Otro de 870 ms sí se reinició. La comprobación final por página vuelve a pasar por el hilo principal y comparte su cola con la importación. No se aisló su coste exacto. La preparación también incumplió los umbrales. No se habilitó la matriz de 20.000.
+
+[Traza con buffer](reports/SUPPLIER-CATALOG-01-R110-Bdiag.json) y [traza desde disco](reports/SUPPLIER-CATALOG-01-R110-Bdisk.json) a 6×, separadas de aceptación. En la primera se registró una tarea de 580 ms en análisis, con solo 46 ms en change. En disco Long Tasks registró 187 ms máximos y DevTools una tarea de 189 ms. Hubo 118 ms de MajorGC dentro de staging y 107 ms durante activación. Los intervalos anidados se superponen. No se restan pausas. Al volver a seleccionar exactamente la misma ruta tras cancelar, el ensayo inicial no recibió nueva validación en 60 s. La prueba diagnóstica desde disco limpia el input antes de elegir archivo y no acredita ese flujo en la aplicación.
+
+**Decisión técnica.** Antes de adoptar, ensayar una sola operación por recorrido en el lector, con validación compartida para solicitudes simultáneas de la misma autoridad y época. Mantener invalidación por commit y validación final del actor. Medir por separado la espera entre respuesta del Worker y entrega en React. Una mejora de la verificación sin resolver la cola de entrega no basta.
+
+### Reproducción
+
+Seguir la configuración QA y el orden de R1.9 descritos abajo. Aplicar el parche R1.9 en ambas copias y después `git apply scripts/qa/supplier-catalog/r110-leases.patch` únicamente en B. Compilar las dos y usar la misma versión de r18-weekly.mjs para todas las corridas, con salidas separadas. Para diagnóstico usar SUPPLIER_MODE=main-trace y SUPPLIER_QA_CPU_RATES=6, añadiendo SUPPLIER_QA_DISK=1 para la variante desde disco. Con B servido en localhost:4178, ejecutar `SUPPLIER_QA_OUTPUT=/tmp/recovery.json node scripts/qa/supplier-catalog/r110-recovery.mjs` en Linux. Este último ensayo lanza e interrumpe exclusivamente sus propios navegadores sintéticos. Para las pruebas de repositorio ejecutar `npx vitest run --maxWorkers=1 supplierGeneration` en B con Node 24.
+
 # SUPPLIER-CATALOG-01 — R1.9
 
 ## NO-GO por contención durante la activación

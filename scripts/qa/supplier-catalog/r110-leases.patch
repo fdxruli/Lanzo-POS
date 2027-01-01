@@ -1,0 +1,375 @@
+diff --git a/scripts/qa/supplier-catalog/r12-runtime-harness.html b/scripts/qa/supplier-catalog/r12-runtime-harness.html
+index 371457aa..4637b09c 100644
+--- a/scripts/qa/supplier-catalog/r12-runtime-harness.html
++++ b/scripts/qa/supplier-catalog/r12-runtime-harness.html
+@@ -6,7 +6,7 @@
+     <title>Supplier Catalog R1.2 Runtime QA</title>
+   </head>
+   <body>
+-    <div id="supplier-qa-root"></div>
++    <div id="supplier-qa-root"><p role="status">Actualizando listas y verificando acceso…</p></div>
+     <script type="module" src="./r12-runtime-harness.jsx"></script>
+   </body>
+ </html>
+diff --git a/scripts/qa/supplier-catalog/r12-runtime-harness.jsx b/scripts/qa/supplier-catalog/r12-runtime-harness.jsx
+index d36ce4fa..ebef74aa 100644
+--- a/scripts/qa/supplier-catalog/r12-runtime-harness.jsx
++++ b/scripts/qa/supplier-catalog/r12-runtime-harness.jsx
+@@ -88,6 +88,13 @@ if (location.pathname.endsWith('r12-runtime-harness.html')) {
+
+ window.__supplierR12QA = Object.freeze({
+   ready: true,
++  leasePage: async after => {
++    if (!readPilot) throw Error('QA_ONLY');
++    const handle = captureSupplierCatalogHandle();
++    const page = await searchSupplierOffersByName(handle, 'Café semanal', {pageSize:10,after});
++    handle.assertCurrent();
++    return {label:page.label, cursor:page.nextCursor, prices:page.rows.map(row=>row.offer.finalPrice.amount)};
++  },
+   access: () => readSupplierCatalogAccess(),
+   storeState: () => {
+     const state = useAppStore.getState();
+@@ -185,7 +192,9 @@ window.__supplierR12QA = Object.freeze({
+       const first = await lookup(handle, term, { pageSize: pageSize || 10 });
+       const split = performance.now();
+       const version = check(first.rows, 0);
+-      const second = pageSize && await lookup(handle, term, { pageSize, after: first.nextCursor });
++      let second;
++      try { second = pageSize && await lookup(handle, term, { pageSize, after: first.nextCursor }); }
++      catch(error){ if(error.message==='RESET') continue; throw error; }
+       const end = performance.now();
+       if (second) {
+         const other = new Set(second.rows.map(r => Number(r.list.filename[0])));
+@@ -201,7 +210,7 @@ window.__supplierR12QA = Object.freeze({
+         }
+       }
+       handle.assertCurrent();
+-      return { kind, version, start, end, ms: end-start, first: split-start, next: end-split, attempt };
++      return { kind, version, label:first.label, start, end, ms: end-start, first: split-start, next: end-split, attempt };
+     }
+     throw Error('UNSTABLE_GENERATION');
+   },
+@@ -218,7 +227,9 @@ window.__supplierR12QA = Object.freeze({
+       const start = performance.now();
+       const first = await lookup(handle, term, { pageSize: pageSize || 10 });
+       const split = performance.now();
+-      const second = pageSize && await lookup(handle, term, { pageSize, after: first.nextCursor });
++      let second;
++      try { second = pageSize && await lookup(handle, term, { pageSize, after: first.nextCursor }); }
++      catch(error){ if(error.message==='RESET') continue; throw error; }
+       const end = performance.now();
+       result[key + 'Ms'] = end - start;
+       if (pageSize) {
+@@ -291,3 +302,32 @@ window.__supplierR12QA = Object.freeze({
+     })) };
+   }
+ });
++
++// Dedicated QA surface. Re-read durable state on resume even if change events were lost.
++if(readPilot && location.search === '?leases'){
++  const {liveQuery}=await import('dexie');
++  const out=document.createElement('output');
++  out.id='lease-prices';
++  document.body.prepend(out);
++  let sequence=0;
++  const refresh=async()=>{
++    const id=++sequence;
++    out.textContent='Actualizando listas';
++    if(document.hidden)return;
++    try {
++      const result=await window.__supplierR12QA.leasePage();
++      if(id===sequence) out.textContent=result.label+' · '+result.prices.join(', ');
++    }catch{
++      if(id===sequence)out.textContent='Listas no disponibles';
++    }
++  };
++  actorRuntimeController.subscribe(()=>{sequence++;out.textContent='Listas no disponibles';});
++  liveQuery(async()=>{
++    const handle=captureSupplierCatalogHandle();
++    const state=await db.table('supplier_gate').get(1);
++    handle.assertCurrent();
++    return state?.epoch;
++  }).subscribe({next:refresh,error:()=>{sequence++;out.textContent='Listas no disponibles';}});
++  for(const event of ['visibilitychange','resume','pageshow','focus'])addEventListener(event,refresh,true);
++  addEventListener('pagehide',()=>{sequence++;out.textContent='Actualizando listas';});
++}
+diff --git a/scripts/qa/supplier-catalog/r18-read.worker.js b/scripts/qa/supplier-catalog/r18-read.worker.js
+index a5055cee..c860e4d8 100644
+--- a/scripts/qa/supplier-catalog/r18-read.worker.js
++++ b/scripts/qa/supplier-catalog/r18-read.worker.js
+@@ -39,20 +39,15 @@ async function read({ dbName, token, index, term, options }) {
+     import.meta.env.VITE_QA_SUPPLIER_TRACE === '1'
+       ? { index, start: performance.timeOrigin + performance.now() }
+       : undefined;
+-  // Determine transaction scope, then re-read the manifest inside the snapshot.
+-  let tx;
+-  let lists;
+-  for (let attempt = 0; attempt < 3; attempt++) {
+-    const pre = connection.transaction('supplier_heads','readonly');
+-    const hint = await req(pre.objectStore('supplier_heads').getAll(undefined,33));
+-    const names = [...new Set(hint.map(list=>list.bank))];
+-    if (names.some(name=>!/^supplier_(bank_[0-3]|price_offers)$/.test(name))) throw Error();
+-    tx = connection.transaction(['supplier_heads', ...names], 'readonly');
+-    lists = await req(tx.objectStore('supplier_heads').getAll(undefined,33));
+-    if (lists.every(list=>names.includes(list.bank))) break;
+-    tx = null;
+-  }
+-  if (!tx) throw Error();
++  const view = await req(connection.transaction('supplier_gate').objectStore('supplier_gate').get(1));
++  if (!view || (view.lease && !(await navigator.locks.query()).held.some(lock=>lock.name===view.lease))) throw Error('UPDATING');
++  if (after && (after.epoch !== view.epoch || after.token !== token)) throw Error('RESET');
++  const names = [...new Set(view.lists.map(list=>list.bank))];
++  if (names.some(name=>!/^supplier_(bank_[0-3]|price_offers)$/.test(name))) throw Error();
++  const tx = connection.transaction(['supplier_gate', ...names], 'readonly');
++  const current = await req(tx.objectStore('supplier_gate').get(1));
++  if (current?.epoch !== view.epoch) throw Error('UPDATING');
++  const lists = current.lists;
+   const done = new Promise((ok, fail) => {
+     tx.oncomplete = ok;
+     tx.onabort = fail;
+@@ -99,9 +94,9 @@ async function read({ dbName, token, index, term, options }) {
+   const last = rows.at(-1)?.offer;
+   if (trace) trace.end = performance.timeOrigin + performance.now();
+   return {
+-    trace,
++    trace, epoch:view.epoch,
+     hasNextPage: more,
+-    nextCursor: more ? { index, query: term, key: last[index], id: last.id } : null,
++    nextCursor: more ? { epoch:view.epoch, token, index, query: term, key: last[index], id: last.id } : null,
+     rows: rows.map(({ list, offer: o }) => ({
+       list: { supplierId: list.supplierId, status: list.status, filename: list.filename },
+       offer: {
+@@ -118,7 +113,7 @@ self.onmessage = async ({ data }) => {
+   const { token, requestId } = data;
+   try {
+     self.postMessage({ token, requestId, result: await read(data) });
+-  } catch {
+-    self.postMessage({ token, requestId, error: true });
++  } catch (error) {
++    self.postMessage({ token, requestId, error: ['RESET','UPDATING'].includes(error.message) ? error.message : 'READ' });
+   }
+ };
+diff --git a/scripts/qa/supplier-catalog/r18-reader.js b/scripts/qa/supplier-catalog/r18-reader.js
+index c56b2052..5d5570ca 100644
+--- a/scripts/qa/supplier-catalog/r18-reader.js
++++ b/scripts/qa/supplier-catalog/r18-reader.js
+@@ -1,3 +1,5 @@
++import { db } from '../../../src/services/db/dexie.js';
++import { recoverGate } from '../../../src/services/suppliers/readGate.js';
+ import { actorRuntimeController } from '../../../src/services/auth/actorRuntimeController.js';
+ import { supplierNameKey } from '../../../src/services/suppliers/supplierImportRules.js';
+
+@@ -37,7 +39,7 @@ const workerQuery = (index) => async (handle, query, options) => {
+       pending.delete(data.requestId);
+       try {
+         item.handle.assertCurrent();
+-        if (data.error) throw Error('READ');
++        if (data.error) return item.reject(Error(data.error));
+         item.resolve(data.result);
+       } catch (e) {
+         item.reject(e);
+@@ -45,6 +47,11 @@ const workerQuery = (index) => async (handle, query, options) => {
+       }
+     };
+   }
++  const captured = activeReader;
++  for(let i=0;i<20;i++){
++  if (activeReader !== captured) throw Error('STALE');
++  handle.assertCurrent();
++  try {
+   const requestId = crypto.randomUUID();
+   const term = index === 'barcode' ? query : supplierNameKey(query);
+   const result = await new Promise((resolve, reject) => {
+@@ -53,9 +60,29 @@ const workerQuery = (index) => async (handle, query, options) => {
+     worker.postMessage({ dbName, token, index, term, options, requestId });
+   });
+   handle.assertCurrent();
++  const gate = await db.table('supplier_gate').get(1);
++  handle.assertCurrent();
++  if (activeReader !== captured) throw Error('STALE');
++  if (!gate || gate.epoch !== result.epoch) throw Error('UPDATING');
++  if (gate.lease && !(await navigator.locks.query()).held.some(lock=>lock.name===gate.lease)) throw Error('UPDATING');
++  handle.assertCurrent();
++  if(activeReader!==captured) throw Error('STALE');
++  result.label = 'Última lista publicada';
+   if (result.trace && window.readTrace)
+     window.readTrace.push({ ...result.trace, received: performance.timeOrigin + performance.now() });
+   return result;
++  } catch(error){
++    if(error.message !== 'UPDATING') throw error;
++    handle.assertCurrent();
++    await recoverGate(handle);
++    await new Promise(resolve=>setTimeout(resolve,15));
++  }
++  }
++  throw Error('Actualizando listas. Intenta de nuevo.');
+ };
+ export const byCode = workerQuery('barcode');
+ export const byName = workerQuery('normalizedName');
++
++for(const event of ['pagehide','freeze','visibilitychange']) {
++  addEventListener(event,()=>activeReader?.close(),true);
++}
+diff --git a/src/services/db/databaseSchema.js b/src/services/db/databaseSchema.js
+index 1f687df6..090cbfd1 100644
+--- a/src/services/db/databaseSchema.js
++++ b/src/services/db/databaseSchema.js
+@@ -297,6 +297,7 @@ export const registerCanonicalDexieExtensions = (db, stores) => {
+     // QA only: four disjoint banks for three active generations plus one spare.
+     db.version(39).stores({
+       supplier_heads: 'id, status',
++      supplier_gate: 'id',
+       ...Object.fromEntries([0,1,2,3].map(n=>['supplier_bank_'+n, offerIndexes + ', [listId+normalizedName]']))
+     }).upgrade(async tx => {
+       await tx.table(stores.SUPPLIER_PRICE_LISTS).where('status').equals('published').each(list => {
+diff --git a/src/services/suppliers/__tests__/supplierGenerationPilot.test.js b/src/services/suppliers/__tests__/supplierGenerationPilot.test.js
+index c6031e26..d490169c 100644
+--- a/src/services/suppliers/__tests__/supplierGenerationPilot.test.js
++++ b/src/services/suppliers/__tests__/supplierGenerationPilot.test.js
+@@ -15,6 +15,7 @@ vi.mock('../../db/dexie', async () => {
+     supplier_price_offers:
+       'id, listId, barcode, normalizedName, quality, rowNumber, [listId+rowNumber], [listId+barcode], [listId+normalizedName], [listId+quality]',
+     supplier_heads: 'id,status',
++    supplier_gate: 'id',
+     ...Object.fromEntries(
+       [0, 1, 2, 3].map((i) => ['supplier_bank_' + i, 'id,listId,[listId+barcode],[listId+rowNumber]'])
+     ),
+@@ -197,6 +198,7 @@ it.each(['quota', 'expired', 'changed', 'actor', 'tenant', 'cancel', 'restart',
+     const next = { ...args(await seed('weekly')), replaceListId: first.listId };
+     await reopen();
+     const heads = db.table('supplier_heads');
++    expect((await db.table('supplier_gate').get(1)).lists).toEqual(await heads.toArray());
+     const spare = db.table('supplier_bank_1');
+     const jobs = db.table('supplier_import_jobs');
+     if (mode === 'quota')
+@@ -240,6 +242,7 @@ it.each(['quota', 'expired', 'changed', 'actor', 'tenant', 'cancel', 'restart',
+     expect(await cleanupStagedSupplierImport(handle, first.jobId)).toBe(false);
+     expect(await heads.toCollection().primaryKeys()).toEqual([mode === 'restart' ? next.listId : first.listId]);
+     expect(await db.table('supplier_bank_0').count()).toBe(2);
++    expect((await db.table('supplier_gate').get(1)).lists).toEqual(await heads.toArray());
+     expect((await db.table('supplier_price_lists').get(first.listId)).status).toBe(
+       mode === 'restart' ? 'archived' : 'published'
+     );
+diff --git a/src/services/suppliers/readGate.js b/src/services/suppliers/readGate.js
+new file mode 100644
+index 00000000..f42442a7
+--- /dev/null
++++ b/src/services/suppliers/readGate.js
+@@ -0,0 +1,61 @@
++import Dexie from 'dexie';
++import { db } from '../db/dexie';
++import { bindActorTransaction } from '../auth/bindActorTransaction';
++
++const gate = 'supplier_gate';
++const heads = 'supplier_heads';
++const lock = handle => 'supplier-publish-' + handle.assertCurrent().tenant.databaseName;
++
++// Only a writer holding the exclusive tenant lock can open a snapshot.
++// There is one bounded record. A nonce alone is never proof of a live lease.
++const snapshot = (handle, lease = null) => db.transaction('rw', [gate,heads], async () => {
++  bindActorTransaction(Dexie.currentTransaction, handle.actorHandle);
++  handle.assertCurrent();
++  const lists = await db.table(heads).limit(33).toArray();
++  if (lists.length > 32) throw Error('LIMIT');
++  const previous = await db.table(gate).get(1);
++  const epoch = lease && previous && !previous.lease && JSON.stringify(previous.lists)===JSON.stringify(lists)
++    ? previous.epoch : crypto.randomUUID();
++  handle.assertCurrent();
++  await db.table(gate).put({ id: 1, lease, lists, epoch });
++  handle.assertCurrent();
++});
++
++export const recoverGate = async handle => {
++  await navigator.locks.request(lock(handle), {ifAvailable:true}, async owner => {
++    if (!owner) return;
++    handle.assertCurrent();
++    const current = await db.table(gate).get(1);
++    if (!current || current.lease) await snapshot(handle);
++  });
++  handle.assertCurrent();
++};
++
++export const withWriter = async (handle, action) => navigator.locks.request(lock(handle), async () => {
++  handle.assertCurrent();
++  const name='supplier-verify-'+crypto.randomUUID();
++  const started=Promise.withResolvers();
++  const stop=Promise.withResolvers();
++  const released=navigator.locks.request(name,()=>{
++    started.resolve();
++    return stop.promise;
++  });
++  released.catch(started.reject);
++  await started.promise;
++  try {
++    await snapshot(handle,name);
++    return await action(async ()=>{
++      // No IDB write dependency on the gate inside the digest transaction.
++      // A queued tenant-wide read may be waiting for that same transaction.
++      stop.resolve();
++      await Dexie.waitFor(released,5000);
++      handle.assertCurrent();
++    });
++  } finally {
++    stop.resolve();
++    await released;
++    // A crash or authority loss leaves only a dead nonce. The next authorized
++    // reader repairs the view under the same writer lock, from actual heads.
++    await snapshot(handle);
++  }
++});
+diff --git a/src/services/suppliers/supplierCatalogRepository.js b/src/services/suppliers/supplierCatalogRepository.js
+index f71db5c0..aedc111f 100644
+--- a/src/services/suppliers/supplierCatalogRepository.js
++++ b/src/services/suppliers/supplierCatalogRepository.js
+@@ -1,3 +1,4 @@
++import { withWriter } from './readGate';
+ import Dexie from 'dexie';
+ import { sha256 } from '@noble/hashes/sha2.js';
+ import { db, STORES } from '../db/dexie';
+@@ -901,10 +902,11 @@ export const getSupplierPublicationReview = async (handle, listId) => {
+   });
+ };
+
+-export const publishSupplierList = async (handle, {
++export const publishSupplierList = (handle,args) => withWriter(handle, seal => publish(handle,args,seal));
++const publish = async (handle, {
+   listId, jobId, leaseOwner, keepSeparate = false, replaceListId = null, confirmation = false,
+   confirmationEvidenceDigest = null
+-}) => {
++}, seal) => {
+   if (confirmation !== true) throw supplierError('SUPPLIER_PUBLICATION_CONFIRMATION_REQUIRED');
+   const context = handle.assertCurrent();
+   const preflightJob = await table('jobs').get(jobId);
+@@ -982,6 +984,7 @@ export const publishSupplierList = async (handle, {
+     // The final cursor and overlap checks may outlive the lease. Recheck authority and lease
+     // immediately before the first publication write; a later expiry still rolls back below.
+     handle.assertCurrent();
++    await seal();
+     const commitJob = await jobs.get(jobId);
+     if (!commitJob || !jobMatchesCurrentContext(commitJob, handle.assertCurrent())
+       || commitJob.status !== 'ready' || commitJob.leaseOwner !== leaseOwner || commitJob.cancelRequested
+@@ -1290,9 +1293,11 @@ export const querySupplierOffersByBarcode = (handle, barcode, options) =>
+ export const searchSupplierOffersByName = (handle, query, options) =>
+   queryPublishedOfferPage(handle, 'normalizedName', supplierNameKey(query), options);
+
+-export const archiveSupplierList = async (handle, listId) => withTransaction(handle, 'rw', ['lists','heads'], async ({ lists,heads }) => {
++export const archiveSupplierList = (handle,id) => withWriter(handle, seal => archive(handle,id,seal));
++const archive = async (handle, listId, seal) => withTransaction(handle, 'rw', ['lists','heads'], async ({ lists,heads }) => {
+   const list = await lists.get(listId);
+   if (!list || list.status !== 'published') throw supplierError('SUPPLIER_LIST_NOT_FOUND');
++  await seal();
+   const archived = { ...list, status: 'archived', archivedAt: nowIso(), updatedAt: nowIso() };
+   await heads.delete(listId);
+   await lists.put(archived);
+diff --git a/src/services/tenant/localTenantPolicy.js b/src/services/tenant/localTenantPolicy.js
+index bab9d32f..5c4bc33a 100644
+--- a/src/services/tenant/localTenantPolicy.js
++++ b/src/services/tenant/localTenantPolicy.js
+@@ -39,6 +39,7 @@ export const LOCAL_STORE_CLASSIFICATION = Object.freeze({
+   deleted_categories: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   suppliers: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   supplier_heads: LOCAL_STORE_SCOPE.TENANT_OWNED,
++  supplier_gate: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   supplier_bank_0: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   supplier_bank_1: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   supplier_bank_2: LOCAL_STORE_SCOPE.TENANT_OWNED,

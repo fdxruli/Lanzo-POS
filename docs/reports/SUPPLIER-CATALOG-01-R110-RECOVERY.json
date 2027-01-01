@@ -1,0 +1,110 @@
+{
+  "before": {
+    "signal": "SIGKILL",
+    "active": 1,
+    "jobs": [
+      {
+        "job": "ready",
+        "list": "staging",
+        "rows": 1967
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1967
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1967
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1967
+      }
+    ]
+  },
+  "after": {
+    "signal": "SIGKILL",
+    "active": 4,
+    "jobs": [
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1967
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1967
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1967
+      },
+      {
+        "job": "completed",
+        "list": "archived",
+        "rows": 1967
+      }
+    ]
+  },
+  "tabs": {
+    "restoredWithoutReload": false,
+    "pending": {
+      "ready": false,
+      "text": "Actualizando listas y verificando acceso…",
+      "scope": [
+        {
+          "count": 46,
+          "mode": "readonly",
+          "start": 876.7999999970198
+        },
+        {
+          "count": 46,
+          "mode": "readonly",
+          "start": 881.2999999970198
+        },
+        {
+          "count": 46,
+          "mode": "readonly",
+          "start": 889.3999999910593
+        }
+      ]
+    },
+    "opened": [
+      {
+        "count": 46,
+        "mode": "readonly",
+        "start": 876.7999999970198,
+        "end": 2468.5
+      },
+      {
+        "count": 46,
+        "mode": "readonly",
+        "start": 881.2999999970198,
+        "end": 2469.7999999970198
+      },
+      {
+        "count": 46,
+        "mode": "readonly",
+        "start": 889.3999999910593,
+        "end": 2498.199999988079
+      }
+    ],
+    "oldRead": true,
+    "newTab": true,
+    "frozenResume": true,
+    "staleCursorRejected": true,
+    "staleActorRejected": true,
+    "usage": [
+      6579704,
+      6596635,
+      9473962,
+      9884482,
+      15009926
+    ]
+  }
+}
