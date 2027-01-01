@@ -12,9 +12,14 @@ vi.mock('../../../services/pharmacy/pharmacyPrescriptionLookup', () => ({
 import { usePrescriptionFlow } from '../../../hooks/pos/usePrescriptionFlow';
 import PrescriptionModal from '../PrescriptionModal';
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-15T12:00:00.000Z'));
   vi.clearAllMocks();
   mocks.lookup.mockResolvedValue({ found: false, dispensedQuantity: 0, history: [] });
 });
@@ -28,21 +33,13 @@ const controlledItem = ({ quantity = 1 } = {}) => ({
   rxAntibiotic: true
 });
 
-const dateOnlyFromUtcOffset = (days) => {
-  const date = new Date();
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-};
-
 const fillPrescription = ({ prescribedQuantity = 2, stampDeclared = false, retentionDeclared = false } = {}) => {
-  const issuedOn = dateOnlyFromUtcOffset(-2);
-  const treatmentUntil = dateOnlyFromUtcOffset(365);
   fireEvent.change(screen.getByLabelText(/Folio o referencia/), { target: { value: 'RX-TEST-001' } });
-  fireEvent.change(screen.getByLabelText(/Fecha de expedición/), { target: { value: issuedOn } });
+  fireEvent.change(screen.getByLabelText(/Fecha de expedición/), { target: { value: '2026-12-01' } });
   fireEvent.change(screen.getByLabelText(/Nombre del prescriptor/), { target: { value: 'Doctora de prueba' } });
   fireEvent.change(screen.getByLabelText(/Cédula profesional/), { target: { value: 'CED12345' } });
   fireEvent.change(screen.getByLabelText(/Domicilio del prescriptor/), { target: { value: 'Domicilio de prueba 123' } });
-  fireEvent.change(screen.getByLabelText(/Vigencia del tratamiento/), { target: { value: treatmentUntil } });
+  fireEvent.change(screen.getByLabelText(/Vigencia del tratamiento/), { target: { value: '2026-12-31' } });
   fireEvent.change(screen.getByLabelText(/Cantidad prescrita/), { target: { value: String(prescribedQuantity) } });
   if (stampDeclared) fireEvent.click(screen.getByLabelText(/Confirmo que sellé físicamente/));
   if (retentionDeclared) fireEvent.click(screen.getByLabelText(/Confirmo su retención física/));
@@ -51,6 +48,31 @@ const fillPrescription = ({ prescribedQuantity = 2, stampDeclared = false, reten
 const submitPrescription = (container) => fireEvent.submit(container.querySelector('form'));
 
 describe('PrescriptionModal checkout validation', () => {
+
+  it.each([
+    ['valid date in the current window', '2026-12-15T12:00:00.000Z', false],
+    ['inclusive expiration day in America/Merida', '2027-01-01T05:59:59.999Z', false],
+    ['day after expiration in America/Merida', '2027-01-01T06:00:00.000Z', true]
+  ])('uses a deterministic clock for %s', async (_case, now, expired) => {
+    vi.setSystemTime(new Date(now));
+    const onConfirm = vi.fn();
+    const { container } = render(
+      <PrescriptionModal show onClose={vi.fn()} onConfirm={onConfirm} itemsRequiringPrescription={[controlledItem()]} />
+    );
+    fillPrescription({ stampDeclared: true });
+    submitPrescription(container);
+
+    if (expired) {
+      expect(await screen.findByRole('alert')).toHaveTextContent('Verifica las fechas de expedición y vigencia.');
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(mocks.lookup).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(mocks.lookup).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('rejects empty required fields before confirming or opening payment', async () => {
     const onConfirm = vi.fn();
     const { container } = render(
