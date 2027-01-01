@@ -118,12 +118,61 @@ export function verifyProof(env, run, log, baseline) {
     'missing or mismatched independent DRY_RUN proof');
 }
 
+// CLI failures can contain response bodies and connection strings. Only
+// return literals, never matching substrings or the original exception.
+function linkDiagnostic({ stdout, stderr, status, signal, code }) {
+  const output = [stdout, stderr].filter(value => typeof value === 'string' || Buffer.isBuffer(value))
+    .join('\n').replace(/\x1b\[[0-9;]*m/gu, '')
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/giu, '');
+  const phases = new Set();
+  const categories = new Set();
+  if (/retriev(?:e|ing) remote project status/iu.test(output)) phases.add('project_status');
+  if (/failed to get api keys|authorization failed for the access token and project ref pair|anon key not found/iu.test(output)) {
+    phases.add('api_keys');
+  }
+  if (/failed to (?:parse|load|read|decode) config\b|error parsing config\b/iu.test(output)) {
+    phases.add('configuration');
+  }
+
+  const http = new Set(Array.from(output.matchAll(/\bHTTP(?:\/\d(?:\.\d)?)?(?: status(?: code)?)?[: ]+([45]\d\d)\b/giu),
+    match => match[1]));
+  for (const value of http) {
+    categories.add(({ 401: 'authentication_rejected', 403: 'authorization_denied', 429: 'rate_limited' })[value] ?? 'http_error');
+  }
+  for (const [pattern, category] of [
+    [/\b(?:failed to (?:parse|decode) config|error parsing config)\b/iu, 'configuration_error'],
+    [/\b(?:unauthorized|invalid access token|access token expired|authentication failed|invalid jwt)\b/iu, 'authentication_rejected'],
+    [/\b(?:forbidden|insufficient privileges)\b/iu, 'authorization_denied'],
+    [/\b(?:no such host|ENOTFOUND|EAI_AGAIN|temporary failure in name resolution)\b/iu, 'dns_error'],
+    [/\b(?:i\/o timeout|context deadline exceeded|ETIMEDOUT|connection timed out)\b/iu, 'network_timeout'],
+    [/\b(?:connection refused|connection reset by peer|network is unreachable|ECONNREFUSED)\b/iu, 'network_error'],
+    [/\b(?:tls:|x509:|TLS handshake failure|certificate verify failed)/iu, 'tls_error'],
+    [/\b(?:open|mkdir|write|rename) [^\n]{1,1024}: (?:permission denied|read-only file system|no space left on device|no such file or directory)\b/iu, 'filesystem_error']
+  ]) {
+    if (pattern.test(output)) categories.add(category);
+  }
+  if (['ENOENT', 'EACCES', 'ENOBUFS', 'ENOMEM', 'EAGAIN', 'ETIMEDOUT'].includes(code)
+    || ['SIGKILL', 'SIGTERM', 'SIGINT', 'SIGABRT', 'SIGSEGV'].includes(signal)) {
+    phases.add('process');
+    categories.add('process_error');
+  }
+  if (http.size > 1 || phases.size > 1 || categories.size > 1 || status === 0) {
+    return 'phase=unknown category=unknown';
+  }
+  const [phase = 'unknown'] = phases;
+  const [category = 'unknown'] = categories;
+  return 'phase=' + phase + ' category=' + category;
+}
+
 function command(cwd, program, args, combined = false) {
   try {
     return execFileSync(combined ? 'bash' : program,
       combined ? ['-c', 'exec "$@" 2>&1', '--', program, ...args] : args,
       { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
-  } catch {
+  } catch (error) {
+    if (program === 'supabase' && args[0] === 'link') {
+      throw new Error('supabase link failed ' + linkDiagnostic(error));
+    }
     throw new Error(program + ' ' + args[0] + ' failed');
   }
 }
