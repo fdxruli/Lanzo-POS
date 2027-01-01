@@ -28,13 +28,21 @@ const controlledItem = ({ quantity = 1 } = {}) => ({
   rxAntibiotic: true
 });
 
+const dateOnlyFromUtcOffset = (days) => {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+
 const fillPrescription = ({ prescribedQuantity = 2, stampDeclared = false, retentionDeclared = false } = {}) => {
+  const issuedOn = dateOnlyFromUtcOffset(-2);
+  const treatmentUntil = dateOnlyFromUtcOffset(365);
   fireEvent.change(screen.getByLabelText(/Folio o referencia/), { target: { value: 'RX-TEST-001' } });
-  fireEvent.change(screen.getByLabelText(/Fecha de expedición/), { target: { value: '2026-12-01' } });
+  fireEvent.change(screen.getByLabelText(/Fecha de expedición/), { target: { value: issuedOn } });
   fireEvent.change(screen.getByLabelText(/Nombre del prescriptor/), { target: { value: 'Doctora de prueba' } });
   fireEvent.change(screen.getByLabelText(/Cédula profesional/), { target: { value: 'CED12345' } });
   fireEvent.change(screen.getByLabelText(/Domicilio del prescriptor/), { target: { value: 'Domicilio de prueba 123' } });
-  fireEvent.change(screen.getByLabelText(/Vigencia del tratamiento/), { target: { value: '2026-12-31' } });
+  fireEvent.change(screen.getByLabelText(/Vigencia del tratamiento/), { target: { value: treatmentUntil } });
   fireEvent.change(screen.getByLabelText(/Cantidad prescrita/), { target: { value: String(prescribedQuantity) } });
   if (stampDeclared) fireEvent.click(screen.getByLabelText(/Confirmo que sellé físicamente/));
   if (retentionDeclared) fireEvent.click(screen.getByLabelText(/Confirmo su retención física/));
