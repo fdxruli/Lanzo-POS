@@ -9,7 +9,7 @@ export const spec = Object.freeze({
   package: 'pos_direct_gateway_s42a',
   project: previous.project,
   candidateFile: '20270101023000_pos_direct_gateway_s42a.sql',
-  candidateSha256: 'd22541ef324cff9ed8cb62fbdf939aa24b4669ab30a31f746311d9f059cc40c2',
+  candidateSha256: 'b4a9d2ac78ad5dd06c4ee275062087fd035768839b7e14e94a445759191cddbb',
   candidateVersion: '20270101023000',
   expectedVersions: '20270101023000'
 });

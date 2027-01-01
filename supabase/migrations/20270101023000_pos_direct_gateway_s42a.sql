@@ -31,7 +31,7 @@ revoke all on private.s42_business,private.s42_origin from public,anon,authentic
 
 create function private.s42_sku_digest(p public.pos_products) returns text
 language sql stable set search_path='' as $$
-  select encode(sha256(convert_to(((to_jsonb(p)#-'{metadata,lastInventorySaleId}'#-'{metadata,lastInventoryMovementAt}')-array['stock','committed_stock','updated_at',
+  select encode(sha256(convert_to(((to_jsonb(p)#-'{metadata,lastInventorySaleId}'#-'{metadata,lastInventoryMovementAt}'#-'{metadata,source}'#-'{metadata,projection_recalculated_at}')-array['stock','committed_stock','updated_at',
     'created_at','server_version','low_stock_alert_status','active_stock_status','last_idempotency_key',
     'updated_by_device_id','updated_by_staff_user_id'])::text,'UTF8')),'hex')
 $$;
@@ -54,13 +54,34 @@ begin
     if not found or product.id=any(seen) or product.deleted_at is not null
        or product.track_stock is not true or product.is_active is not true
        or product.product_type is distinct from 'sellable' or product.sale_type is distinct from 'unit'
-       or product.requires_prescription is not false or product.prescription_type is distinct from 'otc'
-       or product.expiration_mode is distinct from 'NONE' or product.batch_management is not null
-       or product.recipe is not null or product.modifiers is not null
-       or product.bulk_data is not null or product.wholesale_tiers is not null
+       or product.requires_prescription is not null or product.prescription_type is not null
+       or product.expiration_mode is distinct from 'NONE'
+       or product.batch_management is distinct from '{"enabled":true,"selectionStrategy":"fifo"}'::jsonb
+       or product.conversion_factor is distinct from '{"enabled":false,"purchaseUnit":"","factor":""}'::jsonb
+       or product.bulk_data is distinct from '{"sale":{"unit":"pza"}}'::jsonb
+       or product.recipe is not null and product.recipe<>'[]'::jsonb
+       or product.modifiers is not null and product.modifiers<>'[]'::jsonb
+       or product.wholesale_tiers is not null and product.wholesale_tiers<>'[]'::jsonb
+       or product.metadata ? 'pharmacy'
+       or lower(btrim(coalesce(product.metadata->>'rubro_context',product.metadata->>'rubroContext',''))) in ('farmacia','pharmacy')
+       or private.pharmacy_stage2_protected_product(tenant,product.id)
+       or product.active_substance is not null or product.laboratory is not null or product.laboratory_id is not null
+       or not exists(select from public.pos_product_batches b where b.license_id=tenant and b.product_id=product.id)
+       or exists(select from public.pos_product_batches b where b.license_id=tenant and b.product_id=product.id
+         and (b.deleted_at is not null or b.is_active is not true or b.status is distinct from 'active'
+           or b.track_stock is not true or b.expiry_date is not null or b.alert_target_date is not null
+           or b.alert_type is not null or b.manufacturer_batch_id is not null
+           or b.attributes is not null and b.attributes<>'{}'::jsonb
+           or b.metadata->>'source' is distinct from 'inventory_entry'
+           or not exists(select from public.pos_inventory_movements m where m.license_id=tenant
+             and m.product_id=product.id and m.batch_id=b.id and m.movement_type='manual_in'
+             and m.source='inventory_entry' and m.quantity>0)))
+       or product.stock is distinct from (select coalesce(sum(b.stock),0) from public.pos_product_batches b
+         where b.license_id=tenant and b.product_id=product.id and b.deleted_at is null)
+       or product.committed_stock is distinct from (select coalesce(sum(b.committed_stock),0)
+         from public.pos_product_batches b where b.license_id=tenant and b.product_id=product.id and b.deleted_at is null)
        or product.price<=0 or product.price<>round(product.price,2)
        or (approved->>product.id) is distinct from private.s42_sku_digest(product)
-       or exists(select from public.pos_product_batches b where b.license_id=tenant and b.product_id=product.id)
        then return false; end if;
     seen:=array_append(seen,product.id);
     qty:=(item->>'quantity')::numeric;

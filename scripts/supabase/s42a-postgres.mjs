@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID, createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { parseSqlStatements } from './ecom-free-local-720-overlay.mjs';
 import { compileProbe, spec } from './s42a-overlay.mjs';
 
@@ -61,10 +61,213 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   const call = (action, body = {}, principal = auth, version = 1, role = 'authenticated') =>
     `set role ${role};select public.pos_direct_v1(${principal},${version},'${action}',${literal(body)}::jsonb)`;
   const rpc = async (...args) => JSON.parse(await query(call(...args)));
+  const act = (identity, confirm) => ({ identity, confirm });
   const denied = async (...args) =>
     assert.deepEqual(await rpc(...args), { mode: 'UNAVAILABLE', outcome: 'UNRESOLVED' });
   const gate = (value) => `select private.s41_switch('${tenant}',${value})`;
   const capability = async (mode) => assert.equal((await rpc('capability')).mode, mode);
+
+  // The PR338 snapshot used by the PostgreSQL acceptance harness omits the
+  // ordinary catalogue RPCs. Recreate only their canonical SQL definitions
+  // from the shipped migrations in this disposable clone, preserving the
+  // deployed wrappers, security-definer boundary, and minimal grants.
+  const migration = (prefix) =>
+    readFileSync(
+      'supabase/migrations/' +
+        readdirSync('supabase/migrations').find((name) => name.startsWith(prefix)),
+      'utf8'
+    );
+  const extractFunction = (source, name) => {
+    const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const startMatch = new RegExp(
+      `create(?:\\s+or\\s+replace)?\\s+function\\s+${escapedName}\\s*\\(`,
+      'i'
+    ).exec(source);
+    assert.ok(startMatch, name);
+    const start = startMatch.index;
+    const body = source.slice(start);
+    const delimiter = body.match(/\bas\s+(\$[a-z_]*\$)/i)?.[1];
+    assert.ok(delimiter, name + ' function delimiter');
+    const closing = body.indexOf(delimiter, body.indexOf(delimiter) + delimiter.length);
+    assert.ok(closing > 0, name + ' function body');
+    return body.slice(0, closing + delimiter.length) + ';';
+  };
+  const loadFunction = async (prefix, name, transform = (definition) => definition) =>
+    query(transform(extractFunction(migration(prefix), name)));
+  for (const name of [
+    'private.normalize_pos_product_name_key',
+    'private.normalize_pos_barcode_key',
+    'private.normalize_pos_sku_key',
+    'private.has_pos_permission',
+    'private.assert_pos_products_write_permission',
+    'private.pos_product_batch_to_jsonb',
+    'private.recalculate_pos_product_projection'
+  ])
+    await loadFunction('20260624013300', name);
+  await loadFunction('20261203195717', 'private.pos_product_to_jsonb');
+  const catalogCore = extractFunction(
+    migration('20260624013300'),
+    'public.pos_upsert_product'
+  ).replace(
+    /create or replace function public\.pos_upsert_product\(/i,
+    'create or replace function public.pos_upsert_product_legacy_r2d('
+  );
+  await query(catalogCore);
+  for (const name of [
+    'private.has_product_inventory_permission',
+    'private.validate_product_inventory_actor',
+    'private.assert_product_actor_authority',
+    'private.assert_inventory_actor_authority'
+  ])
+    await loadFunction('20260826010000', name);
+  await loadFunction('20260916072854', 'public.validate_pos_rpc_rate_limit_context');
+  for (const name of [
+    'private.pharmacy_stage2_business',
+    'private.pharmacy_stage2_protected_product',
+    'private.pharmacy_stage2_guard_product_upsert',
+    'private.pharmacy_stage2_guard_batch_upsert',
+    'private.pharmacy_stage2_validate_receipt'
+  ])
+    await loadFunction('20261111230000', name);
+  await loadFunction('20261111230000', 'public.pos_upsert_product');
+  await loadFunction('20261111230000', 'public.pos_upsert_product_batch_unlimited');
+  await loadFunction('20261118043658', 'public.pos_add_inventory_entry');
+  await loadFunction('20261207232757', 'private.is_pos_batch_expired_for_sale');
+  for (const name of [
+    'private.far_001_requires_inventory_authority',
+    'private.far_001_guard_pharmacy_classification_stock',
+    'private.far_001_require_pharmacy_sale_inventory',
+    'private.far_001_require_pharmacy_batch_increase',
+    'private.far_001_guard_pharmacy_batch_identity'
+  ])
+    await loadFunction('20261118043658', name);
+  const receiptMigration = migration('20261118043658');
+  const receiptTriggers = Array.from(
+    receiptMigration.matchAll(/create (?:constraint )?trigger trg_far_001_[\s\S]*?;/giu),
+    ([definition]) => definition
+  );
+  assert.equal(receiptTriggers.length, 4, 'FAR-001 inventory trigger source drift');
+  for (const definition of receiptTriggers) await query(definition);
+  await query(migration('20261226164442'));
+  await query(migration('20261226170721'));
+  await query(migration('20261227120000'));
+  await query(`
+    revoke all on function private.has_product_inventory_permission(jsonb,text) from public,anon,authenticated,service_role;
+    revoke all on function private.validate_product_inventory_actor(text,text,text,text) from public,anon,authenticated,service_role;
+    revoke all on function private.assert_product_actor_authority(jsonb) from public,anon,authenticated,service_role;
+    revoke all on function private.assert_inventory_actor_authority(jsonb) from public,anon,authenticated,service_role;
+    revoke all on function private.pharmacy_stage2_business(uuid) from public,anon,authenticated,service_role;
+    revoke all on function private.pharmacy_stage2_protected_product(uuid,text,jsonb) from public,anon,authenticated,service_role;
+    revoke all on function private.pharmacy_stage2_guard_product_upsert(jsonb,jsonb,jsonb) from public,anon,authenticated,service_role;
+    revoke all on function private.pharmacy_stage2_guard_batch_upsert(jsonb,jsonb) from public,anon,authenticated,service_role;
+    revoke all on function private.pharmacy_stage2_validate_receipt(uuid,public.pos_products,public.pos_product_batches,jsonb,text,text,timestamptz,timestamptz) from public,anon,authenticated,service_role;
+    revoke all on function private.pos_requires_commercial_variant(public.pos_products,boolean) from public,anon,authenticated,service_role;
+    revoke all on function private.recalculate_pos_product_projection(uuid,text) from public,anon,authenticated,service_role;
+    revoke all on function public.pos_upsert_product_legacy_r2d(text,text,text,text,jsonb,jsonb,integer,text) from public,anon,authenticated,service_role;
+    revoke all on function public.pos_upsert_product(text,text,text,text,jsonb,jsonb,integer,text) from public,anon,authenticated,service_role;
+    grant execute on function public.pos_upsert_product(text,text,text,text,jsonb,jsonb,integer,text) to anon,authenticated,service_role;
+    revoke all on function public.pos_add_inventory_entry(text,text,text,text,text,text,numeric,text,numeric,text,numeric,text,text,timestamptz,timestamptz,text,jsonb,text) from public,anon,authenticated,service_role;
+    grant execute on function public.pos_add_inventory_entry(text,text,text,text,text,text,numeric,text,numeric,text,numeric,text,text,timestamptz,timestamptz,text,jsonb,text) to anon,authenticated,service_role;
+  `);
+  const pilotPath = process.env.S42A_PRODUCT_PAYLOAD_PATH;
+  assert.ok(pilotPath, 'ordinary product form payload is required by the PostgreSQL vertical');
+  const { products: productPayloads } = JSON.parse(readFileSync(pilotPath, 'utf8'));
+  const [
+    { product: pilotProduct, initialBatches },
+    { product: secondPilotProduct, initialBatches: secondInitialBatches }
+  ] = productPayloads;
+  const writerAuth = "'lab-license-a'::text,'lab-device-a'::text,'lab-device-token-a'::text,'lab-admin-session'::text";
+  assert.equal(pilotProduct.id, 's42a-ordinary-pilot-unit');
+  assert.equal(secondPilotProduct.id, 's42a-ordinary-pilot-unit-2');
+  assert.deepEqual(initialBatches, []);
+  assert.deepEqual(secondInitialBatches, []);
+  const created = JSON.parse(
+    await query(`set role authenticated; select public.pos_upsert_product(
+    ${writerAuth},${literal(pilotProduct)}::jsonb,${literal(initialBatches)}::jsonb,null::integer,'s42a-pilot-product-create'::text)`)
+  );
+  assert.equal(created.success, true, JSON.stringify(created));
+  assert.deepEqual(created.batches, []);
+  const secondCreated = JSON.parse(
+    await query(`set role authenticated; select public.pos_upsert_product(
+    ${writerAuth},${literal(secondPilotProduct)}::jsonb,${literal(secondInitialBatches)}::jsonb,null::integer,'s42a-pilot-product-2-create'::text)`)
+  );
+  assert.equal(secondCreated.success, true, JSON.stringify(secondCreated));
+  assert.deepEqual(secondCreated.batches, []);
+  const productId = pilotProduct.id;
+  const secondProductId = secondPilotProduct.id;
+  const productState = JSON.parse(
+    await query(`select jsonb_build_object('stock',p.stock,'committed',p.committed_stock,
+    'tracking',p.track_stock,'active',p.is_active,'expiration',p.expiration_mode,'batch_management',p.batch_management,
+    'bulk_data',p.bulk_data,'conversion_factor',p.conversion_factor,'recipe',p.recipe,'modifiers',p.modifiers,
+    'wholesale',p.wholesale_tiers,'requires_prescription',p.requires_prescription,'prescription_type',p.prescription_type,
+    'metadata',p.metadata) from pos_products p where p.license_id='${tenant}' and p.id='${productId}'`)
+  );
+  assert.equal(productState.stock, 0);
+  assert.equal(productState.tracking, true);
+  assert.equal(productState.expiration, 'NONE');
+  assert.deepEqual(productState.batch_management, { enabled: true, selectionStrategy: 'fifo' });
+  assert.deepEqual(productState.bulk_data, { sale: { unit: 'pza' } });
+  assert.deepEqual(productState.conversion_factor, { enabled: false, purchaseUnit: '', factor: '' });
+  assert.deepEqual(productState.recipe, []);
+  assert.deepEqual(productState.modifiers, []);
+  assert.deepEqual(productState.wholesale, []);
+  assert.equal(productState.requires_prescription, null);
+  assert.equal(productState.prescription_type, null);
+  assert.equal(productState.metadata.rubro_context, 'abarrotes');
+  assert.equal(
+    await query(`select count(*) from pos_product_batches where license_id='${tenant}' and product_id='${productId}'`),
+    '0'
+  );
+  const occurredA = await query("select (clock_timestamp()-interval '2 hours')::text");
+  const occurredB = await query("select (clock_timestamp()-interval '1 hour')::text");
+  const receiveSql = (
+    targetProductId,
+    quantity,
+    key,
+    occurredAt = 'null'
+  ) => `set role authenticated;select public.pos_add_inventory_entry(
+    ${writerAuth},'${targetProductId}'::text,null::text,${quantity}::numeric,'pza'::text,${quantity}::numeric,'pza'::text,20::numeric,null::text,null::text,null::timestamptz,${occurredAt},
+    'restock'::text,'{}'::jsonb,'${key}'::text)`;
+  const receivedA = JSON.parse(
+    await query(receiveSql(productId, 3, 's42a-pilot-receipt-a', literal(occurredA) + '::timestamptz'))
+  );
+  assert.equal(receivedA.success, true, JSON.stringify(receivedA));
+  assert.equal(receivedA.batch.stock, 3);
+  assert.equal(receivedA.batch.expiry_date, null);
+  const receivedReplay = JSON.parse(
+    await query(receiveSql(productId, 3, 's42a-pilot-receipt-a', literal(occurredA) + '::timestamptz'))
+  );
+  assert.equal(receivedReplay.inventory_movement.id, receivedA.inventory_movement.id);
+  assert.equal(
+    await query(`select stock::text from pos_products where license_id='${tenant}' and id='${productId}'`),
+    '3'
+  );
+  const receivedB = JSON.parse(
+    await query(receiveSql(productId, 2, 's42a-pilot-receipt-b', literal(occurredB) + '::timestamptz'))
+  );
+  assert.equal(receivedB.success, true, JSON.stringify(receivedB));
+  const secondReceived = JSON.parse(
+    await query(receiveSql(secondProductId, 3, 's42a-pilot-receipt-2-a', literal(occurredA) + '::timestamptz'))
+  );
+  assert.equal(secondReceived.success, true, JSON.stringify(secondReceived));
+  const receiveState = JSON.parse(
+    await query(`select jsonb_build_object('stock',p.stock,'batch_stock',
+    (select sum(b.stock) from pos_product_batches b where b.license_id=p.license_id and b.product_id=p.id),
+    'batches',(select jsonb_agg(jsonb_build_object('id',b.id,'stock',b.stock,'created_at',b.created_at,
+      'expiry_date',b.expiry_date,'source',b.metadata->>'source') order by b.created_at,b.id)
+      from pos_product_batches b where b.license_id=p.license_id and b.product_id=p.id),
+    'manual_in',(select count(*) from pos_inventory_movements m where m.license_id=p.license_id
+      and m.product_id=p.id and m.movement_type='manual_in' and m.source='inventory_entry'))
+    from pos_products p where p.license_id='${tenant}' and p.id='${productId}'`)
+  );
+  assert.equal(receiveState.stock, 5);
+  assert.equal(receiveState.batch_stock, 5);
+  assert.equal(receiveState.manual_in, 2);
+  assert.deepEqual(
+    receiveState.batches.map((b) => b.id),
+    [receivedA.batch.id, receivedB.batch.id]
+  );
+  assert.ok(receiveState.batches.every((b) => b.expiry_date === null && b.source === 'inventory_entry'));
   const prepare = () => ({
     nonce: randomUUID(),
     order_id: randomUUID(),
@@ -82,8 +285,8 @@ export async function testGateway({ query, auth, tenant, books, race }) {
       },
       items: [
         {
-          product_id: 'loy-tender-product',
-          product_name: 'Synthetic tender product',
+          product_id: productId,
+          product_name: pilotProduct.name,
           quantity: 1,
           unit_price: 100,
           line_subtotal: 100,
@@ -103,10 +306,100 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   await denied('prepare', prepare());
   await query(`insert into private.s42_business(license_id,profile_id,profile_digest,review_id,valid_until,suspended,approved_products)
     select b.license_id,b.id,sha256(convert_to(jsonb_build_array(b.id,b.license_id,b.business_name,b.business_type,b.user_id)::text,'UTF8')),
-      gen_random_uuid(),clock_timestamp()+interval '1 hour',false,jsonb_build_object(p.id,private.s42_sku_digest(p))
-    from public.business_profiles b join public.pos_products p using(license_id)
-    where b.license_id='${tenant}' and p.id='loy-tender-product'`);
+      gen_random_uuid(),clock_timestamp()+interval '1 hour',false,(select jsonb_object_agg(p.id,private.s42_sku_digest(p))
+        from public.pos_products p where p.license_id=b.license_id and p.id in ('${productId}','${secondProductId}'))
+    from public.business_profiles b where b.license_id='${tenant}'`);
+  for (const id of [productId, secondProductId])
+    assert.equal(
+      await query(
+        `select private.s42_sku_digest(p)=b.approved_products->>p.id from pos_products p join private.s42_business b using(license_id) where p.id='${id}'`
+      ),
+      't'
+    );
   await capability('ENABLED');
+  assert.equal(
+    await query(
+      `select private.s42_sku_digest(p)=b.approved_products->>p.id from pos_products p join private.s42_business b using(license_id) where p.id='${productId}'`
+    ),
+    't'
+  );
+  const pilotPrepare = () => prepare();
+  const pilotBalance = async () =>
+    JSON.parse(
+      await query(`select jsonb_build_array(
+    (select coalesce(sum(current_value),0) from pos_folio_sequences where license_id='${tenant}'),
+    (select count(*) from pos_sales),(select count(*) from pos_sale_payments),(select count(*) from pos_cash_movements),
+    (select count(*) from pos_inventory_movements),(select stock from pos_products where id='${productId}'),
+    (select jsonb_agg(jsonb_build_array(id,stock) order by created_at,id) from pos_product_batches
+      where license_id='${tenant}' and product_id='${productId}'))`)
+    );
+  const negativeBefore = await pilotBalance();
+  const negativePrepared = await rpc('prepare', pilotPrepare());
+  assert.equal(negativePrepared.prepared, true, JSON.stringify(negativePrepared));
+  const negative = await rpc('close', act(negativePrepared.identity, 'close'));
+  assert.equal(negative.outcome, 'DEFINITIVELY_NOT_EXECUTED');
+  assert.equal((await rpc('execute', act(negativePrepared.identity, 'execute'))).outcome, 'DEFINITIVELY_NOT_EXECUTED');
+  assert.deepEqual(await pilotBalance(), negativeBefore);
+  const { exerciseOverlap, overlap, replenishDuringCheckoutAndCapability } = await import('./s42a-overlap.mjs');
+  const concurrentAttempt = await rpc('prepare', pilotPrepare());
+  assert.equal(concurrentAttempt.prepared, true, JSON.stringify(concurrentAttempt));
+  const beforePilotSale = await pilotBalance();
+  const racing = await replenishDuringCheckoutAndCapability({
+    query,
+    productId,
+    receipt: receiveSql(productId, 4, 's42a-pilot-receipt-c'),
+    checkout: call('execute', act(concurrentAttempt.identity, 'execute')),
+    capability: call('capability')
+  });
+  assert.equal(racing.received.success, true, JSON.stringify(racing.received));
+  assert.equal(racing.checkoutResult.outcome, 'EXECUTED', JSON.stringify(racing.checkoutResult));
+  assert.equal(racing.capabilityTimedOut, true);
+  await capability('ENABLED');
+  const paid = racing.checkoutResult;
+  assert.equal(paid.receipt.sale.id, concurrentAttempt.identity.alias);
+  const originalReceipt = JSON.parse(
+    await query(`select response_payload from pos_financial_operations
+    where idempotency_key='${concurrentAttempt.identity.k}' and status='completed'`)
+  );
+  assert.deepEqual(paid.receipt, originalReceipt);
+  assert.deepEqual(await rpc('execute', act(concurrentAttempt.identity, 'execute')), paid);
+  assert.deepEqual(await rpc('read', { identity: concurrentAttempt.identity }), paid);
+  const discoveredPilot = await rpc('discover');
+  assert.ok(discoveredPilot.attempts.some((x) => x.attempt === concurrentAttempt.identity.attempt));
+  const afterPilotSale = await pilotBalance();
+  assert.equal(afterPilotSale[0], beforePilotSale[0] + 1);
+  assert.equal(afterPilotSale[1], negativeBefore[1] + 1);
+  assert.equal(afterPilotSale[2], negativeBefore[2] + 1);
+  assert.equal(afterPilotSale[3], negativeBefore[3] + 1);
+  assert.equal(afterPilotSale[4], negativeBefore[4] + 2);
+  assert.equal(afterPilotSale[5], 8);
+  assert.equal(afterPilotSale[6].reduce((sum, [, stock]) => sum + stock, 0), afterPilotSale[5]);
+  const inventorySale = JSON.parse(
+    await query(`select jsonb_build_object('batch',m.batch_id,'quantity',m.quantity,
+    'movement_type',m.movement_type,'previous',m.previous_batch_stock,'next',m.new_batch_stock)
+    from pos_inventory_movements m where m.license_id='${tenant}' and m.sale_id='${concurrentAttempt.identity.alias}'`)
+  );
+  assert.deepEqual(inventorySale, {
+    batch: receivedA.batch.id,
+    quantity: 1,
+    movement_type: 'sale_out',
+    previous: 3,
+    next: 2
+  });
+  const paidRow = JSON.parse(
+    await query(`select jsonb_build_object('sale_id',s.id,'folio',s.cloud_folio,
+    'total',s.total,'payments',(select count(*) from pos_sale_payments p where p.sale_id=s.id and p.amount=100 and p.method='cash'),
+    'cash',(select count(*) from pos_cash_movements c where c.sale_id=s.id and c.type='venta' and c.amount=100))
+    from pos_sales s where s.id='${concurrentAttempt.identity.alias}'`)
+  );
+  assert.deepEqual(paidRow, {
+    sale_id: concurrentAttempt.identity.alias,
+    folio: paid.receipt.sale.cloud_folio,
+    total: 100,
+    payments: 1,
+    cash: 1
+  });
+  assert.deepEqual(await pilotBalance(), afterPilotSale);
   // Distinguish FIN01 batch semantics from the stricter, dark pilot allowlist.
   for (const [config, uses] of [
     [{ enabled: true, selectionStrategy: 'fifo' }, true],
@@ -116,16 +409,34 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   ]) {
     assert.equal(
       await query(`begin;
-      update pos_products set batch_management=${literal(config)}::jsonb where license_id='${tenant}' and id='loy-tender-product';
+      update pos_products set batch_management=${literal(config)}::jsonb where license_id='${tenant}' and id='${productId}';
       select private.product_uses_batches(p),private.s42_cash(p.license_id,
         jsonb_build_object(p.id,private.s42_sku_digest(p)),${literal(prepare().request)}::jsonb)
-        from pos_products p where license_id='${tenant}' and id='loy-tender-product';
+        from pos_products p where license_id='${tenant}' and id='${productId}';
       rollback`),
-      uses ? 't|f' : 'f|f'
+      uses ? (config.enabled ? 't|t' : 't|f') : 'f|f'
+    );
+  }
+  const incompatibleProductMutations = [
+    `update pos_products set requires_prescription=false where license_id='${tenant}' and id='${productId}'`,
+    `update pos_products set prescription_type='otc' where license_id='${tenant}' and id='${productId}'`,
+    `update pos_products set metadata=jsonb_set(metadata,'{rubro_context}','"farmacia"'::jsonb) where license_id='${tenant}' and id='${productId}'`,
+    `update pos_products set recipe='[{"product_id":"ingredient"}]'::jsonb where license_id='${tenant}' and id='${productId}'`,
+    `update pos_product_batches set attributes='{"variant":"M"}'::jsonb where license_id='${tenant}' and id='${receivedA.batch.id}'`,
+    `update pos_product_batches set expiry_date=clock_timestamp()+interval '1 year' where license_id='${tenant}' and id='${receivedA.batch.id}'`
+  ];
+  for (const mutation of incompatibleProductMutations) {
+    assert.equal(
+      await query(`begin;${mutation};select private.s42_cash(p.license_id,
+        jsonb_build_object(p.id,private.s42_sku_digest(p)),${literal(prepare().request)}::jsonb)
+        from pos_products p where p.license_id='${tenant}' and p.id='${productId}';rollback`),
+      'f',
+      `incompatible product representation must be rejected: ${mutation}`
     );
   }
   assert.equal((await rpc('capability', {}, auth, 0)).mode, 'UPDATE_REQUIRED');
   assert.equal((await rpc('capability', {}, auth, 1, 'anon')).mode, 'ENABLED');
+  const attemptsBeforeInvalid = await query('select count(*) from private.s41_attempt');
   for (const change of [
     (p) => {
       p.nonce = null;
@@ -167,14 +478,13 @@ export async function testGateway({ query, auth, tenant, books, race }) {
     change(p);
     await denied('prepare', p);
   }
-  assert.equal(await query('select count(*) from private.s41_attempt'), '0');
+  assert.equal(await query('select count(*) from private.s41_attempt'), attemptsBeforeInvalid);
   const start = prepare();
   await query(call('prepare', start)); // deliberately discard the committed response
   const first = await rpc('read', { nonce: start.nonce });
   assert.equal(first.prepared, true, JSON.stringify(first));
   assert.deepEqual(await rpc('prepare', start), first);
   assert.deepEqual(await rpc('prepare', { ...start, nonce: randomUUID() }), first);
-  const act = (identity, confirm) => ({ identity, confirm });
   const id = first.identity;
   for (const key of Object.keys(id)) {
     const wrong = { ...id, [key]: key === 'generation' ? 2 : randomUUID() };
@@ -202,7 +512,7 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   const current = successor.identity;
   const balance = () =>
     query(`select stock,(select sum(current_value) from pos_folio_sequences)
-    from pos_products where license_id='${tenant}' and id='loy-tender-product'`).then((s) => s.split('|').map(Number));
+    from pos_products where license_id='${tenant}' and id='${productId}'`).then((s) => s.split('|').map(Number));
   const [stock, folio] = await balance();
   const positive = await race(call('execute', act(current, 'execute')), call('close', act(current, 'close')));
   assert.equal(positive.outcome, 'EXECUTED', JSON.stringify(positive));
@@ -237,16 +547,16 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   await denied('discover', {}, auth.replace('license-a', 'license-b'));
   await denied('discover', {}, auth.replace('device-a', 'device-b'));
   const recovered = await recover(auth);
-  assert.equal(recovered.length, 2);
+  assert.equal(recovered.length, 4);
   assert.deepEqual((await rpc('pending')).pending, []);
   assert.deepEqual(
-    recovered.find((x) => x.outcome === 'EXECUTED'),
+    recovered.find((x) => x.identity.attempt === current.attempt),
     positive
   );
-  const veto = recovered.find((x) => x.outcome === 'DEFINITIVELY_NOT_EXECUTED');
+  const veto = recovered.find((x) => x.identity.attempt === id.attempt);
   assert.deepEqual(veto.identity, id);
   assert.ok(!veto.receipt);
-  assert.equal(veto.items[0].product_id, 'loy-tender-product');
+  assert.equal(veto.items[0].product_id, productId);
   assert.equal(veto.total, 100);
   assert.equal(await books(), committed);
   await denied('discover', { after: null });
@@ -257,10 +567,10 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   }
   const snapshot = await books();
   const lost = await recover(auth);
-  assert.equal(lost.length, 4);
-  assert.equal(lost.filter((x) => x.outcome === 'DEFINITIVELY_NOT_EXECUTED' && !x.receipt).length, 2);
+  assert.equal(lost.length, 6);
+  assert.equal(lost.filter((x) => x.outcome === 'DEFINITIVELY_NOT_EXECUTED' && !x.receipt).length, 3);
   const sales = lost.filter((x) => x.outcome === 'EXECUTED');
-  assert.equal(sales.length, 2);
+  assert.equal(sales.length, 3);
   for (const sale of sales) {
     assert.deepEqual(
       sale.receipt,
@@ -271,8 +581,7 @@ export async function testGateway({ query, auth, tenant, books, race }) {
     );
   }
   assert.equal(await books(), snapshot);
-  const { exerciseOverlap, overlap } = await import('./s42a-overlap.mjs');
-  await exerciseOverlap({ query, auth, tenant, prepare, call, rpc, books });
+  await exerciseOverlap({ query, auth, tenant, productId, secondProductId, prepare, call, rpc, books });
   await query(`update license_devices set is_active=true,security_token='lab-device-token-b'
     where device_fingerprint='lab-device-b';
     update license_staff_sessions set revoked_at=null where id='00000000-0000-0000-0000-0000000000c1'`);
@@ -293,10 +602,14 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   assert.deepEqual((await rpc('pending', {}, staff)).pending, []);
   await query("update license_staff_users set permissions='{}' where id='00000000-0000-0000-0000-0000000000ab'");
   await denied('pending', {}, staff);
-  await query(`update pos_products set requires_prescription=true where id='loy-tender-product'`);
-  await denied('prepare', prepare());
-  await denied('execute', act(pending, 'execute'));
-  await query("update pos_products set requires_prescription=false where id='loy-tender-product'");
+  await assert.rejects(
+    query(`update pos_products set requires_prescription=true where id='${productId}'`),
+    /PHARMACY_INVENTORY_REVIEW_REQUIRED/
+  );
+  assert.equal(
+    await query(`select coalesce(requires_prescription::text,'null') from pos_products where id='${productId}'`),
+    'null'
+  );
   const protectedBooks = await books();
   const batch = Array.from({ length: 20 }, () => call('prepare', prepare())).join(';');
   await query(batch);
@@ -308,7 +621,7 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   const rest = await rpc('discover', { after: discovery.after });
   assert.equal(discovery.attempts.length, 20);
   assert.equal(rest.after, null);
-  assert.equal(new Set([...discovery.attempts, ...rest.attempts].map((x) => x.attempt)).size, 29);
+  assert.equal(new Set([...discovery.attempts, ...rest.attempts].map((x) => x.attempt)).size, 31);
   assert.equal(more.after, null);
   assert.equal(new Set([...page.pending, ...more.pending].map((row) => row.attempt)).size, 21);
   await denied('pending', { limit: 500 });
@@ -363,7 +676,8 @@ export async function testGateway({ query, auth, tenant, books, race }) {
     query,
     call('prepare', prepare(), renewed),
     `select public.pos_execute_financial_operation_v2(${auth},'r1-recovery-cash-close',
-    ${cashCloseHash},'cash.close','${cashCloseJson}'::jsonb,'${cashCloseContract}'::jsonb)#>>'{payload,success}'`
+    ${cashCloseHash},'cash.close','${cashCloseJson}'::jsonb,'${cashCloseContract}'::jsonb)#>>'{payload,success}'`,
+    productId
   );
   assert.equal(flight.prepared, true);
   assert.equal(closed, true);
