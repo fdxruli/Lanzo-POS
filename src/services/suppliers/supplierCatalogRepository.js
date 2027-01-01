@@ -26,6 +26,54 @@ const uuid = () => globalThis.crypto?.randomUUID?.() || `supplier-${Date.now()}-
 const operationRuntimeId = uuid();
 const cleanName = (value, max = 120) => normalizeSupplierName(value).slice(0, max);
 
+const supplierCatalogListeners = new Set();
+let supplierCatalogChannel;
+const getSupplierCatalogChannel = () => {
+  if (supplierCatalogChannel !== undefined) return supplierCatalogChannel;
+  supplierCatalogChannel = typeof BroadcastChannel === 'undefined'
+    ? null : new BroadcastChannel('lanzo-supplier-catalog-invalidations-v1');
+  if (supplierCatalogChannel) supplierCatalogChannel.addEventListener('message', (event) => {
+    if (event.data?.type !== 'supplier-catalog-changed') return;
+    for (const listener of supplierCatalogListeners) listener(event.data);
+  });
+  return supplierCatalogChannel;
+};
+
+export const subscribeSupplierCatalogChanges = (handle, callback) => {
+  const context = handle.assertCurrent();
+  if (typeof callback !== 'function') throw new TypeError('A supplier catalog change callback is required.');
+  const listener = (change) => {
+    if (change.tenantOpaqueId !== context.tenant.opaqueId
+      || change.tenantDatabaseName !== context.tenant.databaseName) return;
+    try { handle.assertCurrent(); } catch { return; }
+    callback(change);
+  };
+  supplierCatalogListeners.add(listener);
+  getSupplierCatalogChannel();
+  return () => {
+    supplierCatalogListeners.delete(listener);
+    if (!supplierCatalogListeners.size && supplierCatalogChannel) {
+      supplierCatalogChannel.close();
+      supplierCatalogChannel = undefined;
+    }
+  };
+};
+
+const notifySupplierCatalogChange = (context, change) => {
+  const payload = {
+    type: 'supplier-catalog-changed',
+    tenantOpaqueId: context.tenant.opaqueId,
+    tenantDatabaseName: context.tenant.databaseName,
+    supplierId: change.supplierId,
+    listId: change.listId || null,
+    replacedListId: change.replacedListId || null,
+    changeType: change.changeType,
+    revision: uuid()
+  };
+  for (const listener of supplierCatalogListeners) listener(payload);
+  getSupplierCatalogChannel()?.postMessage(payload);
+};
+
 const table = (key) => db.table(TABLES[key]);
 const withTransaction = async (handle, mode, keys, operation) => {
   handle.assertCurrent();
@@ -487,33 +535,47 @@ export const checkSupplierImportStorage = async ({ fileBytes, rowCount }) => {
   };
 };
 
-export const listSuppliers = async (handle, { offset = 0, limit = 30, includeArchived = false } = {}) => {
+export const listSuppliers = async (handle, { offset = 0, limit = 30, includeArchived = false, status = null } = {}) => {
   handle.assertCurrent();
   const suppliers = table('suppliers');
-  const query = includeArchived ? suppliers.orderBy('nameKey') : suppliers.where('status').equals('active');
+  const query = status === 'active' || status === 'archived'
+    ? suppliers.where('status').equals(status)
+    : includeArchived ? suppliers.orderBy('nameKey') : suppliers.where('status').equals('active');
   const result = await query.offset(Math.max(0, offset)).limit(Math.min(100, Math.max(1, limit))).toArray();
   handle.assertCurrent();
   return result;
 };
 
+export const getSupplierById = async (handle, supplierId) => {
+  handle.assertCurrent();
+  const supplier = await table('suppliers').get(supplierId);
+  handle.assertCurrent();
+  return supplier || null;
+};
+
 export const createSupplier = async (handle, name) => {
+  const context = handle.assertCurrent();
   const clean = cleanName(name);
   if (clean.length < 2) throw supplierError('SUPPLIER_NAME_REQUIRED', 'Escribe un nombre de proveedor de al menos dos caracteres.');
   const at = nowIso();
   const supplier = { id: `sup-${uuid()}`, name: clean, nameKey: supplierNameKey(clean), status: 'active',
     createdAt: at, updatedAt: at, importTemplate: null };
   await withTransaction(handle, 'rw', ['suppliers'], async ({ suppliers }) => suppliers.add(supplier));
+  notifySupplierCatalogChange(context, { changeType: 'supplier-created', supplierId: supplier.id });
   return supplier;
 };
 
 export const setSupplierStatus = async (handle, supplierId, status) => {
+  const context = handle.assertCurrent();
   if (!['active', 'archived'].includes(status)) throw supplierError('SUPPLIER_STATUS_INVALID');
-  return withTransaction(handle, 'rw', ['suppliers'], async ({ suppliers }) => {
+  const updated = await withTransaction(handle, 'rw', ['suppliers'], async ({ suppliers }) => {
     const supplier = await suppliers.get(supplierId);
     if (!supplier) throw supplierError('SUPPLIER_NOT_FOUND');
     await suppliers.update(supplierId, { status, updatedAt: nowIso() });
     return { ...supplier, status, updatedAt: nowIso() };
   });
+  notifySupplierCatalogChange(context, { changeType: 'supplier-status', supplierId });
+  return updated;
 };
 
 // R1.4 stored the import-day decision. Derive a read-only projection for
@@ -554,6 +616,62 @@ export const getSupplierLists = async (handle, supplierId, { offset = 0, limit =
   for (const list of visible) projected.push(await projectSupplierList(handle, list));
   handle.assertCurrent();
   return projected;
+};
+
+const compareSupplierListsNewestFirst = (left, right) => {
+  const leftDate = String(left.importedAt || '');
+  const rightDate = String(right.importedAt || '');
+  if (leftDate !== rightDate) return leftDate > rightDate ? -1 : 1;
+  const leftId = String(left.id || '');
+  const rightId = String(right.id || '');
+  return leftId === rightId ? 0 : leftId > rightId ? -1 : 1;
+};
+
+const validSupplierListPosition = (position) => position && typeof position.importedAt === 'string'
+  && typeof position.id === 'string';
+
+const readSupplierListWindow = async (lists, supplierId, status, position, count) => {
+  const index = lists.where('[supplierId+status+importedAt]');
+  if (!position) {
+    return index.between([supplierId, status, Dexie.minKey], [supplierId, status, Dexie.maxKey], true, true)
+      .reverse().limit(count).toArray();
+  }
+  // Resume at the tied timestamp and continue below it. The stable primary key
+  // breaks timestamp ties without rereading all previously returned versions.
+  const [tied, older] = await Promise.all([
+    index.equals([supplierId, status, position.importedAt]).reverse()
+      .filter((list) => String(list.id) < position.id).limit(count).toArray(),
+    index.between([supplierId, status, Dexie.minKey], [supplierId, status, position.importedAt], true, false)
+      .reverse().limit(count).toArray()
+  ]);
+  return [...tied, ...older].sort(compareSupplierListsNewestFirst).slice(0, count);
+};
+
+export const getSupplierListPage = async (handle, supplierId, { cursor = null, limit = 20 } = {}) => {
+  handle.assertCurrent();
+  const pageSize = Math.min(100, Math.max(1, Number(limit) || 20));
+  if (cursor && (cursor.supplierId !== supplierId
+    || (cursor.published && !validSupplierListPosition(cursor.published))
+    || (cursor.archived && !validSupplierListPosition(cursor.archived)))) {
+    throw supplierError('SUPPLIER_LIST_CURSOR_INVALID');
+  }
+  const lists = table('lists');
+  const [published, archived] = await Promise.all(['published', 'archived'].map((status) => (
+    readSupplierListWindow(lists, supplierId, status, cursor?.[status] || null, pageSize + 1)
+  )));
+  handle.assertCurrent();
+  const ordered = [...published, ...archived].sort(compareSupplierListsNewestFirst);
+  const pageRows = ordered.slice(0, pageSize);
+  const hasMore = ordered.length > pageSize;
+  const nextPositions = { supplierId, published: cursor?.published || null, archived: cursor?.archived || null };
+  for (const status of ['published', 'archived']) {
+    const lastConsumed = pageRows.filter((list) => list.status === status).at(-1);
+    if (lastConsumed) nextPositions[status] = { importedAt: lastConsumed.importedAt, id: lastConsumed.id };
+  }
+  const projected = [];
+  for (const list of pageRows) projected.push(await projectSupplierList(handle, list));
+  handle.assertCurrent();
+  return { lists: projected, hasMore, nextCursor: hasMore ? nextPositions : null };
 };
 
 export const getSupplierReadyImport = async (handle, jobId) => {
@@ -905,7 +1023,7 @@ export const publishSupplierList = async (handle, {
   // lease owned by this exact actor/runtime; publication still aborts if this window ends.
   await renewSupplierImportLease(handle, { jobId, leaseOwner, leaseDurationMs: FINAL_PUBLICATION_LEASE_MS });
   handle.assertCurrent();
-  return withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
+  const published = await withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
     const list = await lists.get(listId);
     const job = await jobs.get(jobId);
     if (!list || !job || !jobMatchesCurrentContext(job, context) || job.leaseOwner !== leaseOwner
@@ -991,6 +1109,9 @@ export const publishSupplierList = async (handle, {
     handle.assertCurrent();
     return published;
   });
+  notifySupplierCatalogChange(context, { changeType: 'list-published', supplierId: published.supplierId,
+    listId: published.id, replacedListId: published.replacedListId || null });
+  return published;
 };
 
 export const cancelSupplierImport = async (handle, { jobId, leaseOwner }) => {
@@ -1072,16 +1193,28 @@ export const cleanupStagedSupplierImport = async (handle, jobId) => {
   });
 };
 
-export const getSupplierOfferPage = async (handle, listId, { page = 0, pageSize = 50 } = {}) => {
-  handle.assertCurrent();
+export const getSupplierOfferPage = async (handle, listId, { supplierId = null, page = 0, pageSize = 50 } = {}) => {
+  const context = handle.assertCurrent();
   const size = Math.min(100, Math.max(1, pageSize));
-  const list = await table('lists').get(listId);
-  handle.assertCurrent();
-  if (!list || list.status !== 'published') return { list: null, rows: [], page, pageSize: size };
-  const rows = await table('offers').where('[listId+rowNumber]').between([listId, Dexie.minKey], [listId, Dexie.maxKey])
-    .offset(Math.max(0, page) * size).limit(size).toArray();
-  handle.assertCurrent();
-  return { list: await projectSupplierList(handle, list), rows, page, pageSize: size };
+  return withTransaction(handle, 'r', ['suppliers', 'lists', 'offers'], async ({ suppliers, lists, offers }) => {
+    const list = await lists.get(listId);
+    if (!list || list.status !== 'published' || (supplierId && list.supplierId !== supplierId)) {
+      return { list: null, rows: [], hasMore: false, page, pageSize: size };
+    }
+    const supplier = await suppliers.get(list.supplierId);
+    if (!supplier || supplier.status !== 'active'
+      || (supplierId && supplier.id !== supplierId)
+      || list.tenantOpaqueId && list.tenantOpaqueId !== context.tenant.opaqueId
+      || list.tenantDatabaseName && list.tenantDatabaseName !== context.tenant.databaseName) {
+      return { list: null, rows: [], hasMore: false, page, pageSize: size };
+    }
+    const loadedRows = await offers.where('[listId+rowNumber]')
+      .between([listId, Dexie.minKey], [listId, Dexie.maxKey])
+      .offset(Math.max(0, page) * size).limit(size + 1).toArray();
+    handle.assertCurrent();
+    return { list: await projectSupplierList(handle, list), rows: loadedRows.slice(0, size),
+      hasMore: loadedRows.length > size, page, pageSize: size };
+  });
 };
 
 export const getStagedSupplierOfferPage = async (handle, listId, { page = 0, pageSize = 50 } = {}) => {
@@ -1276,13 +1409,19 @@ export const querySupplierOffersByBarcode = (handle, barcode, options) =>
 export const searchSupplierOffersByName = (handle, query, options) =>
   queryPublishedOfferPage(handle, 'normalizedName', supplierNameKey(query), options);
 
-export const archiveSupplierList = async (handle, listId) => withTransaction(handle, 'rw', ['lists'], async ({ lists }) => {
-  const list = await lists.get(listId);
-  if (!list || list.status !== 'published') throw supplierError('SUPPLIER_LIST_NOT_FOUND');
-  const archived = { ...list, status: 'archived', archivedAt: nowIso(), updatedAt: nowIso() };
-  await lists.put(archived);
+export const archiveSupplierList = async (handle, listId) => {
+  const context = handle.assertCurrent();
+  const archived = await withTransaction(handle, 'rw', ['lists'], async ({ lists }) => {
+    const list = await lists.get(listId);
+    if (!list || list.status !== 'published') throw supplierError('SUPPLIER_LIST_NOT_FOUND');
+    const at = nowIso();
+    const next = { ...list, status: 'archived', archivedAt: at, updatedAt: at };
+    await lists.put(next);
+    return next;
+  });
+  notifySupplierCatalogChange(context, { changeType: 'list-archived', supplierId: archived.supplierId, listId: archived.id });
   return archived;
-});
+};
 
 export const countSupplierListOffers = async (handle, listId) => {
   handle.assertCurrent();

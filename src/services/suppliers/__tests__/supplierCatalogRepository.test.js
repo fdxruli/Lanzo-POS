@@ -37,6 +37,8 @@ import {
   getSupplierReadyImport,
   getStagedSupplierOfferPage,
   getSupplierLists,
+  getSupplierListPage,
+  getSupplierById,
   getSupplierImportJobs,
   getSupplierOfferPage,
   getSupplierPublicationReview,
@@ -45,6 +47,10 @@ import {
   recoverStaleSupplierImports,
   renewSupplierImportLease,
   searchSupplierOffersByName,
+  listSuppliers,
+  setSupplierStatus,
+  archiveSupplierList,
+  subscribeSupplierCatalogChanges,
   stageSupplierImportBatch,
   startSupplierImport
 } from '../supplierCatalogRepository';
@@ -99,6 +105,26 @@ beforeEach(async () => {
 afterEach(() => { db.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('supplier catalog repository', () => {
+  it('receives cross-tab invalidations only for its current tenant and rechecks its handle', async () => {
+    let resolveChange;
+    const changePromise = new Promise((resolve) => { resolveChange = resolve; });
+    const unsubscribe = subscribeSupplierCatalogChanges(handle, resolveChange);
+    const otherTab = new BroadcastChannel('lanzo-supplier-catalog-invalidations-v1');
+    try {
+      otherTab.postMessage({ type: 'supplier-catalog-changed', tenantOpaqueId: 'another-tenant',
+        tenantDatabaseName: tenant.databaseName, supplierId: 'supplier-b', changeType: 'list-archived' });
+      otherTab.postMessage({ type: 'supplier-catalog-changed', tenantOpaqueId: tenant.opaqueId,
+        tenantDatabaseName: tenant.databaseName, supplierId: 'supplier-a', listId: 'list-a', changeType: 'list-archived' });
+      const received = await Promise.race([changePromise, new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('cross-tab invalidation was not delivered')), 1_000);
+      })]);
+      expect(received).toEqual(expect.objectContaining({ supplierId: 'supplier-a', listId: 'list-a' }));
+    } finally {
+      unsubscribe();
+      otherTab.close();
+    }
+  });
+
   it('reads recent import jobs from a tenant index without letting another business crowd the page', async () => {
     await db.table('supplier_import_jobs').bulkAdd([
       { id: 'current-job', status: 'completed', tenantOpaqueId: tenant.opaqueId,
@@ -126,6 +152,88 @@ describe('supplier catalog repository', () => {
       .resolves.toEqual([expect.objectContaining({ id: 'history-b' }), expect.objectContaining({ id: 'history-c' })]);
     await expect(getSupplierLists(handle, supplier.id, { offset: 2, limit: 2 }))
       .resolves.toEqual([expect.objectContaining({ id: 'history-a' })]);
+  });
+
+  it('pages every published and archived version deterministically across equal import times', async () => {
+    const supplier = await createSupplier(handle, 'Historial cursor');
+    const importedAt = '2026-01-03T00:00:00.000Z';
+    const records = Array.from({ length: 47 }, (_, index) => ({
+      id: `version-${String(index).padStart(2, '0')}`,
+      supplierId: supplier.id,
+      status: index % 3 === 0 ? 'archived' : 'published',
+      importedAt: index < 31 ? importedAt : `2026-01-${String(4 + index - 31).padStart(2, '0')}T00:00:00.000Z`
+    }));
+    records.push({ id: 'version-hidden-staging', supplierId: supplier.id, status: 'staging', importedAt: '2027-01-01T00:00:00.000Z' });
+    await db.table('supplier_price_lists').bulkAdd(records);
+
+    const seen = [];
+    let cursor = null;
+    let pageCount = 0;
+    while (true) {
+      const result = await getSupplierListPage(handle, supplier.id, { cursor, limit: 9 });
+      seen.push(...result.lists.map((list) => list.id));
+      pageCount += 1;
+      if (!result.hasMore) break;
+      cursor = result.nextCursor;
+    }
+    const expected = records.filter((list) => ['published', 'archived'].includes(list.status))
+      .sort((left, right) => String(right.importedAt).localeCompare(String(left.importedAt))
+        || String(right.id).localeCompare(String(left.id))).map((list) => list.id);
+    expect(pageCount).toBeGreaterThan(2);
+    expect(seen).toEqual(expected);
+    expect(new Set(seen).size).toBe(47);
+  });
+
+  it('paginates active and archived suppliers separately without allowing archived rows to displace active rows', async () => {
+    await db.table('suppliers').bulkAdd(Array.from({ length: 42 }, (_, index) => ({
+      id: `supplier-${String(index).padStart(2, '0')}`,
+      name: `Proveedor ${String(index).padStart(2, '0')}`,
+      nameKey: `proveedor ${String(index).padStart(2, '0')}`,
+      status: index % 7 === 0 ? 'archived' : 'active',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z'
+    })));
+
+    const activeFirst = await listSuppliers(handle, { status: 'active', offset: 0, limit: 30 });
+    const activeLast = await listSuppliers(handle, { status: 'active', offset: 30, limit: 30 });
+    const archived = await listSuppliers(handle, { status: 'archived', offset: 0, limit: 30 });
+    expect(activeFirst).toHaveLength(30);
+    expect(activeLast).toHaveLength(6);
+    expect(archived).toHaveLength(6);
+    expect([...activeFirst, ...activeLast].every((supplier) => supplier.status === 'active')).toBe(true);
+    expect(archived.every((supplier) => supplier.status === 'archived')).toBe(true);
+    expect(new Set([...activeFirst, ...activeLast, ...archived].map((supplier) => supplier.id)).size).toBe(42);
+    await expect(getSupplierById(handle, 'supplier-41')).resolves.toMatchObject({ id: 'supplier-41' });
+  });
+
+  it('accepts offer pages only for the active owning supplier and reads metadata with offers consistently', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor consultable');
+    const list = { id: 'published-query-list', supplierId: supplier.id, status: 'published', importedAt: new Date().toISOString(),
+      version: 7, filename: 'precios.csv', validFrom: '2026-12-21', validTo: '2026-12-26',
+      businessTimeZone: 'America/Mexico_City', availabilityBasis: 'structural', counts: { valid: 2 }, offerCount: 2 };
+    await db.table('supplier_price_lists').add(list);
+    await db.table('supplier_price_offers').bulkAdd([
+      { id: `${list.id}:2`, listId: list.id, rowNumber: 2, sourceRow: 2, barcode: '00001', description: 'Uno', finalPrice: { state: 'valid', amount: '10' }, currency: 'MXN' },
+      { id: `${list.id}:3`, listId: list.id, rowNumber: 3, sourceRow: 3, barcode: '00002', description: 'Dos', finalPrice: { state: 'valid', amount: '20' }, currency: 'MXN' }
+    ]);
+
+    await expect(getSupplierOfferPage(handle, list.id, { supplierId: supplier.id, pageSize: 1 }))
+      .resolves.toMatchObject({ list: { supplierId: supplier.id, status: 'published' }, rows: [{ barcode: '00001' }], hasMore: true });
+    await expect(getSupplierOfferPage(handle, list.id, { supplierId: 'another-supplier' }))
+      .resolves.toMatchObject({ list: null, rows: [], hasMore: false });
+    await setSupplierStatus(handle, supplier.id, 'archived');
+    await expect(getSupplierOfferPage(handle, list.id, { supplierId: supplier.id }))
+      .resolves.toMatchObject({ list: null, rows: [], hasMore: false });
+  });
+
+  it('archives a published list so a later durable query cannot keep returning its prices', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor con archivo');
+    const list = { id: 'published-to-archive', supplierId: supplier.id, status: 'published', importedAt: new Date().toISOString(),
+      availabilityBasis: 'structural', counts: { valid: 1 }, offerCount: 1 };
+    await db.table('supplier_price_lists').add(list);
+    await db.table('supplier_price_offers').add({ id: `${list.id}:2`, listId: list.id, rowNumber: 2, barcode: '001' });
+    await expect(getSupplierOfferPage(handle, list.id)).resolves.toMatchObject({ rows: [{ barcode: '001' }] });
+    await archiveSupplierList(handle, list.id);
+    await expect(getSupplierOfferPage(handle, list.id)).resolves.toMatchObject({ list: null, rows: [] });
   });
 
   it('keeps staged rows hidden until atomic publication and does not duplicate identical imports', async () => {

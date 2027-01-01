@@ -85,8 +85,8 @@
 .supplier-catalog-list-table td small { display: block; margin-top: 0.2rem; color: var(--text-light); font-size: 0.75rem; }
 .supplier-catalog-preview-table tbody tr:nth-child(even),
 .supplier-catalog-list-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--text-color) 3%, var(--card-bg)); }
-.supplier-catalog-pager { justify-content: flex-end; margin-top: 0.7rem; }
-.supplier-catalog-pager span { color: var(--text-light); }
+.supplier-catalog-pager { justify-content: flex-end; flex-wrap: wrap; margin-top: 0.7rem; }
+.supplier-catalog-pager span { color: var(--text-light); text-align: center; }
 .supplier-catalog-check { display: flex; align-items: flex-start; gap: 0.55rem; margin-top: 1rem; font-weight: 500; line-height: 1.45; }
 .supplier-catalog-check input { margin-top: 0.25rem; accent-color: var(--primary-color); }
 .supplier-catalog-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: 1rem; }
