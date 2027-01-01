@@ -8,6 +8,7 @@ import {
   initializeLocalTenantGuard
 } from '../../../src/services/tenant/localTenantGuard.js';
 import {
+  archiveSupplierList,
   getSupplierImportJobs,
   querySupplierOffersByBarcode as byCode,
   searchSupplierOffersByName as byName
@@ -104,6 +105,37 @@ window.__supplierR12QA = Object.freeze({
   setFree: () => setLicenseState('free_trial', 'admin'),
   grantStaff: () => grant('staff'),
   grantAdmin: () => grant('admin'),
+  seedR121InvalidationFixture: async () => {
+    if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');
+    const handle = captureSupplierCatalogHandle();
+    const suppliers = db.table('suppliers');
+    const lists = db.table('supplier_price_lists');
+    const offers = db.table('supplier_price_offers');
+    const supplierId = 'supplier-r121-concurrency';
+    const listId = 'list-r121-concurrency';
+    await db.transaction('rw', suppliers, lists, offers, async () => {
+      handle.assertCurrent();
+      await offers.where('listId').equals(listId).delete();
+      await lists.delete(listId);
+      await suppliers.put({ id: supplierId, name: 'Proveedor R1.12.1 sintético',
+        nameKey: 'proveedor r1 12 1 sintetico', status: 'active', createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString() });
+      await lists.put({ id: listId, supplierId, version: 1, filename: 'r121-sintetica.csv', format: 'csv',
+        status: 'published', importedAt: new Date().toISOString(), publishedAt: new Date().toISOString(),
+        validFrom: '2024-01-01', validTo: '2035-12-31', validityConfirmed: true,
+        businessTimeZone: timeZone, currency: 'MXN', availabilityBasis: 'structural', offerCount: 1,
+        counts: { total: 1, valid: 1, incomplete: 0, invalid: 0, duplicates: 0, conflicts: 0 } });
+      await offers.put({ id: `${listId}:2`, listId, importJobId: 'r121-synthetic', rowNumber: 2, sourceRow: 2,
+        barcode: '0000000000011', barcodeState: 'valid', description: 'Control visible R1.12.1',
+        normalizedName: 'control visible r1 12 1', presentation: null,
+        listPrice: { state: 'valid', amount: '12.00' }, finalPrice: { state: 'valid', amount: '11.00' },
+        currency: 'MXN', promotion: 'N/A', promotionPeriod: null, promotionValidityState: 'not_applicable',
+        quality: 'valid', conflictState: 'none', issues: [], usable: true });
+      handle.assertCurrent();
+    });
+    return { supplierId, listId };
+  },
+  archiveR121List: async (listId) => archiveSupplierList(captureSupplierCatalogHandle(), listId),
   // Only present in the synthetic QA entry. Fixtures never run on application routes.
   seedHidden: async (from, size) => {
     if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');

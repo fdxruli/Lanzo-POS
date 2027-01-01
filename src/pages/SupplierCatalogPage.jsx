@@ -245,7 +245,9 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   const workerRef = useRef(null);
   const publicationRef = useRef(null);
   const readGeneration = useRef(0);
+  const selectionGeneration = useRef(0);
   const offerRequestGeneration = useRef(0);
+  const offerRequestRef = useRef(null);
   const selectedSupplierIdRef = useRef('');
   const activeSupplierPageRef = useRef(0);
   const selectedSupplierRecordRef = useRef(null);
@@ -275,6 +277,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
 
   const closeOfferQuery = useCallback(() => {
     offerRequestGeneration.current += 1;
+    offerRequestRef.current = null;
     queryListRef.current = null;
     setQueryList(null);
     setQueryAccessKey('');
@@ -288,6 +291,9 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   const selectSupplier = useCallback((supplierId, supplierRecord = null) => {
     const nextId = supplierId || '';
     const changed = nextId !== selectedSupplierIdRef.current;
+    selectionGeneration.current += 1;
+    readGeneration.current += 1;
+    setLoading(false);
     if (changed) {
       closeOfferQuery();
       listRequestGeneration.current += 1;
@@ -308,19 +314,27 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   const refresh = useCallback(async (supplierId = '', { skipReadyJobId = null } = {}) => {
     if (!access.allowed) return;
     const token = ++readGeneration.current;
+    const selectedIdAtStart = selectedSupplierIdRef.current;
+    const selectionAtStart = selectionGeneration.current;
+    const pageAtStart = activeSupplierPageRef.current;
+    const isCurrent = () => token === readGeneration.current
+      && selectionAtStart === selectionGeneration.current
+      && selectedIdAtStart === selectedSupplierIdRef.current
+      && pageAtStart === activeSupplierPageRef.current;
     setLoading(true);
     try {
       const handle = captureSupplierCatalogHandle();
       await recoverStaleSupplierImports(handle);
       handle.assertCurrent();
+      if (!isCurrent()) return;
       const [supplierPageRows, nextJobs, selectedRecord] = await Promise.all([
-        listSuppliers(handle, { status: 'active', offset: activeSupplierPageRef.current * 30, limit: 31 }),
+        listSuppliers(handle, { status: 'active', offset: pageAtStart * 30, limit: 31 }),
         getSupplierImportJobs(handle),
         supplierId ? getSupplierById(handle, supplierId) : Promise.resolve(null)
       ]);
       handle.assertCurrent();
-      if (token !== readGeneration.current) return;
-      if (!supplierPageRows.length && activeSupplierPageRef.current > 0) {
+      if (!isCurrent()) return;
+      if (!supplierPageRows.length && pageAtStart > 0) {
         setSuppliers([]);
         setActiveSupplierHasMore(false);
         setActiveSupplierPage((page) => Math.max(0, page - 1));
@@ -328,16 +342,12 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         setSuppliers(supplierPageRows.slice(0, 30));
         setActiveSupplierHasMore(supplierPageRows.length > 30);
       }
-      if (supplierId && selectedRecord) {
-        selectSupplier(supplierId, selectedRecord);
-        if (selectedRecord.status === 'archived') {
-          setHistorySupplierStatus('archived');
-          setHistorySupplierPage(0);
-        }
-      }
+      let recoveredReadySupplier = null;
       const readyJob = nextJobs.find((job) => job.status === 'ready');
       if (readyJob && readyJob.id !== skipReadyJobId) {
         const ready = await getSupplierReadyImport(handle, readyJob.id);
+        handle.assertCurrent();
+        if (!isCurrent()) return;
         const readyList = ready?.list;
         if (readyList) {
           const [review, staged, readySupplier] = await Promise.all([
@@ -346,29 +356,44 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
             getSupplierById(handle, ready.job.supplierId)
           ]);
           handle.assertCurrent();
-          if (token !== readGeneration.current) return;
+          if (!isCurrent()) return;
           setPrepared({ jobId: ready.job.id, leaseOwner: ready.job.leaseOwner, list: readyList, job: ready.job });
           setPublicationReview(review);
           setConfirmPublication(false);
           setOverlapChoice('');
           setStagedRows(staged.rows);
           setStagedPage(0);
-          selectSupplier(ready.job.supplierId, readySupplier);
+          recoveredReadySupplier = readySupplier;
           setMessage('Se recuperó una preparación local completa. Revisa y confirma su publicación.');
         }
       }
+      if (!isCurrent()) return;
       setJobs(nextJobs);
-      if (!supplierId && !selectedSupplierIdRef.current && supplierPageRows.length) {
+      if (recoveredReadySupplier) {
+        selectSupplier(readyJob.supplierId, recoveredReadySupplier);
+      } else if (supplierId && selectedRecord) {
+        selectSupplier(supplierId, selectedRecord);
+        if (selectedRecord.status === 'archived') {
+          setHistorySupplierStatus('archived');
+          setHistorySupplierPage(0);
+        }
+      } else if (!supplierId && !selectedSupplierIdRef.current && supplierPageRows.length) {
         const firstSupplier = supplierPageRows.find((item) => item.status === 'active');
         if (firstSupplier) selectSupplier(firstSupplier.id, firstSupplier);
       }
       if (supplierId) setListRefreshKey((current) => current + 1);
     } catch (caught) {
-      if (token === readGeneration.current) setError(mapError(caught));
+      if (isCurrent()) setError(mapError(caught));
     } finally {
-      if (token === readGeneration.current) setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [access.allowed, selectSupplier]);
+
+  const changeActiveSupplierPage = (nextPage) => {
+    readGeneration.current += 1;
+    setLoading(false);
+    setActiveSupplierPage(nextPage);
+  };
 
   const loadSupplierListPage = useCallback(async (supplierId, page, cursor) => {
     if (!access.allowed || !supplierId) {
@@ -867,6 +892,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   const runOfferPageQuery = useCallback(async (listId, supplierId, page, { keepList = false } = {}) => {
     const token = ++offerRequestGeneration.current;
     const authorizedKey = selectedAccessKeyRef.current;
+    const request = { token, listId, supplierId, page, authorizedKey };
+    offerRequestRef.current = request;
     if (!keepList) {
       queryListRef.current = null;
       setQueryList(null);
@@ -878,7 +905,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     setOfferRows([]);
     setOfferLoading(true);
     setOfferError('');
-    const current = () => token === offerRequestGeneration.current
+    const current = () => offerRequestRef.current === request
+      && token === offerRequestGeneration.current
       && selectedSupplierIdRef.current === supplierId
       && selectedAccessKeyRef.current === authorizedKey;
     try {
@@ -927,10 +955,15 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   };
 
   const revalidateOpenOfferQuery = useCallback(() => {
-    const current = queryListRef.current;
-    if (!current || current.supplierId !== selectedSupplierIdRef.current) return;
-    void runOfferPageQuery(current.id, current.supplierId, offerPageRef.current, { keepList: true });
-  }, [runOfferPageQuery]);
+    const request = offerRequestRef.current;
+    if (!request) return;
+    if (request.supplierId !== selectedSupplierIdRef.current || request.authorizedKey !== selectedAccessKeyRef.current) {
+      closeOfferQuery();
+      return;
+    }
+    closeOfferQuery();
+    void runOfferPageQuery(request.listId, request.supplierId, request.page, { keepList: true });
+  }, [closeOfferQuery, runOfferPageQuery]);
   revalidateOfferQueryRef.current = revalidateOpenOfferQuery;
   const visibleQueryList = queryList && queryAccessKey === accessKey
     && queryList.supplierId === selectedSupplierId ? queryList : null;
@@ -946,7 +979,13 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     return subscribeSupplierCatalogChanges(handle, (change) => {
       const supplierId = selectedSupplierIdRef.current;
       if (!supplierId || change.supplierId !== supplierId) return;
-      if (queryListRef.current?.supplierId === supplierId) revalidateOfferQueryRef.current?.();
+      const offerRequest = offerRequestRef.current;
+      const affectsOpenQuery = offerRequest?.supplierId === supplierId
+        && (change.changeType === 'supplier-status'
+          || (change.changeType === 'list-archived' && change.listId === offerRequest.listId)
+          || (change.changeType === 'list-published'
+            && (change.listId === offerRequest.listId || change.replacedListId === offerRequest.listId)));
+      if (affectsOpenQuery) revalidateOfferQueryRef.current?.();
       void refresh(supplierId);
     });
   }, [access.allowed, accessKey, refresh]);
@@ -957,7 +996,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
       if (document.visibilityState === 'hidden') return;
       const supplierId = selectedSupplierIdRef.current;
       if (!supplierId) return;
-      if (queryListRef.current?.supplierId === supplierId) revalidateOfferQueryRef.current?.();
+      if (offerRequestRef.current?.supplierId === supplierId) revalidateOfferQueryRef.current?.();
       void refresh(supplierId);
     };
     document.addEventListener('visibilitychange', resume);
@@ -1046,10 +1085,10 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
           </label>
           <div className="supplier-catalog-pager" role="group" aria-label="Páginas de proveedores activos">
             <button type="button" className="btn btn-secondary" aria-label="Proveedores activos anteriores" disabled={activeSupplierPage === 0 || supplierPageLoading || importing || operationBusy || Boolean(prepared)}
-              onClick={() => setActiveSupplierPage((page) => Math.max(0, page - 1))}>Anterior</button>
+              onClick={() => changeActiveSupplierPage(Math.max(0, activeSupplierPageRef.current - 1))}>Anterior</button>
             <span>Proveedores activos · página {activeSupplierPage + 1}</span>
             <button type="button" className="btn btn-secondary" aria-label="Más proveedores activos" disabled={!activeSupplierHasMore || supplierPageLoading || importing || operationBusy || Boolean(prepared)}
-              onClick={() => setActiveSupplierPage((page) => page + 1)}>Siguiente</button>
+              onClick={() => changeActiveSupplierPage(activeSupplierPageRef.current + 1)}>Siguiente</button>
           </div>
           {!selectedSupplierId && <label className="supplier-catalog-field">Nombre del proveedor
             <input className="form-input" value={newSupplierName} maxLength={120} onChange={(event) => setNewSupplierName(event.target.value)} disabled={importing} />
