@@ -13,6 +13,10 @@ const fx = vi.hoisted(() => ({
   suppliers: [],
   lists: [],
   offerReads: new Map(),
+  archiveListGate: null,
+  archiveListCalls: [],
+  supplierStatusGate: null,
+  supplierStatusCalls: [],
   changeListener: null,
   getSupplierOfferPage: vi.fn(),
   getSupplierImportJobs: vi.fn(),
@@ -41,6 +45,8 @@ vi.mock('../../services/suppliers/supplierCatalogPolicy', () => ({
 vi.mock('../../services/suppliers/supplierCatalogRepository', () => {
   return {
     archiveSupplierList: vi.fn(async (_handle, listId) => {
+      fx.archiveListCalls.push(listId);
+      if (fx.archiveListGate) await fx.archiveListGate.promise;
       const list = fx.lists.find((item) => item.id === listId);
       if (list) list.status = 'archived';
       fx.changeListener?.({ supplierId: list?.supplierId, listId, changeType: 'list-archived' });
@@ -64,6 +70,8 @@ vi.mock('../../services/suppliers/supplierCatalogRepository', () => {
     correctStagedSupplierBarcode: vi.fn(), listSuppliers: (...args) => fx.listSuppliers(...args),
     publishSupplierList: vi.fn(), recoverStaleSupplierImports: vi.fn(async () => []), renewSupplierImportLease: vi.fn(),
     setSupplierStatus: vi.fn(async (_handle, supplierId, status) => {
+      fx.supplierStatusCalls.push({ supplierId, status });
+      if (fx.supplierStatusGate) await fx.supplierStatusGate.promise;
       const supplier = fx.suppliers.find((item) => item.id === supplierId);
       supplier.status = status;
       fx.changeListener?.({ supplierId, changeType: 'supplier-status' });
@@ -132,6 +140,10 @@ beforeEach(() => {
   fx.suppliers = [supplier('supplier-a', 'Proveedor Ámbar'), supplier('supplier-b', 'Proveedor Azul')];
   fx.lists = [list('list-a', 'supplier-a', 1), list('list-b', 'supplier-b', 3)];
   fx.offerReads = new Map();
+  fx.archiveListGate = null;
+  fx.archiveListCalls = [];
+  fx.supplierStatusGate = null;
+  fx.supplierStatusCalls = [];
   fx.changeListener = null;
   fx.listSupplierCalls.mockClear();
   fx.getSupplierImportJobs.mockReset().mockResolvedValue([]);
@@ -160,6 +172,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const published = (listId) => fx.lists.find((item) => item.id === listId && item.status === 'published') || null;
+const usePaginatedSupplierB = () => fx.getSupplierOfferPage.mockImplementation(async (_handle, listId, options) => {
+  const currentList = published(listId);
+  const currentSupplier = fx.suppliers.find((item) => item.id === options.supplierId);
+  if (!currentList || currentList.supplierId !== options.supplierId || currentSupplier?.status !== 'active') {
+    return { list: null, rows: [], hasMore: false };
+  }
+  const page = options.page || 0;
+  const pending = pageQuery(currentList, page);
+  if (pending) return pending.promise;
+  return offerPage(currentList, page, {
+    price: currentList.supplierId === 'supplier-b' ? (page === 0 ? '22.00' : '24.00') : '11.00',
+    hasMore: currentList.id === 'list-b' && page === 0
+  });
+});
 const renderPage = () => render(<SupplierCatalogPage />);
 
 describe('SupplierCatalogPage query identity', () => {
@@ -255,6 +281,64 @@ describe('SupplierCatalogPage query identity', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: 'Archivar proveedor' }));
     await waitFor(() => absentPrice('33.00'));
+    absentPrice('11.00');
+  });
+
+  it('keeps provider B and its current offer page when a delayed list archive for A finishes', async () => {
+    const archiveGate = deferred();
+    fx.archiveListGate = archiveGate;
+    usePaginatedSupplierB();
+    renderPage();
+    await screen.findByText('list-a.csv');
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Archivar', exact: true }));
+    await waitFor(() => expect(fx.archiveListCalls).toEqual(['list-a']));
+
+    selectImportSupplier('supplier-b');
+    await screen.findByText('list-b.csv');
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar' }));
+    await visiblePrice('22.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Página siguiente de ofertas' }));
+    await visiblePrice('24.00');
+    expect(screen.getByText('Página 2')).toBeVisible();
+
+    await act(async () => { archiveGate.resolve(); });
+    await waitFor(() => expect(fx.lists.find((item) => item.id === 'list-a').status).toBe('archived'));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Proveedor Azul · Versión 3' })).toBeVisible());
+    expect(screen.getAllByLabelText('Proveedor')[0]).toHaveValue('supplier-b');
+    expect(screen.getAllByLabelText('Proveedor')[1]).toHaveValue('supplier-b');
+    expect(screen.getByText('list-b.csv')).toBeVisible();
+    expect(screen.getByText('Página 2')).toBeVisible();
+    await visiblePrice('24.00');
+    absentPrice('11.00');
+  });
+
+  it('keeps provider B and its current offer page when a delayed provider archive for A finishes', async () => {
+    const archiveGate = deferred();
+    fx.supplierStatusGate = archiveGate;
+    usePaginatedSupplierB();
+    renderPage();
+    await screen.findByText('list-a.csv');
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Archivar proveedor' }));
+    await waitFor(() => expect(fx.supplierStatusCalls).toEqual([{ supplierId: 'supplier-a', status: 'archived' }]));
+
+    selectImportSupplier('supplier-b');
+    await screen.findByText('list-b.csv');
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar' }));
+    await visiblePrice('22.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Página siguiente de ofertas' }));
+    await visiblePrice('24.00');
+    expect(screen.getByText('Página 2')).toBeVisible();
+
+    await act(async () => { archiveGate.resolve(); });
+    await waitFor(() => expect(fx.suppliers.find((item) => item.id === 'supplier-a').status).toBe('archived'));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Proveedor Azul · Versión 3' })).toBeVisible());
+    expect(screen.getAllByLabelText('Proveedor')[0]).toHaveValue('supplier-b');
+    expect(screen.getAllByLabelText('Proveedor')[1]).toHaveValue('supplier-b');
+    expect(screen.getByText('list-b.csv')).toBeVisible();
+    expect(screen.getByText('Página 2')).toBeVisible();
+    await visiblePrice('24.00');
     absentPrice('11.00');
   });
 

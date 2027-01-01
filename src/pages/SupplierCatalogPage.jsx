@@ -1015,9 +1015,34 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
       const handle = captureSupplierCatalogHandle();
       await archiveSupplierList(handle, list.id);
       handle.assertCurrent();
-      setMessage(`La versión ${list.version} quedó archivada.`);
-      await refresh(list.supplierId);
-    } catch (caught) { setError(mapError(caught)); }
+      const currentSupplierId = selectedSupplierIdRef.current;
+      if (currentSupplierId === list.supplierId) {
+        setMessage(`La versión ${list.version} quedó archivada.`);
+      }
+      await refresh(currentSupplierId);
+    } catch (caught) {
+      if (selectedSupplierIdRef.current === list.supplierId) setError(mapError(caught));
+    }
+  };
+
+  const archiveSelectedSupplier = async (supplierRecord) => {
+    if (!supplierRecord) return;
+    const archivedSupplierId = supplierRecord.id;
+    if (!window.confirm(`¿Archivar al proveedor ${supplierRecord.name}?`)) return;
+    try {
+      const updated = await setSupplierStatus(captureSupplierCatalogHandle(), archivedSupplierId, 'archived');
+      const currentSupplierId = selectedSupplierIdRef.current;
+      if (currentSupplierId === updated.id) {
+        closeOfferQuery();
+        selectedSupplierRecordRef.current = updated;
+        setSelectedSupplierRecord(updated);
+        setHistorySupplierStatus('archived');
+        setHistorySupplierPage(0);
+      }
+      await refresh(currentSupplierId);
+    } catch (caught) {
+      if (selectedSupplierIdRef.current === archivedSupplierId) setError(mapError(caught));
+    }
   };
 
   const prepareOffline = async () => {
@@ -1241,7 +1266,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
             : historySuppliers.length === 0 && <p className="supplier-catalog-empty" role="status">
               No hay proveedores {historySupplierStatus === 'active' ? 'activos' : 'archivados'} en esta página.
             </p>}
-          {selectedSupplier?.status === 'active' && <button type="button" className="btn btn-ghost" disabled={importing || operationBusy} onClick={async () => { if (!window.confirm(`¿Archivar al proveedor ${selectedSupplier.name}?`)) return; try { const updated = await setSupplierStatus(captureSupplierCatalogHandle(), selectedSupplier.id, 'archived'); if (selectedSupplierIdRef.current === updated.id) { closeOfferQuery(); selectedSupplierRecordRef.current = updated; setSelectedSupplierRecord(updated); setHistorySupplierStatus('archived'); setHistorySupplierPage(0); } await refresh(updated.id); } catch (caught) { setError(mapError(caught)); } }}>Archivar proveedor</button>}
+          {selectedSupplier?.status === 'active' && <button type="button" className="btn btn-ghost" disabled={importing || operationBusy} onClick={() => void archiveSelectedSupplier(selectedSupplier)}>Archivar proveedor</button>}
           {loading && <span role="status">Actualizando…</span>}
         </div>
         {listsLoading ? <p role="status">Cargando versiones del proveedor…</p> : selectedSupplier && <SupplierListHistory lists={lists} timeZone={businessTimeZone} today={today} onOpen={openList} onArchive={onArchive} supplierActive={selectedSupplier.status === 'active'} />}
