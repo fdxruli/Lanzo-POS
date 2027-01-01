@@ -240,14 +240,13 @@ async function exerciseAuthority() {
     'historical_credit_preservation_v1','customer_projection_safe_apply_v1','financial_operation_result_v1','loyalty_wallet_v1'
   ] }).replaceAll("'", "''");
   const baseDatabase = 's41_zero_cohort_base';
-  const binDirectory = PSQL_BIN.slice(0, PSQL_BIN.lastIndexOf('/') + 1);
-  await promisify(execFile)(binDirectory + 'dropdb', ['--if-exists', baseDatabase], { timeout: 30000 });
-  await promisify(execFile)(binDirectory + 'createdb', ['-T', PGDATABASE, baseDatabase], { timeout: 30000 });
   const sqlIn = async (database, statement) => {
     const databaseArgs = [...args];
     databaseArgs[databaseArgs.indexOf('-d') + 1] = database;
     return (await promisify(execFile)(PSQL_BIN, [...databaseArgs, '-c', statement], { timeout: 30000 })).stdout.trim();
   };
+  await sqlIn('postgres', `drop database if exists ${baseDatabase} with (force)`);
+  await sqlIn('postgres', `create database ${baseDatabase} template ${PGDATABASE}`);
   const errorCodeIn = async (database, statement) => {
     try {
       await sqlIn(database, statement);
@@ -1137,6 +1136,6 @@ async function exerciseAuthority() {
   assert.equal((await invokeWith(renewedAuth, 'execute', positiveNonce, positiveIdentity)).outcome, 'UNRESOLVED');
   await assert.rejects(invoke('execute', preparedNonce, preparedIdentity), /ACTOR_SESSION_INVALID|S41_EXPIRED/);
   console.log('renewed session, closed turn, read/close without dispatch');
-  await promisify(execFile)(binDirectory + 'dropdb', ['--if-exists', baseDatabase], { timeout: 30000 });
+  await sqlIn('postgres', `drop database if exists ${baseDatabase} with (force)`);
   console.log('S41 isolated assertions passed');
 }
