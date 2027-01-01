@@ -1,3 +1,94 @@
+# SUPPLIER-CATALOG-01 — R1.8
+
+## NO-GO por esperas concurrentes y pausas
+
+Base 09516b68 y main 029dd73e. Se mantuvieron v38, los tamaños de lote, todas las verificaciones de autoridad, el digest y la publicación atómica. Las pruebas integradas no habilitan la función en el menú.
+
+### Método y alcance
+
+En el mismo runner se alternaron compilaciones ligeras A–B–B–A, con perfiles nuevos. A corresponde al código funcional de R1.7 con la medición corregida. B incorpora el progreso durable de R1.8 y, solo en QA, un Worker de lectura de las dos tiendas de Proveedores. Los informes FINAL contienen la comparación final. Los informes WEEK y XLSX sin FINAL conservan la exploración previa que aisló el lector antes de cambiar la importación. TRACE se ejecutó aparte. Ninguna comparación descuenta el reposo.
+
+El recorrido paginado anterior medía desde el inicio de la primera consulta hasta la respuesta de la segunda. Los 204,3 ms históricos son del recorrido. Las nuevas muestras guardan primera página, continuación y suma. Se calcula el percentil de cada serie por separado. No se suman percentiles ni se sustituye el límite conjunto por el individual.
+
+### Tres proveedores de 1.967 ofertas
+
+Se publicaron tres XLSX en React antes de aplicar la ralentización. Todos los códigos coinciden entre proveedores, con ceros iniciales, nombres empatados de tres en tres y precios finales 11.84, 12.84 y 13.84. Se cancela una actualización durante preparación y se vuelve a importar con precio 14.84 hasta revisión. Luego se descarta y se comprueba que las tres publicaciones y sus 5.901 filas siguen intactas. Se verifica el estado durable de ambos trabajos y se repite la consulta 500 ms después.
+
+Cada serie incluye 20 muestras. Durante la preparación se lanza una secuencia de consultas sobre los precios anteriores. El primer acceso puede incluir arranque y la secuencia puede terminar ya en revisión. Para la revisión se miden además consultas exactas, fallidas y dos páginas por nombre. El código exacto devuelve tres ofertas. Las páginas de 10 y 50 usan prefijos para abarcar hasta 100 filas, con comprobación de orden, precio, proveedor, ausencia de duplicados y cursor. Tiempos en ms. C y N representan código y nombre.
+
+
+|Caso|CPU|Durante C|Durante N|Exacta C|Exacta N|Fallo C|Fallo N|10 primera|10 segunda|10 total|50 primera|50 segunda|50 total|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|A1|6|1466|1724.5|89.7|98.2|121.6|90.6|173.1|178.6|322.6|488.6|997.2|1314.2|
+|A1|4|687.5|555.4|48.9|84.9|70.3|105.5|60.9|139.2|198.6|231.6|349.5|535.2|
+|B1|6|1511.9|575|23.9|21.5|20.1|21.4|32.2|29.5|61.6|46.3|161.7|195.8|
+|B1|4|914.1|103.3|15.9|16|28.6|18.7|18.3|30.8|47.7|29|84.5|121.7|
+|B2|6|1559.9|94.3|20.7|19.4|16.2|24.8|30.3|44.5|67|32.6|118.1|146.5|
+|B2|4|727.8|113.4|19.9|13.8|21.7|19.1|35.2|20.5|55.2|26.9|104.7|127|
+|A2|6|1349.6|925|85.7|102.5|88.4|90.8|101.2|188.1|277.9|466.2|809.3|1233.5|
+|A2|4|1382.3|462.4|105.6|62.5|71.4|92.4|80.9|100.9|165|257.6|596.6|760.7|
+
+El formulario no admite edición durante la importación. Se escribió en una sonda independiente sin alterar los bloqueos de la aplicación. Los P95 de escritura y clic miden desde el evento hasta dos callbacks de animación, una aproximación a respuesta visual. Las navegaciones son tiempos de extremo a extremo de Playwright sobre los botones reales. La cancelación incluye la confirmación por lectura de estado. El heap es el mayor de cuatro muestreos de la página en MB decimales, sin memoria del Worker. La pausa entre cuadros y la tarea máxima son brutas en actividad. El reposo dura cinco segundos.
+
+
+|Caso|CPU|Escritura|Clic|Historial|Revisión|Cancelar importación|Descartar revisión|Tareas largas|Máx.|Reposo máx.|Pausa cuadros|Heap MB|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|A1|6|141.1|266.6|2856.4|639.1|1776.6|2008.2|104|409|71|549.9|42.4|
+|A1|4|82.9|107|811.6|278.3|1209.7|1793.5|28|256|77|300|42.3|
+|B1|6|108.4|375.3|1887.4|493.1|1544.7|3547.5|66|494|0|566.7|42.7|
+|B1|4|115|188.8|1131.9|307.1|858.2|1341.3|16|169|0|166.7|41.1|
+|B2|6|77.3|397|1899.9|582.9|1886.5|2559.4|57|354|59|416.6|45.7|
+|B2|4|96.5|166.9|944.4|198.5|826|2098.4|14|278|101|299.9|41.3|
+|A2|6|185.3|300.2|3681.6|595.1|1312.3|2987.8|87|382|0|449.9|44.1|
+|A2|4|137.3|348.8|2239.2|607.8|1000|1753.1|40|212|154|233.4|44.3|
+
+### Escenario extremo XLSX de 20.000 a CPU 6×
+
+|Caso|P95 C|P95 N|C primera|C segunda|C total|N primera|N segunda|N total|Análisis|Preparar y revisar|Publicar|Largas|Máx.|Reposo máx.|Pausa cuadros|Heap final MB|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|A1|177.7|152.5|130.7|107.3|245|85.7|93.3|152.5|2698|71656|13975|195|290|0|433.4|14.2|
+|B1|36.7|33.9|17.3|17.2|31.7|19.4|16.7|33.9|3280|87002|14422|270|309|55|400|36.0|
+|B2|47.4|32.4|33.6|40.1|140.1|42.6|19.4|56.2|2685|87818|28775|384|416|0|666.6|28.8|
+|A2|114.1|122.7|57.8|65.7|117.3|63.8|93.7|121.3|2674|77919|14827|225|354|64|433.4|20.5|
+
+La serie extrema agrega consultas sobre importados, coincidencias de tres proveedores, fallidas y recorridos de dos páginas de tamaño dos. Los JSON desglosan los subgrupos. No se ejecutó la matriz completa porque el caso semanal y el extremo incumplen los criterios.
+
+### Cambios y límites
+
+La interfaz usa el progreso confirmado por Dexie. RED registró dos mensajes de preparación redundantes para dos lotes. GREEN registró cero, conservó 250 filas y rechazó una vista previa tardía. La opción de progreso durable libera el libro y las estructuras de duplicados al terminar el último lote. Antes de abrir la escritura se cede al planificador cuando está disponible y se vuelven a comprobar contexto y cancelación. No se cede dentro de la transacción.
+
+El piloto se limita al harness sintético con VITE_QA_SUPPLIER_READER=1. Cada solicitud lleva un identificador y un nonce asociado a actor, sesión, dispositivo, tenant, base de datos y ambas generaciones. Se revalida antes de entregar y se invalida el Worker al cambiar el actor. El piloto acepta hasta 32 listas y páginas de hasta 50 filas. Solo devuelve la proyección necesaria para la prueba, sin credenciales ni permisos de escritura. No reemplaza el contrato completo del repositorio. Las pruebas cubren respuestas ajenas, autoridad revocada y A→B→A. La mejora de paginación se repite y justifica conservar el experimento en QA. Los números de B no representan la disponibilidad de ese lector en producción.
+
+
+### Diagnóstico de la espera
+
+En TRACE-WEEK el instrumento colocado sobre IDBDatabase.transaction no capturó escrituras. No se interpreta el vector vacío como ausencia de escrituras. Se repitió solo ese diagnóstico en TRACE-OVERLAP. El segundo instrumento observa la primera operación add o getAll de cada transacción de escritura sobre las ofertas y su evento complete. Para comparar ambos hilos se usa performance.timeOrigin + performance.now(). La hora de complete incluye el tiempo hasta la entrega del evento.
+
+En la repetición de 6×, las 11 lecturas que esperaron más de 200 ms hasta la respuesta inicial de listas coincidieron con ventanas de escritura en las mismas tiendas. La espera más larga fue de 1.809 ms y estuvo enteramente dentro de una ventana de inserción de 1.988 ms. Una vez entregadas las listas, recuperar y proyectar las ofertas de esa consulta tardó otros 4 ms. Hay contención entre las transacciones readonly del lector y readwrite de preparación, que comparten el almacén de ofertas. La desigualdad entre código y nombre durante la carga también depende del orden fijo de la prueba, que consulta primero el código. La coincidencia temporal no permite descomponer con exactitud la espera de bloqueo, la programación del navegador y la CPU de cada continuación.
+
+En TRACE-XLSX las 100 transacciones de inserción acumularon 56.353 ms de pared desde la primera inserción. El despacho de add con clonación sumó 15.778 ms, el acceso inicial a result 3.676 ms y postMessage 3.262 ms. El Worker de evidencia acumuló 786 ms de serialización y 195 ms de hash. React Profiler registró 350 ms de renderizado. La espera explícita de Dexie fue 274 ms. Son ventanas solapadas. El acumulador de mensajes etiquetado undefined corresponde al piloto de lectura que no usa el campo type de importación. La traza de código fuente identifica 202 ms en la finalización de la solicitud de escritura agrupada (dexie.js, línea 3416), incluyendo continuaciones, y 197 ms en el propio observador. No hay atribución unívoca para la pausa ligera de 494 ms durante el análisis semanal. No se descontó ninguna pausa.
+
+### Decisión propuesta
+
+Evaluar una separación física por generación de datos dentro de la misma base de tenant, con dos grupos de almacenes de ofertas y un manifiesto de lectura. Preparar la generación siguiente sin adquirir escrituras sobre las tiendas consultadas por el lector activo. La activación debe validar en su transacción todas las filas preparadas, el digest, el lease y la autoridad, y cambiar atómicamente el manifiesto. El lector debe verificar el identificador del manifiesto en la misma lectura que las ofertas y reiniciar si cambió. Antes de adoptar este diseño hay que cuantificar espacio, coste de mantener el resto de las versiones aún visibles y recuperación ante interrupción. No se introdujo esa evolución en v38. Mover las mismas consultas a otro hilo por sí solo no resuelve el bloqueo de almacenes.
+
+### Reproducción
+
+Usar el entorno sintético documentado en R1.4. Para A aplicar al código 09516b68 únicamente las modificaciones del harness de medición y dejar VITE_QA_SUPPLIER_READER sin definir. Para B usar el candidato con VITE_QA_SUPPLIER_READER=1 exclusivamente en la compilación de QA. Compilar con vite.r12-qa.config.mjs, servir cada variante sucesivamente en localhost:4178 y ejecutar en serie los comandos siguientes con un nombre de salida distinto por repetición. El harness de lectura se activa solo en su documento de QA. El smoke en /proveedores sigue usando la política y el lector normales.
+
+```sh
+export SUPPLIER_QA_BASE_URL=http://localhost:4178 SUPPLIER_MODE=light
+export SUPPLIER_QA_SCREENSHOT_DIR=/tmp/shots18
+SUPPLIER_QA_CPU_RATES=6,4 SUPPLIER_QA_OUTPUT=/tmp/week.json node scripts/qa/supplier-catalog/r18-weekly.mjs
+SUPPLIER_QA_CPU_RATES=6 SUPPLIER_QA_ROWS=20000 SUPPLIER_XLSX=1 SUPPLIER_QA_OUTPUT=/tmp/extreme.json node scripts/qa/supplier-catalog/r12-react-acceptance.mjs
+```
+
+Para diagnóstico de B compilar con vite.r16-profile.config.mjs y VITE_QA_SUPPLIER_TRACE=1 además del lector. Ejecutar con SUPPLIER_MODE=diagnostic y solo CPU 6×. r17-attribution.mjs acepta directorio de build, prefijo de salida y JSON de diagnóstico. No publicar mapas ni perfiles de QA. Los JSON contienen las series de tiempos. Las rutas de capturas que apuntan a /tmp son temporales.
+
+### Validación local
+
+Pasaron 203 pruebas de 14 archivos, ESLint y los builds POS y Store. El smoke verificó importación y consulta tras reinicio preparado, bloqueo específico sin preparación y disponibilidad de POS y Caja. El precaché de 44 entradas conserva 6.708.600 bytes sobre 6.725.000, con margen de 16.400. Se conservaron JS y CSS de Caja. El Bot es el único Worker precargado. El lector piloto no está en los builds de producción y Store no contiene el módulo.
+
 # SUPPLIER-CATALOG-01 — R1.7
 
 ## NO-GO por pausas y paginación

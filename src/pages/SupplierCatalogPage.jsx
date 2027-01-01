@@ -546,10 +546,16 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         handle.assertCurrent();
         if (!client || client.isClosed) throw Object.assign(new Error('SUPPLIER_WORKER_FAILED'), { code: 'SUPPLIER_WORKER_FAILED' });
         const batch = await client.requestBatch({
-          offset, count: SUPPLIER_IMPORT_LIMITS.batchSize, mapping,
+          offset, count: SUPPLIER_IMPORT_LIMITS.batchSize, mapping, durableProgress: true,
           options: { currency, listValidFrom: validFrom || null, listValidTo: validTo || null }, headerRow, sheetName
         });
+        // End the worker delivery task before starting a write. Never yield
+        // inside a transaction or start another batch after cancellation.
+        if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
         handle.assertCurrent();
+        if (workerRef.current !== client || client.isClosed) {
+          throw Object.assign(new Error('SUPPLIER_IMPORT_CANCELLED'), { code: 'SUPPLIER_IMPORT_CANCELLED' });
+        }
         const saved = await stageSupplierImportBatch(handle, {
           jobId, leaseOwner, rows: batch.rows, offset, nextOffset: batch.nextOffset, totalRows: analysis.rowCount,
           summary: batch.summary, conflictBarcodes: batch.conflictBarcodes

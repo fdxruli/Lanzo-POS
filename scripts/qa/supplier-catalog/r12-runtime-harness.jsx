@@ -9,14 +9,20 @@ import {
 } from '../../../src/services/tenant/localTenantGuard.js';
 import {
   getSupplierImportJobs,
-  querySupplierOffersByBarcode,
-  searchSupplierOffersByName
+  querySupplierOffersByBarcode as byCode,
+  searchSupplierOffersByName as byName
 } from '../../../src/services/suppliers/supplierCatalogRepository.js';
 import {
   captureSupplierCatalogHandle,
   readSupplierCatalogAccess
 } from '../../../src/services/suppliers/supplierCatalogPolicy.js';
 import { useAppStore } from '../../../src/store/useAppStore.js';
+
+// The read-only experiment is restricted to the QA entry and synthetic fixtures.
+const readPilot = import.meta.env.VITE_QA_SUPPLIER_READER === '1' && location.pathname.endsWith('r12-runtime-harness.html')
+  ? await import('./r18-reader.js') : null;
+const querySupplierOffersByBarcode = readPilot?.byCode ?? byCode;
+const searchSupplierOffersByName = readPilot?.byName ?? byName;
 
 const licenseKey = 'SUPPLIER-CATALOG-R12-CHROMIUM-SYNTHETIC';
 const actorId = 'supplier-r12-admin';
@@ -149,6 +155,40 @@ window.__supplierR12QA = Object.freeze({
     handle.assertCurrent();
     return states;
   },
+  weeklyQuery: async (n, pageSize = 0) => {
+    const handle = captureSupplierCatalogHandle();
+    const code = String(n).padStart(13, '0');
+    const name = 'Café semanal ' + String(n).padStart(4, '0');
+    const result = {};
+    for (const [key, lookup, term] of [
+      ['barcode', querySupplierOffersByBarcode, code],
+      ['name', searchSupplierOffersByName, pageSize ? 'Café semanal' : name]
+    ]) {
+      if (pageSize && key === 'barcode') continue;
+      const start = performance.now();
+      const first = await lookup(handle, term, { pageSize: pageSize || 10 });
+      const split = performance.now();
+      const second = pageSize && await lookup(handle, term, { pageSize, after: first.nextCursor });
+      const end = performance.now();
+      result[key + 'Ms'] = end - start;
+      if (pageSize) {
+        result.firstMs = split - start;
+        result.nextMs = end - split;
+      }
+      const rows = first.rows.concat(second ? second.rows : []);
+      if (rows.length !== (pageSize ? pageSize * 2 : 3)
+        || new Set(rows.map(row => row.list.supplierId)).size !== 3
+        || new Set(rows.map(row => row.offer.id)).size !== rows.length
+        || rows.some(({ offer, list }, i) => {
+          const expected = pageSize ? Math.floor(i / 3) + 1 : n;
+          return list.status !== 'published' || offer.barcode !== String(expected).padStart(13, '0')
+            || offer.finalPrice.amount !== ['11.84','12.84','13.84'][Number(list.filename[0]) - 1]
+            || (i > 0 && i % 3 && rows[i - 1].offer.id >= offer.id);
+        })) throw Error('WEEKLY_RESULT_INVALID_' + key);
+    }
+    handle.assertCurrent();
+    return result;
+  },
   multiQuery: async (n, kind) => {
     const handle = captureSupplierCatalogHandle();
     const result = {};
@@ -159,8 +199,14 @@ window.__supplierR12QA = Object.freeze({
       const start = performance.now();
       const options = { pageSize: kind === 'paged' ? 2 : 10 };
       const first = await lookup(handle, kind === 'miss' ? term + '999' : term, options);
+      const split = performance.now();
       const second = first.hasNextPage && await lookup(handle, term, { ...options, after: first.nextCursor });
-      result[key + 'Ms'] = performance.now() - start;
+      const end = performance.now();
+      result[key + 'Ms'] = end - start;
+      if (second) {
+        result[key + 'FirstMs'] = split - start;
+        result[key + 'NextMs'] = end - split;
+      }
       const rows = first.rows.concat(second ? second.rows : []);
       const expected = kind === 'miss' ? [] : [1, 3, 4];
       if (first.hasNextPage !== (kind === 'paged') || second?.hasNextPage

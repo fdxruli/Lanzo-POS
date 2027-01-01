@@ -345,6 +345,8 @@ try {
           nameSamples.push(...name);
           searchP95[kind] = { barcode: p95(code), normalizedName: p95(name) };
         }
+        const pageP95 = Object.fromEntries(Object.keys(samples.paged[0]).map(key =>
+          [key, p95(samples.paged.map(row => row[key]))]));
         const { longTasks, phaseMarkers } = await page.evaluate(() => ({
           longTasks: window.__r12LongTasks.splice(0), phaseMarkers: [...window.__r12PhaseMarkers]
         }));
@@ -364,7 +366,7 @@ try {
           stagingAndReviewMs: reviewAndStagingMs,
           publicationMs: publishMs,
           publicationProfileTop: topProfile,
-          searchP95, samples,
+          searchP95, pageP95, samples,
           hotQueryP95Ms: { barcode: p95(exactSamples), normalizedName: p95(nameSamples) },
           longTaskCount: longTasks.length,
           longTaskMaxMs: longTasks.length ? Math.max(...longTasks.map((entry) => entry.duration)) : 0,

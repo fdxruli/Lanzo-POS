@@ -3,8 +3,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 
 const root = process.argv[2];
-const prefix = 'docs/reports/SUPPLIER-CATALOG-01-R17';
-const data = JSON.parse(readFileSync(prefix + '-DIAGNOSTIC.json', 'utf8'));
+const prefix = process.argv[3] || 'docs/reports/SUPPLIER-CATALOG-01-R17';
+const data = JSON.parse(readFileSync(process.argv[4] || prefix + '-DIAGNOSTIC.json', 'utf8'));
 const sources = new Map();
 const dexie = new TraceMap(readFileSync('node_modules/dexie/dist/dexie.min.js.map', 'utf8'));
 function locate({ source, position }) {

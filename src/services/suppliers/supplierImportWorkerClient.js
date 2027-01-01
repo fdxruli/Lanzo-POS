@@ -155,8 +155,8 @@ export const createSupplierImportWorkerClient = ({
       if (closed || signal?.aborted) throw workerError('SUPPLIER_IMPORT_CANCELLED');
       return send('ANALYZE', { fileName: file.name, arrayBuffer: buffer }, [buffer]);
     },
-    requestBatch({ offset, count = SUPPLIER_IMPORT_LIMITS.batchSize, mapping, options, headerRow, sheetName, onProgress: progress }) {
-      return send('BATCH', { offset, count, mapping, options, headerRow, sheetName }, [], { onProgress: progress });
+    requestBatch({ offset, count = SUPPLIER_IMPORT_LIMITS.batchSize, mapping, options, headerRow, sheetName, durableProgress = false, onProgress: progress }) {
+      return send('BATCH', { offset, count, mapping, options, headerRow, sheetName, durableProgress }, [], { onProgress: progress });
     },
     inspectSheet(sheetName) { return send('INSPECT_SHEET', { sheetName }); },
     inspectHeaderRow({ rowNumber, sheetName } = {}) { return send('INSPECT_HEADER', { rowNumber, sheetName }); },

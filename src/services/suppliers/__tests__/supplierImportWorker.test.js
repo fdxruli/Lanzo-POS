@@ -44,6 +44,23 @@ const bufferOf = (text) => new TextEncoder().encode(text).buffer;
 describe('supplier import worker', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('avoids redundant batch progress and releases the workbook for durable-progress consumers', async () => {
+    const harness = await loadWorker();
+    const jobId = 'one-pass';
+    const analysis = await send(harness, { type: 'ANALYZE', requestId: 'open', jobId,
+      fileName: 'test.csv', arrayBuffer: bufferOf(csvFixture(250, { titleRows: false })) });
+    const batch = { type: 'BATCH', jobId, count: 200, headerRow: analysis.guessedHeaderRow,
+      sheetName: 'CSV', mapping: { barcode: 0, description: 1, listPrice: 2, promotion: 3, finalPrice: 4 },
+      options: { currency: 'MXN' }, durableProgress: true };
+    const first = await send(harness, { ...batch, requestId: 'first', offset: 0 });
+    const last = await send(harness, { ...batch, requestId: 'last', offset: first.nextOffset });
+    expect(last.done).toBe(true);
+    expect(first.rows.length + last.rows.length).toBe(250);
+    expect(harness.messages.filter(m => ['first', 'last'].includes(m.requestId))).toHaveLength(0);
+    await expect(send(harness, { type: 'PREVIEW', jobId, requestId: 'late', offset: 0, count: 1 }))
+      .rejects.toThrow();
+  });
+
   it('parses a shifted es-MX semicolon CSV with 1,967 text barcodes in bounded batches', async () => {
     const harness = await loadWorker();
     const jobId = 'worker-csv-1967';

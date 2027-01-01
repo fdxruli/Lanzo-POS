@@ -608,7 +608,9 @@ const processBatch = (message, postProgress) => {
   }
   job.nextOffset = end;
   const done = end >= getRowCount(job);
-  postProgress({ phase: 'preparing', progress: done ? 100 : Math.round((end / getRowCount(job)) * 100) });
+  if (message.durableProgress !== true) {
+    postProgress({ phase: 'preparing', progress: done ? 100 : Math.round((end / getRowCount(job)) * 100) });
+  }
   return { rows, nextOffset: end, done, conflictBarcodes: [...new Set(newConflictBarcodes)], summary: { ...job.summary,
     total: job.summary.valid + job.summary.incomplete + job.summary.invalid + job.summary.ignored } };
 };
@@ -643,6 +645,9 @@ self.addEventListener('message', (event) => {
     }
     if (message.type === 'BATCH') {
       const result = processBatch(message, postProgress);
+      // The UI now reviews persisted rows. Drop the parser's workbook and
+      // duplicate map before the evidence worker starts its own inspection.
+      if (result.done && message.durableProgress === true) activeJob = null;
       sendResult(event, 'RESULT', result);
       return;
     }
