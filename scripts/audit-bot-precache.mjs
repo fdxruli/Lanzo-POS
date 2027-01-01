@@ -6,6 +6,10 @@ const outDir = path.resolve('dist');
 const assets = await readdir(path.join(outDir, 'assets'));
 const worker = await readFile(path.join(outDir, 'sw.js'), 'utf8');
 const cached = new Set(extractPrecachedAssetUrls(worker));
+const cachedWorkerAssets = [...cached].filter(asset => /\.worker-[^/]+\.js$/.test(asset));
+if (cachedWorkerAssets.length !== 1 || !/^assets\/bot\.worker-/.test(cachedWorkerAssets[0])) {
+  throw new Error(`Only the Bot worker may be in the startup precache: ${cachedWorkerAssets.join(', ')}`);
+}
 const roots = assets.filter(asset => /^(AssistantBot|botIntelligence|botReadService|botWorkerClient|inventoryAnalysis|productStats|bot\.worker)-.*\.(js|css)$/.test(asset));
 if (!roots.some(asset => asset.startsWith('AssistantBot-') && asset.endsWith('.js'))) throw new Error('Missing assistant build output');
 if (!roots.some(asset => /^bot\.worker-.*\.js$/.test(asset))) throw new Error('Missing independent bot Worker');

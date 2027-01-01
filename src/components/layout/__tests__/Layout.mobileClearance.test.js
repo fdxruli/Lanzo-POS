@@ -8,6 +8,7 @@ const layoutStyles = readSource('../Layout.css');
 const navbarStyles = readSource('../Navbar.css');
 const shellStyles = readSource('../../../styles/ui-shell.css');
 const settingsStyles = readSource('../../../pages/SettingsPage.css');
+const supplierStyles = readSource('../../../pages/SupplierCatalogPage.css');
 
 describe('mobile bottom navigation clearance contract', () => {
   it('defines one safe-area-aware token shared by the nav and layout authorities', () => {
@@ -32,7 +33,7 @@ describe('mobile bottom navigation clearance contract', () => {
     );
   });
 
-  it('keeps all seven ui-page roots on the shared contract without Settings workarounds', () => {
+  it('keeps all eight ui-page roots on the shared contract without Settings or Supplier workarounds', () => {
     const pagesDirectory = new URL('../../../pages/', import.meta.url);
     const uiPageRoots = readdirSync(pagesDirectory)
       .filter((fileName) => fileName.endsWith('.jsx'))
@@ -47,7 +48,10 @@ describe('mobile bottom navigation clearance contract', () => {
       'PharmacyLoyaltyPage.jsx',
       'ProductsPage.jsx',
       'SettingsPage.jsx',
+      'SupplierCatalogPage.jsx',
     ]);
     expect(settingsStyles).not.toMatch(/padding-bottom:\s*(?:120px|calc\((?:96|104|120)px)/);
+    expect(supplierStyles).not.toMatch(/padding-bottom:\s*var\(--mobile-navigation-clearance\)/);
+    expect(supplierStyles).not.toMatch(/padding-bottom:\s*(?:0|\d+px)\s*;/);
   });
 });

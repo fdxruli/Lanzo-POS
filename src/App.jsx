@@ -1,6 +1,6 @@
 import { startAdminResumeChecks } from './pwa/adminResumeChecks';
 import { useActorRuntimeSnapshot } from './services/auth/useActorRuntimeSnapshot';
-import { useLayoutEffect, useEffect, lazy, Suspense, useState } from 'react';
+import { useLayoutEffect, useEffect, useCallback, useRef, lazy, Suspense, useState } from 'react';
 import { Routes, Route, useLocation } from 'react-router-dom';
 import { useAppStore } from './store/useAppStore';
 import ErrorBoundary from './components/common/ErrorBoundary';
@@ -53,6 +53,7 @@ import {
 import { createRecoveryContextGuard } from './services/diagnostics/recoveryContext';
 
 const APP_BOOT_TIMEOUT_MS = 15_000;
+const loadSupplierCatalogPage = () => import('./pages/SupplierCatalogPage.jsx');
 
 const lazyRetry = (importFn, componentName = 'Component') => (
   lazy(async () => {
@@ -97,6 +98,61 @@ const lazyRetry = (importFn, componentName = 'Component') => (
     }
   })
 );
+
+function SupplierCatalogRouteGate() {
+  const [online, setOnline] = useState(typeof navigator === 'undefined' || navigator.onLine !== false);
+  const [route, setRoute] = useState({ status: 'loading', Component: null, moduleLoadStartedAt: 0, moduleAssetUrls: [] });
+  const loadToken = useRef(0);
+  const loadModule = useCallback(async () => {
+    const token = ++loadToken.current;
+    const moduleLoadStartedAt = globalThis.performance?.now?.() ?? 0;
+    const existingPreloads = new Set(Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
+      .map((link) => link.href));
+    setRoute({ status: 'loading', Component: null, moduleLoadStartedAt, moduleAssetUrls: [] });
+    try {
+      const module = await loadSupplierCatalogPage();
+      if (token !== loadToken.current) return;
+      const moduleAssetUrls = Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
+        .map((link) => link.href).filter((href) => !existingPreloads.has(href));
+      setRoute({ status: 'ready', Component: module.default, moduleLoadStartedAt, moduleAssetUrls });
+    } catch {
+      if (token !== loadToken.current) return;
+      setRoute({ status: 'unavailable', Component: null, moduleLoadStartedAt, moduleAssetUrls: [] });
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadModule();
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      loadToken.current += 1;
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [loadModule]);
+
+  if (route.status === 'ready' && route.Component) {
+    const SupplierCatalogPage = route.Component;
+    return <SupplierCatalogPage moduleLoadStartedAt={route.moduleLoadStartedAt} moduleAssetUrls={route.moduleAssetUrls} />;
+  }
+  if (route.status === 'loading') return <PageLoader />;
+  return (
+    <main className="ui-page supplier-catalog-page" aria-labelledby="supplier-offline-title">
+      <section className="ui-card supplier-catalog-gate" role="alert">
+        <h1 id="supplier-offline-title">Proveedores no preparado</h1>
+        <p>{online
+          ? 'No se pudieron cargar todos los recursos de Proveedores. Reintenta para preparar este módulo con conexión.'
+          : 'Este módulo no está disponible en la caché offline de este dispositivo. Conéctate para preparar sus recursos opcionales; las listas locales siguen intactas.'}</p>
+        <button type="button" className="btn btn-primary" disabled={!online} onClick={() => void loadModule()}>
+          {online ? 'Reintentar preparación online' : 'Conéctate para preparar el módulo'}
+        </button>
+      </section>
+    </main>
+  );
+}
 
 // Las rutas operativas Local se importan de forma estática para que, una vez
 // que Lanzo POS terminó de arrancar con Internet, navegar entre ellas no
@@ -390,6 +446,7 @@ function App() {
                   ))}
                   <Route path={ADMIN_ROUTE_PATHS.aiAgents} element={<CommercialAIAgentsRoute><Suspense fallback={<PageLoader />}><CommercialAIAgentsPage /></Suspense></CommercialAIAgentsRoute>} />
                   <Route path={ADMIN_ROUTE_PATHS.onlinePortal} element={<EcommercePortalRoute><Suspense fallback={<PageLoader />}><EcommercePortalPage /></Suspense></EcommercePortalRoute>} />
+                  <Route path={ADMIN_ROUTE_PATHS.supplierCatalog} element={<SupplierCatalogRouteGate />} />
                   <Route path={ADMIN_ROUTE_PATHS.settings} element={<SettingsRoute><Suspense fallback={<PageLoader />}><SettingsPage /></Suspense></SettingsRoute>} />
                   <Route path={ADMIN_ROUTE_PATHS.about} element={<Suspense fallback={<PageLoader />}><AboutPage /></Suspense>} />
                   <Route {...ADMIN_NOT_FOUND_ROUTE} />

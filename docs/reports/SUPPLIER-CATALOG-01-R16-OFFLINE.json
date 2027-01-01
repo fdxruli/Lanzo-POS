@@ -1,0 +1,97 @@
+{
+  "offlineSurfaces": {
+    "/caja": true,
+    "/": true
+  },
+  "cachedEvidence": {
+    "controller": true,
+    "results": [
+      {
+        "url": "/assets/r12-runtime-harness-BzrSn262.js",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/SupplierCatalogPage-qLkVGryY.js",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/SupplierCatalogPage-BrXdasau.css",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/supplierImport.worker-a68HTjZQ.js",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/index-T2aNnHCQ.css",
+        "cache": "any-required-runtime-cache",
+        "cached": true
+      }
+    ],
+    "ready": true
+  },
+  "online": {
+    "validCount": 2,
+    "query": {
+      "barcodeMs": 11.799999997019768,
+      "nameMs": 2.5,
+      "exactCount": 1,
+      "nameCount": 1
+    }
+  },
+  "offline": {
+    "validCount": 2,
+    "query": {
+      "barcodeMs": 11.600000008940697,
+      "nameMs": 4.200000002980232,
+      "exactCount": 1,
+      "nameCount": 1
+    }
+  },
+  "retainedAfterRestart": {
+    "barcodeMs": 27.700000002980232,
+    "nameMs": 2.5,
+    "exactCount": 1,
+    "nameCount": 1
+  },
+  "cleanProfileOffline": {
+    "beforeOffline": {
+      "controller": true,
+      "supplierAssetsCached": false,
+      "requiredCacheNames": [
+        "workbox-precache-v2-http://localhost:4178/",
+        "lanzo-admin-upgrade-bridge-v1",
+        "lanzo-admin-static-v1"
+      ]
+    },
+    "result": {
+      "pathname": "/proveedores",
+      "title": "Lanzo POS",
+      "bodyText": "LANZOxTU NEGOCIO\n1\nCaja\nProductos\nPunto V\nVentas\nMenú\n¡Potencia tu negocio con Lanzo POS!\nGestiona tu inventario de forma fácil y rápida.\n¡Sigue creciendo tu negocio con nosotros!\nProveedores no preparado\n\nEste módulo no está disponible en la caché offline de este dispositivo. Conéctate para preparar sus recursos opcionales; las listas locales siguen intactas.\n\nConéctate para preparar el módulo",
+      "offlineLicenseExplanation": false,
+      "supplierUnavailableGate": true,
+      "pageWidth": 390,
+      "viewportWidth": 390
+    },
+    "pageErrors": [],
+    "requestFailures": [
+      "requestfailed:http://localhost:4178/assets/stats.worker-Cl8ix2XS.js:net::ERR_ABORTED",
+      "requestfailed:http://localhost:4178/assets/SupplierCatalogPage-BrXdasau.css:net::ERR_FAILED",
+      "requestfailed:http://localhost:4178/assets/SupplierCatalogPage-qLkVGryY.js:net::ERR_FAILED"
+    ]
+  },
+  "externalRequests": [
+    "https://qa.invalid"
+  ],
+  "pageErrors": [
+    "requestfailed:https://qa.invalid/rest/v1/rpc/get_business_profile_anon:net::ERR_TUNNEL_CONNECTION_FAILED",
+    "requestfailed:https://qa.invalid/rest/v1/rpc/get_legal_policy_state:net::ERR_TUNNEL_CONNECTION_FAILED",
+    "requestfailed:https://qa.invalid/rest/v1/rpc/get_business_profile_anon:net::ERR_TUNNEL_CONNECTION_FAILED",
+    "requestfailed:https://qa.invalid/rest/v1/rpc/get_business_profile_anon:net::ERR_TUNNEL_CONNECTION_FAILED",
+    "requestfailed:http://localhost:4178/assets/stats.worker-Cl8ix2XS.js:net::ERR_ABORTED"
+  ]
+}

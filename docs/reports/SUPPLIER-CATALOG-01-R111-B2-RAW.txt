@@ -1,0 +1,15 @@
+Ready 6
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+page.evaluate: Error: UPDATING
+    at w (http://localhost:4178/assets/r18-reader-DR2LMt_k.js:1:3267)
+    at sample (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:88:34)
+    at async measure (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:111:19)
+    at async measureGeneration (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:153:19)
+    at async file:///tmp/r111/scripts/qa/supplier-catalog/r18-weekly.mjs:196:9 {
+  log: []
+}
+
+Node.js v24.22.3

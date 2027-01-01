@@ -1,0 +1,14 @@
+{
+  "fixtureReadMs": 1.293390000000045,
+  "fixtureBytes": 113098,
+  "analysisMs": 37.212046999999984,
+  "normalizationMs": 121.25538700000084,
+  "stagingMs": 617.0426299999997,
+  "reviewSummaryMs": 19580.245937,
+  "publishMs": 18616.946252,
+  "firstQueryMs": 1.149411999998847,
+  "heapDeltaBytes": 2985816,
+  "syntheticRows": 1967,
+  "batchCount": 10,
+  "validRows": 1967
+}

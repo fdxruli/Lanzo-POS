@@ -1,0 +1,903 @@
+{
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+  "authority": {
+    "actorType": "admin",
+    "actorKey": "admin:supplier-r12-admin",
+    "tenantDatabaseName": "LanzoDB_t_t_bb4ec034d92445a3b148508c0a16bb90"
+  },
+  "negativeAuthorization": {
+    "freeDenied": true,
+    "staffDenied": true
+  },
+  "viewportChecks": [
+    {
+      "width": 320,
+      "documentWidth": 320,
+      "bodyWidth": 320,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 320,
+      "documentWidth": 320,
+      "bodyWidth": 320,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 360,
+      "documentWidth": 360,
+      "bodyWidth": 360,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 360,
+      "documentWidth": 360,
+      "bodyWidth": 360,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 390,
+      "documentWidth": 390,
+      "bodyWidth": 390,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 390,
+      "documentWidth": 390,
+      "bodyWidth": 390,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1024,
+      "documentWidth": 1024,
+      "bodyWidth": 1024,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1024,
+      "documentWidth": 1024,
+      "bodyWidth": 1024,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1280,
+      "documentWidth": 1280,
+      "bodyWidth": 1280,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1280,
+      "documentWidth": 1280,
+      "bodyWidth": 1280,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    }
+  ],
+  "keyboardFocus": {
+    "tag": "BUTTON",
+    "label": "Preparar / verificar uso offline",
+    "outlineWidth": "3px",
+    "outlineStyle": "solid"
+  },
+  "observerReady": true,
+  "cancelMs": 335,
+  "scenarios": [
+    {
+      "cpuRate": 6,
+      "rowCount": 20000,
+      "mode": "light",
+      "idle": {
+        "duration": 5008.79999999702,
+        "tasks": [],
+        "gaps": [],
+        "frames": []
+      },
+      "preparationThreadMs": null,
+      "counters": null,
+      "timingsMs": {},
+      "heapAfterBytes": 46043506,
+      "format": "xlsx",
+      "fileBytes": 1690217,
+      "analysisMs": 4216,
+      "stagingAndReviewMs": 72472,
+      "publicationMs": 13541,
+      "publicationProfileTop": [],
+      "searchP95": {
+        "imported": {
+          "barcode": 30,
+          "normalizedName": 16.099999994039536
+        },
+        "exact": {
+          "barcode": 14.5,
+          "normalizedName": 24
+        },
+        "miss": {
+          "barcode": 19.099999994039536,
+          "normalizedName": 17
+        },
+        "paged": {
+          "barcode": 32.900000005960464,
+          "normalizedName": 39.29999999701977
+        }
+      },
+      "pageP95": {
+        "barcodeMs": 32.900000005960464,
+        "barcodeFirstMs": 22.400000005960464,
+        "barcodeNextMs": 20.900000005960464,
+        "nameMs": 39.29999999701977,
+        "nameFirstMs": 16.299999997019768,
+        "nameNextMs": 31.599999994039536
+      },
+      "samples": {
+        "imported": [
+          {
+            "barcodeMs": 151.6000000089407,
+            "nameMs": 25.299999997019768,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 30,
+            "nameMs": 12.700000002980232,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 12.799999997019768,
+            "nameMs": 7.5999999940395355,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 9.699999988079071,
+            "nameMs": 8.800000011920929,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 9.299999997019768,
+            "nameMs": 9,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 7,
+            "nameMs": 15,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 9.400000005960464,
+            "nameMs": 16.099999994039536,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 7.399999991059303,
+            "nameMs": 5.200000002980232,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 5.4000000059604645,
+            "nameMs": 15.299999997019768,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 8.899999991059303,
+            "nameMs": 8,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 13.099999994039536,
+            "nameMs": 3.5999999940395355,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 8.200000002980232,
+            "nameMs": 5.399999991059303,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 2.7000000029802322,
+            "nameMs": 7.0999999940395355,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 8.399999991059303,
+            "nameMs": 4.600000008940697,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 6.4000000059604645,
+            "nameMs": 4.899999991059303,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 8.200000002980232,
+            "nameMs": 6.0999999940395355,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 11.400000005960464,
+            "nameMs": 11.099999994039536,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 6.700000002980232,
+            "nameMs": 9.299999997019768,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 7.700000002980232,
+            "nameMs": 12,
+            "exactCount": 1,
+            "nameCount": 1
+          },
+          {
+            "barcodeMs": 10.099999994039536,
+            "nameMs": 10.200000002980232,
+            "exactCount": 1,
+            "nameCount": 1
+          }
+        ],
+        "exact": [
+          {
+            "barcodeMs": 7.100000008940697,
+            "nameMs": 16.200000002980232
+          },
+          {
+            "barcodeMs": 7.5999999940395355,
+            "nameMs": 24
+          },
+          {
+            "barcodeMs": 4.700000002980232,
+            "nameMs": 4.5999999940395355
+          },
+          {
+            "barcodeMs": 12.899999991059303,
+            "nameMs": 11.200000002980232
+          },
+          {
+            "barcodeMs": 7,
+            "nameMs": 13.200000002980232
+          },
+          {
+            "barcodeMs": 12,
+            "nameMs": 39.80000001192093
+          },
+          {
+            "barcodeMs": 14.5,
+            "nameMs": 17.900000005960464
+          },
+          {
+            "barcodeMs": 3,
+            "nameMs": 5.800000011920929
+          },
+          {
+            "barcodeMs": 7.299999997019768,
+            "nameMs": 20.5
+          },
+          {
+            "barcodeMs": 12.299999997019768,
+            "nameMs": 7.5999999940395355
+          },
+          {
+            "barcodeMs": 4.5,
+            "nameMs": 4.199999988079071
+          },
+          {
+            "barcodeMs": 8.599999994039536,
+            "nameMs": 7.100000008940697
+          },
+          {
+            "barcodeMs": 6.799999997019768,
+            "nameMs": 5.100000008940697
+          },
+          {
+            "barcodeMs": 4.700000002980232,
+            "nameMs": 4.9000000059604645
+          },
+          {
+            "barcodeMs": 16.299999997019768,
+            "nameMs": 9.600000008940697
+          },
+          {
+            "barcodeMs": 12.799999997019768,
+            "nameMs": 6.600000008940697
+          },
+          {
+            "barcodeMs": 13.100000008940697,
+            "nameMs": 14.599999994039536
+          },
+          {
+            "barcodeMs": 6.4000000059604645,
+            "nameMs": 8.299999997019768
+          },
+          {
+            "barcodeMs": 10.299999997019768,
+            "nameMs": 11.299999997019768
+          },
+          {
+            "barcodeMs": 11.799999997019768,
+            "nameMs": 10.700000002980232
+          }
+        ],
+        "miss": [
+          {
+            "barcodeMs": 25.100000008940697,
+            "nameMs": 21.5
+          },
+          {
+            "barcodeMs": 13.800000011920929,
+            "nameMs": 9.799999997019768
+          },
+          {
+            "barcodeMs": 9.900000005960464,
+            "nameMs": 17
+          },
+          {
+            "barcodeMs": 8.399999991059303,
+            "nameMs": 1.7999999970197678
+          },
+          {
+            "barcodeMs": 11.899999991059303,
+            "nameMs": 9
+          },
+          {
+            "barcodeMs": 14.599999994039536,
+            "nameMs": 11.799999997019768
+          },
+          {
+            "barcodeMs": 19.099999994039536,
+            "nameMs": 13.400000005960464
+          },
+          {
+            "barcodeMs": 10.199999988079071,
+            "nameMs": 5.700000002980232
+          },
+          {
+            "barcodeMs": 10.700000002980232,
+            "nameMs": 7.5999999940395355
+          },
+          {
+            "barcodeMs": 5.700000002980232,
+            "nameMs": 2.7000000029802322
+          },
+          {
+            "barcodeMs": 6.5999999940395355,
+            "nameMs": 5
+          },
+          {
+            "barcodeMs": 3.8999999910593033,
+            "nameMs": 10.700000002980232
+          },
+          {
+            "barcodeMs": 4,
+            "nameMs": 9.299999997019768
+          },
+          {
+            "barcodeMs": 6.399999991059303,
+            "nameMs": 5.600000008940697
+          },
+          {
+            "barcodeMs": 8.300000011920929,
+            "nameMs": 6.299999997019768
+          },
+          {
+            "barcodeMs": 6,
+            "nameMs": 13.099999994039536
+          },
+          {
+            "barcodeMs": 18,
+            "nameMs": 14.700000002980232
+          },
+          {
+            "barcodeMs": 6.799999997019768,
+            "nameMs": 10.799999997019768
+          },
+          {
+            "barcodeMs": 15.5,
+            "nameMs": 8.800000011920929
+          },
+          {
+            "barcodeMs": 17,
+            "nameMs": 11
+          }
+        ],
+        "paged": [
+          {
+            "barcodeMs": 32.8999999910593,
+            "barcodeFirstMs": 24.5,
+            "barcodeNextMs": 8.399999991059303,
+            "nameMs": 73.19999998807907,
+            "nameFirstMs": 14.399999991059303,
+            "nameNextMs": 58.79999999701977
+          },
+          {
+            "barcodeMs": 24.900000005960464,
+            "barcodeFirstMs": 4,
+            "barcodeNextMs": 20.900000005960464,
+            "nameMs": 34,
+            "nameFirstMs": 16.299999997019768,
+            "nameNextMs": 17.700000002980232
+          },
+          {
+            "barcodeMs": 15.600000008940697,
+            "barcodeFirstMs": 7.200000002980232,
+            "barcodeNextMs": 8.400000005960464,
+            "nameMs": 16.099999994039536,
+            "nameFirstMs": 7.899999991059303,
+            "nameNextMs": 8.200000002980232
+          },
+          {
+            "barcodeMs": 16.700000002980232,
+            "barcodeFirstMs": 14.200000002980232,
+            "barcodeNextMs": 2.5,
+            "nameMs": 15.700000002980232,
+            "nameFirstMs": 3.2999999970197678,
+            "nameNextMs": 12.400000005960464
+          },
+          {
+            "barcodeMs": 18,
+            "barcodeFirstMs": 7.799999997019768,
+            "barcodeNextMs": 10.200000002980232,
+            "nameMs": 24.099999994039536,
+            "nameFirstMs": 13.200000002980232,
+            "nameNextMs": 10.899999991059303
+          },
+          {
+            "barcodeMs": 32.900000005960464,
+            "barcodeFirstMs": 13.400000005960464,
+            "barcodeNextMs": 19.5,
+            "nameMs": 33.30000001192093,
+            "nameFirstMs": 13,
+            "nameNextMs": 20.30000001192093
+          },
+          {
+            "barcodeMs": 12.299999997019768,
+            "barcodeFirstMs": 4.799999997019768,
+            "barcodeNextMs": 7.5,
+            "nameMs": 13.099999994039536,
+            "nameFirstMs": 5.0999999940395355,
+            "nameNextMs": 8
+          },
+          {
+            "barcodeMs": 18.5,
+            "barcodeFirstMs": 13,
+            "barcodeNextMs": 5.5,
+            "nameMs": 6.700000002980232,
+            "nameFirstMs": 4.100000008940697,
+            "nameNextMs": 2.5999999940395355
+          },
+          {
+            "barcodeMs": 29.099999994039536,
+            "barcodeFirstMs": 9.899999991059303,
+            "barcodeNextMs": 19.200000002980232,
+            "nameMs": 13.100000008940697,
+            "nameFirstMs": 6.799999997019768,
+            "nameNextMs": 6.300000011920929
+          },
+          {
+            "barcodeMs": 6.200000002980232,
+            "barcodeFirstMs": 3.7000000029802322,
+            "barcodeNextMs": 2.5,
+            "nameMs": 13.899999991059303,
+            "nameFirstMs": 2.699999988079071,
+            "nameNextMs": 11.200000002980232
+          },
+          {
+            "barcodeMs": 6.700000002980232,
+            "barcodeFirstMs": 3.5,
+            "barcodeNextMs": 3.2000000029802322,
+            "nameMs": 9.400000005960464,
+            "nameFirstMs": 5.4000000059604645,
+            "nameNextMs": 4
+          },
+          {
+            "barcodeMs": 9.799999997019768,
+            "barcodeFirstMs": 5.799999997019768,
+            "barcodeNextMs": 4,
+            "nameMs": 11.599999994039536,
+            "nameFirstMs": 6,
+            "nameNextMs": 5.5999999940395355
+          },
+          {
+            "barcodeMs": 9.5,
+            "barcodeFirstMs": 5,
+            "barcodeNextMs": 4.5,
+            "nameMs": 15.099999994039536,
+            "nameFirstMs": 8.299999997019768,
+            "nameNextMs": 6.799999997019768
+          },
+          {
+            "barcodeMs": 11,
+            "barcodeFirstMs": 8.600000008940697,
+            "barcodeNextMs": 2.3999999910593033,
+            "nameMs": 11.400000005960464,
+            "nameFirstMs": 3.4000000059604645,
+            "nameNextMs": 8
+          },
+          {
+            "barcodeMs": 131.40000000596046,
+            "barcodeFirstMs": 22.400000005960464,
+            "barcodeNextMs": 109,
+            "nameMs": 32.5,
+            "nameFirstMs": 12.600000008940697,
+            "nameNextMs": 19.899999991059303
+          },
+          {
+            "barcodeMs": 21.400000005960464,
+            "barcodeFirstMs": 11.599999994039536,
+            "barcodeNextMs": 9.800000011920929,
+            "nameMs": 39.29999999701977,
+            "nameFirstMs": 7.700000002980232,
+            "nameNextMs": 31.599999994039536
+          },
+          {
+            "barcodeMs": 20.200000002980232,
+            "barcodeFirstMs": 9.5,
+            "barcodeNextMs": 10.700000002980232,
+            "nameMs": 16,
+            "nameFirstMs": 4.600000008940697,
+            "nameNextMs": 11.399999991059303
+          },
+          {
+            "barcodeMs": 13.700000002980232,
+            "barcodeFirstMs": 9.400000005960464,
+            "barcodeNextMs": 4.299999997019768,
+            "nameMs": 29.799999997019768,
+            "nameFirstMs": 21.19999998807907,
+            "nameNextMs": 8.600000008940697
+          },
+          {
+            "barcodeMs": 24.400000005960464,
+            "barcodeFirstMs": 11.299999997019768,
+            "barcodeNextMs": 13.100000008940697,
+            "nameMs": 29,
+            "nameFirstMs": 12.599999994039536,
+            "nameNextMs": 16.400000005960464
+          },
+          {
+            "barcodeMs": 27.5,
+            "barcodeFirstMs": 7.5999999940395355,
+            "barcodeNextMs": 19.900000005960464,
+            "nameMs": 15.700000002980232,
+            "nameFirstMs": 8.399999991059303,
+            "nameNextMs": 7.300000011920929
+          }
+        ]
+      },
+      "hotQueryP95Ms": {
+        "barcode": 30,
+        "normalizedName": 33.30000001192093
+      },
+      "longTaskCount": 171,
+      "longTaskMaxMs": 480,
+      "longTasks": [
+        {
+          "duration": 480,
+          "startTime": 35283.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 305,
+          "startTime": 18831.5,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 262,
+          "startTime": 95428,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 258,
+          "startTime": 37501,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 257,
+          "startTime": 89167.90000000596,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 224,
+          "startTime": 54185,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 204,
+          "startTime": 97546.79999999702,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 194,
+          "startTime": 67109.10000000894,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 192,
+          "startTime": 99624.90000000596,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 185,
+          "startTime": 43950.60000000894,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 182,
+          "startTime": 93319.40000000596,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 176,
+          "startTime": 94456.79999999702,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 174,
+          "startTime": 87073.79999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 170,
+          "startTime": 83756.10000000894,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 153,
+          "startTime": 91284,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 137,
+          "startTime": 73256.10000000894,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 137,
+          "startTime": 92322.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 135,
+          "startTime": 59813.5,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 135,
+          "startTime": 95690.20000000298,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 130,
+          "startTime": 18700.79999999702,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        }
+      ],
+      "phaseMarkers": [
+        {
+          "phase": "analysis",
+          "at": 15541.90000000596
+        },
+        {
+          "phase": "staging-review",
+          "at": 20267.70000000298
+        },
+        {
+          "phase": "publication",
+          "at": 92765.29999999702
+        },
+        {
+          "phase": "hot-query",
+          "at": 106689.40000000596
+        }
+      ],
+      "frameGapCountOver100Ms": 66,
+      "frameGapMaxMs": 483.3000000000029
+    }
+  ],
+  "screenshots": [
+    "/tmp/shots18/supplier-catalog-r12-320-light.png",
+    "/tmp/shots18/supplier-catalog-r12-320-dark.png",
+    "/tmp/shots18/supplier-catalog-r12-360-light.png",
+    "/tmp/shots18/supplier-catalog-r12-360-dark.png",
+    "/tmp/shots18/supplier-catalog-r12-390-light.png",
+    "/tmp/shots18/supplier-catalog-r12-390-dark.png",
+    "/tmp/shots18/supplier-catalog-r12-1024-light.png",
+    "/tmp/shots18/supplier-catalog-r12-1024-dark.png",
+    "/tmp/shots18/supplier-catalog-r12-1280-light.png",
+    "/tmp/shots18/supplier-catalog-r12-1280-dark.png"
+  ],
+  "externalRequests": [],
+  "pageErrors": []
+}

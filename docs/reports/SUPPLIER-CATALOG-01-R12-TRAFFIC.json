@@ -1,0 +1,34 @@
+{
+  "browser": "Chromium headless, isolated contexts; external origins aborted at interception",
+  "stages": [
+    "root startup (3s)",
+    "/caja navigation (3s)"
+  ],
+  "results": [
+    {
+      "profile": "BASE",
+      "commit": "505a3e465bea290dc3804039bc669890b4f0bd74",
+      "routeState": {
+        "pathname": "/caja",
+        "title": "Lanzo POS",
+        "hasRoot": true
+      },
+      "externalAttempts": [],
+      "requestFailures": []
+    },
+    {
+      "profile": "CANDIDATE",
+      "commit": "f4d06548a5a883459a341c7cb48a90d8cf8e24e6",
+      "routeState": {
+        "pathname": "/caja",
+        "title": "Lanzo POS",
+        "hasRoot": true
+      },
+      "externalAttempts": [],
+      "requestFailures": []
+    }
+  ],
+  "sameExternalRequestSignatures": true,
+  "addedCandidateExternalRequests": [],
+  "missingCandidateExternalRequests": []
+}

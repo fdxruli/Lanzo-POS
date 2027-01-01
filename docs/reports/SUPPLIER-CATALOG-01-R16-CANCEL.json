@@ -1,0 +1,92 @@
+[
+  {
+    "phase": "staging",
+    "stopMs": 747,
+    "jobs": [
+      {
+        "job": "cancelled",
+        "list": null,
+        "rows": 0,
+        "id": "slist-a1e04f94-7089-47b0-ad7e-118922d785d8"
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1,
+        "id": "slist-22282f4b-d9de-4157-83ca-4d08da8b0dce"
+      }
+    ],
+    "prior": {
+      "barcodeMs": 82.29999999701977,
+      "nameMs": 34.400000005960464,
+      "exactCount": 1,
+      "nameCount": 1
+    },
+    "partial": {
+      "barcodeMs": 25.799999997019768,
+      "nameMs": 33.69999998807907,
+      "exactCount": 0,
+      "nameCount": 0
+    }
+  },
+  {
+    "phase": "review",
+    "stopMs": 2381.9000000059605,
+    "jobs": [
+      {
+        "job": "cancelled",
+        "list": null,
+        "rows": 0,
+        "id": "slist-16e8a8aa-dc22-4f2c-977a-1531f5312df9"
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1,
+        "id": "slist-07c5b1ab-b95a-43a3-a8e9-e341fdc5d6e1"
+      }
+    ],
+    "prior": {
+      "barcodeMs": 70.6000000089407,
+      "nameMs": 58.29999999701977,
+      "exactCount": 1,
+      "nameCount": 1
+    },
+    "partial": {
+      "barcodeMs": 30.5,
+      "nameMs": 38.5,
+      "exactCount": 0,
+      "nameCount": 0
+    }
+  },
+  {
+    "phase": "publication",
+    "stopMs": 472.20000000298023,
+    "jobs": [
+      {
+        "job": "ready",
+        "list": "staging",
+        "rows": 1967,
+        "id": "slist-11812f93-0451-41c8-a0ff-56cdf67804e3"
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1,
+        "id": "slist-8c12a35e-a2cf-425e-845c-9a50196e1953"
+      }
+    ],
+    "prior": {
+      "barcodeMs": 123.09999999403954,
+      "nameMs": 59.70000000298023,
+      "exactCount": 1,
+      "nameCount": 1
+    },
+    "partial": {
+      "barcodeMs": 60.400000005960464,
+      "nameMs": 9938.40000000596,
+      "exactCount": 0,
+      "nameCount": 0
+    }
+  }
+]

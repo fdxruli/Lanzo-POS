@@ -1,0 +1,242 @@
+[
+  {
+    "cpu": 4,
+    "n": 1967,
+    "rows": [
+      {
+        "mode": "insert100",
+        "elapsed": 1312.5,
+        "busy": 664.2999999821186,
+        "maxSlice": 69.30000000447035,
+        "gets": 0,
+        "longTasks": 5,
+        "maxTask": 107
+      },
+      {
+        "mode": "insert200",
+        "elapsed": 1288.7999999970198,
+        "busy": 947.1999999806285,
+        "maxSlice": 179.29999999701977,
+        "gets": 0,
+        "longTasks": 9,
+        "maxTask": 184
+      },
+      {
+        "mode": "insertSplit200",
+        "elapsed": 1030.8999999985099,
+        "busy": 587.2000000178814,
+        "maxSlice": 44.20000000298023,
+        "gets": 0,
+        "longTasks": 1,
+        "maxTask": 55
+      },
+      {
+        "mode": "worker100",
+        "elapsed": 470,
+        "busy": 31.600000008940697,
+        "maxSlice": 5.0999999940395355,
+        "gets": 23,
+        "longTasks": 0,
+        "maxTask": 0
+      },
+      {
+        "mode": "pipeline100",
+        "elapsed": 384.1000000014901,
+        "busy": 37.399999998509884,
+        "maxSlice": 7,
+        "gets": 2,
+        "longTasks": 0,
+        "maxTask": 0
+      },
+      {
+        "mode": "sync25",
+        "elapsed": 1137.9000000059605,
+        "busy": 230.59999999403954,
+        "maxSlice": 38.29999999701977,
+        "gets": 0,
+        "longTasks": 1,
+        "maxTask": 236
+      }
+    ]
+  },
+  {
+    "cpu": 4,
+    "n": 20000,
+    "rows": [
+      {
+        "mode": "insert100",
+        "elapsed": 10097.89999999851,
+        "busy": 6312.5999999940395,
+        "maxSlice": 156.89999999850988,
+        "gets": 0,
+        "longTasks": 35,
+        "maxTask": 166
+      },
+      {
+        "mode": "insert200",
+        "elapsed": 8460.10000000149,
+        "busy": 5500.1999999806285,
+        "maxSlice": 235.69999999552965,
+        "gets": 0,
+        "longTasks": 53,
+        "maxTask": 244
+      },
+      {
+        "mode": "insertSplit200",
+        "elapsed": 9726.10000000149,
+        "busy": 5826.700000055134,
+        "maxSlice": 122.5,
+        "gets": 0,
+        "longTasks": 6,
+        "maxTask": 167
+      },
+      {
+        "mode": "worker100",
+        "elapsed": 4392.5,
+        "busy": 452.5999999716878,
+        "maxSlice": 43.5,
+        "gets": 276,
+        "longTasks": 2,
+        "maxTask": 186
+      },
+      {
+        "mode": "pipeline100",
+        "elapsed": 2603.10000000149,
+        "busy": 344.4999999180436,
+        "maxSlice": 11.300000004470348,
+        "gets": 27,
+        "longTasks": 0,
+        "maxTask": 0
+      },
+      {
+        "mode": "sync25",
+        "elapsed": 7266.60000000149,
+        "busy": 1674.4000000953674,
+        "maxSlice": 20.80000000447035,
+        "gets": 0,
+        "longTasks": 2,
+        "maxTask": 68
+      }
+    ]
+  },
+  {
+    "cpu": 6,
+    "n": 1967,
+    "rows": [
+      {
+        "mode": "insert100",
+        "elapsed": 1783,
+        "busy": 848.2999999970198,
+        "maxSlice": 133.80000000447035,
+        "gets": 0,
+        "longTasks": 7,
+        "maxTask": 141
+      },
+      {
+        "mode": "insert200",
+        "elapsed": 1137.9000000059605,
+        "busy": 629.3999999985099,
+        "maxSlice": 153.70000000298023,
+        "gets": 0,
+        "longTasks": 7,
+        "maxTask": 168
+      },
+      {
+        "mode": "insertSplit200",
+        "elapsed": 1548,
+        "busy": 853.1999999582767,
+        "maxSlice": 55.5,
+        "gets": 0,
+        "longTasks": 7,
+        "maxTask": 105
+      },
+      {
+        "mode": "worker100",
+        "elapsed": 454.3999999985099,
+        "busy": 44.89999998360872,
+        "maxSlice": 5.200000002980232,
+        "gets": 34,
+        "longTasks": 1,
+        "maxTask": 195
+      },
+      {
+        "mode": "pipeline100",
+        "elapsed": 469.20000000298023,
+        "busy": 51.30000003427267,
+        "maxSlice": 11.799999997019768,
+        "gets": 57,
+        "longTasks": 1,
+        "maxTask": 51
+      },
+      {
+        "mode": "sync25",
+        "elapsed": 1747.3999999985099,
+        "busy": 284.39999997615814,
+        "maxSlice": 17,
+        "gets": 0,
+        "longTasks": 2,
+        "maxTask": 285
+      }
+    ]
+  },
+  {
+    "cpu": 6,
+    "n": 20000,
+    "rows": [
+      {
+        "mode": "insert100",
+        "elapsed": 22434.09999999404,
+        "busy": 12377.60000000894,
+        "maxSlice": 413.6000000014901,
+        "gets": 0,
+        "longTasks": 103,
+        "maxTask": 522
+      },
+      {
+        "mode": "insert200",
+        "elapsed": 19651.10000000149,
+        "busy": 11460.499999940395,
+        "maxSlice": 624.1000000014901,
+        "gets": 0,
+        "longTasks": 95,
+        "maxTask": 797
+      },
+      {
+        "mode": "insertSplit200",
+        "elapsed": 19168.89999999851,
+        "busy": 11197.600000061095,
+        "maxSlice": 174.69999999552965,
+        "gets": 0,
+        "longTasks": 70,
+        "maxTask": 205
+      },
+      {
+        "mode": "worker100",
+        "elapsed": 5066.80000000447,
+        "busy": 497.6999998986721,
+        "maxSlice": 14.800000004470348,
+        "gets": 232,
+        "longTasks": 3,
+        "maxTask": 69
+      },
+      {
+        "mode": "pipeline100",
+        "elapsed": 3868.3000000044703,
+        "busy": 486.19999996572733,
+        "maxSlice": 17,
+        "gets": 33,
+        "longTasks": 2,
+        "maxTask": 97
+      },
+      {
+        "mode": "sync25",
+        "elapsed": 16880.59999999404,
+        "busy": 4071.099999949336,
+        "maxSlice": 222.5,
+        "gets": 0,
+        "longTasks": 29,
+        "maxTask": 419
+      }
+    ]
+  }
+]

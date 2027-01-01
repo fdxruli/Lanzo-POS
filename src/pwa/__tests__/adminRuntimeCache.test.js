@@ -33,6 +33,15 @@ describe('administrative runtime cache policy', () => {
     expect(isAdminStaticRequest(context({ pathname: '/assets/AboutPage-AbCd.css', destination: 'style' }))).toBe(true);
   });
 
+  it('caches only the compiled supplier import worker after it is requested', () => {
+    expect(isAdminStaticRequest(context({
+      pathname: '/assets/supplierImport.worker-AbCd1234.js', destination: 'worker'
+    }))).toBe(true);
+    expect(isAdminStaticRequest(context({ pathname: '/assets/bot.worker-AbCd1234.js', destination: 'worker' }))).toBe(false);
+    expect(isAdminStaticRequest(context({ pathname: '/assets/other.worker-AbCd1234.js', destination: 'worker' }))).toBe(false);
+    expect(isAdminStaticRequest(context({ pathname: '/assets/supplierImport.worker-AbCd1234.css', destination: 'worker' }))).toBe(false);
+  });
+
   it.each([
     { method: 'POST' },
     { pathname: '/rest/v1/orders' },

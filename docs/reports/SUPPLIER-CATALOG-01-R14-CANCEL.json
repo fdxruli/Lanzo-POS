@@ -1,0 +1,22 @@
+[
+  {
+    "label": "Cancelar importación",
+    "clickMs": 1.2999999970197678,
+    "visible": {
+      "barcodeMs": 9.799999997019768,
+      "nameMs": 53.5,
+      "exactCount": 0,
+      "nameCount": 0
+    }
+  },
+  {
+    "label": "Cancelar publicación",
+    "clickMs": 1.3000000044703484,
+    "visible": {
+      "barcodeMs": 4.600000001490116,
+      "nameMs": 6.399999998509884,
+      "exactCount": 0,
+      "nameCount": 0
+    }
+  }
+]
