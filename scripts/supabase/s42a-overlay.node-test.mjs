@@ -48,6 +48,15 @@ test('exact 417 versions and one isolated SQL with closed pre/post probes', () =
   }
   assert.throws(() => compileProbe(prior + ' '));
   assert.match(compileProbe(prior), /private\.s42_business/u);
+  for (const marker of [
+    'pg_get_constraintdef',
+    'pg_attribute',
+    'convalidated',
+    'confrelid',
+    'indisvalid',
+    'pg_attrdef'
+  ])
+    assert.ok(compileProbe(prior).includes(marker));
 });
 
 test('new workflow route and independent proof bind the new release and main', () => {

@@ -103,7 +103,7 @@ declare
   cursor_id uuid; tx_identity jsonb; eligible boolean;
 begin
   if current_setting('transaction_isolation')<>'read committed'
-    or p_action is null or p_action not in ('capability','prepare','read','execute','close','prepare_successor','pending')
+    or p_action is null or p_action not in ('capability','prepare','read','execute','close','prepare_successor','pending','discover')
     or jsonb_typeof(p_body) is distinct from 'object' or octet_length(p_body::text)>65536
     or nullif(btrim(p_staff_session_token),'') is null then return unavailable; end if;
   select id into tenant from public.licenses where license_key=p_license_key;
@@ -159,7 +159,7 @@ begin
       select case when count(*)=1 then min(q.id) end into shift_id from (
         select s.id from public.pos_cash_sessions s where s.license_id=tenant
         and s.cash_station_id=station and s.status='open' and s.deleted_at is null
-        order by s.id limit 2 for share
+        order by s.id limit 2 for update
       ) q;
       eligible:=shift_id is not null;
     end if;
@@ -172,7 +172,7 @@ begin
   if p_action='capability' then
     return jsonb_build_object('mode',mode,'version',1,'cash_inventory_only',true);
   end if;
-  if p_action='pending' then
+  if p_action in ('pending','discover') then
     if p_body ? 'after' then
       cursor_id:=(p_body->>'after')::uuid;
       if cursor_id is null or p_body<>jsonb_build_object('after',cursor_id) then return unavailable; end if;
@@ -180,10 +180,10 @@ begin
     select coalesce(jsonb_agg(x.identity order by x.id),'[]') into page from (
       select a.id,private.s42_identity(a) as identity from private.s41_attempt a
         join private.s42_origin o on o.attempt=a.id and o.profile_id=profile.id
-        where a.license_id=tenant and a.actor=v_actor and a.device=dev and a.decision='PREPARED'
+        where a.license_id=tenant and a.actor=v_actor and a.device=dev and (p_action='discover' or a.decision='PREPARED')
           and (cursor_id is null or a.id>cursor_id) order by a.id limit 20
     ) x;
-    return jsonb_build_object('pending',page,'after',case when jsonb_array_length(page)=20
+    return jsonb_build_object(case when p_action='discover' then 'attempts' else 'pending' end,page,'after',case when jsonb_array_length(page)=20
       then page#>>'{19,attempt}' end);
   end if;
   if p_action not in ('read','close') and mode<>'ENABLED' then return unavailable; end if;
@@ -252,6 +252,7 @@ begin
     or (command in ('execute','prepare') and review.valid_until<=clock_timestamp())
     then raise exception 'S42_STALE'; end if;
   return jsonb_build_object('identity',private.s42_identity(current_attempt),'outcome',answer->'outcome',
+    'items',current_attempt.request->'items','station',current_attempt.station,
     'prepared',answer->'prepared','total',current_attempt.request#>'{sale,total}',
     'received',current_attempt.request#>'{payments,0,received_amount}','shift',current_attempt.shift)
     ||case when answer ? 'receipt' then jsonb_build_object('receipt',answer->'receipt') else '{}'::jsonb end;

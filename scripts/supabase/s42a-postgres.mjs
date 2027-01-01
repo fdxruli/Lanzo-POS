@@ -17,6 +17,7 @@ export async function testGateway({ query, auth, tenant, books, race }) {
     assert.deepEqual(result.split('|').slice(3), [ok, recorded], result);
   };
   await inspect('pending', 't');
+  await inspect('pending', 'f', 'create table private.s42_origin(attempt uuid primary key)');
   const historical = await books();
   await query(candidate);
   await inspect('pending', 'f');
@@ -24,6 +25,21 @@ export async function testGateway({ query, auth, tenant, books, race }) {
     select '${spec.candidateVersion}','pos_direct_gateway_s42a',
     array(select jsonb_array_elements_text(${literal(statements)}::jsonb))`);
   await inspect(digest, 't');
+  for (const mutation of [
+    's42_origin drop constraint s42_origin_pkey',
+    's42_business drop constraint s42_business_pkey',
+    's42_business drop constraint s42_business_profile_id_key',
+    's42_business drop constraint s42_business_review_id_key',
+    's42_business drop constraint s42_business_license_id_fkey',
+    's42_origin drop constraint s42_origin_attempt_fkey, add foreign key(attempt) references public.licenses(id)',
+    's42_business drop constraint s42_business_profile_digest_check',
+    's42_business drop constraint s42_business_approved_products_check',
+    's42_origin alter column profile_id drop not null',
+    's42_origin alter column review_id type text',
+    's42_business alter column suspended set default false',
+    's42_origin disable trigger all'
+  ])
+    await inspect(digest, 'f', 'alter table private.' + mutation);
   await inspect(digest, 'f', 'grant select on private.s42_origin to service_role');
   await inspect(
     digest,
@@ -91,6 +107,23 @@ export async function testGateway({ query, auth, tenant, books, race }) {
     from public.business_profiles b join public.pos_products p using(license_id)
     where b.license_id='${tenant}' and p.id='loy-tender-product'`);
   await capability('ENABLED');
+  // Distinguish FIN01 batch semantics from the stricter, dark pilot allowlist.
+  for (const [config, uses] of [
+    [{ enabled: true, selectionStrategy: 'fifo' }, true],
+    [{ enabled: false }, false],
+    [{}, false],
+    [{ enabled: false, mode: 'fefo' }, true]
+  ]) {
+    assert.equal(
+      await query(`begin;
+      update pos_products set batch_management=${literal(config)}::jsonb where license_id='${tenant}' and id='loy-tender-product';
+      select private.product_uses_batches(p),private.s42_cash(p.license_id,
+        jsonb_build_object(p.id,private.s42_sku_digest(p)),${literal(prepare().request)}::jsonb)
+        from pos_products p where license_id='${tenant}' and id='loy-tender-product';
+      rollback`),
+      uses ? 't|f' : 'f|f'
+    );
+  }
   assert.equal((await rpc('capability', {}, auth, 0)).mode, 'UPDATE_REQUIRED');
   assert.equal((await rpc('capability', {}, auth, 1, 'anon')).mode, 'ENABLED');
   for (const change of [
@@ -190,12 +223,63 @@ export async function testGateway({ query, auth, tenant, books, race }) {
     (select count(*) from pos_inventory_movements where sale_id='${current.alias}' and previous_stock-new_stock=1),
     (select count(*) from pos_customer_ledger where sale_id='${current.alias}')`);
   assert.equal(financial, '1|1|1|1|1|1|0');
+  // Lose all local references. Only the server page feeds these independent reads.
+  const recover = async (principal) => {
+    const results = [];
+    let after;
+    do {
+      const page = await rpc('discover', after ? { after } : {}, principal);
+      for (const identity of page.attempts) results.push(await rpc('read', { identity }, principal));
+      after = page.after;
+    } while (after);
+    return results;
+  };
+  await denied('discover', {}, auth.replace('license-a', 'license-b'));
+  await denied('discover', {}, auth.replace('device-a', 'device-b'));
+  const recovered = await recover(auth);
+  assert.equal(recovered.length, 2);
+  assert.deepEqual((await rpc('pending')).pending, []);
+  assert.deepEqual(
+    recovered.find((x) => x.outcome === 'EXECUTED'),
+    positive
+  );
+  const veto = recovered.find((x) => x.outcome === 'DEFINITIVELY_NOT_EXECUTED');
+  assert.deepEqual(veto.identity, id);
+  assert.ok(!veto.receipt);
+  assert.equal(veto.items[0].product_id, 'loy-tender-product');
+  assert.equal(veto.total, 100);
+  assert.equal(await books(), committed);
+  await denied('discover', { after: null });
+  await denied('discover', { actor: 'other' });
+  for (const action of ['execute', 'close']) {
+    const { identity } = await rpc('prepare', prepare());
+    await query(call(action, act(identity, action))); // discard committed ACK
+  }
+  const snapshot = await books();
+  const lost = await recover(auth);
+  assert.equal(lost.length, 4);
+  assert.equal(lost.filter((x) => x.outcome === 'DEFINITIVELY_NOT_EXECUTED' && !x.receipt).length, 2);
+  const sales = lost.filter((x) => x.outcome === 'EXECUTED');
+  assert.equal(sales.length, 2);
+  for (const sale of sales) {
+    assert.deepEqual(
+      sale.receipt,
+      JSON.parse(
+        await query(`select response_payload from pos_financial_operations
+      where idempotency_key='${sale.identity.k}' and status='completed'`)
+      )
+    );
+  }
+  assert.equal(await books(), snapshot);
+  const { exerciseOverlap, overlap } = await import('./s42a-overlap.mjs');
+  await exerciseOverlap({ query, auth, tenant, prepare, call, rpc, books });
   await query(`update license_devices set is_active=true,security_token='lab-device-token-b'
     where device_fingerprint='lab-device-b';
     update license_staff_sessions set revoked_at=null where id='00000000-0000-0000-0000-0000000000c1'`);
   const staff = "'lab-license-a','lab-device-b','lab-device-token-b','lab-staff-session'";
   assert.equal(await query('select private.validate_pos_sync_context(' + staff + ")->>'actor_type'"), 'staff');
   await denied('read', { identity: current }, staff);
+  assert.deepEqual(await recover(staff), []);
   const pending = (await rpc('prepare', prepare())).identity;
   assert.ok(pending);
   await denied('prepare_successor', {
@@ -220,6 +304,11 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   assert.equal(page.pending.length, 20);
   const more = await rpc('pending', { after: page.after });
   assert.equal(more.pending.length, 1);
+  const discovery = await rpc('discover');
+  const rest = await rpc('discover', { after: discovery.after });
+  assert.equal(discovery.attempts.length, 20);
+  assert.equal(rest.after, null);
+  assert.equal(new Set([...discovery.attempts, ...rest.attempts].map((x) => x.attempt)).size, 29);
   assert.equal(more.after, null);
   assert.equal(new Set([...page.pending, ...more.pending].map((row) => row.attempt)).size, 21);
   await denied('pending', { limit: 500 });
@@ -270,11 +359,18 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   const cashCloseHash = `private.financial_operation_hash('cash.close',
     private.canonical_financial_request_v1('cash.close','${cashCloseJson}'::jsonb),
     'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`;
-  assert.equal(
-    await query(`select public.pos_execute_financial_operation_v2(${auth},'r1-recovery-cash-close',
-    ${cashCloseHash},'cash.close','${cashCloseJson}'::jsonb,'${cashCloseContract}'::jsonb)#>>'{payload,success}'`),
-    'true'
+  const [flight, closed] = await overlap(
+    query,
+    call('prepare', prepare(), renewed),
+    `select public.pos_execute_financial_operation_v2(${auth},'r1-recovery-cash-close',
+    ${cashCloseHash},'cash.close','${cashCloseJson}'::jsonb,'${cashCloseContract}'::jsonb)#>>'{payload,success}'`
   );
+  assert.equal(flight.prepared, true);
+  assert.equal(closed, true);
+  const scan = await rpc('discover', {}, renewed);
+  assert.equal(scan.attempts.length, 20);
+  assert.deepEqual(await rpc('read', { identity: current }, renewed), positive);
+  await denied('execute', act(flight.identity, 'execute'), renewed);
   assert.equal(await query("select status from pos_cash_sessions where id='loy-cash-a'"), 'closed');
 
   await capability('RECOVERY_ONLY');
@@ -306,6 +402,7 @@ export async function testGateway({ query, auth, tenant, books, race }) {
   await denied('execute', act(stale, 'execute'), renewed);
   await query("update public.business_profiles set business_name='another business'");
   await denied('pending');
+  await denied('discover');
   await denied('read', { identity: current });
   console.log('S4.2-A scope, pagination, suspension, session renewal and closed shift verified');
 }

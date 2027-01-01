@@ -301,7 +301,7 @@ jobs:
           node --test scripts/supabase/loy-policy-closed-guard-01-contract.node-test.mjs scripts/supabase/loy-policy-closed-guard-01-overlay.node-test.mjs
           node scripts/supabase/run-loy-foundation-01-postgres.mjs --isolated-fixture
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture s41_fixture
-          npm exec -- vitest run src/services/__test__/sales/processSaleCore.test.js src/store/slices/license/freeLocalSetupContinuity.test.js
+          npm exec -- vitest run src/services/__test__/sales/processSaleCore.test.js src/store/slices/license/freeLocalSetupContinuity.test.js scripts/supabase/s42a-product.test.js
           node --test scripts/supabase/s41-overlay.node-test.mjs scripts/supabase/s42a-overlay.node-test.mjs
           PGDATABASE=s41_fixture node scripts/supabase/s41-postgres.mjs --isolated-fixture --s42a
           bash scripts/supabase/test-history-reward.sh

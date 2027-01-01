@@ -9,7 +9,7 @@ export const spec = Object.freeze({
   package: 'pos_direct_gateway_s42a',
   project: previous.project,
   candidateFile: '20270101023000_pos_direct_gateway_s42a.sql',
-  candidateSha256: '3a8dea1199993cc920a0e9e02043443fcaabdfd2f4ceb9339d5002452525ade8',
+  candidateSha256: 'd22541ef324cff9ed8cb62fbdf939aa24b4669ab30a31f746311d9f059cc40c2',
   candidateVersion: '20270101023000',
   expectedVersions: '20270101023000'
 });
@@ -17,7 +17,7 @@ export const spec = Object.freeze({
 export function compileProbe(prior) {
   assert.equal(digest(prior), '84868a486fc9ab39a68a8fc075e5a8ebe03d174e4916d0f37f444798f10fe481');
   const template = readFileSync(new URL('./s42a-catalog-probe.sql', import.meta.url), 'utf8');
-  assert.equal(digest(template), 'ebb4b0cb4ab7df10dbd7d3fcf17b4f76203bdb475cbab32445938b57589b265c');
+  assert.equal(digest(template), 'e3f762e58c3659d04ec8b436229d470d9f6c31d1b0e0e6e9bafa9042c084dfec');
   const migration = readFileSync(new URL('../../supabase/migrations/' + spec.candidateFile, import.meta.url), 'utf8');
   assert.equal(digest(migration), spec.candidateSha256);
   const signatures = [
