@@ -12,7 +12,7 @@ on:
       isolated_release:
         description: For isolated releases leave release_package at canonical. Requires Vercel production READY.
         type: choice
-        options: [none, gen_batch_receipt_747, sales_history_receipt_748, loy_monthly_budget_timezone_01, loy_budget_timezone_pin_01, loy_exclusions_catalog_01, loy_policy_closed_guard_01]
+        options: [none, gen_batch_receipt_747, sales_history_receipt_748, loy_monthly_budget_timezone_01, loy_budget_timezone_pin_01, loy_exclusions_catalog_01, loy_policy_closed_guard_01, pos_direct_authority_s41]
         default: none
         required: false
       mode:
@@ -107,6 +107,36 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_PRODUCTION_DB_PASSWORD }}
         run: node scripts/supabase/loy-exclusions-catalog-01-overlay.mjs
+
+  s41:
+    if: inputs.isolated_release == 'pos_direct_authority_s41'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: production
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: supabase/setup-cli@d347ba47d3fb7eeeddbbc793bc8d4779caf773ea
+        with:
+          version: 2.79.0
+      - name: Test isolated S4.1 authority release
+        run: node --test scripts/supabase/s41-overlay.node-test.mjs
+      - name: Verify reviewed main, production deployment and isolated ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STANDARD_PACKAGE: ${{ inputs.release_package }}
+          RELEASE_PACKAGE: ${{ inputs.isolated_release }}
+          MODE: ${{ inputs.mode }}
+          EXPECTED_GIT_SHA: ${{ inputs.expected_git_sha }}
+          EXPECTED_VERSIONS: ${{ inputs.expected_versions }}
+          APPLY_CONFIRMATION: ${{ inputs.apply_confirmation }}
+          DRY_RUN_RUN_ID: ${{ inputs.dry_run_run_id }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_PRODUCTION_DB_PASSWORD }}
+        run: node scripts/supabase/s41-overlay.mjs
 
   loy-policy-closed-guard-01:
     if: inputs.isolated_release == 'loy_policy_closed_guard_01'
@@ -256,6 +286,10 @@ jobs:
           test "${GITHUB_REF}" = refs/heads/main
           if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261230130000,* ]]; then
             echo "Select isolated_release=loy_exclusions_catalog_01 for this version." >&2
+            exit 1
+          fi
+          if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20270101013000,* ]]; then
+            echo "Select isolated_release=pos_direct_authority_s41 for this version." >&2
             exit 1
           fi
           if [[ ",${EXPECTED_VERSIONS//[[:space:]]/}," == *,20261230133000,* ]]; then

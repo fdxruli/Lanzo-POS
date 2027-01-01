@@ -37,6 +37,9 @@ on:
       - 'scripts/supabase/gen-batch-receipt-747-*'
       - 'scripts/supabase/sales-history-receipt-748-*'
       - 'scripts/supabase/loy-exclusions-catalog-01-*'
+      - 'scripts/supabase/s41-*'
+      - 'supabase/tests/s41-layaway.sql'
+      - 'supabase/migrations/20270101013000_pos_direct_authority_s41.sql'
       - 'scripts/supabase/loy-policy-closed-guard-01-*'
       - 'scripts/supabase/loy-budget-timezone-pin-01-*'
       - 'supabase/migrations/20261230120000_loy_budget_timezone_pin_01.sql'
@@ -295,6 +298,9 @@ jobs:
           node --check scripts/supabase/loy-policy-closed-guard-01-concurrency.mjs
           node --test scripts/supabase/loy-policy-closed-guard-01-contract.node-test.mjs scripts/supabase/loy-policy-closed-guard-01-overlay.node-test.mjs
           node scripts/supabase/run-loy-foundation-01-postgres.mjs --isolated-fixture
+          docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture s41_fixture
+          node --test scripts/supabase/s41-overlay.node-test.mjs
+          PGDATABASE=s41_fixture node scripts/supabase/s41-postgres.mjs --isolated-fixture
           bash scripts/supabase/test-history-reward.sh
           LOY_WALLET_SQL_REJECTION="$LOY_FOUNDATION_01_EVIDENCE_DIR/rejection-loy-eligibility-uncategorized.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
@@ -354,11 +360,20 @@ jobs:
         run: |
           set -euo pipefail
           files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
-          if grep -Eq '^(supabase/migrations/20261203195717_pharmacy_catalog_f02_labs\.sql|supabase/migrations/20261204120000_pharmacy_catalog_f02_cloud_export_ecommerce_closeout\.sql|supabase/tests/fixtures/pharmacy-ecommerce-f02/|scripts/supabase/run-pharmacy-ecommerce-f02-postgres\.mjs|scripts/supabase/pharmacy-catalog-f02-(contract|portability|public-details)\.node-test\.mjs|src/services/ecommerce/)' <<< "$files"; then
+          if grep -Eq '^(supabase/migrations/20261203195717_pharmacy_catalog_f02_labs\.sql|supabase/migrations/20261204120000_pharmacy_catalog_f02_cloud_export_ecommerce_closeout\.sql|supabase/migrations/20270101013000_pos_direct_authority_s41\.sql|supabase/tests/fixtures/pharmacy-ecommerce-f02/|scripts/supabase/run-pharmacy-ecommerce-f02-postgres\.mjs|scripts/supabase/s41-.*|scripts/supabase/pharmacy-catalog-f02-(contract|portability|public-details|cloud-export-ecommerce-closeout)\.node-test\.mjs|src/services/ecommerce/)' <<< "$files"; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           else
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           fi
+      - name: Run pharmacy ecommerce F02 Node contract tests
+        if: github.event_name == 'workflow_dispatch' || steps.pharmacy_ecommerce_f02_contract.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          node --test \
+            scripts/supabase/pharmacy-catalog-f02-public-details.node-test.mjs \
+            scripts/supabase/pharmacy-catalog-f02-portability.node-test.mjs \
+            scripts/supabase/pharmacy-catalog-f02-contract.node-test.mjs \
+            scripts/supabase/pharmacy-catalog-f02-cloud-export-ecommerce-closeout.node-test.mjs
       - name: Apply and exercise the complete pharmacy F02 contract on PostgreSQL 17.6
         if: github.event_name == 'workflow_dispatch' || steps.pharmacy_ecommerce_f02_contract.outputs.changed == 'true'
         env:
