@@ -13,7 +13,7 @@ export const spec = Object.freeze({
   package: 'pos_direct_authority_s41',
   project: 'odlrhijtfyavryeqivaa',
   candidateFile: '20270101013000_pos_direct_authority_s41.sql',
-  candidateSha256: 'a90d455ff3ce359b420fe3f2f82557eed8f3e153efa559adc271534dd4c56322',
+  candidateSha256: 'f20da6f8e09d7172b3d8147b72700812d8afd158d710807899bdff259cb845b4',
   candidateVersion: '20270101013000',
   expectedVersions: '20270101013000'
 });
@@ -22,7 +22,7 @@ const catalogVersion = '20261230130000';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const baselineLedgerPin = '31d29f62e5d8ab76fd852a831a732693ae8e9b3b5dc09486f3d00c82cbaa4e2d';
 const baselineVersionsPin = '2c94e88c01956d6323e95e62351dbc304247c1453156a0c079999e8ccb402db3';
-const probePin = '62cc52a607f8896f89c1f99551aed84b9e76e3cd2a7285cc4f61b24dd340fca1';
+const probePin = 'c726085f1aea4af566b8fef785379217af61b364b3e4dffbcd4e64db5af0b583';
 
 export function checkHistory(tree, remote, applied) {
   const rows = tree.trimEnd().split('\n').filter(Boolean);

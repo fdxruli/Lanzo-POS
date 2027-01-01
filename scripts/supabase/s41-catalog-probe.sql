@@ -265,11 +265,11 @@ expected(signature,roles,body_hash,definer) as (values
   ('private.pos_loyalty_process_financial_sale_v1(uuid, text, text, text, text)','-','08c8afa367c825ff56b1cf6580b88b31a095183b8827f523e88a45b7382fec32','True'),
   ('private.pos_loyalty_budget_month_v1(uuid, timestamp with time zone)','-','35d2a2d1686f998ece3039c98d1b80c2f40ee7ffe84c331cd226552598a5b733','False')
 ), patches(signature,guard,definition_hash) as (values
-  ('public.pos_upsert_sale_shadow_unlimited(text, text, text, text, jsonb, jsonb, jsonb, text)',' perform private.s41_admit(p_license_key,null,''shadow'',null,null,null);','ef66d4cb3f90d74948367c67692cac98af94d646be0874525d6fb1608cb30774'),
+  ('public.pos_upsert_sale_shadow_unlimited(text, text, text, text, jsonb, jsonb, jsonb, text)',' perform private.s41_admit(p_license_key,null,''shadow'',p_idempotency_key,null,p_sale->>''id'');','ef66d4cb3f90d74948367c67692cac98af94d646be0874525d6fb1608cb30774'),
   ('public.pos_create_cloud_sale_cashier_legacy_r2b(text, text, text, text, jsonb, jsonb, jsonb, text, text)',' perform private.s41_admit(p_license_key,null,''legacy'',p_idempotency_key,null,p_sale->>''id'');','a1cf6be6d5a230bc533ccfb5cc13f1f4987e062ea141a308d72b9d21fcb4badb'),
   ('public.pos_create_cloud_sale_cashier_inventory_legacy_r2b(text, text, text, text, jsonb, jsonb, jsonb, text, text)',' perform private.s41_admit(p_license_key,null,''legacy'',p_idempotency_key,null,p_sale->>''id'');','559cdc80897195df15ddc052d273e3fde00ecc57212f199ee9f798008e33d5c1'),
   ('public.pos_create_cloud_sale_credit_legacy_r2b(text, text, text, text, jsonb, jsonb, jsonb, text, text, text)',' perform private.s41_admit(p_license_key,null,''legacy'',p_idempotency_key,null,p_sale->>''id'');','bb71985a95d4e728ad1b24d5a3d824fd1fe1c5e70fc27fbdd9e25c4a3977975f'),
-  ('public.pos_upsert_sale_shadow(text, text, text, text, jsonb, jsonb, jsonb, text)',' perform private.s41_admit(p_license_key,null,''shadow'',null,null,null);','b237095755cae60148750207e3ed37d4be9a3ecf9083eb8ba4d79195a5ae6579'),
+  ('public.pos_upsert_sale_shadow(text, text, text, text, jsonb, jsonb, jsonb, text)',' perform private.s41_admit(p_license_key,null,''shadow'',p_idempotency_key,null,p_sale->>''id'');','b237095755cae60148750207e3ed37d4be9a3ecf9083eb8ba4d79195a5ae6579'),
   ('public.pos_create_cloud_sale_cashier(text, text, text, text, jsonb, jsonb, jsonb, text, text)',' perform private.s41_admit(p_license_key,null,''legacy'',p_idempotency_key,null,p_sale->>''id'');','cb86a9ad38b7f21f67ac326fdc6c6fb4cc848ff006ce0ed64cd5e56b3d769abe'),
   ('public.pos_create_cloud_sale_cashier_inventory(text, text, text, text, jsonb, jsonb, jsonb, text, text)',' perform private.s41_admit(p_license_key,null,''legacy'',p_idempotency_key,null,p_sale->>''id'');','16b0e2dcd2736a7564fa945f652d5a8eb0f7736fd38ffd7dff7c50e5139c0688'),
   ('public.pos_create_cloud_sale_credit(text, text, text, text, jsonb, jsonb, jsonb, text, text, text)',' perform private.s41_admit(p_license_key,null,''legacy'',p_idempotency_key,null,p_sale->>''id'');','31391f86d9be0d2fd274bc5dc5bdc163e8f1620ab7ec8c27a40c23e77399274b'),
@@ -283,7 +283,7 @@ expected(signature,roles,body_hash,definer) as (values
   ('private.pos_fin01_create_credit_rate_limited_v2(text, text, text, text, jsonb, jsonb, jsonb, text, text, text)',' perform private.s41_admit(p_license_key,null,''legacy'',p_idempotency_key,null,p_sale->>''id'');','cb4304dd63e23c12ce8fd894a58be3e8db71af15365aefd1d6cfcbc5505ecf3e'),
   ('private.pos_execute_financial_operation_core_v2(text, text, text, text, text, text, text, jsonb)',' perform private.s41_admit(p_license_key,null,p_operation_type,p_idempotency_key,p_request_hash,p_request#>>''{sale,id}'');','f2d2174a75a5a393b916d3a814b743b65652dd396177eed9a49ed84cf12ff3c1'),
   ('public.pos_execute_financial_operation_v2(text, text, text, text, text, text, text, jsonb, jsonb)',' perform private.s41_admit(p_license_key,null,p_operation_type,p_idempotency_key,p_request_hash,p_request#>>''{sale,id}'');','6bc46a41bfc9a5d3255bf9cc3cd28d477775f459ef1d1bf5860170a64ba84523'),
-  ('public.pos_replicate_local_sale_v2(text, text, text, text, jsonb, jsonb)',' perform private.s41_admit(p_license_key,null,''shadow'',null,null,null);','b4ef720bd86456613669c66bafbea194c2cef18ea4557827074f89868324c374')
+  ('public.pos_replicate_local_sale_v2(text, text, text, text, jsonb, jsonb)',' perform private.s41_admit(p_license_key,null,case when p_event->>''kind'' in (''inspect'',''cancel'') then ''shadow_existing'' else ''shadow'' end,p_event->>''event_key'',null,p_event->>''sale_id'');','b4ef720bd86456613669c66bafbea194c2cef18ea4557827074f89868324c374')
 ), bindings as (
   select e.*,g.guard,g.definition_hash,p.oid,p.proowner,p.prosecdef,p.prosrc,p.pronamespace
   from expected e left join patches g using(signature) left join pg_catalog.pg_proc p on p.oid=to_regprocedure(signature)
@@ -359,6 +359,24 @@ expected(signature,roles,body_hash,definer) as (values
   ('private.pos_loyalty_rights_lots'),
   ('private.pos_loyalty_redemption_allocations'),
   ('public.pos_sale_cancellations')
+), helpers(name,body_hash) as (values
+  ('s41_admit','f147e415c990a52fbb699e9887588f68db4fa5a39771a5ac7aa08762348ce69e'),
+  ('s41_command','23ea7a7a6a2808e8ff4f5c1f9cb08dca1a9121e0b789af5097b0c26e9af1f41a'),
+  ('s41_leaf','8eff0b651931f70f294b8865805ed4a7a2b611b26058e14b017d409807a929ff'),
+  ('s41_preserve','d974ca40adc505d39e3df9d9170fcdf943cc05cbd62a8b96e734c508478d9e72'),
+  ('s41_switch','becbc00a7a0660793f9f4964a2ee2c3632f6d38b850850b50867c61a4e6e700c')
+), expected_new_triggers(rel,name,flags,fn) as (
+  select rel,'zz_s41_leaf',29,'s41_leaf' from protected
+  union all select rel,'s41_truncate',34,'s41_preserve' from protected
+  union all select rel,'aa_s41_admit',31,'s41_leaf' from protected
+    where rel in ('public.pos_sales','public.pos_idempotency_keys','public.pos_financial_operations')
+  union all values
+    ('private.s41_witness','s41_scope_end',5,'s41_preserve'),
+    ('private.s41_settlement','s41_domain_end',5,'s41_preserve'),
+    ('private.s41_attempt','s41_terminal',31,'s41_preserve'),
+    ('private.s41_cohort','s41_sticky',27,'s41_preserve'),
+    ('private.s41_attempt','s41_no_truncate',34,'s41_preserve'),
+    ('private.s41_cohort','s41_no_truncate',34,'s41_preserve')
 ), state as (select exists(select from candidate) applied)
 select
   (select encode(sha256(convert_to(string_agg(jsonb_build_array(version,name,statements)::text,
@@ -373,7 +391,7 @@ select
   not exists(select from bindings cross join state where oid is null or proowner<>'postgres'::regrole
     or (guard is not null and (
       (strpos(prosrc,guard)>0) is distinct from applied
-      or encode(sha256(convert_to(replace(replace(pg_get_functiondef(oid),guard,''),chr(13),''),'UTF8')),'hex')<>definition_hash))
+      or encode(sha256(convert_to(replace(replace(replace(pg_get_functiondef(oid),guard,''),chr(13),''),'RETURNS pos_financial_operations','RETURNS public.pos_financial_operations'),'UTF8')),'hex')<>definition_hash))
     or prosecdef<>definer::boolean or encode(sha256(convert_to(replace(case when guard is null then prosrc else replace(prosrc,guard,'') end,chr(13),''),'UTF8')),'hex')<>body_hash
     or roles<>coalesce((select string_agg(mark,'' order by strpos('AUS',mark)) from
        (values ('anon','A'),('authenticated','U'),('service_role','S')) a(r,mark)
@@ -395,10 +413,18 @@ select
       and proconfig=array['search_path=""']::text[] and left(proname,4)='s41_' and proowner='postgres'::regrole and not exists(
         select from (values('anon'),('authenticated'),('service_role')) a(r)
         where has_function_privilege(r,p.oid,'EXECUTE')))
-    and not exists(select from protected where not exists(select from pg_trigger
-      where tgrelid=to_regclass(rel) and tgname='zz_s41_leaf' and tgenabled='O'))
-    and (select count(*)=3 from pg_class where relnamespace='private'::regnamespace
-      and relname in ('s41_attempt','s41_cohort','s41_witness') and relowner='postgres'::regrole)
+    and not exists(select from helpers h where not exists(select from pg_proc p
+      where p.pronamespace='private'::regnamespace and p.proname=h.name and p.prosecdef
+        and encode(sha256(convert_to(replace(p.prosrc,chr(13),''),'UTF8')),'hex')=h.body_hash))
+    and not exists(select from expected_new_triggers e where not exists(
+      select from pg_trigger t join pg_proc p on p.oid=t.tgfoid
+      where t.tgrelid=to_regclass(e.rel) and t.tgname=e.name and t.tgenabled='O'
+        and p.pronamespace='private'::regnamespace and p.proname=e.fn and t.tgtype=e.flags))
+    and (select count(*)=4 from pg_class c where relnamespace='private'::regnamespace
+      and relname in ('s41_attempt','s41_cohort','s41_witness','s41_settlement') and relowner='postgres'::regrole
+      and not exists(select from (values('anon'),('authenticated'),('service_role')) a(r)
+        where has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+          or has_any_column_privilege(r,c.oid,'SELECT,INSERT,UPDATE')))
     else to_regclass('private.s41_attempt') is null end from state) as writers_ok,
   case when not exists(select from candidate) then 'pending'
     when (select name from candidate)='pos_direct_authority_s41'
