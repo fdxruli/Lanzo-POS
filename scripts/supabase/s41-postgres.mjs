@@ -211,144 +211,48 @@ const books = () =>
       .join(' union all ')
   );
 const gate = (enabled) => sql("select private.s41_switch('" + tenant + "'," + enabled + ')');
-await sql(
-  'alter role service_role bypassrls; grant insert,update,delete,truncate,trigger on all tables in schema public to service_role'
-);
-await run('-1', '-f', 'supabase/migrations/20270101013000_pos_direct_authority_s41.sql');
-assert.deepEqual(await invoke('prepare', randomUUID(), body), { outcome: 'UNRESOLVED' });
-const aActor = 'admin:00000000-0000-0000-0000-0000000000aa';
-const saleEvent = (id, device = 'device-a', actor = aActor) => ({
-  version: 2,
-  kind: 'sale',
-  sale_id: id,
-  event_key: `sales.shadow_upsert:${id}:${device}`,
-  sale: {
-    id,
-    local_sale_id: id,
-    status: 'closed',
-    origin_actor_key: actor,
-    source_mode: 'shadow',
-    effects_status: 'local_applied',
-    total: 150,
-    amount_paid: 150,
-    payment_method: 'cash',
-    metadata: {
-      origin: 'local_device',
-      originDeviceRef: device,
-      localReceiptId: `synthetic-${id}`,
-      replicationContractVersion: 2
-    }
-  },
-  items: [{ id: `${id}:item:1`, product_id: 'product', quantity: 1, unit_price: 150, line_total: 150 }],
-  payments: [{ id: `${id}:payment:1`, method: 'cash', amount: 150 }]
-});
-const shadow = saleEvent('local-before-cutover', 'lab-device-a');
-shadow.items[0].product_id = 'loy-tender-product';
-const syncContract = {
-  contract_version: 2,
-  capabilities: [
-    'historical_credit_preservation_v1',
-    'customer_projection_safe_apply_v1',
-    'financial_operation_result_v1',
-    'loyalty_wallet_v1'
-  ]
-};
-const replicate = (event) =>
-  sql(
-    `set role authenticated;select public.pos_replicate_local_sale_v2(${auth},'${JSON.stringify(syncContract)}','${JSON.stringify(event)}')->>'success'`
-  );
-assert.equal(await replicate(shadow), 'true');
-const synced = await books();
-await gate(true);
-assert.equal(await replicate(shadow), 'true');
-assert.equal(await books(), synced);
-await assert.rejects(
-  replicate(saleEvent('unbound-after-cutover', 'lab-device-a')),
-  /S41_PROVENANCE_REQUIRED/
-);
-console.log('pre-cutover Shadow and verified replay');
-
-// Real PR338 normal and split dispatchers on independent server orders.
-await sql(
-  "update business_profiles set business_type=array_append(business_type,'food_service') where license_id='" +
-    tenant +
-    "'"
-);
-function request(n, mode) {
-  const id = 'lab-race-' + n,
-    product = id + '-product';
-  if (mode === 'normal')
-    return {
-      cash_session_id: 'lab-cash-a',
-      sale: {
-        id,
-        subtotal: 20,
-        total: 20,
-        payment_method: 'cash',
-        amount_paid: 20,
-        balance_due: 0,
-        change_amount: 0
-      },
-      items: [
-        {
-          id: id + '-line',
-          product_id: product,
-          product_name: 'Synthetic race ' + n,
-          quantity: 2,
-          unit_price: 10,
-          line_subtotal: 20,
-          line_total: 20
-        }
-      ],
-      payments: [{ id: id + '-payment', method: 'cash', amount: 20, received_amount: 20, change_amount: 0 }],
-      restaurant_settlement: { parent_order_id: id, parent_order_version: '2026-10-01T00:00:00Z' }
-    };
-  return {
-    parent_order_id: id,
-    parent_order_version: '2026-10-01T00:00:00Z',
-    split_group_id: id + '-group',
-    cash_session_id: 'lab-cash-b',
-    children: [1, 2].map((i) => ({
-      label: 'person-' + i,
-      sale: {
-        id: id + '-child-' + i,
-        subtotal: 10,
-        total: 10,
-        payment_method: 'cash',
-        amount_paid: 10,
-        balance_due: 0,
-        change_amount: 0,
-        metadata: { cloudInventoryEffects: true }
-      },
-      items: [
-        {
-          id: id + '-item-' + i,
-          product_id: product,
-          product_name: 'Synthetic race ' + n,
-          quantity: 1,
-          unit_price: 10,
-          line_subtotal: 10,
-          line_total: 10
-        }
-      ],
-      payments: [{ id: id + '-pay-' + i, method: 'cash', amount: 10, received_amount: 10, change_amount: 0 }]
-    }))
-  };
+const initialBypass = await sql("select rolbypassrls from pg_roles where rolname='service_role'");
+assert.ok(['t', 'f'].includes(initialBypass));
+try {
+  if (initialBypass === 'f') await sql('alter role service_role bypassrls');
+  await exerciseAuthority();
+} finally {
+  if (initialBypass === 'f') await sql('alter role service_role nobypassrls');
 }
-for (const mode of ['normal', 'split']) {
-  const n = 's41-' + mode;
-  const ref = 'lab-race-' + n;
-  await sql(`insert into pos_products(id,license_id,name,name_key,price,cost,stock,track_stock)
-    values ('${ref}-product','${tenant}','Synthetic race ${n}','synthetic race ${n}',10,4,20,true);
-    insert into pos_restaurant_orders(id,license_id,local_order_id,table_label,status,fulfillment_status,subtotal,total,updated_at)
-    values ('${ref}-row','${tenant}','${ref}','table','ready','ready',20,20,'2026-10-01T00:00:00Z');
-    insert into pos_restaurant_order_items(id,license_id,restaurant_order_id,local_line_id,product_id,product_name,quantity,unit_price,line_total)
-    values ('${ref}-orderitem','${tenant}','${ref}-row','${ref}-line','${ref}-product','Synthetic race ${n}',2,10,20)`);
-  const req = request(n, mode);
-  req.cash_session_id = 'loy-cash-a';
-  const op = mode === 'normal' ? 'sale.cashier_inventory' : 'sale.split';
-  const payload = JSON.stringify(req);
-  const sync = JSON.stringify({
+
+async function exerciseAuthority() {
+  await sql('grant insert,update,delete,truncate,trigger on all tables in schema public to service_role');
+  await run('-1', '-f', 'supabase/migrations/20270101013000_pos_direct_authority_s41.sql');
+  assert.deepEqual(await invoke('prepare', randomUUID(), body), { outcome: 'UNRESOLVED' });
+  const aActor = 'admin:00000000-0000-0000-0000-0000000000aa';
+  const saleEvent = (id, device = 'device-a', actor = aActor) => ({
+    version: 2,
+    kind: 'sale',
+    sale_id: id,
+    event_key: `sales.shadow_upsert:${id}:${device}`,
+    sale: {
+      id,
+      local_sale_id: id,
+      status: 'closed',
+      origin_actor_key: actor,
+      source_mode: 'shadow',
+      effects_status: 'local_applied',
+      total: 150,
+      amount_paid: 150,
+      payment_method: 'cash',
+      metadata: {
+        origin: 'local_device',
+        originDeviceRef: device,
+        localReceiptId: `synthetic-${id}`,
+        replicationContractVersion: 2
+      }
+    },
+    items: [{ id: `${id}:item:1`, product_id: 'product', quantity: 1, unit_price: 150, line_total: 150 }],
+    payments: [{ id: `${id}:payment:1`, method: 'cash', amount: 150 }]
+  });
+  const shadow = saleEvent('local-before-cutover', 'lab-device-a');
+  shadow.items[0].product_id = 'loy-tender-product';
+  const syncContract = {
     contract_version: 2,
     capabilities: [
       'historical_credit_preservation_v1',
@@ -356,73 +260,108 @@ for (const mode of ['normal', 'split']) {
       'financial_operation_result_v1',
       'loyalty_wallet_v1'
     ]
-  });
-  const stmt = `select public.pos_execute_financial_operation_v2(${auth},'${ref}-key',
-      private.financial_operation_hash('${op}',private.canonical_financial_request_v1('${op}','${payload}'),
-      'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a'),'${op}','${payload}','${sync}')#>>'{payload,success}'`;
-  assert.equal(await sql(stmt), 'true');
-  assert.equal(
-    await sql("select payment_status from pos_restaurant_orders where local_order_id='" + ref + "'"),
-    'paid'
+  };
+  const replicate = (event) =>
+    sql(
+      `set role authenticated;select public.pos_replicate_local_sale_v2(${auth},'${JSON.stringify(syncContract)}','${JSON.stringify(event)}')->>'success'`
+    );
+  assert.equal(await replicate(shadow), 'true');
+  const synced = await books();
+  await gate(true);
+  assert.equal(await replicate(shadow), 'true');
+  assert.equal(await books(), synced);
+  await assert.rejects(
+    replicate(saleEvent('unbound-after-cutover', 'lab-device-a')),
+    /S41_PROVENANCE_REQUIRED/
   );
-  console.log('restaurant', mode);
-}
-// Distinct sales must continue to settle. Exercise the real policy and stock writer.
-for (const method of ['card', 'mixed', 'credit', 'fund', 'wallet']) {
-  if (method === 'fund') {
-    assert.equal(
-      await sql("select sum(amount) from private.pos_loyalty_entries where event_type='earn'"),
-      '5.000000'
-    );
-    assert.equal(
-      await sql(
-        `select public.pos_loyalty_save_program_policy_v1(${auth},1,'{"monthly_budget":1000,"minimum_available_balance":10,"issuance_enabled":true,"redemption_enabled":true}')->>'success'`
-      ),
-      'true'
-    );
+  console.log('pre-cutover Shadow and verified replay');
+  await run('-f', 'supabase/tests/s41-layaway.sql');
+  console.log('independent layaway completion and replay');
+
+  // Real PR338 normal and split dispatchers on independent server orders.
+  await sql(
+    "update business_profiles set business_type=array_append(business_type,'food_service') where license_id='" +
+      tenant +
+      "'"
+  );
+  function request(n, mode) {
+    const id = 'lab-race-' + n,
+      product = id + '-product';
+    if (mode === 'normal')
+      return {
+        cash_session_id: 'lab-cash-a',
+        sale: {
+          id,
+          subtotal: 20,
+          total: 20,
+          payment_method: 'cash',
+          amount_paid: 20,
+          balance_due: 0,
+          change_amount: 0
+        },
+        items: [
+          {
+            id: id + '-line',
+            product_id: product,
+            product_name: 'Synthetic race ' + n,
+            quantity: 2,
+            unit_price: 10,
+            line_subtotal: 20,
+            line_total: 20
+          }
+        ],
+        payments: [
+          { id: id + '-payment', method: 'cash', amount: 20, received_amount: 20, change_amount: 0 }
+        ],
+        restaurant_settlement: { parent_order_id: id, parent_order_version: '2026-10-01T00:00:00Z' }
+      };
+    return {
+      parent_order_id: id,
+      parent_order_version: '2026-10-01T00:00:00Z',
+      split_group_id: id + '-group',
+      cash_session_id: 'lab-cash-b',
+      children: [1, 2].map((i) => ({
+        label: 'person-' + i,
+        sale: {
+          id: id + '-child-' + i,
+          subtotal: 10,
+          total: 10,
+          payment_method: 'cash',
+          amount_paid: 10,
+          balance_due: 0,
+          change_amount: 0,
+          metadata: { cloudInventoryEffects: true }
+        },
+        items: [
+          {
+            id: id + '-item-' + i,
+            product_id: product,
+            product_name: 'Synthetic race ' + n,
+            quantity: 1,
+            unit_price: 10,
+            line_subtotal: 10,
+            line_total: 10
+          }
+        ],
+        payments: [
+          { id: id + '-pay-' + i, method: 'cash', amount: 10, received_amount: 10, change_amount: 0 }
+        ]
+      }))
+    };
   }
-  const data = structuredClone(body);
-  const { sale, items, payments } = data.request;
-  const pay = (method, amount) => ({ method, amount, received_amount: amount, change_amount: 0 });
-  if (method === 'card') {
-    sale.payment_method = 'card';
-    payments[0] = pay('card', 100);
-  }
-  if (method === 'mixed' || method === 'wallet') {
-    sale.payment_method = 'mixed';
-    payments[0] = pay(method === 'mixed' ? 'card' : 'loyalty_wallet', 1);
-    payments.push(pay('cash', 99));
-  }
-  if (method === 'fund') {
-    items[0].product_id = 'loy-wallet-product';
-    sale.total =
-      sale.subtotal =
-      sale.amount_paid =
-      items[0].unit_price =
-      items[0].line_total =
-      items[0].line_subtotal =
-        1000;
-    payments[0] = pay('cash', 1000);
-  }
-  if (method === 'credit') {
-    data.operation = 'sale.credit';
-    sale.payment_method = 'credit';
-    sale.amount_paid = 0;
-    sale.balance_due = 100;
-    payments.length = 0;
-    data.request.customer_id = sale.customer_id = 'refund-customer';
-  }
-  const [n, proof] = await prepare(randomUUID(), data);
-  const result = await invoke('execute', n, proof);
-  assert.equal(result.outcome, 'EXECUTED');
-  assert.equal(result.receipt.sale.id, 's41:' + proof.attempt);
-  const snapshot = await books();
-  assert.deepEqual(await invoke('execute', n, proof), result);
-  assert.equal(await books(), snapshot);
-  console.log('settled', method);
-  if (method === 'wallet') {
-    const saleId = result.receipt.sale.id;
-    const req = JSON.stringify({ sale_id: saleId, reason: 'synthetic reversal' });
+  for (const mode of ['normal', 'split']) {
+    const n = 's41-' + mode;
+    const ref = 'lab-race-' + n;
+    await sql(`insert into pos_products(id,license_id,name,name_key,price,cost,stock,track_stock)
+    values ('${ref}-product','${tenant}','Synthetic race ${n}','synthetic race ${n}',10,4,20,true);
+    insert into pos_restaurant_orders(id,license_id,local_order_id,table_label,status,fulfillment_status,subtotal,total,updated_at)
+    values ('${ref}-row','${tenant}','${ref}','table','ready','ready',20,20,'2026-10-01T00:00:00Z');
+    insert into pos_restaurant_order_items(id,license_id,restaurant_order_id,local_line_id,product_id,product_name,quantity,unit_price,line_total)
+    values ('${ref}-orderitem','${tenant}','${ref}-row','${ref}-line','${ref}-product','Synthetic race ${n}',2,10,20)`);
+    const req = request(n, mode);
+    req.cash_session_id = 'loy-cash-a';
+    const op = mode === 'normal' ? 'sale.cashier_inventory' : 'sale.split';
+    const payload = JSON.stringify(req);
     const sync = JSON.stringify({
       contract_version: 2,
       capabilities: [
@@ -432,381 +371,508 @@ for (const method of ['card', 'mixed', 'credit', 'fund', 'wallet']) {
         'loyalty_wallet_v1'
       ]
     });
-    const cancel = `select public.pos_execute_financial_operation_v2(${auth},'${saleId}-cancel',
+    const stmt = `select public.pos_execute_financial_operation_v2(${auth},'${ref}-key',
+      private.financial_operation_hash('${op}',private.canonical_financial_request_v1('${op}','${payload}'),
+      'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a'),'${op}','${payload}','${sync}')#>>'{payload,success}'`;
+    assert.equal(await sql(stmt), 'true');
+    assert.equal(
+      await sql("select payment_status from pos_restaurant_orders where local_order_id='" + ref + "'"),
+      'paid'
+    );
+    console.log('restaurant', mode);
+  }
+  // Distinct sales must continue to settle. Exercise the real policy and stock writer.
+  for (const method of ['card', 'mixed', 'credit', 'fund', 'wallet']) {
+    if (method === 'fund') {
+      assert.equal(
+        await sql("select sum(amount) from private.pos_loyalty_entries where event_type='earn'"),
+        '5.000000'
+      );
+      assert.equal(
+        await sql(
+          `select public.pos_loyalty_save_program_policy_v1(${auth},1,'{"monthly_budget":1000,"minimum_available_balance":10,"issuance_enabled":true,"redemption_enabled":true}')->>'success'`
+        ),
+        'true'
+      );
+    }
+    const data = structuredClone(body);
+    const { sale, items, payments } = data.request;
+    const pay = (method, amount) => ({ method, amount, received_amount: amount, change_amount: 0 });
+    if (method === 'card') {
+      sale.payment_method = 'card';
+      payments[0] = pay('card', 100);
+    }
+    if (method === 'mixed' || method === 'wallet') {
+      sale.payment_method = 'mixed';
+      payments[0] = pay(method === 'mixed' ? 'card' : 'loyalty_wallet', 1);
+      payments.push(pay('cash', 99));
+    }
+    if (method === 'fund') {
+      items[0].product_id = 'loy-wallet-product';
+      sale.total =
+        sale.subtotal =
+        sale.amount_paid =
+        items[0].unit_price =
+        items[0].line_total =
+        items[0].line_subtotal =
+          1000;
+      payments[0] = pay('cash', 1000);
+    }
+    if (method === 'credit') {
+      data.operation = 'sale.credit';
+      sale.payment_method = 'credit';
+      sale.amount_paid = 0;
+      sale.balance_due = 100;
+      payments.length = 0;
+      data.request.customer_id = sale.customer_id = 'refund-customer';
+    }
+    const [n, proof] = await prepare(randomUUID(), data);
+    const result = await invoke('execute', n, proof);
+    assert.equal(result.outcome, 'EXECUTED');
+    assert.equal(result.receipt.sale.id, 's41:' + proof.attempt);
+    const snapshot = await books();
+    assert.deepEqual(await invoke('execute', n, proof), result);
+    assert.equal(await books(), snapshot);
+    console.log('settled', method);
+    if (method === 'wallet') {
+      const saleId = result.receipt.sale.id;
+      const req = JSON.stringify({ sale_id: saleId, reason: 'synthetic reversal' });
+      const sync = JSON.stringify({
+        contract_version: 2,
+        capabilities: [
+          'historical_credit_preservation_v1',
+          'customer_projection_safe_apply_v1',
+          'financial_operation_result_v1',
+          'loyalty_wallet_v1'
+        ]
+      });
+      const cancel = `select public.pos_execute_financial_operation_v2(${auth},'${saleId}-cancel',
       private.financial_operation_hash('sale.cancel',private.canonical_financial_request_v1('sale.cancel','${req}'),
       'admin:00000000-0000-0000-0000-0000000000aa',null,null),'sale.cancel','${req}','${sync}')#>>'{payload,success}'`;
-    assert.equal(await sql(cancel), 'true');
-    assert.deepEqual(await invoke('read', n), result);
-    const reversed = await books();
-    assert.equal(await sql(cancel), 'true');
-    assert.equal(await books(), reversed);
-    console.log('cancelled wallet, original receipt preserved');
-  }
-}
-
-// Hold the actual writer open after its final statement. Observe the waiter
-// through pg_blocking_pids before allowing COMMIT or ROLLBACK.
-async function race(first, second, end = 'commit', blocked = async () => {}) {
-  const owner = spawn(PSQL_BIN, args, { timeout: 30000 });
-  let output = '';
-  owner.stdout.on('data', (chunk) => {
-    output += chunk;
-  });
-  owner.stderr.pipe(process.stderr);
-  const done = new Promise((resolve) => owner.on('close', resolve));
-  try {
-    owner.stdin.write("begin; set application_name='s41_owner'; " + first + "; select 'barrier';\n");
-    for (let i = 0; i < 150 && !output.includes('barrier'); i++) await wait(40);
-    assert.match(output, /barrier/);
-    const waiter = sql("set application_name='s41_waiter'; " + second);
-    waiter.catch(() => {});
-    let lock;
-    for (let i = 0; i < 100 && !lock; i++) {
-      lock = await sql(
-        "select a.pid,b.pid,a.wait_event from pg_stat_activity a join pg_stat_activity b on b.pid=any(pg_blocking_pids(a.pid)) where a.application_name='s41_waiter' and b.application_name='s41_owner'"
-      );
-      if (!lock) await wait(25);
+      assert.equal(await sql(cancel), 'true');
+      assert.deepEqual(await invoke('read', n), result);
+      const reversed = await books();
+      assert.equal(await sql(cancel), 'true');
+      assert.equal(await books(), reversed);
+      console.log('cancelled wallet, original receipt preserved');
     }
-    assert.ok(lock, 'missing PostgreSQL blocker');
-    console.log(end, lock);
-    await blocked();
-    owner.stdin.end(end + ';\n');
-    assert.equal(await done, 0);
-    return JSON.parse(await waiter);
-  } finally {
-    if (!owner.stdin.writableEnded) owner.stdin.end('rollback;\n');
   }
-}
-const negative = 'DEFINITIVELY_NOT_EXECUTED';
-for (const [first, second, end, expected] of [
-  ['execute', 'close', 'commit', 'EXECUTED'],
-  ['close', 'execute', 'commit', negative],
-  ['execute', 'close', 'rollback', negative],
-  ['close', 'close', 'commit', negative]
-]) {
-  const [id, key] = await prepare();
-  const before = await books();
-  assert.equal((await invoke('read', id)).outcome, 'UNRESOLVED');
-  assert.equal((await invoke('close', id, { ...key, h: 'bad' })).outcome, 'UNRESOLVED');
-  const result = await race(call(first, id, key), call(second, id, key), end);
-  assert.equal(result.outcome, expected);
-  assert.deepEqual(await invoke('read', id), result);
-  const after = await books();
-  for (const cmd of ['close', 'execute']) assert.deepEqual(await invoke(cmd, id, key), result);
-  assert.equal(await books(), after);
-  if (expected === negative) assert.equal(before, after);
-  else {
-    assert.deepEqual(
-      result.receipt,
-      JSON.parse(
-        await sql(
-          "select response_payload from pos_financial_operations where idempotency_key='" + key.k + "'"
+
+  // Hold the actual writer open after its final statement. Observe the waiter
+  // through pg_blocking_pids before allowing COMMIT or ROLLBACK.
+  async function race(first, second, end = 'commit', blocked = async () => {}) {
+    const owner = spawn(PSQL_BIN, args, { timeout: 30000 });
+    let output = '';
+    owner.stdout.on('data', (chunk) => {
+      output += chunk;
+    });
+    owner.stderr.pipe(process.stderr);
+    const done = new Promise((resolve) => owner.on('close', resolve));
+    try {
+      owner.stdin.write("begin; set application_name='s41_owner'; " + first + "; select 'barrier';\n");
+      for (let i = 0; i < 150 && !output.includes('barrier'); i++) await wait(40);
+      assert.match(output, /barrier/);
+      const waiter = sql("set application_name='s41_waiter'; " + second);
+      waiter.catch(() => {});
+      let lock;
+      for (let i = 0; i < 100 && !lock; i++) {
+        lock = await sql(
+          "select a.pid,b.pid,a.wait_event from pg_stat_activity a join pg_stat_activity b on b.pid=any(pg_blocking_pids(a.pid)) where a.application_name='s41_waiter' and b.application_name='s41_owner'"
+        );
+        if (!lock) await wait(25);
+      }
+      assert.ok(lock, 'missing PostgreSQL blocker');
+      console.log(end, lock);
+      await blocked();
+      owner.stdin.end(end + ';\n');
+      assert.equal(await done, 0);
+      return JSON.parse(await waiter);
+    } finally {
+      if (!owner.stdin.writableEnded) owner.stdin.end('rollback;\n');
+    }
+  }
+  const negative = 'DEFINITIVELY_NOT_EXECUTED';
+  for (const [first, second, end, expected] of [
+    ['execute', 'close', 'commit', 'EXECUTED'],
+    ['close', 'execute', 'commit', negative],
+    ['execute', 'close', 'rollback', negative],
+    ['close', 'close', 'commit', negative]
+  ]) {
+    const [id, key] = await prepare();
+    const before = await books();
+    assert.equal((await invoke('read', id)).outcome, 'UNRESOLVED');
+    assert.equal((await invoke('close', id, { ...key, h: 'bad' })).outcome, 'UNRESOLVED');
+    const result = await race(call(first, id, key), call(second, id, key), end);
+    assert.equal(result.outcome, expected);
+    assert.deepEqual(await invoke('read', id), result);
+    const after = await books();
+    for (const cmd of ['close', 'execute']) assert.deepEqual(await invoke(cmd, id, key), result);
+    assert.equal(await books(), after);
+    if (expected === negative) assert.equal(before, after);
+    else {
+      assert.deepEqual(
+        result.receipt,
+        JSON.parse(
+          await sql(
+            "select response_payload from pos_financial_operations where idempotency_key='" + key.k + "'"
+          )
         )
-      )
-    );
-    assert.equal(
-      await sql(
-        "select count(*) from pos_sale_payments where sale_id='s41:" + key.attempt + "' and amount=100"
-      ),
-      '1'
-    );
-  }
-  console.log(first, second, end, expected);
-}
-const [id, key] = await prepare();
-await invoke('close', id, key);
-const next = { ...body, predecessor: key.attempt, confirmed: true };
-assert.deepEqual(await race(call('prepare', randomUUID(), next), call('prepare', randomUUID(), next)), {
-  outcome: 'UNRESOLVED'
-});
-assert.equal(
-  await sql("select count(*) from private.s41_attempt where predecessor='" + key.attempt + "'"),
-  '1'
-);
-await assert.rejects(
-  sql('begin isolation level repeatable read; ' + call('execute', id, key)),
-  /S41_INVALID_COMMAND/
-);
-for (const role of ['anon', 'authenticated', 'service_role']) {
-  for (const attack of [
-    'delete from private.s41_attempt',
-    'truncate private.s41_cohort',
-    'insert into private.s41_witness default values',
-    call('execute', id, key)
-  ]) {
-    await assert.rejects(sql('set role ' + role + '; ' + attack), /permission denied/);
-  }
-}
-await gate(false);
-assert.equal((await invoke('execute', id, key)).outcome, negative);
-// Re-submit the exact server-issued payload through old APIs, including
-// aliases, stripped identifiers and a fake session witness.
-const saved = JSON.parse(await sql("select request from private.s41_attempt where nonce='" + id + "'"));
-const json = (value) => "'" + JSON.stringify(value) + "'::jsonb";
-const original = [saved.sale, saved.items, saved.payments].map(json).join(',');
-const contract = {
-  contract_version: 2,
-  capabilities: [
-    'historical_credit_preservation_v1',
-    'customer_projection_safe_apply_v1',
-    'financial_operation_result_v1',
-    'loyalty_wallet_v1'
-  ]
-};
-const frozen = await books();
-for (const role of ['anon', 'authenticated', 'service_role']) {
-  const reject = async (fn, params) => {
-    const statement =
-      'set role ' + role + "; set s41.witness='true'; select public." + fn + '(' + auth + ',' + params + ')';
-    await assert.rejects(sql(statement), /S41_PROVENANCE_REQUIRED/);
-  };
-  for (const suffix of role === 'service_role' ? ['', '_legacy_r2b', '_unlimited'] : ['']) {
-    for (const mode of ['cashier', 'cashier_inventory', 'credit']) {
-      await reject(
-        'pos_create_cloud_sale_' + mode + suffix,
-        original + ",'loy-cash-a'," + (mode === 'credit' ? "'refund-customer'," : '') + "'alternate'"
+      );
+      assert.equal(
+        await sql(
+          "select count(*) from pos_sale_payments where sale_id='s41:" + key.attempt + "' and amount=100"
+        ),
+        '1'
       );
     }
-    if (suffix !== '_legacy_r2b') await reject('pos_upsert_sale_shadow' + suffix, original + ",'shadow'");
+    console.log(first, second, end, expected);
   }
-  if (role !== 'service_role')
-    await reject(
-      'pos_replicate_local_sale_v2',
-      json(contract) + ',' + json({ version: 2, kind: 'sale', sale: saved.sale })
-    );
-  const external = "'" + key.k + "','" + key.h + "','sale.cashier_inventory'," + json(saved);
-  await reject('pos_execute_financial_operation_v1', external);
-  await reject('pos_execute_financial_operation_v2', external + ',' + json(contract));
-  await reject('pos_create_cloud_sale_cashier_inventory', "'{}','[]','[]','loy-cash-a','unrelated-k'");
-  for (const attack of [
-    'insert into pos_sales default values',
-    'delete from pos_financial_operations',
-    "update pos_sales set local_sale_id='stripped'",
-    'truncate pos_sale_items cascade',
-    'update pos_products set stock=0',
-    'delete from pos_folio_sequences'
-  ]) {
-    await assert.rejects(sql('set role ' + role + '; ' + attack), /permission denied/);
-  }
-}
-assert.equal(await books(), frozen);
-console.log('legacy / Shadow / FIN and service DML blocked');
-// Real batch inventory and origin-bound receipt.
-await gate(true);
-const batch = structuredClone(body);
-Object.assign(batch.request.items[0], {
-  product_id: 'lab-batch-product',
-  product_name: 'Synthetic batch product',
-  batch_id: 'lab-batch-real',
-  unit_price: 10,
-  quantity: 2,
-  line_total: 20,
-  line_subtotal: 20
-});
-Object.assign(batch.request.sale, { subtotal: 20, total: 20, amount_paid: 20 });
-Object.assign(batch.request.payments[0], { received_amount: 20, amount: 20 });
-const stock = async () =>
-  Number(await sql("select stock from pos_product_batches where id='lab-batch-real'"));
-const priorStock = await stock();
-const [batchId, batchKey] = await prepare(randomUUID(), batch);
-const batchResult = await invoke('execute', batchId, batchKey);
-assert.equal(batchResult.outcome, 'EXECUTED');
-assert.equal(await stock(), priorStock - 2);
-assert.deepEqual(await invoke('read', batchId), batchResult);
-assert.equal(await stock(), priorStock - 2);
-const legacyReceipt = JSON.parse(
-  await sql(
-    `set role authenticated;select public.pos_get_financial_operation_receipt_v2(${auth},'${batchKey.k}','${batchKey.h}',${json(contract)})#>'{payload,result}'`
-  )
-);
-assert.deepEqual(legacyReceipt, batchResult.receipt);
-console.log('batch and original V2 receipt');
-const baseSeed = read('supabase/tests/loy_residual_reservation_sale_test.sql');
-const setupEcom = async (suffix) => {
-  const seed = baseSeed.slice(
-    0,
-    baseSeed.indexOf('  claim_result := public.ecommerce_admin_claim_pos_draft(')
+  const [id, key] = await prepare();
+  await invoke('close', id, key);
+  const next = { ...body, predecessor: key.attempt, confirmed: true };
+  assert.deepEqual(await race(call('prepare', randomUUID(), next), call('prepare', randomUUID(), next)), {
+    outcome: 'UNRESOLVED'
+  });
+  assert.equal(
+    await sql("select count(*) from private.s41_attempt where predecessor='" + key.attempt + "'"),
+    '1'
   );
-  assert.ok(seed.includes('private.ecommerce_reserve_order_item_stock'));
-  await sql(
-    seed
-      .replaceAll('ef000000', 'ef00000' + suffix)
-      .replace('ef000002-0000-4000-8000-000000000001', 'ef000001-0000-4000-8000-000000000001')
-      .replace("'Synthetic','draft');", "'Synthetic','draft') on conflict(id) do nothing;")
-      .replaceAll('reserved-financial-', 'ecom-test-' + suffix + '-')
-      .replaceAll('fixture-reserved-sale', 'fixture-reserved-sale-' + suffix) + 'end;\n$test$;\ncommit;'
+  await assert.rejects(
+    sql('begin isolation level repeatable read; ' + call('execute', id, key)),
+    /S41_INVALID_COMMAND/
   );
-  return 'ef00000' + suffix + '-0000-4000-8000-000000000003';
-};
-await sql("insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id) values ('" + tenant + "')");
-const order = await setupEcom('1');
-const prepared = JSON.parse(
-  await sql(`select public.ecommerce_prepare_pos_cloud_authority_v1(${auth},'${order}')`)
-);
-assert.equal(prepared.success, true, JSON.stringify(prepared));
-const draft = 'ecom-' + order;
-const ecomKey = 'ecommerce:' + order;
-const raw = {
-  cash_session_id: 'loy-cash-a',
-  sale: {
-    id: draft,
-    local_sale_id: draft,
-    sales_channel: 'ecommerce',
-    ecommerce_order_id: order,
-    metadata: { ecommerceOrderId: order, ecommerceConversionKey: ecomKey },
-    subtotal: 10,
-    total: 10,
-    payment_method: 'cash',
-    amount_paid: 10,
-    balance_due: 0,
-    change_amount: 0
-  },
-  items: [
-    {
-      id: draft + '-line',
-      product_id: 'ecom-test-1-product',
-      batch_id: 'ecom-test-1-lot',
-      ecommerce_order_item_id: order.slice(0, -1) + '4',
-      product_name: 'Synthetic product',
-      quantity: 1,
-      unit_price: 10,
-      line_subtotal: 10,
-      line_total: 10
+  for (const role of ['anon', 'authenticated', 'service_role']) {
+    for (const attack of [
+      'delete from private.s41_attempt',
+      'truncate private.s41_cohort',
+      'insert into private.s41_witness default values',
+      call('execute', id, key)
+    ]) {
+      await assert.rejects(sql('set role ' + role + '; ' + attack), /permission denied/);
     }
-  ],
-  payments: [{ id: draft + '-payment', method: 'cash', amount: 10, received_amount: 10, change_amount: 0 }]
-};
-const payload = json(raw);
-const digest = `private.financial_operation_hash('sale.cashier_inventory',private.canonical_financial_request_v1('sale.cashier_inventory',${payload}),'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`;
-const ecomArgs = `'${ecomKey}:${prepared.generation}',${digest},${payload}`;
-const bound = JSON.parse(
+  }
+  await gate(false);
+  assert.equal((await invoke('execute', id, key)).outcome, negative);
+  // Re-submit the exact server-issued payload through old APIs, including
+  // aliases, stripped identifiers and a fake session witness.
+  const saved = JSON.parse(await sql("select request from private.s41_attempt where nonce='" + id + "'"));
+  const json = (value) => "'" + JSON.stringify(value) + "'::jsonb";
+  const original = [saved.sale, saved.items, saved.payments].map(json).join(',');
+  const contract = {
+    contract_version: 2,
+    capabilities: [
+      'historical_credit_preservation_v1',
+      'customer_projection_safe_apply_v1',
+      'financial_operation_result_v1',
+      'loyalty_wallet_v1'
+    ]
+  };
+  const frozen = await books();
+  for (const role of ['anon', 'authenticated', 'service_role']) {
+    const reject = async (fn, params) => {
+      const statement =
+        'set role ' +
+        role +
+        "; set s41.witness='true'; select public." +
+        fn +
+        '(' +
+        auth +
+        ',' +
+        params +
+        ')';
+      await assert.rejects(sql(statement), /S41_PROVENANCE_REQUIRED/);
+    };
+    for (const suffix of role === 'service_role' ? ['', '_legacy_r2b', '_unlimited'] : ['']) {
+      for (const mode of ['cashier', 'cashier_inventory', 'credit']) {
+        await reject(
+          'pos_create_cloud_sale_' + mode + suffix,
+          original + ",'loy-cash-a'," + (mode === 'credit' ? "'refund-customer'," : '') + "'alternate'"
+        );
+      }
+      if (suffix !== '_legacy_r2b') await reject('pos_upsert_sale_shadow' + suffix, original + ",'shadow'");
+    }
+    if (role !== 'service_role')
+      await reject(
+        'pos_replicate_local_sale_v2',
+        json(contract) + ',' + json({ version: 2, kind: 'sale', sale: saved.sale })
+      );
+    const external = "'" + key.k + "','" + key.h + "','sale.cashier_inventory'," + json(saved);
+    await reject('pos_execute_financial_operation_v1', external);
+    await reject('pos_execute_financial_operation_v2', external + ',' + json(contract));
+    await reject('pos_create_cloud_sale_cashier_inventory', "'{}','[]','[]','loy-cash-a','unrelated-k'");
+    for (const attack of [
+      'insert into pos_sales default values',
+      'delete from pos_financial_operations',
+      "update pos_sales set local_sale_id='stripped'",
+      'truncate pos_sale_items cascade',
+      'update pos_products set stock=0',
+      'delete from pos_folio_sequences'
+    ]) {
+      await assert.rejects(sql('set role ' + role + '; ' + attack), /permission denied/);
+    }
+  }
+  assert.equal(await books(), frozen);
+  console.log('legacy / Shadow / FIN and service DML blocked');
+  // Real batch inventory and origin-bound receipt.
+  await gate(true);
+  const batch = structuredClone(body);
+  Object.assign(batch.request.items[0], {
+    product_id: 'lab-batch-product',
+    product_name: 'Synthetic batch product',
+    batch_id: 'lab-batch-real',
+    unit_price: 10,
+    quantity: 2,
+    line_total: 20,
+    line_subtotal: 20
+  });
+  Object.assign(batch.request.sale, { subtotal: 20, total: 20, amount_paid: 20 });
+  Object.assign(batch.request.payments[0], { received_amount: 20, amount: 20 });
+  const stock = async () =>
+    Number(await sql("select stock from pos_product_batches where id='lab-batch-real'"));
+  const priorStock = await stock();
+  const [batchId, batchKey] = await prepare(randomUUID(), batch);
+  const batchResult = await invoke('execute', batchId, batchKey);
+  assert.equal(batchResult.outcome, 'EXECUTED');
+  assert.equal(await stock(), priorStock - 2);
+  assert.deepEqual(await invoke('read', batchId), batchResult);
+  assert.equal(await stock(), priorStock - 2);
+  const legacyReceipt = JSON.parse(
+    await sql(
+      `set role authenticated;select public.pos_get_financial_operation_receipt_v2(${auth},'${batchKey.k}','${batchKey.h}',${json(contract)})#>'{payload,result}'`
+    )
+  );
+  assert.deepEqual(legacyReceipt, batchResult.receipt);
+  console.log('batch and original V2 receipt');
+  const service = structuredClone(body);
+  service.operation = 'sale.cashier';
+  delete service.request.sale.metadata;
+  service.request.items[0] = {
+    product_id: 'lab-service-product',
+    product_name: 'Synthetic service',
+    quantity: 1,
+    unit_price: 10,
+    line_subtotal: 10,
+    line_total: 10
+  };
+  Object.assign(service.request.sale, { subtotal: 10, total: 10, amount_paid: 10 });
+  Object.assign(service.request.payments[0], { amount: 10, received_amount: 10 });
+  const [serviceId, serviceProof] = await prepare(randomUUID(), service);
+  const serviceReceipt = await invoke('execute', serviceId, serviceProof);
+  assert.equal(serviceReceipt.outcome, 'EXECUTED');
+  assert.deepEqual(await invoke('close', serviceId, serviceProof), serviceReceipt);
+  console.log('non-stock sale.cashier');
+  const baseSeed = read('supabase/tests/loy_residual_reservation_sale_test.sql');
+  const setupEcom = async (suffix) => {
+    const seed = baseSeed.slice(
+      0,
+      baseSeed.indexOf('  claim_result := public.ecommerce_admin_claim_pos_draft(')
+    );
+    assert.ok(seed.includes('private.ecommerce_reserve_order_item_stock'));
+    await sql(
+      seed
+        .replaceAll('ef000000', 'ef00000' + suffix)
+        .replace('ef000002-0000-4000-8000-000000000001', 'ef000001-0000-4000-8000-000000000001')
+        .replace("'Synthetic','draft');", "'Synthetic','draft') on conflict(id) do nothing;")
+        .replaceAll('reserved-financial-', 'ecom-test-' + suffix + '-')
+        .replaceAll('fixture-reserved-sale', 'fixture-reserved-sale-' + suffix) + 'end;\n$test$;\ncommit;'
+    );
+    return 'ef00000' + suffix + '-0000-4000-8000-000000000003';
+  };
   await sql(
-    `select public.ecommerce_acquire_pos_cloud_authority_v1(${auth},'${order}',${ecomArgs},'sale.cashier_inventory')`
-  )
-);
-assert.equal(bound.success, true, JSON.stringify(bound));
-const ecomExecute = `select public.ecommerce_execute_pos_cloud_authority_v1(${auth},'${order}','${prepared.generation}',${ecomArgs},${json(contract)},'sale.cashier_inventory')#>>'{payload,success}'`;
-assert.equal(await sql(ecomExecute), 'true');
-assert.equal(await sql("select count(*) from pos_sales where id='" + draft + "'"), '1');
-console.log('independent Cloud ecommerce');
-const expiring = await setupEcom('2');
-await sql(
-  "update ecommerce_orders set fulfillment_hold_expires_at=clock_timestamp()-interval '1 second' where id='" +
-    expiring +
-    "'"
-);
-const [jobId, jobProof] = await prepare();
-const expireJob = 'select private.ecommerce_expire_abandoned_stock_reservations()';
-const jobClose = await race(
-  "select id from ecommerce_orders where id='" + expiring + "' for update; " + call('close', jobId, jobProof),
-  call('execute', jobId, jobProof),
-  'commit',
-  async () => assert.equal(await sql(expireJob), '0')
-);
-assert.equal(jobClose.outcome, negative);
-assert.equal(await sql(expireJob), '1');
-assert.equal(
-  await sql("select stock||':'||committed_stock from pos_products where id='ecom-test-2-product'").then((x) =>
-    x.split(':').map(Number).join(':')
-  ),
-  '17:0'
-);
-console.log('ecommerce SKIP LOCKED and expired reservation');
-
-const [pending, pendingKey] = await prepare();
-const unchanged = await books();
-await assert.rejects(
-  sql(
-    "begin; update license_devices set is_active=false where device_fingerprint='lab-device-a'; " +
-      call('execute', pending, pendingKey)
-  ),
-  /DEVICE_NOT_ACTIVE/
-);
-assert.deepEqual(await invoke('close', pending, { ...pendingKey, confirmed: false }), {
-  outcome: 'UNRESOLVED'
-});
-assert.deepEqual(await invoke('prepare', pending, { ...body, operation: 'sale.credit' }), {
-  outcome: 'UNRESOLVED'
-});
-assert.deepEqual(await invoke('prepare', randomUUID(), { ...body, request: saved }), {
-  outcome: 'UNRESOLVED'
-});
-await assert.rejects(
-  sql("update private.s41_attempt set decision='PREPARED' where nonce='" + id + "'"),
-  /S41_TERMINAL_CONFLICT|S41_IMMUTABLE/
-);
-await assert.rejects(sql('truncate private.s41_cohort cascade'), /S41_IMMUTABLE/);
-
-const lock = "select private.lock_financial_operation_v1('" + tenant + "','" + pendingKey.k + "')";
-await assert.rejects(
-  sql('begin isolation level serializable; ' + call('execute', pending, pendingKey)),
-  /S41_INVALID_COMMAND/
-);
-await assert.rejects(
-  race(lock, "set lock_timeout='1200ms'; " + call('execute', pending, pendingKey), 'commit', async () =>
-    wait(1400)
-  ),
-  /lock timeout/
-);
-assert.equal((await invoke('read', pending)).outcome, 'UNRESOLVED');
-const revoked = await race(
-  "select private.s41_switch('" + tenant + "',false)",
-  call('execute', pending, pendingKey)
-);
-assert.deepEqual(revoked, { outcome: 'UNRESOLVED' });
-await gate(true);
-await sql("update private.pos_fin01_qa_pilots_v2 set protocol=1 where license_id='" + tenant + "'");
-assert.deepEqual(await invoke('close', pending, pendingKey), { outcome: 'UNRESOLVED' });
-assert.deepEqual(await invoke('execute', pending, pendingKey), { outcome: 'UNRESOLVED' });
-assert.deepEqual(await invoke('read', batchId), batchResult);
-await sql(
-  "update private.pos_fin01_qa_pilots_v2 set protocol=2,generation=generation+1 where license_id='" +
-    tenant +
-    "'"
-);
-assert.deepEqual(await invoke('execute', pending, pendingKey), { outcome: 'UNRESOLVED' });
-const [expired, expiryKey] = await prepare();
-const [transition, transitionKey] = await prepare();
-const shorten = `update license_admin_sessions set expires_at=clock_timestamp()+interval '3 seconds',last_used_at=clock_timestamp()`;
-await sql(shorten);
-await assert.rejects(
-  race(
-    "select private.lock_financial_operation_v1('" + tenant + "','" + expiryKey.k + "')",
-    call('execute', expired, expiryKey),
+    "insert into private.pos_ecom_cloud_authority_enrollment_v1(license_id) values ('" + tenant + "')"
+  );
+  const order = await setupEcom('1');
+  const prepared = JSON.parse(
+    await sql(`select public.ecommerce_prepare_pos_cloud_authority_v1(${auth},'${order}')`)
+  );
+  assert.equal(prepared.success, true, JSON.stringify(prepared));
+  const draft = 'ecom-' + order;
+  const ecomKey = 'ecommerce:' + order;
+  const raw = {
+    cash_session_id: 'loy-cash-a',
+    sale: {
+      id: draft,
+      local_sale_id: draft,
+      sales_channel: 'ecommerce',
+      ecommerce_order_id: order,
+      metadata: { ecommerceOrderId: order, ecommerceConversionKey: ecomKey },
+      subtotal: 10,
+      total: 10,
+      payment_method: 'cash',
+      amount_paid: 10,
+      balance_due: 0,
+      change_amount: 0
+    },
+    items: [
+      {
+        id: draft + '-line',
+        product_id: 'ecom-test-1-product',
+        batch_id: 'ecom-test-1-lot',
+        ecommerce_order_item_id: order.slice(0, -1) + '4',
+        product_name: 'Synthetic product',
+        quantity: 1,
+        unit_price: 10,
+        line_subtotal: 10,
+        line_total: 10
+      }
+    ],
+    payments: [{ id: draft + '-payment', method: 'cash', amount: 10, received_amount: 10, change_amount: 0 }]
+  };
+  const payload = json(raw);
+  const digest = `private.financial_operation_hash('sale.cashier_inventory',private.canonical_financial_request_v1('sale.cashier_inventory',${payload}),'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`;
+  const ecomArgs = `'${ecomKey}:${prepared.generation}',${digest},${payload}`;
+  const bound = JSON.parse(
+    await sql(
+      `select public.ecommerce_acquire_pos_cloud_authority_v1(${auth},'${order}',${ecomArgs},'sale.cashier_inventory')`
+    )
+  );
+  assert.equal(bound.success, true, JSON.stringify(bound));
+  const ecomExecute = `select public.ecommerce_execute_pos_cloud_authority_v1(${auth},'${order}','${prepared.generation}',${ecomArgs},${json(contract)},'sale.cashier_inventory')#>>'{payload,success}'`;
+  assert.equal(await sql(ecomExecute), 'true');
+  assert.equal(await sql("select count(*) from pos_sales where id='" + draft + "'"), '1');
+  console.log('independent Cloud ecommerce');
+  const expiring = await setupEcom('2');
+  await sql(
+    "update ecommerce_orders set fulfillment_hold_expires_at=clock_timestamp()-interval '1 second' where id='" +
+      expiring +
+      "'"
+  );
+  const [jobId, jobProof] = await prepare();
+  const expireJob = 'select private.ecommerce_expire_abandoned_stock_reservations()';
+  const jobClose = await race(
+    "select id from ecommerce_orders where id='" +
+      expiring +
+      "' for update; " +
+      call('close', jobId, jobProof),
+    call('execute', jobId, jobProof),
     'commit',
-    async () =>
-      sql(
-        'select pg_sleep(greatest(0,extract(epoch from expires_at-clock_timestamp())+0.2)) from license_admin_sessions'
-      )
-  ),
-  /S41_EXPIRED/
-);
-assert.equal(await books(), unchanged);
-console.log('timeout, disabled cohort, recovery only, protocol epoch, expired session');
-assert.equal(await sql('select count(*) from private.s41_witness'), '0');
-await sql("update license_admin_sessions set expires_at=clock_timestamp()+interval '1 day'");
-// Use the materialization primitive invoked by the real scheduler. The
-// PR338 snapshot does not include scheduled notification infrastructure.
-await sql(
-  read('supabase/bootstrap/oss_bootstrap_license_period_schema.sql').split('\n').slice(0, 25).join('\n')
-);
-await sql(extractFunction(migration('20260916083608'), 'private.materialize_expired_license_to_free_v1'));
-await sql(
-  "insert into plans(id,code,name,max_devices,price,features,is_active) values (gen_random_uuid(),'free_trial','synthetic free',1,0,'{}',true);update plans set price=100 where code='pro_monthly'"
-);
-assert.equal(
-  await sql(`select private.materialize_expired_license_to_free_v1('${tenant}')->>'changed'`),
-  'false'
-);
+    async () => assert.equal(await sql(expireJob), '0')
+  );
+  assert.equal(jobClose.outcome, negative);
+  assert.equal(await sql(expireJob), '1');
+  assert.equal(
+    await sql("select stock||':'||committed_stock from pos_products where id='ecom-test-2-product'").then(
+      (x) => x.split(':').map(Number).join(':')
+    ),
+    '17:0'
+  );
+  console.log('ecommerce SKIP LOCKED and expired reservation');
 
-const demote = `update licenses set expires_at=clock_timestamp()-interval '60 days',is_lifetime=false where id='${tenant}';
+  const [pending, pendingKey] = await prepare();
+  const unchanged = await books();
+  // PR338 closes its synthetic staff device during entitlement tests.
+  // Reactivate that test identity in this disposable clone only.
+  await sql(`update license_devices set is_active=true,security_token='lab-device-token-b'
+   where device_fingerprint='lab-device-b';
+ update license_staff_sessions set revoked_at=null where id='00000000-0000-0000-0000-0000000000c1'`);
+  const foreignActor = "'lab-license-a','lab-device-b','lab-device-token-b','lab-staff-session'";
+  assert.equal(
+    await sql('select private.validate_pos_sync_context(' + foreignActor + ")->>'actor_type'"),
+    'staff'
+  );
+  for (const cmd of ['close', 'execute', 'read']) {
+    const other = await sql(call(cmd, pending, pendingKey).replace(auth, foreignActor));
+    assert.deepEqual(JSON.parse(other), { outcome: 'UNRESOLVED' });
+  }
+  assert.deepEqual(
+    JSON.parse(await sql(call('close', pending, pendingKey).replace('lab-license-a', 'lab-license-b'))),
+    { outcome: 'UNRESOLVED' }
+  );
+  assert.equal((await invoke('read', pending)).prepared, true);
+  console.log('authenticated foreign actor, station, device and non-enrolled license');
+  await assert.rejects(
+    sql(
+      "begin; update license_devices set is_active=false where device_fingerprint='lab-device-a'; " +
+        call('execute', pending, pendingKey)
+    ),
+    /DEVICE_NOT_ACTIVE/
+  );
+  assert.deepEqual(await invoke('close', pending, { ...pendingKey, confirmed: false }), {
+    outcome: 'UNRESOLVED'
+  });
+  assert.deepEqual(await invoke('prepare', pending, { ...body, operation: 'sale.credit' }), {
+    outcome: 'UNRESOLVED'
+  });
+  assert.deepEqual(await invoke('prepare', randomUUID(), { ...body, request: saved }), {
+    outcome: 'UNRESOLVED'
+  });
+  await assert.rejects(
+    sql("update private.s41_attempt set decision='PREPARED' where nonce='" + id + "'"),
+    /S41_TERMINAL_CONFLICT|S41_IMMUTABLE/
+  );
+  await assert.rejects(sql('truncate private.s41_cohort cascade'), /S41_IMMUTABLE/);
+
+  const lock = "select private.lock_financial_operation_v1('" + tenant + "','" + pendingKey.k + "')";
+  await assert.rejects(
+    sql('begin isolation level serializable; ' + call('execute', pending, pendingKey)),
+    /S41_INVALID_COMMAND/
+  );
+  await assert.rejects(
+    race(lock, "set lock_timeout='1200ms'; " + call('execute', pending, pendingKey), 'commit', async () =>
+      wait(1400)
+    ),
+    /lock timeout/
+  );
+  assert.equal((await invoke('read', pending)).outcome, 'UNRESOLVED');
+  const revoked = await race(
+    "select private.s41_switch('" + tenant + "',false)",
+    call('execute', pending, pendingKey)
+  );
+  assert.deepEqual(revoked, { outcome: 'UNRESOLVED' });
+  await gate(true);
+  await sql("update private.pos_fin01_qa_pilots_v2 set protocol=1 where license_id='" + tenant + "'");
+  assert.deepEqual(await invoke('close', pending, pendingKey), { outcome: 'UNRESOLVED' });
+  assert.deepEqual(await invoke('execute', pending, pendingKey), { outcome: 'UNRESOLVED' });
+  assert.deepEqual(await invoke('read', batchId), batchResult);
+  await sql(
+    "update private.pos_fin01_qa_pilots_v2 set protocol=2,generation=generation+1 where license_id='" +
+      tenant +
+      "'"
+  );
+  assert.deepEqual(await invoke('execute', pending, pendingKey), { outcome: 'UNRESOLVED' });
+  const [expired, expiryKey] = await prepare();
+  const [transition, transitionKey] = await prepare();
+  const shorten = `update license_admin_sessions set expires_at=clock_timestamp()+interval '3 seconds',last_used_at=clock_timestamp()`;
+  await sql(shorten);
+  await assert.rejects(
+    race(
+      "select private.lock_financial_operation_v1('" + tenant + "','" + expiryKey.k + "')",
+      call('execute', expired, expiryKey),
+      'commit',
+      async () =>
+        sql(
+          'select pg_sleep(greatest(0,extract(epoch from expires_at-clock_timestamp())+0.2)) from license_admin_sessions'
+        )
+    ),
+    /S41_EXPIRED/
+  );
+  assert.equal(await books(), unchanged);
+  console.log('timeout, disabled cohort, recovery only, protocol epoch, expired session');
+  assert.equal(await sql('select count(*) from private.s41_witness'), '0');
+  await sql("update license_admin_sessions set expires_at=clock_timestamp()+interval '1 day'");
+  // Use the materialization primitive invoked by the real scheduler. The
+  // PR338 snapshot does not include scheduled notification infrastructure.
+  await sql(
+    read('supabase/bootstrap/oss_bootstrap_license_period_schema.sql').split('\n').slice(0, 25).join('\n')
+  );
+  await sql(extractFunction(migration('20260916083608'), 'private.materialize_expired_license_to_free_v1'));
+  await sql(
+    "insert into plans(id,code,name,max_devices,price,features,is_active) values (gen_random_uuid(),'free_trial','synthetic free',1,0,'{}',true);update plans set price=100 where code='pro_monthly'"
+  );
+  assert.equal(
+    await sql(`select private.materialize_expired_license_to_free_v1('${tenant}')->>'changed'`),
+    'false'
+  );
+
+  const demote = `update licenses set expires_at=clock_timestamp()-interval '60 days',is_lifetime=false where id='${tenant}';
   select private.materialize_expired_license_to_free_v1('${tenant}')`;
-const denied = await race(demote, call('execute', transition, transitionKey), 'commit');
-assert.deepEqual(denied, { outcome: 'UNRESOLVED' });
-assert.equal(
-  await sql("select p.code from licenses l join plans p on p.id=l.plan_id where l.id='" + tenant + "'"),
-  'free_trial'
-);
-assert.equal(await books(), unchanged);
-console.log('license materialization fenced');
-console.log('S41 isolated assertions passed');
+  const denied = await race(demote, call('execute', transition, transitionKey), 'commit');
+  assert.deepEqual(denied, { outcome: 'UNRESOLVED' });
+  assert.equal(
+    await sql("select p.code from licenses l join plans p on p.id=l.plan_id where l.id='" + tenant + "'"),
+    'free_trial'
+  );
+  assert.equal(await books(), unchanged);
+  console.log('license materialization fenced');
+  console.log('S41 isolated assertions passed');
+}

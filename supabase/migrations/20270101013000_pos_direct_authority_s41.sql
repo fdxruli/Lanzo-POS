@@ -150,7 +150,8 @@ begin
         then raise exception 'S41_PROVENANCE_REQUIRED'; end if;
       end if;
       insert into private.s41_settlement(operation_id,license_id,sale_ref,internal_k)
-        select new.id,tenant,x#>>'{sale,id}',new.legacy_idempotency_key||
+        select new.id,tenant,x#>>'{sale,id}',
+          case when new.operation_type='sale.layaway_complete' then new.idempotency_key else new.legacy_idempotency_key end||
           case when new.operation_type='sale.split' then ':child:'||n else '' end
         from jsonb_array_elements(case when new.operation_type='sale.split' then new.canonical_request->'children'
           else jsonb_build_array(new.canonical_request) end) with ordinality t(x,n);

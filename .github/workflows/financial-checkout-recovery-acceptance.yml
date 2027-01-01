@@ -38,6 +38,7 @@ on:
       - 'scripts/supabase/sales-history-receipt-748-*'
       - 'scripts/supabase/loy-exclusions-catalog-01-*'
       - 'scripts/supabase/s41-*'
+      - 'supabase/tests/s41-layaway.sql'
       - 'supabase/migrations/20270101013000_pos_direct_authority_s41.sql'
       - 'scripts/supabase/loy-policy-closed-guard-01-*'
       - 'scripts/supabase/loy-budget-timezone-pin-01-*'

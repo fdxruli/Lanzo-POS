@@ -362,7 +362,7 @@ expected(signature,roles,body_hash,definer) as (values
 ), helpers(name,body_hash) as (values
   ('s41_admit','f147e415c990a52fbb699e9887588f68db4fa5a39771a5ac7aa08762348ce69e'),
   ('s41_command','23ea7a7a6a2808e8ff4f5c1f9cb08dca1a9121e0b789af5097b0c26e9af1f41a'),
-  ('s41_leaf','8eff0b651931f70f294b8865805ed4a7a2b611b26058e14b017d409807a929ff'),
+  ('s41_leaf','4119818718cfa660eaac677cd0d722edb3cfc014fa4491115dfd46f62a74bfc0'),
   ('s41_preserve','d974ca40adc505d39e3df9d9170fcdf943cc05cbd62a8b96e734c508478d9e72'),
   ('s41_switch','becbc00a7a0660793f9f4964a2ee2c3632f6d38b850850b50867c61a4e6e700c')
 ), expected_new_triggers(rel,name,flags,fn) as (
