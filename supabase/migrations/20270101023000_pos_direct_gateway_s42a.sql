@@ -1,0 +1,264 @@
+-- S4.2-A. No enrolment or provisioning here. Only trusted operators can
+-- attest a profile and review a fixed catalogue of ordinary retail SKUs.
+do $guard$
+begin
+  lock table private.s41_cohort in share mode;
+  if exists(select from public.licenses l full join private.s41_cohort c on c.license_id=l.id
+      where l.id is null or c.license_id is null or c.enrolled or c.enabled)
+     or exists(select from private.s41_attempt)
+     or exists(select from private.s41_witness) or exists(select from private.s41_settlement)
+     then raise exception 'S42_DARK_INSTALL_REQUIRED'; end if;
+end $guard$;
+
+create table private.s42_business (
+  license_id uuid primary key references private.s41_cohort(license_id),
+  profile_id uuid unique not null,
+  profile_digest bytea not null check (octet_length(profile_digest)=32),
+  review_id uuid unique not null,
+  reviewed_at timestamptz not null default clock_timestamp(),
+  valid_until timestamptz not null,
+  suspended boolean not null default true,
+  approved_products jsonb not null check (jsonb_typeof(approved_products)='object')
+);
+create table private.s42_origin (
+  attempt uuid primary key references private.s41_attempt(id),
+  review_id uuid not null,
+  profile_id uuid not null
+);
+alter table private.s42_business enable row level security;
+alter table private.s42_origin enable row level security;
+revoke all on private.s42_business,private.s42_origin from public,anon,authenticated,service_role;
+
+create function private.s42_sku_digest(p public.pos_products) returns text
+language sql stable set search_path='' as $$
+  select encode(sha256(convert_to(((to_jsonb(p)#-'{metadata,lastInventorySaleId}'#-'{metadata,lastInventoryMovementAt}')-array['stock','committed_stock','updated_at',
+    'created_at','server_version','low_stock_alert_status','active_stock_status','last_idempotency_key',
+    'updated_by_device_id','updated_by_staff_user_id'])::text,'UTF8')),'hex')
+$$;
+
+-- Validate by reconstructing the ONLY accepted input from locked catalogue
+-- rows. Equality also rejects extra fields, client aliases and JSON nulls.
+create function private.s42_cash(tenant uuid, approved jsonb, req jsonb)
+returns boolean language plpgsql set search_path='' as $$
+declare
+  item jsonb; product public.pos_products; qty numeric; line numeric;
+  total numeric:=0; tender numeric; seen text[]:='{}';
+begin
+  if jsonb_typeof(req->'items') is distinct from 'array'
+     or jsonb_array_length(req->'items') not between 1 and 100
+     or jsonb_typeof(req->'cash_session_id') is distinct from 'string'
+     or length(req->>'cash_session_id') not between 1 and 160 then return false; end if;
+  for item in select value from jsonb_array_elements(req->'items') order by value->>'product_id' loop
+    select * into product from public.pos_products p
+      where p.license_id=tenant and p.id=item->>'product_id' for update;
+    if not found or product.id=any(seen) or product.deleted_at is not null
+       or product.track_stock is not true or product.is_active is not true
+       or product.product_type is distinct from 'sellable' or product.sale_type is distinct from 'unit'
+       or product.requires_prescription is not false or product.prescription_type is distinct from 'otc'
+       or product.expiration_mode is distinct from 'NONE' or product.batch_management is not null
+       or product.recipe is not null or product.modifiers is not null
+       or product.bulk_data is not null or product.wholesale_tiers is not null
+       or product.price<=0 or product.price<>round(product.price,2)
+       or (approved->>product.id) is distinct from private.s42_sku_digest(product)
+       or exists(select from public.pos_product_batches b where b.license_id=tenant and b.product_id=product.id)
+       then return false; end if;
+    seen:=array_append(seen,product.id);
+    qty:=(item->>'quantity')::numeric;
+    if qty is null or qty<>trunc(qty) or qty not between 1 and 9999 then return false; end if;
+    line:=qty*product.price;
+    if item is distinct from jsonb_build_object('product_id',product.id,'product_name',product.name,
+       'quantity',qty,'unit_price',product.price,'line_total',line,'line_subtotal',line)
+       then return false; end if;
+    total:=total+line;
+  end loop;
+  tender:=(req#>>'{payments,0,received_amount}')::numeric;
+  if tender is null or tender<total or tender>99999999.99 or tender<>round(tender,2) then return false; end if;
+  return req=jsonb_build_object('cash_session_id',req->>'cash_session_id','items',req->'items',
+    'sale',jsonb_build_object('subtotal',total,'total',total,'amount_paid',total,'balance_due',0,
+      'change_amount',tender-total,'payment_method','cash','currency','MXN',
+      'metadata',jsonb_build_object('cloudInventoryEffects',true)),
+    'payments',jsonb_build_array(jsonb_build_object('method','cash','amount',total,
+      'received_amount',tender,'change_amount',tender-total)));
+end $$;
+
+revoke all on function private.s42_cash(uuid,jsonb,jsonb),private.s42_sku_digest(public.pos_products)
+  from public,anon,authenticated,service_role;
+
+create function private.s42_identity(a private.s41_attempt) returns jsonb
+language sql stable set search_path='' as $$
+  select jsonb_build_object('order_id',a.order_id,'nonce',a.nonce,'attempt',a.id,'root',a.root,
+    'generation',a.generation,'predecessor',a.predecessor,'k',a.k,'h',a.h,'alias','s41:'||a.id)
+$$;
+revoke all on function private.s42_identity(private.s41_attempt) from public,anon,authenticated,service_role;
+
+create function public.pos_direct_v1(p_license_key text,p_device_fingerprint text,p_security_token text,
+  p_staff_session_token text,p_version integer,p_action text,p_body jsonb)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare
+  unavailable constant jsonb:='{"mode":"UNAVAILABLE","outcome":"UNRESOLVED"}';
+  mode text; ctx jsonb; tenant uuid; dev uuid; v_actor text; station text; shift_id text;
+  cohort private.s41_cohort; review private.s42_business; profile public.business_profiles;
+  current_attempt private.s41_attempt; parent private.s41_attempt;
+  command text; v_nonce uuid; req jsonb; payload jsonb; answer jsonb; page jsonb;
+  cursor_id uuid; tx_identity jsonb; eligible boolean;
+begin
+  if current_setting('transaction_isolation')<>'read committed'
+    or p_action is null or p_action not in ('capability','prepare','read','execute','close','prepare_successor','pending')
+    or jsonb_typeof(p_body) is distinct from 'object' or octet_length(p_body::text)>65536
+    or nullif(btrim(p_staff_session_token),'') is null then return unavailable; end if;
+  select id into tenant from public.licenses where license_key=p_license_key;
+  if tenant is null then return unavailable; end if;
+  perform pg_advisory_xact_lock_shared(hashtextextended('fin01_qa_protocol:'||tenant::text,0));
+  perform pg_advisory_xact_lock_shared(hashtextextended('s41:'||tenant::text,41));
+  select * into strict cohort from private.s41_cohort where license_id=tenant for share;
+  perform 1 from public.licenses l join public.plans p on p.id=l.plan_id
+    where l.id=tenant and l.license_key=p_license_key for share;
+  if not found then return unavailable; end if;
+  select id into strict dev from public.license_devices where license_id=tenant
+    and device_fingerprint=p_device_fingerprint for share;
+  ctx:=private.validate_pos_sync_context(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token);
+  v_actor:=ctx->>'actor_key';
+  if v_actor is null or ctx->>'actor_session_id' is null or ctx->>'actor_type' not in ('admin','staff')
+     or ctx->>'device_id' is distinct from dev::text or ctx->>'license_id' is distinct from tenant::text
+     then return unavailable; end if;
+  perform private.assert_pos_permission(ctx,'pos');
+  if p_version is distinct from 1 then return '{"mode":"UPDATE_REQUIRED"}'; end if;
+  if p_action='capability' and p_body<>'{}'::jsonb then return unavailable; end if;
+  if not cohort.enrolled then
+    if p_action='capability' then return '{"version":1,"mode":"NOT_ENROLLED"}'; end if;
+    return unavailable;
+  end if;
+
+  if ctx->>'actor_type'='admin' then
+    perform 1 from public.license_admin_users where id=(ctx->>'actor_id')::uuid for share;
+  else
+    perform 1 from public.license_staff_users where id=(ctx->>'actor_id')::uuid for share;
+  end if;
+  if not found then return unavailable; end if;
+  select * into strict review from private.s42_business where license_id=tenant for share;
+  select * into strict profile from public.business_profiles where license_id=tenant for share;
+  if profile.id is distinct from review.profile_id or review.profile_digest is distinct from
+     sha256(convert_to(jsonb_build_array(profile.id,profile.license_id,profile.business_name,
+       profile.business_type,profile.user_id)::text,'UTF8')) then return unavailable; end if;
+
+  -- Recovery must not depend on the old shift or a live issuance pilot.
+  eligible:=cohort.enabled and not review.suspended and review.reviewed_at<=clock_timestamp()
+    and review.valid_until>clock_timestamp() and review.approved_products<>'{}'::jsonb
+    and ctx->>'plan_code'<>'free_trial' and private.cloud_pos_sync_enabled(ctx->'features','{}');
+  if eligible and p_action in ('capability','prepare','prepare_successor','execute') then
+    perform 1 from private.pos_fin01_qa_pilots_v2 where license_id=tenant and protocol=2 for share;
+    eligible:=found;
+    if eligible then
+      perform 1 from public.pos_cash_station_bindings where license_id=tenant and device_id=dev and status='active' for share;
+      eligible:=found;
+    end if;
+    if eligible then
+      station:=private.resolve_financial_cash_station_v1(tenant,dev);
+      perform 1 from public.pos_cash_stations where license_id=tenant and id=station for share;
+      if not found then return unavailable; end if;
+      select case when count(*)=1 then min(q.id) end into shift_id from (
+        select s.id from public.pos_cash_sessions s where s.license_id=tenant
+        and s.cash_station_id=station and s.status='open' and s.deleted_at is null
+        order by s.id limit 2 for share
+      ) q;
+      eligible:=shift_id is not null;
+    end if;
+  end if;
+  ctx:=private.validate_pos_sync_context(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token);
+  perform private.assert_pos_permission(ctx,'pos');
+  if (ctx->>'actor_key',ctx->>'device_id',ctx->>'license_id') is distinct from
+     (v_actor,dev::text,tenant::text) then return unavailable; end if;
+  mode:=case when eligible and review.valid_until>clock_timestamp() then 'ENABLED' else 'RECOVERY_ONLY' end;
+  if p_action='capability' then
+    return jsonb_build_object('mode',mode,'version',1,'cash_inventory_only',true);
+  end if;
+  if p_action='pending' then
+    if p_body ? 'after' then
+      cursor_id:=(p_body->>'after')::uuid;
+      if cursor_id is null or p_body<>jsonb_build_object('after',cursor_id) then return unavailable; end if;
+    elsif p_body<>'{}'::jsonb then return unavailable; end if;
+    select coalesce(jsonb_agg(x.identity order by x.id),'[]') into page from (
+      select a.id,private.s42_identity(a) as identity from private.s41_attempt a
+        join private.s42_origin o on o.attempt=a.id and o.profile_id=profile.id
+        where a.license_id=tenant and a.actor=v_actor and a.device=dev and a.decision='PREPARED'
+          and (cursor_id is null or a.id>cursor_id) order by a.id limit 20
+    ) x;
+    return jsonb_build_object('pending',page,'after',case when jsonb_array_length(page)=20
+      then page#>>'{19,attempt}' end);
+  end if;
+  if p_action not in ('read','close') and mode<>'ENABLED' then return unavailable; end if;
+  command:=p_action;
+  if p_action in ('prepare','prepare_successor') then
+    v_nonce:=(p_body->>'nonce')::uuid;
+    req:=p_body->'request';
+    if v_nonce is null or p_body->>'order_id' is null or (p_body->>'order_id')::uuid::text<>p_body->>'order_id'
+       or req->>'cash_session_id' is distinct from shift_id
+       or private.s42_cash(tenant,review.approved_products,req) is not true then return unavailable; end if;
+    payload:=jsonb_build_object('order_id',p_body->>'order_id','operation','sale.cashier_inventory','request',req);
+    if p_action='prepare_successor' then
+      select a.* into strict parent from private.s41_attempt a join private.s42_origin o on o.attempt=a.id
+        where a.id=(p_body#>>'{previous,attempt}')::uuid and a.license_id=tenant and a.actor=v_actor
+        and a.device=dev and o.profile_id=profile.id and a.decision='DEFINITIVELY_NOT_EXECUTED';
+      -- The first pilot may change shift, never the goods or amounts.
+      if (parent.request#-'{sale,id}'#-'{payments,0,id}')-array['cash_session_id','items']
+           is distinct from req-array['cash_session_id','items']
+         or (select jsonb_agg(x-'id' order by n) from jsonb_array_elements(parent.request->'items')
+             with ordinality t(x,n)) is distinct from req->'items'
+         or p_body is distinct from jsonb_build_object('nonce',v_nonce,'order_id',parent.order_id,
+         'request',req,'previous',private.s42_identity(parent),'confirm','prepare_successor')
+         then return unavailable; end if;
+      payload:=payload||jsonb_build_object('predecessor',parent.id,'generation',parent.generation+1,'confirmed',true);
+      command:='prepare';
+    elsif p_body is distinct from jsonb_build_object('nonce',v_nonce,'order_id',p_body->>'order_id','request',req)
+      then return unavailable; end if;
+  else
+    if p_action='read' and p_body ? 'nonce' then
+      v_nonce:=(p_body->>'nonce')::uuid;
+      if v_nonce is null or p_body<>jsonb_build_object('nonce',v_nonce) then return unavailable; end if;
+    else
+      v_nonce:=(p_body#>>'{identity,nonce}')::uuid;
+    end if;
+    select a.* into strict current_attempt from private.s41_attempt a join private.s42_origin o on o.attempt=a.id
+      where a.license_id=tenant and a.actor=v_actor and a.device=dev and a.nonce=v_nonce and o.profile_id=profile.id
+      and (p_action<>'execute' or o.review_id=review.review_id);
+    tx_identity:=private.s42_identity(current_attempt);
+    payload:=tx_identity-array['alias','predecessor'];
+    if p_action='read' then
+      if not (p_body ? 'nonce') and p_body<>jsonb_build_object('identity',tx_identity) then return unavailable; end if;
+    else
+      if p_body is distinct from jsonb_build_object('identity',tx_identity,'confirm',p_action) then return unavailable; end if;
+      payload:=payload||'{"confirmed":true}'::jsonb;
+    end if;
+    if p_action='execute' then
+      if current_attempt.shift is distinct from shift_id or current_attempt.station is distinct from station
+        or current_attempt.actor_session::text is distinct from ctx->>'actor_session_id' then return unavailable; end if;
+      req:=current_attempt.request#-'{sale,id}';
+      req:=jsonb_set(req,'{items}',(select jsonb_agg(x-'id' order by n)
+        from jsonb_array_elements(req->'items') with ordinality t(x,n)))#-'{payments,0,id}';
+      if private.s42_cash(tenant,review.approved_products,req) is not true then return unavailable; end if;
+    end if;
+  end if;
+
+  answer:=private.s41_command(p_license_key,p_device_fingerprint,p_security_token,p_staff_session_token,
+    command,v_nonce,payload);
+  if answer->>'attempt' is null then return unavailable; end if;
+  select * into strict current_attempt from private.s41_attempt a where a.id=(answer->>'attempt')::uuid
+    and a.license_id=tenant and a.actor=v_actor and a.device=dev and a.operation='sale.cashier_inventory';
+  if command='prepare' and current_attempt.prepared_xid=pg_current_xact_id() then
+    insert into private.s42_origin values(current_attempt.id,review.review_id,profile.id)
+      on conflict(attempt) do nothing;
+  end if;
+  if not exists(select from private.s42_origin where attempt=current_attempt.id and profile_id=profile.id)
+    or (command in ('execute','prepare') and review.valid_until<=clock_timestamp())
+    then raise exception 'S42_STALE'; end if;
+  return jsonb_build_object('identity',private.s42_identity(current_attempt),'outcome',answer->'outcome',
+    'prepared',answer->'prepared','total',current_attempt.request#>'{sale,total}',
+    'received',current_attempt.request#>'{payments,0,received_amount}','shift',current_attempt.shift)
+    ||case when answer ? 'receipt' then jsonb_build_object('receipt',answer->'receipt') else '{}'::jsonb end;
+exception when others then
+  -- Roll back the entire invocation, including any delegated writes.
+  return unavailable;
+end $$;
+revoke all on function public.pos_direct_v1(text,text,text,text,integer,text,jsonb)
+  from public,anon,authenticated,service_role;
+grant execute on function public.pos_direct_v1(text,text,text,text,integer,text,jsonb) to anon,authenticated;
