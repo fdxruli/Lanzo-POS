@@ -168,14 +168,19 @@ const body = {
     payments: [{ method: 'cash', amount: 100, received_amount: 100, change_amount: 0 }]
   }
 };
-const call = (cmd, id, payload = {}) =>
-  'select private.s41_command(' + auth + ",'" + cmd + "','" + id + "','" + JSON.stringify(payload) + "')";
+const sqlAuth = (authValue, cmd, id, payload = {}) => {
+  const nonce = id === null ? 'null' : "'" + id + "'";
+  return 'select private.s41_command(' + authValue + ",'" + cmd + "'," + nonce + ",'" + JSON.stringify(payload) + "'::jsonb)";
+};
+const call = (cmd, id, payload = {}) => sqlAuth(auth, cmd, id, payload);
+const invokeWith = async (authValue, cmd, id, payload = {}) => JSON.parse(await sql(sqlAuth(authValue, cmd, id, payload)));
 const invoke = async (...params) => JSON.parse(await sql(call(...params)));
-const identity = ({ attempt, k, h }) => ({ attempt, k, h, confirmed: true });
+const identity = ({ attempt, k, h, order_id }) => ({ attempt, k, h, order_id, confirmed: true });
 const prepare = async (id = randomUUID(), data = body) => {
-  const result = await invoke('prepare', id, data);
+  const payload = { ...data, order_id: data.order_id || randomUUID() };
+  const result = await invoke('prepare', id, payload);
   assert.equal(result.prepared, true);
-  assert.deepEqual(await invoke('prepare', id, data), result);
+  assert.deepEqual(await invoke('prepare', id, payload), result);
   return [id, identity(result)];
 };
 const tables = [
@@ -222,8 +227,169 @@ try {
 
 async function exerciseAuthority() {
   await sql('grant insert,update,delete,truncate,trigger on all tables in schema public to service_role');
+  const zeroCohortRequest = {
+    cash_session_id: 'loy-cash-a',
+    sale: { id: 'r1-zero-cash', subtotal: 100, total: 100, payment_method: 'cash', amount_paid: 100,
+      balance_due: 0, change_amount: 0, metadata: { cloudInventoryEffects: true } },
+    items: [{ id: 'r1-zero-cash-i1', product_id: 'loy-tender-product', product_name: 'Restaurant ecommerce retail',
+      quantity: 1, unit_price: 100, line_total: 100, line_subtotal: 100 }],
+    payments: [{ id: 'r1-zero-cash-p1', method: 'cash', amount: 100, received_amount: 100, change_amount: 0 }]
+  };
+  const zeroJson = JSON.stringify(zeroCohortRequest).replaceAll("'", "''");
+  const zeroContract = JSON.stringify({ contract_version: 2, capabilities: [
+    'historical_credit_preservation_v1','customer_projection_safe_apply_v1','financial_operation_result_v1','loyalty_wallet_v1'
+  ] }).replaceAll("'", "''");
+  const baseDatabase = 's41_zero_cohort_base';
+  const binDirectory = PSQL_BIN.slice(0, PSQL_BIN.lastIndexOf('/') + 1);
+  await promisify(execFile)(binDirectory + 'dropdb', ['--if-exists', baseDatabase], { timeout: 30000 });
+  await promisify(execFile)(binDirectory + 'createdb', ['-T', PGDATABASE, baseDatabase], { timeout: 30000 });
+  const sqlIn = async (database, statement) => {
+    const databaseArgs = [...args];
+    databaseArgs[databaseArgs.indexOf('-d') + 1] = database;
+    return (await promisify(execFile)(PSQL_BIN, [...databaseArgs, '-c', statement], { timeout: 30000 })).stdout.trim();
+  };
+  const errorCodeIn = async (database, statement) => {
+    try {
+      await sqlIn(database, statement);
+      return 'OK';
+    } catch (error) {
+      return error.stderr?.match(/ERROR:\s+([A-Z0-9_]+)/)?.[1] || error.message;
+    }
+  };
+  const compatibilitySnapshot = (database, saleId = 'r1-zero-cash') => sqlIn(database, `select jsonb_build_object(
+    'sale',(select jsonb_build_object('id',id,'total',total,'amount_paid',amount_paid,'balance_due',balance_due,
+      'folio',folio,'folio_sequence',folio_sequence,'payment_status',payment_status,
+      'cash_effect_status',cash_effect_status,'inventory_effect_status',inventory_effect_status)
+      from pos_sales where id='${saleId}'),
+    'items',(select coalesce(jsonb_agg(jsonb_build_object('sale_id',sale_id,'product_id',product_id,
+      'quantity',quantity,'unit_price',unit_price,'line_total',line_total) order by product_id),'[]'::jsonb)
+      from pos_sale_items where sale_id='${saleId}'),
+    'payments',(select coalesce(jsonb_agg(jsonb_build_object('sale_id',sale_id,'method',method,'amount',amount,
+      'received_amount',received_amount,'change_amount',change_amount) order by method),'[]'::jsonb)
+      from pos_sale_payments where sale_id='${saleId}'),
+    'cash',(select jsonb_build_object('count',count(*),'amount',coalesce(sum(amount),0))
+      from pos_cash_movements where sale_id='${saleId}'),
+    'inventory',(select coalesce(jsonb_agg(jsonb_build_object('product_id',product_id,'batch_id',batch_id,
+      'movement_type',movement_type,'quantity',quantity,'previous_stock',previous_stock,'new_stock',new_stock)
+      order by product_id),'[]'::jsonb) from pos_inventory_movements where sale_id='${saleId}'),
+    'credit',(select jsonb_build_object('count',count(*),'amount',coalesce(sum(amount),0))
+      from pos_customer_ledger where sale_id='${saleId}'),
+    'wallet',(select jsonb_build_object('count',count(*),'amount',coalesce(sum(amount),0))
+      from private.pos_loyalty_entries where source_sale_id='${saleId}'),
+    'idempotency',(select count(*) from pos_idempotency_keys where entity_id='${saleId}'),
+    'stock',(select stock from pos_products where id='loy-tender-product'),
+    'folios',(select coalesce(jsonb_agg(jsonb_build_object('sequence_name',sequence_name,'current_value',current_value)
+      order by sequence_name),'[]'::jsonb) from pos_folio_sequences where license_id='${tenant}')
+  )::text`);
+  const zeroHash = await sql(`select private.financial_operation_hash('sale.cashier_inventory',
+    private.canonical_financial_request_v1('sale.cashier_inventory','${zeroJson}'::jsonb),
+    'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`);
+  const rrRequest = structuredClone(zeroCohortRequest);
+  rrRequest.sale.id = 'r1-zero-rr';
+  rrRequest.items[0].id = 'r1-zero-rr-i1';
+  rrRequest.payments[0].id = 'r1-zero-rr-p1';
+  const rrJson = JSON.stringify(rrRequest).replaceAll("'", "''");
+  const rrHash = await sql(`select private.financial_operation_hash('sale.cashier_inventory',
+    private.canonical_financial_request_v1('sale.cashier_inventory','${rrJson}'::jsonb),
+    'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`);
+  const zeroCohortSale = `select public.pos_execute_financial_operation_v2(${auth},'r1-zero-cash-k',
+    '${zeroHash}','sale.cashier_inventory','${zeroJson}'::jsonb,'${zeroContract}'::jsonb)#>>'{payload,success}'`;
+  const repeatableReadSale = `select public.pos_execute_financial_operation_v2(${auth},'r1-zero-rr-k',
+    '${rrHash}','sale.cashier_inventory','${rrJson}'::jsonb,'${zeroContract}'::jsonb)#>>'{payload,success}'`;
+  const baseZeroStart = process.hrtime.bigint();
+  const baseZeroOutcome = await sqlIn(baseDatabase, 'set role service_role; ' + zeroCohortSale);
+  const baseZeroElapsedMs = Number(process.hrtime.bigint() - baseZeroStart) / 1e6;
+  assert.equal(baseZeroOutcome, 'true');
+  const baseCompatibility = await compatibilitySnapshot(baseDatabase);
+  assert.equal(await sqlIn(baseDatabase,
+    'begin isolation level repeatable read; set role service_role; ' + repeatableReadSale + '; commit'), 'true');
+  const baseRepeatableRead = await compatibilitySnapshot(baseDatabase, 'r1-zero-rr');
+  assert.equal(await sqlIn(baseDatabase,
+    "select has_table_privilege('service_role','public.pos_sales','INSERT,UPDATE,DELETE')"), 't');
+  const zeroLegacySale = structuredClone(zeroCohortRequest);
+  zeroLegacySale.sale.id = 'r1-zero-legacy';
+  zeroLegacySale.items[0].id = 'r1-zero-legacy-i1';
+  zeroLegacySale.items[0].product_name = 'Ecommerce restaurant reference';
+  zeroLegacySale.payments[0].id = 'r1-zero-legacy-p1';
+  const zeroLegacySql = `set role service_role; select public.pos_create_cloud_sale_cashier_inventory(
+    ${auth},'${JSON.stringify(zeroLegacySale.sale).replaceAll("'", "''")}'::jsonb,
+    '${JSON.stringify(zeroLegacySale.items).replaceAll("'", "''")}'::jsonb,
+    '${JSON.stringify(zeroLegacySale.payments).replaceAll("'", "''")}'::jsonb,
+    'loy-cash-a','r1-zero-legacy-k')->>'success'`;
+  const baseLegacyOutcome = await errorCodeIn(baseDatabase, zeroLegacySql);
+  assert.equal(baseLegacyOutcome, 'CLOUD_CLIENT_UPDATE_REQUIRED');
   await run('-1', '-f', 'supabase/migrations/20270101013000_pos_direct_authority_s41.sql');
-  assert.deepEqual(await invoke('prepare', randomUUID(), body), { outcome: 'UNRESOLVED' });
+  assert.deepEqual(await invoke('prepare', randomUUID(), { ...body, order_id: randomUUID() }), { outcome: 'UNRESOLVED' });
+  assert.equal(await sql("select enrolled || ':' || enabled from private.s41_cohort where license_id='" + tenant + "'"), 'false:false');
+  const candidateZeroStart = process.hrtime.bigint();
+  const candidateZeroOutcome = await sql('set role service_role; ' + zeroCohortSale);
+  const candidateZeroElapsedMs = Number(process.hrtime.bigint() - candidateZeroStart) / 1e6;
+  assert.equal(candidateZeroOutcome, 'true');
+  assert.equal(await compatibilitySnapshot(PGDATABASE), baseCompatibility);
+  assert.equal(await sql("select count(*) from pos_sales where id='r1-zero-cash'"), '1');
+  assert.equal(await sql("select count(*) from private.s41_attempt where order_id='00000000-0000-0000-0000-000000000099'"), '0');
+  assert.equal(await errorCodeIn(PGDATABASE, zeroLegacySql), baseLegacyOutcome);
+  assert.equal(await sql('begin isolation level repeatable read; set role service_role; ' + repeatableReadSale + '; commit'), 'true');
+  assert.equal(await compatibilitySnapshot(PGDATABASE, 'r1-zero-rr'), baseRepeatableRead);
+  const zeroOperationCall = async (operation, saleId, request) => {
+    const requestJson = JSON.stringify(request).replaceAll("'", "''");
+    const requestHash = await sql(`select private.financial_operation_hash('${operation}',
+      private.canonical_financial_request_v1('${operation}','${requestJson}'::jsonb),
+      'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`);
+    return `select public.pos_execute_financial_operation_v2(${auth},'${saleId}-k','${requestHash}',
+      '${operation}','${requestJson}'::jsonb,'${zeroContract}'::jsonb)#>>'{payload,success}'`;
+  };
+  const zeroCredit = {
+    cash_session_id: 'loy-cash-a',
+    customer_id: 'refund-customer',
+    sale: { id: 'r1-zero-credit', customer_id: 'refund-customer', subtotal: 100, total: 100,
+      payment_method: 'credit', amount_paid: 0, balance_due: 100, change_amount: 0, currency: 'MXN' },
+    items: [{ id: 'r1-zero-credit-i1', product_id: 'loy-tender-product', product_name: 'Synthetic credit item',
+      quantity: 1, unit_price: 100, line_total: 100, line_subtotal: 100 }],
+    payments: []
+  };
+  const zeroFund = {
+    cash_session_id: 'loy-cash-a',
+    customer_id: 'loy-wallet-tenders',
+    sale: { id: 'r1-zero-fund', customer_id: 'loy-wallet-tenders', subtotal: 1000, total: 1000,
+      payment_method: 'cash', amount_paid: 1000, balance_due: 0, change_amount: 0, currency: 'MXN',
+      metadata: { cloudInventoryEffects: true } },
+    items: [{ id: 'r1-zero-fund-i1', product_id: 'loy-wallet-product', product_name: 'Synthetic wallet fund',
+      quantity: 1, unit_price: 1000, line_total: 1000, line_subtotal: 1000 }],
+    payments: [{ id: 'r1-zero-fund-p1', method: 'cash', amount: 1000, received_amount: 1000, change_amount: 0 }]
+  };
+  const zeroCreditCall = await zeroOperationCall('sale.credit', 'r1-zero-credit', zeroCredit);
+  const zeroFundCall = await zeroOperationCall('sale.cashier_inventory', 'r1-zero-fund', zeroFund);
+  const zeroSequenceSnapshot = `select jsonb_build_object(
+    'credit_sale',(select jsonb_build_object('id',id,'total',total,'folio',folio,'payment_status',payment_status)
+      from pos_sales where id='r1-zero-credit'),
+    'credit_ledger',(select jsonb_build_object('count',count(*),'amount',coalesce(sum(amount),0))
+      from pos_customer_ledger where sale_id='r1-zero-credit'),
+    'fund_sale',(select jsonb_build_object('id',id,'total',total,'folio',folio,'payment_status',payment_status)
+      from pos_sales where id='r1-zero-fund'),
+    'fund_cash',(select jsonb_build_object('count',count(*),'amount',coalesce(sum(amount),0))
+      from pos_cash_movements where sale_id='r1-zero-fund'),
+    'fund_inventory',(select jsonb_build_object('count',count(*),'quantity',coalesce(sum(quantity),0))
+      from pos_inventory_movements where sale_id='r1-zero-fund'),
+    'wallet_entries',(select jsonb_agg(jsonb_build_array(event_type,amount,source_sale_id,operation_key)
+      order by operation_key) from private.pos_loyalty_entries
+      where source_sale_id='r1-zero-fund'),
+    'stocks',(select jsonb_agg(jsonb_build_array(id,stock) order by id) from pos_products
+      where id in ('loy-tender-product','loy-wallet-product')),
+    'folios',(select jsonb_agg(jsonb_build_array(sequence_name,current_value) order by sequence_name)
+      from pos_folio_sequences where license_id='${tenant}')
+  )::text`;
+  const zeroSequence = `begin; set role service_role; ${zeroCreditCall}; ${zeroFundCall};
+    reset role; ${zeroSequenceSnapshot}; rollback`;
+  const baseZeroSequence = await sqlIn(baseDatabase, zeroSequence);
+  const candidateZeroSequence = await sqlIn(PGDATABASE, zeroSequence);
+  assert.deepEqual(baseZeroSequence.split('\n').slice(0, 2), ['true', 'true']);
+  assert.equal(candidateZeroSequence, baseZeroSequence);
+  console.log('BASE/CANDIDATE zero-cohort credit and wallet funding, Caja, inventory, folio and ledger deltas match');
+  await assert.rejects(sql("set role service_role; delete from pos_sales where id='r1-zero-cash'"), /permission denied/);
+  assert.equal(await sql("select has_table_privilege('service_role','public.pos_sales','INSERT,UPDATE,DELETE')"), 'f');
+  console.log(`BASE/CANDIDATE zero-cohort sale elapsed ${baseZeroElapsedMs.toFixed(2)}ms / ${candidateZeroElapsedMs.toFixed(2)}ms`);
+  console.log('BASE/CANDIDATE zero-cohort v2 books match under READ COMMITTED and REPEATABLE READ; legacy error unchanged; service DML revoked');
   const aActor = 'admin:00000000-0000-0000-0000-0000000000aa';
   const saleEvent = (id, device = 'device-a', actor = aActor) => ({
     version: 2,
@@ -265,16 +431,53 @@ async function exerciseAuthority() {
     sql(
       `set role authenticated;select public.pos_replicate_local_sale_v2(${auth},'${JSON.stringify(syncContract)}','${JSON.stringify(event)}')->>'success'`
     );
+  const zeroShadow = saleEvent('r1-zero-shadow', 'lab-device-a');
+  zeroShadow.items[0].product_id = 'loy-tender-product';
+  const zeroShadowSql = `set role authenticated; select public.pos_replicate_local_sale_v2(${auth},
+    '${JSON.stringify(syncContract)}','${JSON.stringify(zeroShadow)}')->>'success'`;
+  assert.equal(await sqlIn(baseDatabase, zeroShadowSql), 'true');
+  const baseShadowBooks = await compatibilitySnapshot(baseDatabase, zeroShadow.sale_id);
+  assert.equal(await sql(zeroShadowSql), 'true');
+  assert.equal(await compatibilitySnapshot(PGDATABASE, zeroShadow.sale_id), baseShadowBooks);
+  console.log('BASE/CANDIDATE zero-cohort Shadow result and books match');
   assert.equal(await replicate(shadow), 'true');
   const synced = await books();
   await gate(true);
+  const malformedIdentities = [
+    (value) => { value.request.sale.id = 's41:client-owned-sale'; },
+    (value) => { value.request.items[0].id = 's41:client-owned-item'; },
+    (value) => { value.request.payments[0].id = 's41:client-owned-payment'; },
+    (value) => { value.request.local_sale_id = 's41:client-owned-alias'; },
+    (value) => { value.request.sale.cloud_sale_id = 's41:client-owned-cloud-alias'; }
+  ];
+  for (const mutate of malformedIdentities) {
+    const request = structuredClone(body);
+    request.order_id = randomUUID();
+    mutate(request);
+    assert.equal((await invoke('prepare', randomUUID(), request)).outcome, 'UNRESOLVED');
+  }
+  const forgedWrite = structuredClone(zeroCohortRequest);
+  forgedWrite.sale.id = 's41:client-owned-sale';
+  const forgedWriteJson = JSON.stringify(forgedWrite).replaceAll("'", "''");
+  const forgedWriteHash = await sql(`select private.financial_operation_hash('sale.cashier_inventory',
+    private.canonical_financial_request_v1('sale.cashier_inventory','${forgedWriteJson}'::jsonb),
+    'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`);
+  await assert.rejects(sql(`select public.pos_execute_financial_operation_v2(${auth},'r1-forged-alias',
+    '${forgedWriteHash}','sale.cashier_inventory','${forgedWriteJson}'::jsonb,'${zeroContract}'::jsonb)`),
+    /S41_PROVENANCE_REQUIRED/);
+  const descriptivePayload = structuredClone(body);
+  descriptivePayload.request.items[0].product_name = 'restaurant ecommerce layaway s41: order_id sale_id';
+  descriptivePayload.request.payments[0].reference = 'restaurant ecommerce order_id sale_id';
+  const [descriptiveNonce, descriptiveIdentity] = await prepare(randomUUID(), descriptivePayload);
+  assert.equal((await invoke('execute', descriptiveNonce, descriptiveIdentity)).outcome, 'EXECUTED');
+  const afterDescriptiveSale = await books();
   assert.equal(await replicate(shadow), 'true');
-  assert.equal(await books(), synced);
+  assert.equal(await books(), afterDescriptiveSale);
   await assert.rejects(
     replicate(saleEvent('unbound-after-cutover', 'lab-device-a')),
     /S41_PROVENANCE_REQUIRED/
   );
-  console.log('pre-cutover Shadow and verified replay');
+  console.log('pre-cutover Shadow and verified replay; structured aliases rejected and prose preserved');
   await run('-f', 'supabase/tests/s41-layaway.sql');
   console.log('independent layaway completion and replay');
 
@@ -390,7 +593,9 @@ async function exerciseAuthority() {
       );
       assert.equal(
         await sql(
-          `select public.pos_loyalty_save_program_policy_v1(${auth},1,'{"monthly_budget":1000,"minimum_available_balance":10,"issuance_enabled":true,"redemption_enabled":true}')->>'success'`
+          `select public.pos_loyalty_save_program_policy_v1(${auth},${await sql(`select current_policy_version from private.pos_loyalty_programs
+              where license_id='${tenant}' and program_key='pharmacy.wallet'`)},
+            '{"monthly_budget":1000,"minimum_available_balance":10,"issuance_enabled":true,"redemption_enabled":true}'::jsonb)->>'success'`
         ),
         'true'
       );
@@ -529,10 +734,14 @@ async function exerciseAuthority() {
   }
   const [id, key] = await prepare();
   await invoke('close', id, key);
-  const next = { ...body, predecessor: key.attempt, confirmed: true };
-  assert.deepEqual(await race(call('prepare', randomUUID(), next), call('prepare', randomUUID(), next)), {
-    outcome: 'UNRESOLVED'
-  });
+  const next = { ...body, order_id: key.order_id, predecessor: key.attempt, confirmed: true };
+  const successorRace = await race(
+    call('prepare', randomUUID(), next),
+    call('prepare', randomUUID(), next)
+  );
+  assert.equal(successorRace.outcome, 'UNRESOLVED');
+  assert.equal(successorRace.prepared, true);
+  assert.equal(successorRace.generation, 2);
   assert.equal(
     await sql("select count(*) from private.s41_attempt where predecessor='" + key.attempt + "'"),
     '1'
@@ -541,6 +750,19 @@ async function exerciseAuthority() {
     sql('begin isolation level repeatable read; ' + call('execute', id, key)),
     /S41_INVALID_COMMAND/
   );
+
+  // A durable order id recovers the same root after the nonce response is lost.
+  const lostNonceOrder = randomUUID();
+  const [lostNonce, lostIdentity] = await prepare(randomUUID(), { ...body, order_id: lostNonceOrder });
+  const sameRoot = await invoke('prepare', randomUUID(), { ...body, order_id: lostNonceOrder });
+  assert.equal(sameRoot.attempt, lostIdentity.attempt);
+  assert.equal(sameRoot.root, lostIdentity.attempt);
+  assert.deepEqual(await invokeWith(auth, 'read', null, { order_id: lostNonceOrder }),
+    await invoke('read', lostNonce));
+  assert.equal((await invoke('prepare', randomUUID(), {
+    ...body, order_id: lostNonceOrder, request: { ...body.request, sale: { ...body.request.sale, total: 101 } }
+  })).outcome, 'UNRESOLVED');
+
   for (const role of ['anon', 'authenticated', 'service_role']) {
     for (const attack of [
       'delete from private.s41_attempt',
@@ -580,7 +802,7 @@ async function exerciseAuthority() {
         ',' +
         params +
         ')';
-      await assert.rejects(sql(statement), /S41_PROVENANCE_REQUIRED/);
+      await assert.rejects(sql(statement), /S41_(?:PROVENANCE_REQUIRED|TERMINAL_VETO)/);
     };
     for (const suffix of role === 'service_role' ? ['', '_legacy_r2b', '_unlimited'] : ['']) {
       for (const mode of ['cashier', 'cashier_inventory', 'credit']) {
@@ -594,7 +816,7 @@ async function exerciseAuthority() {
     if (role !== 'service_role')
       await reject(
         'pos_replicate_local_sale_v2',
-        json(contract) + ',' + json({ version: 2, kind: 'sale', sale: saved.sale })
+        json(contract) + ',' + json(saleEvent('s41:' + key.attempt, 'lab-device-a'))
       );
     const external = "'" + key.k + "','" + key.h + "','sale.cashier_inventory'," + json(saved);
     await reject('pos_execute_financial_operation_v1', external);
@@ -821,15 +1043,15 @@ async function exerciseAuthority() {
   assert.deepEqual(revoked, { outcome: 'UNRESOLVED' });
   await gate(true);
   await sql("update private.pos_fin01_qa_pilots_v2 set protocol=1 where license_id='" + tenant + "'");
-  assert.deepEqual(await invoke('close', pending, pendingKey), { outcome: 'UNRESOLVED' });
-  assert.deepEqual(await invoke('execute', pending, pendingKey), { outcome: 'UNRESOLVED' });
+  assert.equal((await invoke('close', pending, pendingKey)).outcome, negative);
+  assert.equal((await invoke('execute', pending, pendingKey)).outcome, negative);
   assert.deepEqual(await invoke('read', batchId), batchResult);
   await sql(
     "update private.pos_fin01_qa_pilots_v2 set protocol=2,generation=generation+1 where license_id='" +
       tenant +
       "'"
   );
-  assert.deepEqual(await invoke('execute', pending, pendingKey), { outcome: 'UNRESOLVED' });
+  assert.equal((await invoke('execute', pending, pendingKey)).outcome, negative);
   const [expired, expiryKey] = await prepare();
   const [transition, transitionKey] = await prepare();
   const shorten = `update license_admin_sessions set expires_at=clock_timestamp()+interval '3 seconds',last_used_at=clock_timestamp()`;
@@ -874,5 +1096,47 @@ async function exerciseAuthority() {
   );
   assert.equal(await books(), unchanged);
   console.log('license materialization fenced');
+  // Restore only this disposable tenant after proving the demotion race so the
+  // final Caja recovery case can prepare an authenticated Cloud attempt.
+  await sql(`update licenses set plan_id=(select id from plans where code='pro_monthly'),
+    is_lifetime=true,expires_at=clock_timestamp()+interval '30 days' where id='${tenant}'`);
+
+  // Recovery is authorized by the current same-actor/device/license session,
+  // even after the original session expires and Caja closes. No recovery call
+  // dispatches or projects a sale.
+  const recoveryOrder = randomUUID();
+  const [preparedNonce, preparedIdentity] = await prepare(randomUUID(), { ...body, order_id: recoveryOrder });
+  const [positiveNonce, positiveIdentity] = await prepare();
+  const positiveReceipt = await invoke('execute', positiveNonce, positiveIdentity);
+  assert.equal(positiveReceipt.outcome, 'EXECUTED');
+  const cashState = JSON.parse(await sql(`select jsonb_build_object(
+    'cash_session_id',id,'closing_counted_amount',expected_cash_total,'next_shift_fund',0,
+    'expected_version',server_version) from pos_cash_sessions where id='loy-cash-a'`));
+  const cashCloseJson = JSON.stringify(cashState).replaceAll("'", "''");
+  const cashCloseContract = JSON.stringify(contract).replaceAll("'", "''");
+  const cashCloseHash = `private.financial_operation_hash('cash.close',
+    private.canonical_financial_request_v1('cash.close','${cashCloseJson}'::jsonb),
+    'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`;
+  assert.equal(await sql(`select public.pos_execute_financial_operation_v2(${auth},'r1-recovery-cash-close',
+    ${cashCloseHash},'cash.close','${cashCloseJson}'::jsonb,'${cashCloseContract}'::jsonb)#>>'{payload,success}'`), 'true');
+  assert.equal(await sql("select status from pos_cash_sessions where id='loy-cash-a'"), 'closed');
+
+  const renewToken = 'lab-admin-session-r1';
+  const renewedAuth = "'lab-license-a','lab-device-a','lab-device-token-a','" + renewToken + "'";
+  await sql(`insert into license_admin_sessions(id,license_id,admin_user_id,device_id,session_token_hash,expires_at,last_used_at)
+    select '00000000-0000-0000-0000-0000000000c2',license_id,admin_user_id,device_id,
+      extensions.crypt('${renewToken}',extensions.gen_salt('bf')),clock_timestamp()+interval '1 day',clock_timestamp()
+    from license_admin_sessions where extensions.crypt('lab-admin-session',session_token_hash)=session_token_hash limit 1`);
+  await sql("update license_admin_sessions set expires_at=clock_timestamp()-interval '1 second' where extensions.crypt('lab-admin-session',session_token_hash)=session_token_hash");
+  assert.equal((await invokeWith(renewedAuth, 'read', preparedNonce)).outcome, 'UNRESOLVED');
+  assert.equal((await invokeWith(renewedAuth, 'close', null, { order_id: recoveryOrder, confirmed: true })).outcome,
+    'DEFINITIVELY_NOT_EXECUTED');
+  assert.equal((await invokeWith(renewedAuth, 'execute', preparedNonce, preparedIdentity)).outcome,
+    'DEFINITIVELY_NOT_EXECUTED');
+  assert.deepEqual(await invokeWith(renewedAuth, 'read', positiveNonce), positiveReceipt);
+  assert.equal((await invokeWith(renewedAuth, 'execute', positiveNonce, positiveIdentity)).outcome, 'UNRESOLVED');
+  await assert.rejects(invoke('execute', preparedNonce, preparedIdentity), /ACTOR_SESSION_INVALID|S41_EXPIRED/);
+  console.log('renewed session, closed turn, read/close without dispatch');
+  await promisify(execFile)(binDirectory + 'dropdb', ['--if-exists', baseDatabase], { timeout: 30000 });
   console.log('S41 isolated assertions passed');
 }

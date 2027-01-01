@@ -360,11 +360,13 @@ expected(signature,roles,body_hash,definer) as (values
   ('private.pos_loyalty_redemption_allocations'),
   ('public.pos_sale_cancellations')
 ), helpers(name,body_hash) as (values
-  ('s41_admit','f147e415c990a52fbb699e9887588f68db4fa5a39771a5ac7aa08762348ce69e'),
-  ('s41_command','23ea7a7a6a2808e8ff4f5c1f9cb08dca1a9121e0b789af5097b0c26e9af1f41a'),
-  ('s41_leaf','4119818718cfa660eaac677cd0d722edb3cfc014fa4491115dfd46f62a74bfc0'),
-  ('s41_preserve','d974ca40adc505d39e3df9d9170fcdf943cc05cbd62a8b96e734c508478d9e72'),
-  ('s41_switch','becbc00a7a0660793f9f4964a2ee2c3632f6d38b850850b50867c61a4e6e700c')
+  ('s41_admit','989f157ff8bf4dac64b8487af4b183077a23fc568a24e1bda05facfebf381db9'),
+  ('s41_command','cebe27d4253f056a43645760bcf42d696893ef10d8e8f3ec4e90271f46c8bb2a'),
+  ('s41_leaf','6c0377abbee4b5f9d99f61ab8d332e0e12143b60baec1ba103a8408feebd0b85'),
+  ('s41_license_gate','ffbc010595d996c43e8828cac9cc6300d5c3b4f2290c1fc3ee425fb64a2a0462'),
+  ('s41_preserve','81a021a6916aeedbe654cc6d07a26f4a38c26714992f0422351656d364e11d51'),
+  ('s41_reserved_identity','8bc0674557274f249d1ee1bb13cc469732690f12b2e61c1e6fb155c5504973b8'),
+  ('s41_switch','014f8e2eb682031f7238497d74072dc289d0bad14d1921e62a19e4cb7dbbcad5')
 ), expected_new_triggers(rel,name,flags,fn) as (
   select rel,'zz_s41_leaf',29,'s41_leaf' from protected
   union all select rel,'s41_truncate',34,'s41_preserve' from protected
@@ -376,7 +378,8 @@ expected(signature,roles,body_hash,definer) as (values
     ('private.s41_attempt','s41_terminal',31,'s41_preserve'),
     ('private.s41_cohort','s41_sticky',27,'s41_preserve'),
     ('private.s41_attempt','s41_no_truncate',34,'s41_preserve'),
-    ('private.s41_cohort','s41_no_truncate',34,'s41_preserve')
+    ('private.s41_cohort','s41_no_truncate',34,'s41_preserve'),
+    ('public.licenses','s41_license_gate',5,'s41_license_gate')
 ), state as (select exists(select from candidate) applied)
 select
   (select encode(sha256(convert_to(string_agg(jsonb_build_array(version,name,statements)::text,
@@ -409,7 +412,7 @@ select
        then has_any_column_privilege(r,c.oid,priv) else false end)
         is distinct from (not applied and rel like 'public.%' and r='service_role'))
   and (select case when applied then
-    (select count(*)=5 from pg_proc p where pronamespace='private'::regnamespace
+    (select count(*)=7 from pg_proc p where pronamespace='private'::regnamespace
       and proconfig=array['search_path=""']::text[] and left(proname,4)='s41_' and proowner='postgres'::regrole and not exists(
         select from (values('anon'),('authenticated'),('service_role')) a(r)
         where has_function_privilege(r,p.oid,'EXECUTE')))
@@ -425,6 +428,13 @@ select
       and not exists(select from (values('anon'),('authenticated'),('service_role')) a(r)
         where has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
           or has_any_column_privilege(r,c.oid,'SELECT,INSERT,UPDATE')))
+    and exists(select from pg_attribute a where a.attrelid='private.s41_attempt'::regclass
+      and a.attname='order_id' and a.atttypid='uuid'::regtype and a.attnotnull and not a.attisdropped)
+    and exists(select from pg_constraint c where c.conrelid='private.s41_attempt'::regclass
+      and c.conname='s41_attempt_license_id_order_id_generation_key' and c.contype='u'
+      and pg_get_constraintdef(c.oid)='UNIQUE (license_id, order_id, generation)')
+    and (select count(*)=4 from pg_attribute a where a.attrelid='private.s41_cohort'::regclass
+      and a.attname in ('license_id','enrolled','enabled','changed_at') and not a.attisdropped)
     else to_regclass('private.s41_attempt') is null end from state) as writers_ok,
   case when not exists(select from candidate) then 'pending'
     when (select name from candidate)='pos_direct_authority_s41'

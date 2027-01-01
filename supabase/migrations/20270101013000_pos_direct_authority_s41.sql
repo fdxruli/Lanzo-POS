@@ -1,12 +1,16 @@
 -- Dark installation. A cohort is sticky even when its command gate is disabled.
 create table private.s41_cohort (
-  license_id uuid primary key references public.licenses(id) on delete restrict,
-  enabled boolean not null default false
+  license_id uuid primary key references public.licenses(id) on delete cascade,
+  enrolled boolean not null default false,
+  enabled boolean not null default false,
+  changed_at timestamptz not null default clock_timestamp(),
+  check (enrolled or not enabled)
 );
 create table private.s41_attempt (
   id uuid primary key,
   license_id uuid not null references private.s41_cohort,
   root uuid not null,
+  order_id uuid not null,
   generation integer not null check (generation > 0),
   predecessor uuid unique references private.s41_attempt on delete restrict,
   nonce uuid not null,
@@ -20,7 +24,7 @@ create table private.s41_attempt (
   decision text not null default 'PREPARED',
   created_at timestamptz not null default clock_timestamp(),
   decided_at timestamptz, decided_xid xid8, receipt uuid unique references public.pos_financial_operations(id) on delete restrict,
-  unique (license_id,nonce), unique(root,generation),
+  unique (license_id,nonce), unique(root,generation), unique(license_id,order_id,generation),
   check ((generation=1 and predecessor is null and root=id) or
          (generation>1 and predecessor is not null and root<>id)),
   check ((decision='PREPARED')=(decided_xid is null)),
@@ -28,6 +32,21 @@ create table private.s41_attempt (
          (decision='EXECUTED' and decided_at is not null and receipt is not null) or
          (decision='DEFINITIVELY_NOT_EXECUTED' and decided_at is not null and receipt is null))
 );
+-- A row exists for every Cloud license. FOR SHARE conflicts with enrollment's
+-- UPDATE and makes an old REPEATABLE READ snapshot abort after the cutover.
+insert into private.s41_cohort(license_id,enrolled,enabled)
+select id,false,false from public.licenses on conflict(license_id) do nothing;
+
+create function private.s41_license_gate() returns trigger language plpgsql security definer set search_path='' as $$
+begin
+  insert into private.s41_cohort(license_id,enrolled,enabled)
+  values(new.id,false,false) on conflict(license_id) do nothing;
+  return new;
+end $$;
+revoke all on function private.s41_license_gate() from public,anon,authenticated,service_role;
+create trigger s41_license_gate after insert on public.licenses
+for each row execute function private.s41_license_gate();
+
 create table private.s41_settlement (
   xid xid8 not null default pg_current_xact_id(), operation_id uuid not null,
   license_id uuid not null, sale_ref text not null, internal_k text not null,
@@ -66,6 +85,19 @@ begin
        )) then raise exception 'S41_INVALID_LINEAGE'; end if;
     return new;
   end if;
+  if tg_table_name='s41_cohort' then
+    if tg_op='DELETE' then
+      if old.enrolled or exists(select from private.s41_attempt where license_id=old.license_id) then
+        raise exception 'S41_COHORT_IMMUTABLE';
+      end if;
+      return old;
+    end if;
+    if tg_op='UPDATE' and old.license_id=new.license_id
+       and (old.enrolled or new.enrolled or not new.enabled)
+       and (not old.enrolled or new.enrolled)
+       and new.changed_at>=old.changed_at then return new; end if;
+    raise exception 'S41_COHORT_IMMUTABLE';
+  end if;
   if tg_op='UPDATE' and tg_table_name='s41_attempt' then
     if new.decided_xid is distinct from pg_current_xact_id() or new.prepared_xid=pg_current_xact_id()
       or (new.decision='EXECUTED' and not exists(select from public.pos_financial_operations f
@@ -90,32 +122,85 @@ create trigger s41_no_truncate before truncate on private.s41_cohort
 for each statement execute function private.s41_preserve();
 create trigger s41_terminal before insert or update or delete on private.s41_attempt
 for each row execute function private.s41_preserve();
-create trigger s41_sticky before delete or update of license_id on private.s41_cohort
+create trigger s41_sticky before delete or update on private.s41_cohort
 for each row execute function private.s41_preserve();
+
+create function private.s41_reserved_identity(p_table text,p_row jsonb)
+returns boolean language sql immutable set search_path='' as $$
+select case
+  when p_row is null then false
+  when p_table='pos_financial_operations' then
+    coalesce(p_row->>'idempotency_key' like 's41:k:%',false)
+    or coalesce(p_row->>'legacy_idempotency_key' like 's41:k:%',false)
+    or coalesce(p_row#>>'{canonical_request,sale,id}' like 's41:%',false)
+    or coalesce(p_row#>>'{canonical_request,sale_id}' like 's41:%',false)
+    or exists(select from jsonb_array_elements(case
+      when jsonb_typeof(p_row#>'{canonical_request,children}')='array'
+        then p_row#>'{canonical_request,children}' else '[]'::jsonb end) c
+      where c#>>'{sale,id}' like 's41:%')
+  when p_table='pos_sales' then
+    coalesce(p_row->>'id' like 's41:%',false)
+    or coalesce(p_row->>'local_sale_id' like 's41:%',false)
+    or coalesce(p_row->>'cloud_sale_id' like 's41:%',false)
+    or coalesce(p_row->>'idempotency_key' like 's41:k:%',false)
+  when p_table='pos_idempotency_keys' then
+    coalesce(p_row->>'idempotency_key' like 's41:k:%',false)
+    or coalesce(p_row->>'entity_id' like 's41:%',false)
+  when p_table in ('pos_sale_items','pos_sale_payments','pos_cash_movements',
+                   'pos_inventory_movements','pos_customer_ledger','pos_sale_audit_events',
+                   'pos_sale_cancellations','pos_loyalty_entries') then
+    coalesce(p_row->>'sale_id' like 's41:%',false)
+    or coalesce(p_row->>'source_sale_id' like 's41:%',false)
+    or coalesce(p_row->>'sale_item_id' like 's41:%',false)
+    or coalesce(p_row->>'reference_id' like 's41:%',false)
+    or coalesce(p_row->>'id' like 's41:%',false)
+    or coalesce(p_row->>'idempotency_key' like 's41:k:%',false)
+    or coalesce(p_row->>'operation_key' like 's41:k:%',false)
+  else false
+end
+$$;
+revoke all on function private.s41_reserved_identity(text,jsonb) from public,anon,authenticated,service_role;
 
 -- Every participating leaf checks the transaction itself. No GUC, JWT or
 -- RPC argument can open the witness. Never wait in reverse order at cutover.
 create function private.s41_leaf() returns trigger language plpgsql security definer set search_path='' as $$
 declare
-  prior jsonb; incoming jsonb; tenant uuid; a private.s41_attempt; deadline timestamptz;
+  prior jsonb; incoming jsonb; tenant uuid; enrolled boolean; a private.s41_attempt; deadline timestamptz;
   sale_id text; internal_k text; reversal uuid; parent_id text;
 begin
   if tg_op<>'INSERT' then prior:=to_jsonb(old); end if;
   if tg_op<>'DELETE' then incoming:=to_jsonb(new); end if;
   tenant:=coalesce(incoming->>'license_id',prior->>'license_id')::uuid;
-  if tg_op='INSERT' and (tg_table_name in ('pos_sales','pos_financial_operations')
-     or (tg_table_name='pos_idempotency_keys' and incoming->>'operation_type' in
-       ('sales.cloud_commit','sales.cloud_commit.inventory','sales.cloud_credit'))) then
-    if current_setting('transaction_isolation')<>'read committed' or
-       not pg_try_advisory_xact_lock_shared(hashtextextended('s41:'||tenant::text,41)) then
-      raise exception 'S41_UNSAFE_SNAPSHOT';
-    end if;
+  if tg_op='INSERT' and tg_table_name in ('pos_sales','pos_financial_operations','pos_idempotency_keys') then
+    perform private.s41_admit(null,tenant,
+      case when tg_table_name='pos_financial_operations' then incoming->>'operation_type'
+           when tg_table_name='pos_idempotency_keys' and incoming->>'operation_type'='upsert_sale_shadow' then 'shadow'
+           when tg_table_name='pos_idempotency_keys' and incoming->>'entity_type'='sale' then 'legacy'
+           when tg_table_name='pos_idempotency_keys' then 'independent' else 'legacy' end,
+      case when tg_table_name in ('pos_financial_operations','pos_idempotency_keys','pos_sales') then incoming->>'idempotency_key' else null end,
+      case when tg_table_name='pos_financial_operations' then incoming->>'request_hash' else null end,
+      case when tg_table_name='pos_financial_operations' then incoming#>>'{canonical_request,sale,id}'
+           when tg_table_name='pos_idempotency_keys' then incoming->>'entity_id' else incoming->>'id' end);
   end if;
-  -- An inactive tenant must not be affected by arbitrary historical free text.
-  if not exists(select from private.s41_cohort c where c.license_id in
-    ((prior->>'license_id')::uuid,(incoming->>'license_id')::uuid)) then
-    if tg_op='DELETE' then return old; end if;
-    return new;
+  if tg_table_name in ('pos_sales','pos_financial_operations','pos_idempotency_keys') then
+    -- Root writers take the gate even when their payload contains no S4 alias.
+    perform pg_advisory_xact_lock_shared(hashtextextended('fin01_qa_protocol:'||tenant::text,0));
+    select c.enrolled into enrolled from private.s41_cohort c where c.license_id=tenant for share;
+    if not found or not enrolled then
+      if tg_op='DELETE' then return old; else return new; end if;
+    end if;
+  elsif tenant is null or not (private.s41_reserved_identity(tg_table_name,prior)
+     or private.s41_reserved_identity(tg_table_name,incoming)) then
+    if tg_op='DELETE' then return old; else return new; end if;
+  else
+    if not pg_try_advisory_xact_lock_shared(hashtextextended('fin01_qa_protocol:'||tenant::text,0))
+       or not pg_try_advisory_xact_lock_shared(hashtextextended('s41:'||tenant::text,41)) then
+      raise exception 'S41_CUTOVER';
+    end if;
+    select c.enrolled into enrolled from private.s41_cohort c where c.license_id=tenant for share;
+    if not found or not enrolled then
+      if tg_op='DELETE' then return old; else return new; end if;
+    end if;
   end if;
   -- Independent settlement can only use IDs derived from the FIN reservation.
   -- Every branch below still goes through the original order locks / totals.
@@ -124,9 +209,9 @@ begin
     delete from private.s41_settlement where xid=pg_current_xact_id() and operation_id=(incoming->>'id')::uuid;
   end if;
   if tg_op='INSERT' and (tg_table_name in ('pos_sales','pos_financial_operations') or
-     (tg_table_name='pos_idempotency_keys' and incoming->>'operation_type' in
-       ('sales.cloud_commit','sales.cloud_commit.inventory','sales.cloud_credit')))
-     and position('s41:' in incoming::text)=0 then
+       (tg_table_name='pos_idempotency_keys' and incoming->>'operation_type' in
+         ('sales.cloud_commit','sales.cloud_commit.inventory','sales.cloud_credit')))
+     and not private.s41_reserved_identity(tg_table_name,incoming) then
     if tg_table_name='pos_financial_operations' then
       if new.operation_type not in ('sale.cashier','sale.cashier_inventory','sale.credit','sale.split','sale.layaway_complete') then
         return new;
@@ -162,7 +247,7 @@ begin
       raise exception 'S41_PROVENANCE_REQUIRED';
     end if;
   end if;
-  if coalesce(position('s41:' in prior::text),0)+coalesce(position('s41:' in incoming::text),0)>0 then
+  if private.s41_reserved_identity(tg_table_name,prior) or private.s41_reserved_identity(tg_table_name,incoming) then
     -- A reversal is a different FIN01 operation. Mint its witness only for
     -- an existing positive decision, never for an alleged sale in JSON.
     if tg_table_name='pos_financial_operations' and tg_op='INSERT' and tg_when='BEFORE'
@@ -180,14 +265,16 @@ begin
         where w.xid=pg_current_xact_id() and t.license_id=tenant and t.decision='EXECUTED';
       sale_id:='s41:'||a.id;
       if deadline<=clock_timestamp() or tg_op='DELETE' or
-         strpos(replace(incoming::text,sale_id,''),'s41:')>0 or
-         strpos(replace(coalesce(prior::text,''),sale_id,''),'s41:')>0 or
          (tg_op='UPDATE' and (incoming->'id',incoming->'license_id',incoming->'sale_id',incoming->'local_sale_id',
           incoming->'cloud_folio',incoming->'folio',incoming->'idempotency_key') is distinct from
           (prior->'id',prior->'license_id',prior->'sale_id',prior->'local_sale_id',
           prior->'cloud_folio',prior->'folio',prior->'idempotency_key')) or
-         (tg_table_name in ('pos_sales','pos_sale_items','pos_sale_payments') and
-          (tg_op<>'UPDATE' or coalesce(incoming->>'sale_id',incoming->>'id')<>sale_id)) then
+         (tg_table_name='pos_sales' and (incoming->>'id'<>sale_id or incoming->>'local_sale_id'<>sale_id)) or
+         (tg_table_name in ('pos_sale_items','pos_sale_payments') and
+          (tg_op<>'UPDATE' or incoming->>'sale_id'<>sale_id)) or
+         (tg_table_name in ('pos_cash_movements','pos_inventory_movements','pos_customer_ledger',
+          'pos_sale_audit_events','pos_sale_cancellations','pos_loyalty_entries') and
+          coalesce(incoming->>'sale_id',incoming->>'source_sale_id',incoming->>'sale_item_id')<>sale_id) then
         raise exception 'S41_REVERSAL_CONFLICT';
       end if;
       if tg_table_name='pos_financial_operations' then
@@ -204,8 +291,29 @@ begin
       where w.xid=pg_current_xact_id() and t.license_id=tenant and t.decision='PREPARED';
     if a.id is null or deadline is null or deadline<=clock_timestamp() then raise exception 'S41_WITNESS_REQUIRED'; end if;
     sale_id:='s41:'||a.id::text;
-    if tg_op='DELETE' or position(sale_id in replace(incoming::text,'s41:k:','s41:'))=0
-       or position('s41:' in replace(replace(incoming::text,a.k,''),sale_id,''))>0 then
+    if tg_op='DELETE' or not private.s41_reserved_identity(tg_table_name,incoming) then
+      raise exception 'S41_ALIAS_CONFLICT';
+    end if;
+    if tg_table_name='pos_financial_operations' and
+       (incoming->>'idempotency_key'<>a.k or incoming#>>'{canonical_request,sale,id}'<>sale_id) then
+      raise exception 'S41_ALIAS_CONFLICT';
+    elsif tg_table_name='pos_sales' and
+       (incoming->>'id'<>sale_id or incoming->>'local_sale_id'<>sale_id) then
+      raise exception 'S41_ALIAS_CONFLICT';
+    elsif tg_table_name='pos_idempotency_keys' and incoming->>'entity_id'<>sale_id then
+      raise exception 'S41_ALIAS_ENTITY';
+    elsif tg_table_name='pos_idempotency_keys' and not exists(select from public.pos_financial_operations f
+          where f.license_id=tenant and f.idempotency_key=a.k and f.request_hash=a.h
+            and f.operation_type=a.operation and f.status='processing'
+            and f.canonical_request#>>'{sale,id}'=sale_id
+            and (incoming->>'idempotency_key' in (f.legacy_idempotency_key,f.legacy_idempotency_key||':cashier_core')
+              or incoming->>'idempotency_key'=a.k)) then
+      raise exception 'S41_ALIAS_KEY %',incoming->>'idempotency_key';
+    elsif tg_table_name in ('pos_sale_items','pos_sale_payments') and incoming->>'sale_id'<>sale_id then
+      raise exception 'S41_ALIAS_CONFLICT';
+    elsif tg_table_name in ('pos_cash_movements','pos_inventory_movements','pos_customer_ledger',
+      'pos_sale_audit_events','pos_sale_cancellations','pos_loyalty_entries') and
+      coalesce(incoming->>'sale_id',incoming->>'source_sale_id',incoming->>'sale_item_id')<>sale_id then
       raise exception 'S41_ALIAS_CONFLICT';
     end if;
     if tg_table_name='pos_financial_operations' then
@@ -254,20 +362,29 @@ end $install$;
 -- Only for an isolated, drained cohort. No discovery grant or public switch.
 create function private.s41_switch(p_license uuid,p_enabled boolean)
 returns void language plpgsql security definer set search_path='' as $$
+declare was_enrolled boolean; was_enabled boolean;
 begin
   if current_setting('transaction_isolation')<>'read committed' then raise exception 'S41_UNSAFE_SNAPSHOT'; end if;
+  -- Cutover is a per-license drain: protocol -> S4 -> gate row.
   perform pg_advisory_xact_lock(hashtextextended('fin01_qa_protocol:'||p_license::text,0));
   perform pg_advisory_xact_lock(hashtextextended('s41:'||p_license::text,41));
-  if not exists(select from private.s41_cohort where license_id=p_license) then
-    if not p_enabled then return; end if;
-    -- One enrollment scan under the exclusive fence. Never adopt an older namespace.
-    if exists(select from public.pos_sales s where license_id=p_license and strpos(to_jsonb(s)::text,'s41:')>0)
-      or exists(select from public.pos_financial_operations f where license_id=p_license and strpos(to_jsonb(f)::text,'s41:')>0)
-      or exists(select from public.pos_idempotency_keys k where license_id=p_license and strpos(to_jsonb(k)::text,'s41:')>0)
+  select enrolled,enabled into was_enrolled,was_enabled from private.s41_cohort
+    where license_id=p_license for update;
+  if not found then raise exception 'S41_LICENSE_GATE_MISSING'; end if;
+  if p_enabled and not was_enrolled then
+    if exists(select from public.pos_sales s where s.license_id=p_license
+       and private.s41_reserved_identity('pos_sales',to_jsonb(s)))
+      or exists(select from public.pos_financial_operations f where f.license_id=p_license
+       and private.s41_reserved_identity('pos_financial_operations',to_jsonb(f)))
+      or exists(select from public.pos_idempotency_keys k where k.license_id=p_license
+       and private.s41_reserved_identity('pos_idempotency_keys',to_jsonb(k)))
       then raise exception 'S41_NAMESPACE_COLLISION'; end if;
+    update private.s41_cohort set enrolled=true,enabled=true,changed_at=clock_timestamp()
+      where license_id=p_license;
+  elsif was_enrolled and was_enabled is distinct from p_enabled then
+    update private.s41_cohort set enabled=p_enabled,changed_at=clock_timestamp()
+      where license_id=p_license;
   end if;
-  insert into private.s41_cohort values(p_license,p_enabled)
-    on conflict(license_id) do update set enabled=excluded.enabled;
 end $$;
 
 create function private.s41_command(
@@ -276,93 +393,226 @@ create function private.s41_command(
 ) returns jsonb language plpgsql security definer set search_path='' as $$
 declare
   plan uuid; scope_hash bytea; tenant uuid; ctx jsonb; dev uuid; sid uuid; actor text; station text;
-  deadline timestamptz; enabled boolean; epoch bigint; shift_id text;
+  deadline timestamptz; enabled boolean; enrolled boolean; epoch bigint; shift_id text;
+  requested_order uuid; requested_generation integer; order_lock text; nonce_lock text;
   a private.s41_attempt; parent private.s41_attempt; f public.pos_financial_operations;
-  op text; req jsonb; sale_id text; result jsonb; fingerprint bytea;
+  op text; req jsonb; sale_id text; result jsonb; fingerprint bytea; session_expiry timestamptz;
   uncertain constant jsonb:='{"outcome":"UNRESOLVED"}';
   contract constant jsonb:='{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1","loyalty_wallet_v1"]}';
 begin
-  if current_setting('transaction_isolation')<>'read committed' or p_nonce is null
-     or p_command is null or p_command not in ('prepare','execute','read','close') then
+  if current_setting('transaction_isolation')<>'read committed' or p_command is null
+     or p_command not in ('prepare','execute','read','close')
+     or (p_command in ('prepare','execute') and p_nonce is null)
+     or (p_command='close' and p_nonce is null and not (p_body ? 'order_id')) then
     raise exception 'S41_INVALID_COMMAND';
   end if;
-  select id into strict tenant from public.licenses where license_key=p_license;
+  select id into tenant from public.licenses where license_key=p_license;
+  if tenant is null then return uncertain; end if;
+  -- The protocol fence is held for every S4 command; disabled mode still serves durable recovery.
   perform pg_advisory_xact_lock_shared(hashtextextended('fin01_qa_protocol:'||tenant::text,0));
   perform pg_advisory_xact_lock_shared(hashtextextended('s41:'||tenant::text,41));
-  select c.enabled into enabled from private.s41_cohort c where license_id=tenant;
+  select c.enrolled,c.enabled into enrolled,enabled from private.s41_cohort c
+    where c.license_id=tenant for share;
+  if not found or not enrolled then return uncertain; end if;
+  select l.plan_id into plan from public.licenses l
+    where l.id=tenant and l.license_key=p_license for share;
   if not found then return uncertain; end if;
-  select l.plan_id into plan from public.licenses l where l.id=tenant and l.license_key=p_license for share;
   perform 1 from public.plans where id=plan for share;
   if not found then return uncertain; end if;
-  select id into strict dev from public.license_devices where license_id=tenant and device_fingerprint=p_device for share;
+  select id into dev from public.license_devices
+    where license_id=tenant and device_fingerprint=p_device for share;
+  if not found then return uncertain; end if;
   ctx:=private.validate_pos_sync_context(p_license,p_device,p_security,p_session);
-  if not private.cloud_pos_sync_enabled(ctx->'features','{}') or ctx->>'plan_code'='free_trial' then return uncertain; end if;
   scope_hash:=sha256(convert_to(jsonb_build_array(ctx->'features',ctx->'actor_permissions')::text,'UTF8'));
   actor:=ctx->>'actor_key'; sid:=(ctx->>'actor_session_id')::uuid;
+  if actor is null or dev::text is distinct from ctx->>'device_id'
+     or tenant::text is distinct from ctx->>'license_id' then return uncertain; end if;
+  -- Lock the active identity, then revalidate after waiting. READ/CLOSE do not lock an old Caja turn.
   if ctx->>'actor_type'='admin' then
     perform 1 from public.license_admin_users where id=(ctx->>'actor_id')::uuid for share;
-    select expires_at into strict deadline from public.license_admin_sessions where id=sid for update;
-  else
+    if p_command='execute' then
+      select expires_at into session_expiry from public.license_admin_sessions where id=sid for update;
+    else
+      select expires_at into session_expiry from public.license_admin_sessions where id=sid for share;
+    end if;
+  elsif ctx->>'actor_type'='staff' then
     perform 1 from public.license_staff_users where id=(ctx->>'actor_id')::uuid for share;
-    select expires_at into strict deadline from public.license_staff_sessions where id=sid for update;
+    if p_command='execute' then
+      select expires_at into session_expiry from public.license_staff_sessions where id=sid for update;
+    else
+      select expires_at into session_expiry from public.license_staff_sessions where id=sid for share;
+    end if;
+  else
+    return uncertain;
   end if;
-  deadline:=least(deadline,(ctx->>'license_expires_at')::timestamptz);
-  perform 1 from public.pos_cash_station_bindings where license_id=tenant and device_id=dev and status='active' for share;
-  station:=private.resolve_financial_cash_station_v1(tenant,dev);
-  perform 1 from public.pos_cash_stations where license_id=tenant and id=station for share;
-  select generation into epoch from private.pos_fin01_qa_pilots_v2
-    where license_id=tenant and protocol=2 for share;
-  select * into a from private.s41_attempt where license_id=tenant and nonce=p_nonce;
-  if a.id is null and p_command<>'prepare' then return uncertain; end if;
-  shift_id:=coalesce(a.shift,p_body#>>'{request,cash_session_id}');
-  if a.id is null or a.decision='PREPARED' then
-    if not enabled or epoch is null then return uncertain; end if;
+  if session_expiry is null then return uncertain; end if;
+  deadline:=least(session_expiry,(ctx->>'license_expires_at')::timestamptz);
+  if deadline<=clock_timestamp() then return uncertain; end if;
+
+  if p_body ? 'order_id' then
+    begin requested_order:=(p_body->>'order_id')::uuid; exception when others then return uncertain; end;
+  end if;
+  if p_body ? 'generation' then
+    begin requested_generation:=(p_body->>'generation')::integer; exception when others then return uncertain; end;
+  end if;
+  if p_command='prepare' and requested_order is null then return uncertain; end if;
+  -- Immutable identity lookup is read-only here; its order lock below serializes all creators/resolvers.
+  if p_nonce is not null then
+    select * into a from private.s41_attempt where license_id=tenant and nonce=p_nonce;
+    if a.id is not null then
+      if requested_order is not null and requested_order<>a.order_id then return uncertain; end if;
+      requested_order:=a.order_id;
+    end if;
+  end if;
+  if requested_order is null then return uncertain; end if;
+  if requested_generation is null then
+    if p_body ? 'predecessor' then requested_generation:=coalesce((select generation+1 from private.s41_attempt
+      where id=(p_body->>'predecessor')::uuid and license_id=tenant),0);
+    elsif p_command='prepare' then requested_generation:=1;
+    elsif a.id is not null then requested_generation:=a.generation;
+    else select max(generation) into requested_generation from private.s41_attempt
+      where license_id=tenant and order_id=requested_order;
+    end if;
+  end if;
+  if requested_generation is null then return uncertain; end if;
+  order_lock:='s41:order:'||tenant::text||':'||requested_order::text;
+  nonce_lock:=case when p_nonce is null then order_lock else 's41:nonce:'||tenant::text||':'||p_nonce::text end;
+  if order_lock<=nonce_lock then
+    perform pg_advisory_xact_lock(hashtextextended(order_lock,41));
+    if nonce_lock<>order_lock then perform pg_advisory_xact_lock(hashtextextended(nonce_lock,41)); end if;
+  else
+    perform pg_advisory_xact_lock(hashtextextended(nonce_lock,41));
+    perform pg_advisory_xact_lock(hashtextextended(order_lock,41));
+  end if;
+  if p_nonce is not null then
+    select * into a from private.s41_attempt where license_id=tenant and nonce=p_nonce for update;
+    if a.id is not null and a.order_id<>requested_order then return uncertain; end if;
+  end if;
+  if a.id is null then
+    select * into a from private.s41_attempt where license_id=tenant and order_id=requested_order
+      and generation=requested_generation for update;
+  end if;
+  if a.id is not null and a.order_id<>requested_order then return uncertain; end if;
+
+  -- Current authorization is revalidated after all identity waits. Session renewal is allowed only
+  -- for READ/CLOSE/prepare replay by the original actor on the original device and license.
+  ctx:=private.validate_pos_sync_context(p_license,p_device,p_security,p_session);
+  if (ctx->>'actor_key',ctx->>'device_id',ctx->>'license_id') is distinct from (actor,dev::text,tenant::text)
+     or scope_hash is distinct from sha256(convert_to(jsonb_build_array(ctx->'features',ctx->'actor_permissions')::text,'UTF8'))
+     or deadline<=clock_timestamp() then return uncertain; end if;
+  perform private.assert_pos_permission(ctx,'pos');
+  if a.id is not null and (a.actor,a.device) is distinct from (actor,dev) then return uncertain; end if;
+
+  if p_command in ('prepare','execute') and (a.id is null or a.decision='PREPARED') then
+    if not enabled or not private.cloud_pos_sync_enabled(ctx->'features','{}') or ctx->>'plan_code'='free_trial' then
+      return uncertain;
+    end if;
+    select generation into epoch from private.pos_fin01_qa_pilots_v2
+      where license_id=tenant and protocol=2 for share;
+    if epoch is null then return uncertain; end if;
+    perform 1 from public.pos_cash_station_bindings
+      where license_id=tenant and device_id=dev and status='active' for share;
+    if not found then return uncertain; end if;
+    station:=private.resolve_financial_cash_station_v1(tenant,dev);
+    perform 1 from public.pos_cash_stations where license_id=tenant and id=station for share;
+    if not found then return uncertain; end if;
+    if p_command='prepare' and a.id is null then
+      shift_id:=p_body#>>'{request,cash_session_id}';
+      perform 1 from public.pos_cash_sessions where license_id=tenant and id=shift_id
+        and cash_station_id=station and status='open' and deleted_at is null for update;
+      if not found then return uncertain; end if;
+    elsif p_command='execute' then
+      shift_id:=a.shift;
+      if (a.actor_session,a.station,a.shift,a.protocol_generation,a.plan_id,a.scope_hash)
+         is distinct from (sid,station,shift_id,epoch,plan,scope_hash) then return uncertain; end if;
+      perform 1 from public.pos_cash_sessions where license_id=tenant and id=shift_id
+        and cash_station_id=station and status='open' and deleted_at is null for update;
+      if not found then return uncertain; end if;
+    end if;
+  elsif p_command='execute' and a.decision='EXECUTED' then
+    -- EXECUTE keeps the origin-session and open-shift contract even for a
+    -- completed operation. Recovery after renewal or close is READ only.
+    if not enabled or not private.cloud_pos_sync_enabled(ctx->'features','{}') or ctx->>'plan_code'='free_trial' then
+      return uncertain;
+    end if;
+    select generation into epoch from private.pos_fin01_qa_pilots_v2
+      where license_id=tenant and protocol=2 for share;
+    station:=private.resolve_financial_cash_station_v1(tenant,dev);
+    shift_id:=a.shift;
+    if epoch is null or (a.actor_session,a.station,a.shift,a.protocol_generation,a.plan_id,a.scope_hash)
+         is distinct from (sid,station,shift_id,epoch,plan,scope_hash) then return uncertain; end if;
     perform 1 from public.pos_cash_sessions where license_id=tenant and id=shift_id
       and cash_station_id=station and status='open' and deleted_at is null for update;
     if not found then return uncertain; end if;
   end if;
-  perform pg_advisory_xact_lock(hashtextextended(tenant::text||p_nonce::text,41));
-  select * into a from private.s41_attempt where license_id=tenant and nonce=p_nonce for update;
-  if a.id is not null then
-    if (a.actor,a.device,a.actor_session,a.station,a.shift) is distinct from (actor,dev,sid,station,shift_id)
-       or (a.decision='PREPARED' and (a.protocol_generation,a.plan_id,a.scope_hash) is distinct from (epoch,plan,scope_hash)) then return uncertain; end if;
-    perform private.lock_financial_operation_v1(tenant,a.k);
-  end if;
+
+  -- No more waits precede these fresh authorization/session checks.
   ctx:=private.validate_pos_sync_context(p_license,p_device,p_security,p_session);
   if (ctx->>'actor_key',ctx->>'device_id',ctx->>'license_id',ctx->>'actor_session_id')
-     is distinct from (actor,dev::text,tenant::text,sid::text) or
-     scope_hash is distinct from sha256(convert_to(jsonb_build_array(ctx->'features',ctx->'actor_permissions')::text,'UTF8')) or
-     deadline is null or deadline<=clock_timestamp() then raise exception 'S41_EXPIRED'; end if;
+       is distinct from (actor,dev::text,tenant::text,sid::text)
+     or deadline<=clock_timestamp() then return uncertain; end if;
   perform private.assert_pos_permission(ctx,'pos');
+  if a.id is not null then
+    perform private.lock_financial_operation_v1(tenant,a.k);
+    -- FIN01's key lock can wait. Revalidate the live principal and session
+    -- after that wait, in READ COMMITTED's fresh statement snapshot, before
+    -- dispatch or terminal resolution. Never reuse the pre-wait deadline.
+    ctx:=private.validate_pos_sync_context(p_license,p_device,p_security,p_session);
+    if (ctx->>'actor_key',ctx->>'device_id',ctx->>'license_id',ctx->>'actor_session_id')
+         is distinct from (actor,dev::text,tenant::text,sid::text)
+       or scope_hash is distinct from sha256(convert_to(jsonb_build_array(ctx->'features',ctx->'actor_permissions')::text,'UTF8')) then
+      return uncertain;
+    end if;
+    if ctx->>'actor_type'='admin' then
+      select expires_at into session_expiry from public.license_admin_sessions
+        where id=sid and license_id=tenant for share;
+    else
+      select expires_at into session_expiry from public.license_staff_sessions
+        where id=sid and license_id=tenant for share;
+    end if;
+    deadline:=least(session_expiry,(ctx->>'license_expires_at')::timestamptz);
+    if deadline is null or deadline<=clock_timestamp() then raise exception 'S41_EXPIRED'; end if;
+    perform private.assert_pos_permission(ctx,'pos');
+  end if;
+
   if p_command='prepare' then
     fingerprint:=sha256(convert_to(p_body::text,'UTF8'));
-    if a.id is not null and a.fingerprint is distinct from fingerprint then return uncertain; end if;
-    if a.id is null then
-      if p_body - array['request','operation','predecessor','confirmed'] <> '{}'::jsonb then return uncertain; end if;
-      op:=p_body->>'operation'; req:=p_body->'request';
-      if op is null or op not in ('sale.cashier','sale.cashier_inventory','sale.credit')
-        or jsonb_typeof(req->'sale') is distinct from 'object'
-        or jsonb_typeof(req->'items') is distinct from 'array'
-        or jsonb_typeof(req->'payments') is distinct from 'array'
-        or req - array['sale','customer_id','cash_session_id','items','payments'] <> '{}'::jsonb
-        or (req->'sale') - array['customer_id','subtotal','total','payment_method','amount_paid','balance_due','change_amount','currency','metadata','tax_total','discount_total'] <> '{}'::jsonb
-        or coalesce(req#>'{sale,metadata}','{}') not in ('{}'::jsonb,'{"cloudInventoryEffects":true}'::jsonb)
-        or req::text ~* 's41:|restaurant|ecommerce|layaway|order_id|local_sale|sale_id|idempotency'
-        or exists(select from jsonb_array_elements(req->'items') x where jsonb_typeof(x)<>'object' or
-          x-array['product_id','product_name','category_id','batch_id','variant_id','quantity','unit_price',
-                  'line_total','line_subtotal','discount_total','tax_total']<>'{}'::jsonb)
-        or exists(select from jsonb_array_elements(req->'payments') x where jsonb_typeof(x)<>'object' or
-          x-array['method','amount','received_amount','change_amount','reference']<>'{}'::jsonb)
-        then return uncertain; end if;
-      a.id:=gen_random_uuid(); a.root:=a.id; a.generation:=1;
+    if p_body-array['order_id','generation','request','operation','predecessor','confirmed']<>'{}'::jsonb then
+      return uncertain;
+    end if;
+    op:=p_body->>'operation'; req:=p_body->'request';
+    if op is null or op not in ('sale.cashier','sale.cashier_inventory','sale.credit')
+      or jsonb_typeof(req->'sale') is distinct from 'object'
+      or jsonb_typeof(req->'items') is distinct from 'array'
+      or jsonb_typeof(req->'payments') is distinct from 'array'
+      or req-array['sale','customer_id','cash_session_id','items','payments']<>'{}'::jsonb
+      or (req->'sale')-array['customer_id','subtotal','total','payment_method','amount_paid','balance_due','change_amount','currency','metadata','tax_total','discount_total']<>'{}'::jsonb
+      or coalesce(req#>'{sale,metadata}','{}') not in ('{}'::jsonb,'{"cloudInventoryEffects":true}'::jsonb)
+      or exists(select from jsonb_array_elements(req->'items') x where jsonb_typeof(x)<>'object' or
+        x-array['product_id','product_name','category_id','batch_id','variant_id','quantity','unit_price',
+          'line_total','line_subtotal','discount_total','tax_total']<>'{}'::jsonb)
+      or exists(select from jsonb_array_elements(req->'payments') x where jsonb_typeof(x)<>'object' or
+        x-array['method','amount','received_amount','change_amount','reference']<>'{}'::jsonb)
+      then return uncertain; end if;
+    -- Only identity fields can carry a reserved S4 alias; descriptions and payment references are free text.
+    if coalesce(req#>>'{sale,id}','') like 's41:%' or coalesce(req#>>'{sale,local_sale_id}','') like 's41:%'
+       or coalesce(req->>'local_sale_id','') like 's41:%' then return uncertain; end if;
+    if a.id is not null then
+      if a.fingerprint is distinct from fingerprint or a.order_id<>requested_order then return uncertain; end if;
+    else
+      if not enabled or not private.cloud_pos_sync_enabled(ctx->'features','{}') or ctx->>'plan_code'='free_trial'
+        or epoch is null or shift_id is null then return uncertain; end if;
       if p_body ? 'predecessor' then
-        select * into parent from private.s41_attempt where id=(p_body->>'predecessor')::uuid
+        begin select * into parent from private.s41_attempt where id=(p_body->>'predecessor')::uuid
           and license_id=tenant and decision='DEFINITIVELY_NOT_EXECUTED' for update;
-        if parent.id is null or (parent.protocol_generation,parent.plan_id,parent.scope_hash) is distinct from (epoch,plan,scope_hash) or (parent.actor,parent.device,parent.station,parent.actor_session,parent.shift,parent.operation)
-          is distinct from (actor,dev,station,sid,shift_id,op) or p_body->'confirmed' is distinct from 'true'::jsonb
+        exception when invalid_text_representation then return uncertain; end;
+        if parent.id is null or parent.order_id<>requested_order or parent.operation<>op
+          or (parent.actor,parent.device) is distinct from (actor,dev)
+          or p_body->'confirmed' is distinct from 'true'::jsonb or parent.generation+1<>requested_generation
           or exists(select from private.s41_attempt where predecessor=parent.id) then return uncertain; end if;
-        a.root:=parent.root; a.generation:=parent.generation+1;
+      elsif requested_generation<>1 or p_body ? 'confirmed' then return uncertain;
       end if;
+      a.id:=gen_random_uuid(); a.root:=coalesce(parent.root,a.id); a.generation:=requested_generation;
       sale_id:='s41:'||a.id::text;
       req:=jsonb_set(req,'{sale,id}',to_jsonb(sale_id));
       req:=jsonb_set(req,'{items}',coalesce((select jsonb_agg(x||jsonb_build_object('id',sale_id||'-i'||n) order by n)
@@ -370,43 +620,85 @@ begin
       req:=jsonb_set(req,'{payments}',coalesce((select jsonb_agg(x||jsonb_build_object('id',sale_id||'-p'||n) order by n)
         from jsonb_array_elements(req->'payments') with ordinality t(x,n)),'[]'));
       if op='sale.credit' then perform private.assert_pos_permission(ctx,'customers'); end if;
-      insert into private.s41_attempt(id,license_id,root,generation,predecessor,nonce,actor,device,actor_session,
+      insert into private.s41_attempt(id,license_id,root,order_id,generation,predecessor,nonce,actor,device,actor_session,
         station,shift,protocol_generation,plan_id,scope_hash,operation,k,h,fingerprint,request)
-      values(a.id,tenant,a.root,a.generation,parent.id,p_nonce,actor,dev,sid,station,shift_id,epoch,plan,scope_hash,op,'s41:k:'||a.id,
+      values(a.id,tenant,a.root,requested_order,a.generation,parent.id,p_nonce,actor,dev,sid,station,shift_id,epoch,plan,
+        scope_hash,op,'s41:k:'||a.id,
         private.financial_operation_hash(op,private.canonical_financial_request_v1(op,req),actor,shift_id,station),
         fingerprint,req) returning * into a;
     end if;
-  elsif p_command<>'read' and p_body is distinct from jsonb_build_object('attempt',a.id,'k',a.k,'h',a.h,'confirmed',true) then
+  elsif a.id is null then
+    return uncertain;
+  elsif p_command='execute' and
+    (p_body-array['attempt','k','h','confirmed','order_id','generation']<>'{}'::jsonb
+      or p_body->>'attempt' is distinct from a.id::text or p_body->>'k' is distinct from a.k
+      or p_body->>'h' is distinct from a.h or p_body->'confirmed' is distinct from 'true'::jsonb
+      or (p_body ? 'order_id' and p_body->>'order_id' is distinct from a.order_id::text)) then
+    return uncertain;
+  elsif p_command='close' and
+    (p_body->'confirmed' is distinct from 'true'::jsonb
+      or (p_body ? 'attempt' and (p_body->>'attempt' is distinct from a.id::text or p_body->>'k' is distinct from a.k
+          or p_body->>'h' is distinct from a.h))
+      or p_body-array['attempt','k','h','confirmed','order_id','generation']<>'{}'::jsonb
+      or (p_body ? 'order_id' and p_body->>'order_id' is distinct from a.order_id::text)) then
     return uncertain;
   end if;
-  if a.decision='PREPARED' and p_command in ('execute','close') then
-    if a.prepared_xid=pg_current_xact_id() then raise exception 'S41_PREPARATION_NOT_DURABLE'; end if;
-    if exists(select from public.pos_financial_operations where license_id=tenant and idempotency_key=a.k)
-      or exists(select from public.pos_sales where license_id=tenant and (id='s41:'||a.id or local_sale_id='s41:'||a.id))
-      or exists(select from public.pos_idempotency_keys where license_id=tenant and idempotency_key=a.k)
-      then return uncertain; end if;
-    if a.operation='sale.credit' then perform private.assert_pos_permission(ctx,'customers'); end if;
-    if p_command='execute' then
+
+  if a.decision='PREPARED' then
+    select * into f from public.pos_financial_operations where license_id=tenant and idempotency_key=a.k;
+    if f.id is not null then
+      if f.request_hash=a.h and f.operation_type=a.operation and f.status='completed'
+         and f.response_payload#>>'{sale,id}'='s41:'||a.id then
+        update private.s41_attempt set decision='EXECUTED',decided_at=clock_timestamp(),
+          decided_xid=pg_current_xact_id(),receipt=f.id where id=a.id and decision='PREPARED' returning * into a;
+      else
+        return uncertain;
+      end if;
+    elsif p_command='close' then
+      if exists(select from public.pos_sales s where s.license_id=tenant
+          and (s.id='s41:'||a.id or s.local_sale_id='s41:'||a.id or to_jsonb(s)->>'cloud_sale_id'='s41:'||a.id))
+        or exists(select from public.pos_idempotency_keys k where k.license_id=tenant
+          and (k.idempotency_key=a.k or k.entity_id='s41:'||a.id))
+        or exists(select from public.pos_sale_items i where i.license_id=tenant and i.sale_id='s41:'||a.id)
+        or exists(select from public.pos_sale_payments p where p.license_id=tenant and p.sale_id='s41:'||a.id)
+        or exists(select from public.pos_cash_movements c where c.license_id=tenant and c.sale_id='s41:'||a.id)
+        or exists(select from public.pos_inventory_movements i where i.license_id=tenant and i.sale_id='s41:'||a.id)
+        or exists(select from public.pos_customer_ledger l where l.license_id=tenant and l.sale_id='s41:'||a.id)
+        or exists(select from public.pos_sale_audit_events e where e.license_id=tenant and e.sale_id='s41:'||a.id)
+        or exists(select from public.pos_sale_cancellations c where c.license_id=tenant and c.sale_id='s41:'||a.id)
+        or exists(select from private.pos_loyalty_entries l where l.license_id=tenant and
+          (l.source_sale_id='s41:'||a.id or l.idempotency_key=a.k or l.operation_key=a.k))
+        then return uncertain; end if;
+      update private.s41_attempt set decision='DEFINITIVELY_NOT_EXECUTED',decided_at=clock_timestamp(),
+        decided_xid=pg_current_xact_id() where id=a.id and decision='PREPARED' returning * into a;
+    elsif p_command='execute' then
+      if a.prepared_xid=pg_current_xact_id() then raise exception 'S41_PREPARATION_NOT_DURABLE'; end if;
+      if exists(select from public.pos_sales s where s.license_id=tenant
+          and (s.id='s41:'||a.id or s.local_sale_id='s41:'||a.id))
+        or exists(select from public.pos_idempotency_keys k where k.license_id=tenant and k.idempotency_key=a.k)
+        then return uncertain; end if;
+      if a.operation='sale.credit' then perform private.assert_pos_permission(ctx,'customers'); end if;
       insert into private.s41_witness(attempt,deadline) values(a.id,deadline);
       result:=public.pos_execute_financial_operation_v2(p_license,p_device,p_security,p_session,a.k,a.h,a.operation,a.request,contract)->'payload';
       delete from private.s41_witness where xid=pg_current_xact_id();
       select * into strict f from public.pos_financial_operations where license_id=tenant and idempotency_key=a.k
         and request_hash=a.h and status='completed';
-      if result->>'success' is distinct from 'true' or f.response_payload is distinct from result or
-         result#>>'{sale,id}' is distinct from 's41:'||a.id then raise exception 'S41_RECEIPT_CONFLICT'; end if;
+      if result->>'success' is distinct from 'true' or f.response_payload is distinct from result
+         or result#>>'{sale,id}' is distinct from 's41:'||a.id then raise exception 'S41_RECEIPT_CONFLICT'; end if;
+      update private.s41_attempt set decision='EXECUTED',decided_at=clock_timestamp(),
+        decided_xid=pg_current_xact_id(),receipt=f.id where id=a.id and decision='PREPARED' returning * into a;
     end if;
-    update private.s41_attempt set decision=case when p_command='execute' then 'EXECUTED' else 'DEFINITIVELY_NOT_EXECUTED' end,
-      decided_at=clock_timestamp(),decided_xid=pg_current_xact_id(),receipt=f.id where id=a.id and decision='PREPARED' returning * into strict a;
   end if;
   if a.decision='EXECUTED' then
     select response_payload into strict result from public.pos_financial_operations where id=a.receipt
       and license_id=tenant and idempotency_key=a.k and request_hash=a.h and status='completed';
   end if;
-  if deadline<=clock_timestamp() then raise exception 'S41_EXPIRED'; end if;
-  return jsonb_strip_nulls(jsonb_build_object('attempt',a.id,'root',a.root,'generation',a.generation,
-    'k',a.k,'h',a.h,'outcome',case when a.decision='PREPARED' then 'UNRESOLVED' else a.decision end,
+  return jsonb_strip_nulls(jsonb_build_object('attempt',a.id,'root',a.root,'order_id',a.order_id,
+    'generation',a.generation,'k',a.k,'h',a.h,
+    'outcome',case when a.decision='PREPARED' then 'UNRESOLVED' else a.decision end,
     'prepared',a.decision='PREPARED')) || case when result is null then '{}'::jsonb else jsonb_build_object('receipt',result) end;
 end $$;
+
 revoke all on function private.s41_preserve(),private.s41_leaf(),private.s41_switch(uuid,boolean),
  private.s41_command(text,text,text,text,text,uuid,jsonb) from public,anon,authenticated,service_role;
 
@@ -415,19 +707,60 @@ revoke all on function private.s41_preserve(),private.s41_leaf(),private.s41_swi
 create function private.s41_admit(p_license text,p_tenant uuid,p_kind text,p_k text,p_h text,p_sale text)
 returns void language plpgsql security definer set search_path='' as $$
 declare
-  tenant uuid:=p_tenant; a private.s41_attempt; internal_k text;
+  tenant uuid:=p_tenant; is_enrolled boolean; a private.s41_attempt; internal_k text;
 begin
-  if tenant is null then
-    select id into tenant from public.licenses where license_key=p_license;
-  end if;
+  if tenant is null then select id into tenant from public.licenses where license_key=p_license; end if;
   if tenant is null then return; end if;
-  if current_setting('transaction_isolation')<>'read committed' then raise exception 'S41_UNSAFE_SNAPSHOT'; end if;
-  -- Nonblocking shared fence: a pending cutover must never wait on our Caja row.
-  if not pg_try_advisory_xact_lock_shared(hashtextextended('fin01_qa_protocol:'||tenant::text,0))
-     or not pg_try_advisory_xact_lock_shared(hashtextextended('s41:'||tenant::text,41)) then
+  -- This fence is global per tenant but only serializes the activation boundary.
+  if not pg_try_advisory_xact_lock_shared(hashtextextended('fin01_qa_protocol:'||tenant::text,0)) then
     raise exception 'S41_CUTOVER';
   end if;
-  if not exists(select from private.s41_cohort where license_id=tenant) then return; end if;
+  select enrolled into is_enrolled from private.s41_cohort where license_id=tenant for share;
+  if not found or not is_enrolled then return; end if;
+  if current_setting('transaction_isolation')<>'read committed' then raise exception 'S41_UNSAFE_SNAPSHOT'; end if;
+  if not pg_try_advisory_xact_lock_shared(hashtextextended('s41:'||tenant::text,41)) then
+    raise exception 'S41_CUTOVER';
+  end if;
+
+  -- A protected order/key has priority over every otherwise independent domain exemption.
+  select t.* into a from private.s41_attempt t where t.license_id=tenant and
+    (t.k=p_k or p_sale='s41:'||t.id::text or p_sale=t.order_id::text)
+    order by t.generation desc limit 1 for share;
+  if a.id is not null then
+    if a.decision='DEFINITIVELY_NOT_EXECUTED' then raise exception 'S41_TERMINAL_VETO'; end if;
+    if a.decision='EXECUTED' then
+      -- A separately admitted FIN01 cancellation may touch the original sale's
+      -- legacy rows only while this transaction carries the private reversal
+      -- witness minted from that exact completed S4 receipt. The key and sale
+      -- reference must come from the currently processing cancellation row.
+      if p_kind='legacy' and p_sale='s41:'||a.id::text and exists(
+        select from private.s41_witness w
+        join public.pos_financial_operations f on f.id=w.reversal
+        where w.xid=pg_current_xact_id() and w.attempt=a.id and w.deadline>clock_timestamp()
+          and f.license_id=tenant and f.operation_type='sale.cancel' and f.status='processing'
+          and f.canonical_request->>'sale_id'='s41:'||a.id::text
+          and p_k=f.legacy_idempotency_key
+      ) then return; end if;
+      if p_k=a.k and p_h=a.h and (p_sale='s41:'||a.id::text or p_kind='complete') then return; end if;
+      raise exception 'S41_IDENTITY_CONFLICT';
+    end if;
+    -- An in-flight execution may proceed only under the unforgeable transaction witness.
+    if exists(select from private.s41_witness w where w.xid=pg_current_xact_id()
+        and w.attempt=a.id and w.deadline>clock_timestamp()) then
+      if p_k=a.k and (p_kind='complete' or
+          (p_h=a.h and p_kind=a.operation and p_sale='s41:'||a.id::text)) then return; end if;
+      if p_kind='legacy' and exists(select from private.s41_settlement d
+          where d.xid=pg_current_xact_id() and d.license_id=tenant and d.sale_ref=p_sale
+            and p_k in (d.internal_k,d.internal_k||':cashier_core')) then return; end if;
+      if p_kind='legacy' and exists(select from public.pos_financial_operations f
+          where f.license_id=tenant and f.idempotency_key=a.k and f.request_hash=a.h
+            and f.operation_type=a.operation and f.status='processing'
+            and f.canonical_request#>>'{sale,id}'=p_sale
+            and (p_k is null or p_k in (a.k,f.legacy_idempotency_key,f.legacy_idempotency_key||':cashier_core'))) then return; end if;
+    end if;
+    raise exception 'S41_PROVENANCE_REQUIRED';
+  end if;
+
   if exists(select from private.pos_ecom_cloud_dispatch_context_v1 d
       where d.transaction_id=pg_current_xact_id() and d.license_id=tenant and d.operation_type=p_kind
         and d.financial_key=p_k and d.request_hash=p_h and p_sale='ecom-'||d.order_id) then return; end if;
@@ -435,25 +768,31 @@ begin
     exists(select from public.pos_restaurant_orders where license_id=tenant and local_order_id=p_sale
       and deleted_at is null and checkout_closed_at is null) then return; end if;
   if p_kind='legacy' and exists(select from private.s41_settlement d where d.xid=pg_current_xact_id()
-      and d.license_id=tenant and d.sale_ref=p_sale and p_k in (d.internal_k,d.internal_k||':cashier_core')) then return; end if;
+      and d.license_id=tenant and d.sale_ref=p_sale
+      and (p_k=d.internal_k or left(p_k,length(d.internal_k)+1)=d.internal_k||':')) then return; end if;
+  if p_kind='legacy' and exists(select from private.s41_settlement d
+      join public.pos_financial_operations f on f.id=d.operation_id
+      where d.xid=pg_current_xact_id() and d.license_id=tenant and f.license_id=tenant
+        and f.operation_type='sale.split' and f.canonical_request->>'parent_order_id'=p_sale
+        and p_k=f.legacy_idempotency_key||':restaurant-close') then return; end if;
   if p_kind='shadow' then
-    if exists(select from public.pos_idempotency_keys k
-      join public.pos_sales s on s.license_id=k.license_id and s.id=k.entity_id
+    if exists(select from public.pos_idempotency_keys k join public.pos_sales s
+      on s.license_id=k.license_id and s.id=k.entity_id
       where k.license_id=tenant and k.idempotency_key=p_k and k.entity_id=p_sale
         and k.operation_type='upsert_sale_shadow' and k.status='completed'
         and s.source_mode='shadow' and s.effects_status='local_applied') then return; end if;
-    raise exception 'S41_PROVENANCE_REQUIRED';
+    -- Independent Shadow identities remain valid; only a collision with an enrolled S4 order is barred.
+    return;
   end if;
   if p_kind='complete' then
-    if left(p_k,4)<>'s41:' or exists(select from private.s41_witness w
+    if left(coalesce(p_k,''),4)<>'s41:' or exists(select from private.s41_witness w
       join public.pos_financial_operations f on f.id=w.reversal
       where w.xid=pg_current_xact_id() and f.license_id=tenant and f.idempotency_key=p_k) then return; end if;
   end if;
   if p_kind not in ('complete','legacy','sale.cashier','sale.cashier_inventory','sale.credit') then return; end if;
   if p_kind in ('sale.cashier','sale.cashier_inventory','sale.credit') and exists(
     select from public.pos_financial_operations where license_id=tenant and idempotency_key=p_k
-    and request_hash=p_h and status='completed' and operation_type=p_kind
-  ) then return; end if; -- FIN01 still authenticates and validates the canonical replay.
+      and request_hash=p_h and status='completed' and operation_type=p_kind) then return; end if;
   select t.* into a from private.s41_attempt t join private.s41_witness w on w.attempt=t.id
     where w.xid=pg_current_xact_id() and t.license_id=tenant and t.decision='PREPARED'
       and w.deadline>clock_timestamp();
@@ -463,10 +802,9 @@ begin
       where license_id=tenant and idempotency_key=a.k and request_hash=a.h and status='processing';
     if internal_k is null or p_sale is distinct from 's41:'||a.id
       or (p_k is distinct from internal_k and p_k is distinct from internal_k||':cashier_core') then
-      raise exception 'S41_INTERNAL_KEY_CONFLICT';
-    end if;
+      raise exception 'S41_INTERNAL_KEY_CONFLICT'; end if;
   elsif a.k is distinct from p_k or (p_kind<>'complete' and
-     (a.h is distinct from p_h or a.operation is distinct from p_kind or p_sale is distinct from 's41:'||a.id)) then
+    (a.h is distinct from p_h or a.operation is distinct from p_kind or p_sale is distinct from 's41:'||a.id)) then
     raise exception 'S41_FIN_CONFLICT';
   end if;
 end $$;
@@ -523,7 +861,7 @@ end $patch$;
 -- No enrollment, public RPC or capability announcement at install time.
 do $post$
 begin
-  if exists(select from private.s41_cohort) or exists(select from private.s41_attempt)
+  if exists(select from private.s41_cohort where enrolled or enabled) or exists(select from private.s41_attempt)
      or exists(select from private.s41_settlement) or exists(select from private.s41_witness) or exists(
        select from pg_catalog.pg_proc p cross join (values('anon'),('authenticated'),('service_role')) a(role_name)
        where pronamespace='private'::regnamespace and left(proname,4)='s41_'
