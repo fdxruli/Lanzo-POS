@@ -558,15 +558,22 @@ describe('supplier catalog repository', () => {
   });
 
   it('renews only the current READY lease and blocks cleanup from a second session', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
     const supplier = await createSupplier(handle, 'Proveedor lease revisión');
     const ownerB = handleFor({ actorKey: 'admin:other-lease', sessionId: 'lease-other' });
     const prepared = await prepare({ supplierId: supplier.id, fileHash: 'ready-lease-renewal', rows: [
       offer(2, '000921', 'Producto uno', '10'), offer(3, '000922', 'Producto dos', '20')
     ] });
     const readyJob = await db.table('supplier_import_jobs').get(prepared.started.job.id);
+    // Renewal is relative to now. A fast runner can finish both transactions
+    // in one clock tick, so simulate a real interval before the heartbeat.
+    clock.mockReturnValue(start + 1000);
     const renewed = await renewSupplierImportLease(handle, { jobId: prepared.started.job.id,
       leaseOwner: prepared.started.leaseOwner });
     expect(renewed.leaseExpiresAt).toBeGreaterThan(readyJob.leaseExpiresAt);
+    expect(renewed.leaseExpiresAt).toBe(readyJob.leaseExpiresAt + 1000);
+    expect((await db.table('supplier_import_jobs').get(readyJob.id)).leaseExpiresAt).toBe(renewed.leaseExpiresAt);
     await expect(renewSupplierImportLease(ownerB, { jobId: prepared.started.job.id,
       leaseOwner: prepared.started.leaseOwner })).rejects.toMatchObject({ code: 'SUPPLIER_IMPORT_CONTEXT_STALE' });
     await expect(cleanupStagedSupplierImport(ownerB, prepared.started.job.id)).resolves.toBe(false);

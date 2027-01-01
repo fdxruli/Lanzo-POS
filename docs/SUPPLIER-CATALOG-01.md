@@ -87,6 +87,8 @@ Para diagnóstico de B compilar con vite.r16-profile.config.mjs y VITE_QA_SUPPLI
 
 ### Validación local
 
+El primer HEAD 1cff530d falló la comparación de Shared Terminal Actor Runtime en una repetición de la renovación READY. RED reproducido con Date.now fijo durante preparación y renovación, que dejaba ambas expiraciones iguales. La prueba ahora avanza el reloj un segundo antes de renovar, mantiene la desigualdad estricta y verifica tanto la diferencia exacta como el vencimiento persistido. El comportamiento de producción sigue intacto.
+
 Pasaron 203 pruebas de 14 archivos, ESLint y los builds POS y Store. El smoke verificó importación y consulta tras reinicio preparado, bloqueo específico sin preparación y disponibilidad de POS y Caja. El precaché de 44 entradas conserva 6.708.600 bytes sobre 6.725.000, con margen de 16.400. Se conservaron JS y CSS de Caja. El Bot es el único Worker precargado. El lector piloto no está en los builds de producción y Store no contiene el módulo.
 
 # SUPPLIER-CATALOG-01 — R1.7
