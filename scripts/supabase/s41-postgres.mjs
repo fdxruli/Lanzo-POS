@@ -175,7 +175,10 @@ const sqlAuth = (authValue, cmd, id, payload = {}) => {
 const call = (cmd, id, payload = {}) => sqlAuth(auth, cmd, id, payload);
 const invokeWith = async (authValue, cmd, id, payload = {}) => JSON.parse(await sql(sqlAuth(authValue, cmd, id, payload)));
 const invoke = async (...params) => JSON.parse(await sql(call(...params)));
-const identity = ({ attempt, k, h, order_id }) => ({ attempt, k, h, order_id, confirmed: true });
+const identity = ({ attempt, nonce, root, order_id, generation, k, h }) =>
+  ({ attempt, nonce, root, order_id, generation, k, h, confirmed: true });
+const readableIdentity = ({ attempt, nonce, root, order_id, generation, k, h }) =>
+  ({ attempt, nonce, root, order_id, generation, k, h });
 const prepare = async (id = randomUUID(), data = body) => {
   const payload = { ...data, order_id: data.order_id || randomUUID() };
   const result = await invoke('prepare', id, payload);
@@ -330,6 +333,11 @@ async function exerciseAuthority() {
   assert.equal(await errorCodeIn(PGDATABASE, zeroLegacySql), baseLegacyOutcome);
   assert.equal(await sql('begin isolation level repeatable read; set role service_role; ' + repeatableReadSale + '; commit'), 'true');
   assert.equal(await compatibilitySnapshot(PGDATABASE, 'r1-zero-rr'), baseRepeatableRead);
+  const enrollmentDatabases = ['s41_enroll_before', 's41_enroll_rc_stale', 's41_enroll_rr_stale'];
+  for (const database of enrollmentDatabases) {
+    await sqlIn('postgres', `drop database if exists ${database} with (force)`);
+    await sqlIn('postgres', `create database ${database} template ${PGDATABASE}`);
+  }
   const zeroOperationCall = async (operation, saleId, request) => {
     const requestJson = JSON.stringify(request).replaceAll("'", "''");
     const requestHash = await sql(`select private.financial_operation_hash('${operation}',
@@ -664,8 +672,12 @@ async function exerciseAuthority() {
 
   // Hold the actual writer open after its final statement. Observe the waiter
   // through pg_blocking_pids before allowing COMMIT or ROLLBACK.
-  async function race(first, second, end = 'commit', blocked = async () => {}) {
-    const owner = spawn(PSQL_BIN, args, { timeout: 30000 });
+  async function race(first, second, end = 'commit', blocked = async () => {}, database = PGDATABASE) {
+    const raceArgs = [...args];
+    raceArgs[raceArgs.indexOf('-d') + 1] = database;
+    const sqlRace = (statement) =>
+      promisify(execFile)(PSQL_BIN, [...raceArgs, '-c', statement], { timeout: 30000 }).then((x) => x.stdout.trim());
+    const owner = spawn(PSQL_BIN, raceArgs, { timeout: 30000 });
     let output = '';
     owner.stdout.on('data', (chunk) => {
       output += chunk;
@@ -676,11 +688,11 @@ async function exerciseAuthority() {
       owner.stdin.write("begin; set application_name='s41_owner'; " + first + "; select 'barrier';\n");
       for (let i = 0; i < 150 && !output.includes('barrier'); i++) await wait(40);
       assert.match(output, /barrier/);
-      const waiter = sql("set application_name='s41_waiter'; " + second);
+      const waiter = sqlRace("set application_name='s41_waiter'; " + second);
       waiter.catch(() => {});
       let lock;
       for (let i = 0; i < 100 && !lock; i++) {
-        lock = await sql(
+        lock = await sqlRace(
           "select a.pid,b.pid,a.wait_event from pg_stat_activity a join pg_stat_activity b on b.pid=any(pg_blocking_pids(a.pid)) where a.application_name='s41_waiter' and b.application_name='s41_owner'"
         );
         if (!lock) await wait(25);
@@ -695,6 +707,77 @@ async function exerciseAuthority() {
       if (!owner.stdin.writableEnded) owner.stdin.end('rollback;\n');
     }
   }
+  const enrollmentSale = async (database, suffix) => {
+    const request = structuredClone(zeroCohortRequest);
+    request.sale.id = 'r1-enroll-' + suffix;
+    request.items[0].id = request.sale.id + '-i1';
+    request.payments[0].id = request.sale.id + '-p1';
+    const requestJson = JSON.stringify(request).replaceAll("'", "''");
+    const hash = await sqlIn(database, `select private.financial_operation_hash('sale.cashier_inventory',
+      private.canonical_financial_request_v1('sale.cashier_inventory','${requestJson}'::jsonb),
+      'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`);
+    return `set role service_role; select public.pos_execute_financial_operation_v2(${auth},'${request.sale.id}-k',
+      '${hash}','sale.cashier_inventory','${requestJson}'::jsonb,'${zeroContract}'::jsonb)#>>'{payload,success}'`;
+  };
+  const enrollCommand = `select private.s41_switch('${tenant}',true); select '{"enrolled":true}'::jsonb`;
+  const preCutoverSale = await enrollmentSale('s41_enroll_before', 'before');
+  const enrollmentWonAfterDrain = await race(
+    preCutoverSale,
+    enrollCommand,
+    'commit',
+    async () => {},
+    's41_enroll_before'
+  );
+  assert.deepEqual(enrollmentWonAfterDrain, { enrolled: true });
+  assert.equal(
+    await sqlIn('s41_enroll_before', "select count(*) from pos_sales where id='r1-enroll-before'"),
+    '1'
+  );
+  assert.equal(
+    await sqlIn('s41_enroll_before', `select enrolled from private.s41_cohort where license_id='${tenant}'`),
+    't'
+  );
+  console.log('enrollment waits for pre-cutover financial writer; writer commits before boundary');
+
+  async function staleSnapshotCutover(database, isolation, suffix, expectedError) {
+    const sale = await enrollmentSale(database, suffix);
+    const txArgs = [...args];
+    txArgs[txArgs.indexOf('-d') + 1] = database;
+    const owner = spawn(PSQL_BIN, txArgs, { timeout: 30000 });
+    let output = '';
+    let error = '';
+    owner.stdout.on('data', chunk => { output += chunk; });
+    owner.stderr.on('data', chunk => { error += chunk; });
+    const done = new Promise(resolve => owner.on('close', resolve));
+    owner.stdin.write(`begin isolation level ${isolation};
+      select enrolled from private.s41_cohort where license_id='${tenant}';
+      select 'snapshot-ready';\n`);
+    for (let i = 0; i < 150 && !output.includes('snapshot-ready'); i++) await wait(40);
+    assert.match(output, /snapshot-ready/, `${isolation} snapshot barrier missing`);
+    assert.equal(await sqlIn(database, enrollCommand), '{"enrolled": true}');
+    owner.stdin.end(sale + '; commit;\n');
+    const exitCode = await done;
+    assert.notEqual(exitCode, 0, `${isolation} stale writer unexpectedly committed`);
+    assert.match(error, expectedError, `${isolation} did not fail at the enrollment fence: ${error}`);
+    assert.equal(await sqlIn(database, `select count(*) from pos_sales where id='r1-enroll-${suffix}'`), '0');
+    assert.equal(
+      await sqlIn(database, `select count(*) from pos_financial_operations where idempotency_key='r1-enroll-${suffix}-k'`),
+      '0'
+    );
+    assert.equal(
+      await sqlIn(database, `select enrolled from private.s41_cohort where license_id='${tenant}'`),
+      't'
+    );
+    console.log(`${isolation} stale pre-enrollment snapshot rejected after enrollment wins`);
+  }
+  await staleSnapshotCutover('s41_enroll_rc_stale', 'read committed', 'rc-stale', /S41_PROVENANCE_REQUIRED/);
+  await staleSnapshotCutover(
+    's41_enroll_rr_stale',
+    'repeatable read',
+    'rr-stale',
+    /could not serialize access due to concurrent update|S41_UNSAFE_SNAPSHOT/
+  );
+
   const negative = 'DEFINITIVELY_NOT_EXECUTED';
   for (const [first, second, end, expected] of [
     ['execute', 'close', 'commit', 'EXECUTED'],
@@ -761,6 +844,82 @@ async function exerciseAuthority() {
   assert.equal((await invoke('prepare', randomUUID(), {
     ...body, order_id: lostNonceOrder, request: { ...body.request, sale: { ...body.request.sale, total: 101 } }
   })).outcome, 'UNRESOLVED');
+
+  // Every selector supplied to READ/EXECUTE/CLOSE must identify one durable row.
+  const [strictNonce, strictProof] = await prepare();
+  const strictBooks = await books();
+  const strictState = await sql(`select jsonb_build_object('attempts',count(*),
+    'decisions',jsonb_agg(jsonb_build_array(id,decision,receipt) order by generation))::text
+    from private.s41_attempt where order_id='${strictProof.order_id}'`);
+  const badGeneration = { ...strictProof, generation: strictProof.generation + 1 };
+  assert.equal((await invoke('read', strictNonce, badGeneration)).outcome, 'UNRESOLVED');
+  assert.equal((await invoke('close', strictNonce, badGeneration)).outcome, 'UNRESOLVED');
+  assert.equal((await invoke('execute', strictNonce, badGeneration)).outcome, 'UNRESOLVED');
+  assert.equal((await invoke('close', strictNonce, { ...strictProof, k: 's41:k:conflict' })).outcome, 'UNRESOLVED');
+  assert.equal((await invoke('close', strictNonce, { ...strictProof, h: 'conflicting-hash' })).outcome, 'UNRESOLVED');
+  assert.equal((await invoke('execute', strictNonce, { ...strictProof, k: 's41:k:conflict' })).outcome, 'UNRESOLVED');
+  for (const field of ['nonce', 'root', 'order_id', 'generation', 'attempt', 'k', 'h']) {
+    assert.equal((await invoke('read', strictNonce, { ...strictProof, [field]: null })).outcome, 'UNRESOLVED',
+      `READ accepted explicit null ${field}`);
+    assert.equal((await invoke('close', strictNonce, { ...identity(strictProof), [field]: null })).outcome,
+      'UNRESOLVED', `CLOSE accepted explicit null ${field}`);
+    assert.equal((await invoke('execute', strictNonce, { ...identity(strictProof), [field]: null })).outcome,
+      'UNRESOLVED', `EXECUTE accepted explicit null ${field}`);
+  }
+  assert.equal((await invoke('read', strictNonce, { order_id: randomUUID() })).outcome, 'UNRESOLVED');
+  assert.equal((await invoke('close', null, {
+    order_id: strictProof.order_id, generation: strictProof.generation,
+    k: 'contradictory-k', h: 'contradictory-h', confirmed: true
+  })).outcome, 'UNRESOLVED');
+  assert.equal(await books(), strictBooks);
+  assert.equal(await sql(`select jsonb_build_object('attempts',count(*),
+    'decisions',jsonb_agg(jsonb_build_array(id,decision,receipt) order by generation))::text
+    from private.s41_attempt where order_id='${strictProof.order_id}'`), strictState);
+  assert.deepEqual(await invoke('read', strictNonce), {
+    ...readableIdentity(strictProof), outcome: 'UNRESOLVED', prepared: true
+  });
+  console.log('identity conflicts rejected without decisions or financial changes');
+
+  // Lost preparation acknowledgements discover one exact identity. An order
+  // with multiple generations is deliberately ambiguous unless generation is supplied.
+  const discoveryOrder = randomUUID();
+  const [discoveryNonce, discoveryProof] = await prepare(randomUUID(), { ...body, order_id: discoveryOrder });
+  const discovery = await invokeWith(auth, 'read', null, { order_id: discoveryOrder });
+  assert.deepEqual(discovery, await invoke('read', discoveryNonce));
+  assert.equal(discovery.nonce, discoveryNonce);
+  assert.equal(
+    (await invokeWith(auth, 'close', null, identity(discovery))).outcome,
+    negative
+  );
+  assert.deepEqual(await invokeWith(auth, 'close', null, identity(discovery)), await invoke('close', discoveryNonce, discoveryProof));
+  const discoveryChild = await invoke('prepare', randomUUID(), {
+    ...body, order_id: discoveryOrder, predecessor: discovery.attempt, confirmed: true
+  });
+  assert.equal(discoveryChild.generation, 2);
+  assert.equal((await invokeWith(auth, 'read', null, { order_id: discoveryOrder })).outcome, 'UNRESOLVED');
+  assert.equal((await invokeWith(auth, 'close', null, identity(discovery))).outcome, negative);
+  assert.equal((await invoke('close', discoveryNonce, { ...discoveryProof, generation: 2 })).outcome, 'UNRESOLVED');
+  assert.equal(
+    (await invokeWith(auth, 'read', null, { order_id: discoveryOrder, generation: 2 })).attempt,
+    discoveryChild.attempt
+  );
+  console.log('lost nonce discovery is exact; stale generation proof cannot select successor');
+
+  const [linearNonce, linearProof] = await prepare();
+  const linearSuccessorBody = { ...body, order_id: linearProof.order_id, predecessor: linearProof.attempt, confirmed: true };
+  const linearSuccessor = await race(
+    call('close', linearNonce, linearProof),
+    call('prepare', randomUUID(), linearSuccessorBody)
+  );
+  assert.equal(linearSuccessor.prepared, true);
+  assert.equal(linearSuccessor.generation, 2);
+  assert.equal((await invoke('execute', linearNonce, linearProof)).outcome, negative);
+  assert.equal((await invokeWith(auth, 'read', null, { order_id: linearProof.order_id })).outcome, 'UNRESOLVED');
+  assert.equal(
+    await sql(`select count(*) from private.s41_attempt where order_id='${linearProof.order_id}' and generation=2`),
+    '1'
+  );
+  console.log('generation transition serializes with exact close confirmation');
 
   for (const role of ['anon', 'authenticated', 'service_role']) {
     for (const attack of [
@@ -1127,15 +1286,140 @@ async function exerciseAuthority() {
       extensions.crypt('${renewToken}',extensions.gen_salt('bf')),clock_timestamp()+interval '1 day',clock_timestamp()
     from license_admin_sessions where extensions.crypt('lab-admin-session',session_token_hash)=session_token_hash limit 1`);
   await sql("update license_admin_sessions set expires_at=clock_timestamp()-interval '1 second' where extensions.crypt('lab-admin-session',session_token_hash)=session_token_hash");
-  assert.equal((await invokeWith(renewedAuth, 'read', preparedNonce)).outcome, 'UNRESOLVED');
+  const renewedRead = await invokeWith(renewedAuth, 'read', preparedNonce);
+  assert.equal(renewedRead.outcome, 'UNRESOLVED');
+  const recoveryBooksBeforeClose = await books();
+  const recoveryNegative = await invokeWith(renewedAuth, 'close', null, identity(renewedRead));
+  assert.equal(recoveryNegative.outcome, 'DEFINITIVELY_NOT_EXECUTED');
+  assert.equal(await books(), recoveryBooksBeforeClose);
   assert.equal((await invokeWith(renewedAuth, 'close', null, { order_id: recoveryOrder, confirmed: true })).outcome,
-    'DEFINITIVELY_NOT_EXECUTED');
+    'UNRESOLVED');
   assert.equal((await invokeWith(renewedAuth, 'execute', preparedNonce, preparedIdentity)).outcome,
     'DEFINITIVELY_NOT_EXECUTED');
   assert.deepEqual(await invokeWith(renewedAuth, 'read', positiveNonce), positiveReceipt);
   assert.equal((await invokeWith(renewedAuth, 'execute', positiveNonce, positiveIdentity)).outcome, 'UNRESOLVED');
   await assert.rejects(invoke('execute', preparedNonce, preparedIdentity), /ACTOR_SESSION_INVALID|S41_EXPIRED/);
-  console.log('renewed session, closed turn, read/close without dispatch');
+  const closedTurnOrder = randomUUID();
+  assert.equal((await invokeWith(renewedAuth, 'prepare', randomUUID(), {
+    ...body, order_id: closedTurnOrder,
+    request: { ...body.request, cash_session_id: 'loy-cash-a' }
+  })).outcome, 'UNRESOLVED');
+  await assert.rejects(invokeWith(
+    "'lab-license-a','lab-device-a','lab-device-token-a','invalid-r1-session'",
+    'prepare', randomUUID(), { ...body, order_id: randomUUID() }
+  ), /ACTOR_SESSION_INVALID/);
+  console.log('renewed session READ/CLOSE and closed-turn / invalid-session rejection');
+
+  // Open a real new turn through FIN01 after the original Caja has closed.
+  const opening = { opening: { opening_amount: 0, opening_origin: 'manual' } };
+  const openingJson = JSON.stringify(opening).replaceAll("'", "''");
+  const openingHash = await sql(`select private.financial_operation_hash('cash.open',
+    private.canonical_financial_request_v1('cash.open','${openingJson}'::jsonb),
+    'admin:00000000-0000-0000-0000-0000000000aa',null,'lab-station-a')`);
+  const openingReceipt = JSON.parse(await sql(`select public.pos_execute_financial_operation_v2(${renewedAuth},
+    'r11-recovery-open-new-turn','${openingHash}','cash.open','${openingJson}'::jsonb,'${cashCloseContract}'::jsonb)`));
+  assert.equal(openingReceipt.payload.success, true, JSON.stringify(openingReceipt));
+  const successorShift = openingReceipt.payload.cash_session.id;
+
+  // A new generation is admitted only with the same actor/device lineage and
+  // its own current session, station and FIN01-opened turn. The predecessor stays immutable.
+  const unresolvedOrder = randomUUID();
+  const unresolvedRoot = await invokeWith(renewedAuth, 'prepare', randomUUID(), {
+    ...body, order_id: unresolvedOrder,
+    request: { ...body.request, cash_session_id: successorShift }
+  });
+  assert.equal(unresolvedRoot.prepared, true);
+  assert.equal((await invokeWith(renewedAuth, 'prepare', randomUUID(), {
+    ...body, order_id: unresolvedOrder, predecessor: unresolvedRoot.attempt, confirmed: true,
+    request: { ...body.request, cash_session_id: successorShift }
+  })).outcome, 'UNRESOLVED');
+  assert.equal(await sql(`select count(*) from private.s41_attempt
+    where order_id='${unresolvedOrder}' and generation=2`), '0');
+
+  await sql(`update license_devices set is_active=true,security_token='r11-device-b-admin',
+      device_mode='admin_only',device_role='admin' where device_fingerprint='lab-device-b';
+    insert into license_admin_sessions(id,license_id,admin_user_id,device_id,session_token_hash,expires_at,last_used_at)
+    values('00000000-0000-0000-0000-0000000000c3','${tenant}',
+      '00000000-0000-0000-0000-0000000000aa','00000000-0000-0000-0000-00000000000b',
+      extensions.crypt('r11-admin-device-b',extensions.gen_salt('bf')),
+      clock_timestamp()+interval '1 day',clock_timestamp());`);
+  const otherDeviceAdminAuth = "'lab-license-a','lab-device-b','r11-device-b-admin','r11-admin-device-b'";
+  assert.equal(await sql(`select private.validate_pos_sync_context(${otherDeviceAdminAuth})->>'actor_key'`),
+    'admin:00000000-0000-0000-0000-0000000000aa');
+  assert.deepEqual(await invokeWith(otherDeviceAdminAuth, 'read', preparedNonce), { outcome: 'UNRESOLVED' });
+  assert.deepEqual(await invokeWith(otherDeviceAdminAuth, 'close', null, identity(renewedRead)), { outcome: 'UNRESOLVED' });
+  await sql(`update license_devices set is_active=true,security_token='lab-device-token-b',
+      device_mode='staff_only',device_role='staff' where device_fingerprint='lab-device-b';
+    update license_staff_sessions set revoked_at=null
+    where id='00000000-0000-0000-0000-0000000000c1'`);
+  const foreignSuccessor = await invokeWith(foreignActor, 'prepare', randomUUID(), {
+    ...body, order_id: recoveryOrder, predecessor: preparedIdentity.attempt, confirmed: true,
+    request: { ...body.request, cash_session_id: successorShift }
+  });
+  assert.deepEqual(foreignSuccessor, { outcome: 'UNRESOLVED' });
+  assert.equal(await sql(`select count(*) from private.s41_attempt
+    where order_id='${recoveryOrder}' and generation=2`), '0');
+
+  const successorBody = {
+    ...body, order_id: recoveryOrder, predecessor: preparedIdentity.attempt, confirmed: true,
+    request: { ...body.request, cash_session_id: successorShift }
+  };
+  const parentBooksAfterClose = await books();
+  const stockBeforeSuccessor = Number(await sql("select stock from pos_products where id='loy-tender-product'"));
+  const successorOne = randomUUID();
+  const successorTwo = randomUUID();
+  const concurrentSuccessor = await race(
+    sqlAuth(renewedAuth, 'prepare', successorOne, successorBody),
+    sqlAuth(renewedAuth, 'prepare', successorTwo, successorBody)
+  );
+  assert.equal(concurrentSuccessor.prepared, true);
+  assert.equal(concurrentSuccessor.generation, 2);
+  assert.equal(concurrentSuccessor.root, preparedIdentity.root);
+  assert.equal(await sql(`select count(*) from private.s41_attempt
+    where predecessor='${preparedIdentity.attempt}' and order_id='${recoveryOrder}' and generation=2`), '1');
+  const successorRead = await invokeWith(renewedAuth, 'read', null,
+    { order_id: recoveryOrder, generation: 2 });
+  assert.equal(successorRead.attempt, concurrentSuccessor.attempt);
+  assert.notEqual(successorRead.k, preparedIdentity.k);
+  assert.notEqual(successorRead.nonce, preparedNonce);
+  assert.equal(await sql(`select actor_session='00000000-0000-0000-0000-0000000000c2'
+    from private.s41_attempt where id='${successorRead.attempt}'`), 't');
+  assert.equal(await sql(`select shift from private.s41_attempt where id='${successorRead.attempt}'`), successorShift);
+  assert.equal(await sql(`select actor_session='00000000-0000-0000-0000-0000000000c2'
+    from private.s41_attempt where id='${preparedIdentity.attempt}'`), 'f');
+  assert.equal(await books(), parentBooksAfterClose);
+
+  const successorReceipt = await invokeWith(renewedAuth, 'execute', successorRead.nonce, identity(successorRead));
+  assert.equal(successorReceipt.outcome, 'EXECUTED');
+  assert.equal(successorReceipt.receipt.sale.id, 's41:' + successorRead.attempt);
+  assert.deepEqual(await invokeWith(renewedAuth, 'read', successorRead.nonce), successorReceipt);
+  assert.equal((await invokeWith(renewedAuth, 'execute', preparedNonce, preparedIdentity)).outcome,
+    'DEFINITIVELY_NOT_EXECUTED');
+  assert.equal(await sql(`select count(*) from pos_sales where id='s41:${preparedIdentity.attempt}'`), '0');
+  assert.equal(await sql(`select count(*) from pos_financial_operations where idempotency_key='${preparedIdentity.k}'`), '0');
+  assert.equal(await sql(`select count(*) from pos_sale_items where sale_id='s41:${preparedIdentity.attempt}'`), '0');
+  assert.equal(await sql(`select count(*) from pos_sale_payments where sale_id='s41:${preparedIdentity.attempt}'`), '0');
+  assert.equal(await sql(`select count(*) from pos_cash_movements where sale_id='s41:${preparedIdentity.attempt}'`), '0');
+  assert.equal(await sql(`select count(*) from pos_inventory_movements where sale_id='s41:${preparedIdentity.attempt}'`), '0');
+  assert.equal(await sql(`select count(*) from pos_sale_cancellations where sale_id='s41:${preparedIdentity.attempt}'`), '0');
+  assert.equal(await sql(`select count(*) from private.pos_loyalty_entries
+    where source_sale_id='s41:${preparedIdentity.attempt}' or idempotency_key='${preparedIdentity.k}'`), '0');
+  assert.equal(await sql(`select count(*) from pos_sales where id='s41:${successorRead.attempt}' and folio is not null`), '1');
+  assert.equal(await sql(`select count(*) from pos_financial_operations
+    where license_id='${tenant}' and idempotency_key='${successorRead.k}' and status='completed'`), '1');
+  assert.equal(await sql(`select count(*) from pos_sale_items where sale_id='s41:${successorRead.attempt}'`), '1');
+  assert.equal(await sql(`select count(*) from pos_sale_payments
+    where sale_id='s41:${successorRead.attempt}' and amount=100`), '1');
+  assert.equal(await sql(`select count(*) from pos_cash_movements where sale_id='s41:${successorRead.attempt}'`), '1');
+  assert.equal(await sql(`select count(*) from pos_inventory_movements where sale_id='s41:${successorRead.attempt}'`), '1');
+  assert.equal(await sql(`select count(*) from pos_customer_ledger where sale_id='s41:${successorRead.attempt}'`), '0');
+  assert.equal(await sql(`select count(*)||':'||sum(amount) from private.pos_loyalty_entries
+    where source_sale_id='s41:${successorRead.attempt}' and event_type='earn'`), '1:3.000000');
+  assert.equal(Number(await sql("select stock from pos_products where id='loy-tender-product'")), stockBeforeSuccessor - 1);
+  console.log('renewed session and new turn: one authorized successor executed; predecessor remains vetoed');
+  for (const database of enrollmentDatabases) {
+    await sqlIn('postgres', `drop database if exists ${database} with (force)`);
+  }
   await sqlIn('postgres', `drop database if exists ${baseDatabase} with (force)`);
   console.log('S41 isolated assertions passed');
 }

@@ -359,14 +359,15 @@ expected(signature,roles,body_hash,definer) as (values
   ('private.pos_loyalty_rights_lots'),
   ('private.pos_loyalty_redemption_allocations'),
   ('public.pos_sale_cancellations')
-), helpers(name,body_hash) as (values
-  ('s41_admit','989f157ff8bf4dac64b8487af4b183077a23fc568a24e1bda05facfebf381db9'),
-  ('s41_command','cebe27d4253f056a43645760bcf42d696893ef10d8e8f3ec4e90271f46c8bb2a'),
-  ('s41_leaf','6c0377abbee4b5f9d99f61ab8d332e0e12143b60baec1ba103a8408feebd0b85'),
-  ('s41_license_gate','ffbc010595d996c43e8828cac9cc6300d5c3b4f2290c1fc3ee425fb64a2a0462'),
-  ('s41_preserve','81a021a6916aeedbe654cc6d07a26f4a38c26714992f0422351656d364e11d51'),
-  ('s41_reserved_identity','8bc0674557274f249d1ee1bb13cc469732690f12b2e61c1e6fb155c5504973b8'),
-  ('s41_switch','014f8e2eb682031f7238497d74072dc289d0bad14d1921e62a19e4cb7dbbcad5')
+), helpers(name,body_hash,definer) as (values
+  ('s41_admit','989f157ff8bf4dac64b8487af4b183077a23fc568a24e1bda05facfebf381db9',true),
+  ('s41_command','b629a57a7be2cc62ef90d9c6b7edca052bc139ca59e6f993a23f891fdb8ca72b',true),
+  ('s41_identity_matches','eaa768e751d8485c40af2c7e75c98d726c5a111f0169f450921727e29ebf0c44',false),
+  ('s41_leaf','6c0377abbee4b5f9d99f61ab8d332e0e12143b60baec1ba103a8408feebd0b85',true),
+  ('s41_license_gate','ffbc010595d996c43e8828cac9cc6300d5c3b4f2290c1fc3ee425fb64a2a0462',true),
+  ('s41_preserve','8963b6554c8df5d769eb53ffd6950e58fb10be22454c53b02c3e41df129ca34d',true),
+  ('s41_reserved_identity','8bc0674557274f249d1ee1bb13cc469732690f12b2e61c1e6fb155c5504973b8',false),
+  ('s41_switch','014f8e2eb682031f7238497d74072dc289d0bad14d1921e62a19e4cb7dbbcad5',true)
 ), expected_new_triggers(rel,name,flags,fn) as (
   select rel,'zz_s41_leaf',29,'s41_leaf' from protected
   union all select rel,'s41_truncate',34,'s41_preserve' from protected
@@ -412,12 +413,12 @@ select
        then has_any_column_privilege(r,c.oid,priv) else false end)
         is distinct from (not applied and rel like 'public.%' and r='service_role'))
   and (select case when applied then
-    (select count(*)=7 from pg_proc p where pronamespace='private'::regnamespace
+    (select count(*)=8 from pg_proc p where pronamespace='private'::regnamespace
       and proconfig=array['search_path=""']::text[] and left(proname,4)='s41_' and proowner='postgres'::regrole and not exists(
         select from (values('anon'),('authenticated'),('service_role')) a(r)
         where has_function_privilege(r,p.oid,'EXECUTE')))
     and not exists(select from helpers h where not exists(select from pg_proc p
-      where p.pronamespace='private'::regnamespace and p.proname=h.name and p.prosecdef
+      where p.pronamespace='private'::regnamespace and p.proname=h.name and p.prosecdef=h.definer
         and encode(sha256(convert_to(replace(p.prosrc,chr(13),''),'UTF8')),'hex')=h.body_hash))
     and not exists(select from expected_new_triggers e where not exists(
       select from pg_trigger t join pg_proc p on p.oid=t.tgfoid

@@ -78,9 +78,9 @@ begin
        new.request#>>'{sale,id}' is distinct from 's41:'||new.id or
        (new.predecessor is not null and not exists(
          select from private.s41_attempt p where p.id=new.predecessor and p.root=new.root
-           and p.generation+1=new.generation and p.license_id=new.license_id
-           and p.actor=new.actor and p.actor_session=new.actor_session and p.device=new.device
-           and p.shift=new.shift and p.station=new.station and p.operation=new.operation
+           and p.order_id=new.order_id and p.generation+1=new.generation
+           and p.license_id=new.license_id and p.actor=new.actor and p.device=new.device
+           and p.operation=new.operation
            and p.decision='DEFINITIVELY_NOT_EXECUTED' and p.decided_xid<>pg_current_xact_id()
        )) then raise exception 'S41_INVALID_LINEAGE'; end if;
     return new;
@@ -387,6 +387,48 @@ begin
   end if;
 end $$;
 
+-- A command may discover a row through one selector, but every identity field
+-- supplied by the caller must still describe that same durable generation.
+create function private.s41_identity_matches(p_attempt private.s41_attempt,p_nonce uuid,p_body jsonb)
+returns boolean language plpgsql immutable set search_path='' as $$
+declare v_nonce uuid; v_order uuid; v_root uuid; v_attempt uuid; v_generation integer;
+begin
+  if p_attempt.id is null or jsonb_typeof(p_body) is distinct from 'object' then return false; end if;
+  if p_nonce is not null and p_nonce<>p_attempt.nonce then return false; end if;
+  if p_body ? 'nonce' then
+    if jsonb_typeof(p_body->'nonce') is distinct from 'string' then return false; end if;
+    v_nonce:=(p_body->>'nonce')::uuid;
+    if v_nonce<>p_attempt.nonce or (p_nonce is not null and v_nonce<>p_nonce) then return false; end if;
+  end if;
+  if p_body ? 'order_id' then
+    if jsonb_typeof(p_body->'order_id') is distinct from 'string' then return false; end if;
+    v_order:=(p_body->>'order_id')::uuid;
+    if v_order<>p_attempt.order_id then return false; end if;
+  end if;
+  if p_body ? 'root' then
+    if jsonb_typeof(p_body->'root') is distinct from 'string' then return false; end if;
+    v_root:=(p_body->>'root')::uuid;
+    if v_root<>p_attempt.root then return false; end if;
+  end if;
+  if p_body ? 'attempt' then
+    if jsonb_typeof(p_body->'attempt') is distinct from 'string' then return false; end if;
+    v_attempt:=(p_body->>'attempt')::uuid;
+    if v_attempt<>p_attempt.id then return false; end if;
+  end if;
+  if p_body ? 'generation' then
+    if jsonb_typeof(p_body->'generation') is distinct from 'number' then return false; end if;
+    v_generation:=(p_body->>'generation')::integer;
+    if v_generation<>p_attempt.generation then return false; end if;
+  end if;
+  if p_body ? 'k' and (jsonb_typeof(p_body->'k') is distinct from 'string'
+      or p_body->>'k' is distinct from p_attempt.k) then return false; end if;
+  if p_body ? 'h' and (jsonb_typeof(p_body->'h') is distinct from 'string'
+      or p_body->>'h' is distinct from p_attempt.h) then return false; end if;
+  return true;
+exception when others then return false;
+end $$;
+revoke all on function private.s41_identity_matches(private.s41_attempt,uuid,jsonb) from public,anon,authenticated,service_role;
+
 create function private.s41_command(
   p_license text,p_device text,p_security text,p_session text,
   p_command text,p_nonce uuid,p_body jsonb
@@ -394,17 +436,35 @@ create function private.s41_command(
 declare
   plan uuid; scope_hash bytea; tenant uuid; ctx jsonb; dev uuid; sid uuid; actor text; station text;
   deadline timestamptz; enabled boolean; enrolled boolean; epoch bigint; shift_id text;
-  requested_order uuid; requested_generation integer; order_lock text; nonce_lock text;
-  a private.s41_attempt; parent private.s41_attempt; f public.pos_financial_operations;
+  requested_order uuid; requested_root uuid; requested_attempt uuid; requested_nonce uuid;
+  requested_generation integer; candidate_count integer; lock_order uuid; order_lock text; nonce_lock text;
+  a private.s41_attempt; pre_a private.s41_attempt; parent private.s41_attempt; f public.pos_financial_operations;
   op text; req jsonb; sale_id text; result jsonb; fingerprint bytea; session_expiry timestamptz;
   uncertain constant jsonb:='{"outcome":"UNRESOLVED"}';
   contract constant jsonb:='{"contract_version":2,"capabilities":["historical_credit_preservation_v1","customer_projection_safe_apply_v1","financial_operation_result_v1","loyalty_wallet_v1"]}';
 begin
   if current_setting('transaction_isolation')<>'read committed' or p_command is null
      or p_command not in ('prepare','execute','read','close')
-     or (p_command in ('prepare','execute') and p_nonce is null)
-     or (p_command='close' and p_nonce is null and not (p_body ? 'order_id')) then
+     or (p_command='prepare' and p_nonce is null) then
     raise exception 'S41_INVALID_COMMAND';
+  end if;
+  if jsonb_typeof(p_body) is distinct from 'object' then return uncertain; end if;
+  if (p_command='prepare' and p_body-array['order_id','generation','request','operation','predecessor','confirmed']<>'{}'::jsonb)
+     or (p_command='read' and p_body-array['order_id','root','generation','attempt','k','h','nonce']<>'{}'::jsonb)
+     or (p_command in ('execute','close') and
+       p_body-array['order_id','root','generation','attempt','k','h','nonce','confirmed']<>'{}'::jsonb) then
+    return uncertain;
+  end if;
+  if p_command in ('execute','close') and
+     (not (p_body ? 'attempt') or not (p_body ? 'generation') or not (p_body ? 'k') or not (p_body ? 'h')
+       or p_body->'confirmed' is distinct from 'true'::jsonb) then return uncertain; end if;
+  requested_nonce:=p_nonce;
+  if p_body ? 'nonce' then
+    begin
+      if requested_nonce is not null and requested_nonce<>(p_body->>'nonce')::uuid then return uncertain; end if;
+      requested_nonce:=(p_body->>'nonce')::uuid;
+    exception when others then return uncertain;
+    end;
   end if;
   select id into tenant from public.licenses where license_key=p_license;
   if tenant is null then return uncertain; end if;
@@ -452,31 +512,60 @@ begin
   if p_body ? 'order_id' then
     begin requested_order:=(p_body->>'order_id')::uuid; exception when others then return uncertain; end;
   end if;
+  if p_body ? 'root' then
+    begin requested_root:=(p_body->>'root')::uuid; exception when others then return uncertain; end;
+  end if;
+  if p_body ? 'attempt' then
+    begin requested_attempt:=(p_body->>'attempt')::uuid; exception when others then return uncertain; end;
+  end if;
   if p_body ? 'generation' then
     begin requested_generation:=(p_body->>'generation')::integer; exception when others then return uncertain; end;
   end if;
   if p_command='prepare' and requested_order is null then return uncertain; end if;
-  -- Immutable identity lookup is read-only here; its order lock below serializes all creators/resolvers.
-  if p_nonce is not null then
-    select * into a from private.s41_attempt where license_id=tenant and nonce=p_nonce;
-    if a.id is not null then
-      if requested_order is not null and requested_order<>a.order_id then return uncertain; end if;
-      requested_order:=a.order_id;
+  if p_command in ('execute','close') and (requested_attempt is null or requested_generation is null) then
+    return uncertain;
+  end if;
+  if p_command<>'prepare' and requested_nonce is null and requested_attempt is null
+     and requested_order is null and requested_root is null then return uncertain; end if;
+
+  -- Discover one lock owner without treating selectors as alternatives. Every
+  -- supplied selector is checked again against the locked row below.
+  lock_order:=requested_order;
+  if requested_nonce is not null then
+    select * into pre_a from private.s41_attempt where license_id=tenant and nonce=requested_nonce;
+    if pre_a.id is not null then lock_order:=pre_a.order_id;
+    elsif p_command<>'prepare' then return uncertain; end if;
+  elsif requested_attempt is not null then
+    select * into pre_a from private.s41_attempt where license_id=tenant and id=requested_attempt;
+    if pre_a.id is null then return uncertain; end if;
+    lock_order:=pre_a.order_id;
+  elsif p_command='read' then
+    select count(*) into candidate_count from private.s41_attempt t
+      where t.license_id=tenant and (requested_order is null or t.order_id=requested_order)
+        and (requested_root is null or t.root=requested_root)
+        and (requested_generation is null or t.generation=requested_generation);
+    if candidate_count<>1 then return uncertain; end if;
+    select * into pre_a from private.s41_attempt t
+      where t.license_id=tenant and (requested_order is null or t.order_id=requested_order)
+        and (requested_root is null or t.root=requested_root)
+        and (requested_generation is null or t.generation=requested_generation);
+    lock_order:=pre_a.order_id;
+  end if;
+  if lock_order is null then return uncertain; end if;
+  if p_command='prepare' and requested_generation is null then
+    if p_body ? 'predecessor' then
+      begin
+        select generation+1 into requested_generation from private.s41_attempt
+          where id=(p_body->>'predecessor')::uuid and license_id=tenant;
+      exception when others then return uncertain;
+      end;
+      if requested_generation is null then return uncertain; end if;
+    elsif pre_a.id is not null then requested_generation:=pre_a.generation;
+    else requested_generation:=1;
     end if;
   end if;
-  if requested_order is null then return uncertain; end if;
-  if requested_generation is null then
-    if p_body ? 'predecessor' then requested_generation:=coalesce((select generation+1 from private.s41_attempt
-      where id=(p_body->>'predecessor')::uuid and license_id=tenant),0);
-    elsif p_command='prepare' then requested_generation:=1;
-    elsif a.id is not null then requested_generation:=a.generation;
-    else select max(generation) into requested_generation from private.s41_attempt
-      where license_id=tenant and order_id=requested_order;
-    end if;
-  end if;
-  if requested_generation is null then return uncertain; end if;
-  order_lock:='s41:order:'||tenant::text||':'||requested_order::text;
-  nonce_lock:=case when p_nonce is null then order_lock else 's41:nonce:'||tenant::text||':'||p_nonce::text end;
+  order_lock:='s41:order:'||tenant::text||':'||lock_order::text;
+  nonce_lock:=case when requested_nonce is null then order_lock else 's41:nonce:'||tenant::text||':'||requested_nonce::text end;
   if order_lock<=nonce_lock then
     perform pg_advisory_xact_lock(hashtextextended(order_lock,41));
     if nonce_lock<>order_lock then perform pg_advisory_xact_lock(hashtextextended(nonce_lock,41)); end if;
@@ -484,15 +573,32 @@ begin
     perform pg_advisory_xact_lock(hashtextextended(nonce_lock,41));
     perform pg_advisory_xact_lock(hashtextextended(order_lock,41));
   end if;
-  if p_nonce is not null then
-    select * into a from private.s41_attempt where license_id=tenant and nonce=p_nonce for update;
-    if a.id is not null and a.order_id<>requested_order then return uncertain; end if;
-  end if;
-  if a.id is null then
+  a:=null;
+  if requested_nonce is not null then
+    select * into a from private.s41_attempt where license_id=tenant and nonce=requested_nonce for update;
+  elsif requested_attempt is not null then
+    select * into a from private.s41_attempt where license_id=tenant and id=requested_attempt for update;
+  elsif p_command='read' then
+    select count(*) into candidate_count from private.s41_attempt t
+      where t.license_id=tenant and (requested_order is null or t.order_id=requested_order)
+        and (requested_root is null or t.root=requested_root)
+        and (requested_generation is null or t.generation=requested_generation);
+    if candidate_count<>1 then return uncertain; end if;
+    select * into a from private.s41_attempt t
+      where t.license_id=tenant and (requested_order is null or t.order_id=requested_order)
+        and (requested_root is null or t.root=requested_root)
+        and (requested_generation is null or t.generation=requested_generation) for update;
+  elsif p_command='prepare' then
     select * into a from private.s41_attempt where license_id=tenant and order_id=requested_order
       and generation=requested_generation for update;
   end if;
-  if a.id is not null and a.order_id<>requested_order then return uncertain; end if;
+  if a.id is null and p_command='prepare' then
+    select * into a from private.s41_attempt where license_id=tenant and order_id=requested_order
+      and generation=requested_generation for update;
+  end if;
+  if a.id is not null and not private.s41_identity_matches(
+       a,case when p_command='prepare' then null else requested_nonce end,p_body) then return uncertain; end if;
+  if a.id is null and p_command<>'prepare' then return uncertain; end if;
 
   -- Current authorization is revalidated after all identity waits. Session renewal is allowed only
   -- for READ/CLOSE/prepare replay by the original actor on the original device and license.
@@ -501,7 +607,9 @@ begin
      or scope_hash is distinct from sha256(convert_to(jsonb_build_array(ctx->'features',ctx->'actor_permissions')::text,'UTF8'))
      or deadline<=clock_timestamp() then return uncertain; end if;
   perform private.assert_pos_permission(ctx,'pos');
-  if a.id is not null and (a.actor,a.device) is distinct from (actor,dev) then return uncertain; end if;
+  if a.id is not null and ((a.actor,a.device) is distinct from (actor,dev)
+       or not private.s41_identity_matches(
+         a,case when p_command='prepare' then null else requested_nonce end,p_body)) then return uncertain; end if;
 
   if p_command in ('prepare','execute') and (a.id is null or a.decision='PREPARED') then
     if not enabled or not private.cloud_pos_sync_enabled(ctx->'features','{}') or ctx->>'plan_code'='free_trial' then
@@ -573,6 +681,8 @@ begin
     deadline:=least(session_expiry,(ctx->>'license_expires_at')::timestamptz);
     if deadline is null or deadline<=clock_timestamp() then raise exception 'S41_EXPIRED'; end if;
     perform private.assert_pos_permission(ctx,'pos');
+    if not private.s41_identity_matches(
+         a,case when p_command='prepare' then null else requested_nonce end,p_body) then return uncertain; end if;
   end if;
 
   if p_command='prepare' then
@@ -629,19 +739,6 @@ begin
     end if;
   elsif a.id is null then
     return uncertain;
-  elsif p_command='execute' and
-    (p_body-array['attempt','k','h','confirmed','order_id','generation']<>'{}'::jsonb
-      or p_body->>'attempt' is distinct from a.id::text or p_body->>'k' is distinct from a.k
-      or p_body->>'h' is distinct from a.h or p_body->'confirmed' is distinct from 'true'::jsonb
-      or (p_body ? 'order_id' and p_body->>'order_id' is distinct from a.order_id::text)) then
-    return uncertain;
-  elsif p_command='close' and
-    (p_body->'confirmed' is distinct from 'true'::jsonb
-      or (p_body ? 'attempt' and (p_body->>'attempt' is distinct from a.id::text or p_body->>'k' is distinct from a.k
-          or p_body->>'h' is distinct from a.h))
-      or p_body-array['attempt','k','h','confirmed','order_id','generation']<>'{}'::jsonb
-      or (p_body ? 'order_id' and p_body->>'order_id' is distinct from a.order_id::text)) then
-    return uncertain;
   end if;
 
   if a.decision='PREPARED' then
@@ -693,13 +790,14 @@ begin
     select response_payload into strict result from public.pos_financial_operations where id=a.receipt
       and license_id=tenant and idempotency_key=a.k and request_hash=a.h and status='completed';
   end if;
-  return jsonb_strip_nulls(jsonb_build_object('attempt',a.id,'root',a.root,'order_id',a.order_id,
+  return jsonb_strip_nulls(jsonb_build_object('attempt',a.id,'nonce',a.nonce,'root',a.root,'order_id',a.order_id,
     'generation',a.generation,'k',a.k,'h',a.h,
     'outcome',case when a.decision='PREPARED' then 'UNRESOLVED' else a.decision end,
     'prepared',a.decision='PREPARED')) || case when result is null then '{}'::jsonb else jsonb_build_object('receipt',result) end;
 end $$;
 
 revoke all on function private.s41_preserve(),private.s41_leaf(),private.s41_switch(uuid,boolean),
+ private.s41_identity_matches(private.s41_attempt,uuid,jsonb),
  private.s41_command(text,text,text,text,text,uuid,jsonb) from public,anon,authenticated,service_role;
 
 -- Reuse installed functions verbatim except for the first executable statement.
