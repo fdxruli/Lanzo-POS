@@ -1,5 +1,15 @@
-// Share repeated string values within the large administrative entry chunk.
-// Work on Rollup nodes, never keys, directives, import paths or template text.
+// Share repeated string values within first-party chunks required by the offline
+// administrative shell. Work on Rollup nodes, never keys, directives, imports
+// or template text; leave vendor chunks untouched.
+const OFFLINE_ADMIN_STRING_POOL_CHUNKS = new Set([
+  'App', 'AssistantBot', 'CashCloseReceiptDialog', 'ErrorBoundary', 'GlobalToaster',
+  'PosApplicationBootstrap', 'bot.worker', 'botReadService', 'customerCreditSyncHandler',
+  'customerSyncHandler', 'databaseRuntime', 'devConsoleCapture', 'financialCanonicalV1',
+  'financialIntentRecoveryCoordinator', 'incidentEventCenter', 'index', 'pharmacyComposition',
+  'posSyncBootstrapAutoCoordinator', 'settingsAccessPolicy', 'useAppStore', 'useInventoryCatalogStore',
+  'usePosCatalogStore'
+]);
+
 export function adminStringPool() {
   return {
     name: 'admin-string-pool',
@@ -7,7 +17,7 @@ export function adminStringPool() {
     renderChunk: {
       order: 'post',
       handler(code, chunk, options) {
-        if (!['App', 'index', 'useAppStore'].includes(chunk.name)
+        if (!OFFLINE_ADMIN_STRING_POOL_CHUNKS.has(chunk.name)
           || options.sourcemap || code.includes('$$Q')) return null;
         const groups = new Map();
         function visit(node, parent) {

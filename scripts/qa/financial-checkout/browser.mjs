@@ -26,6 +26,15 @@ const localResponseFault = {
   name: 'financial-qa-local-response-fault',
   enforce: 'pre',
   transform(source, id) {
+    if (id.endsWith('/src/hooks/pos/usePosCheckout.js')) {
+      const passive = "const recoverInterruptedCheckouts = useCallback(async ({ reason = 'restore' } = {}) => {";
+      const park = "const currentFailure = mode === 'current';";
+      const parked = 'return { order: { ...current.order, ...marker }, status: current.intent.status };';
+      for (const marker of [passive, park, parked]) assert.ok(source.includes(marker));
+      return source.replace(passive, passive + ' if (globalThis.qaManualOnly) return;')
+        .replace(park, park + ' if (globalThis.qaManualOnly && currentFailure) return false;')
+        .replace(parked, 'if (globalThis.qaManualOnly) globalThis.qaParked = checkoutAttemptId; ' + parked);
+    }
     if (!id.endsWith('/src/services/salesService.js')) return;
     const start = '    return processSaleCore(params, {';
     assert.ok(source.includes(start), 'Local sale dependency boundary changed');
@@ -64,7 +73,7 @@ const financialProjectionFaultTrace = {
   }
 };
 await build({
-  configFile: false, plugins: [localResponseFault, financialProjectionFaultTrace, react()], root: resolve('scripts/qa/financial-checkout'), envFile: false,
+  configFile: false, worker: { format: 'es' }, plugins: [localResponseFault, financialProjectionFaultTrace, react()], root: resolve('scripts/qa/financial-checkout'), envFile: false,
   define: { 'import.meta.env.VITE_SUPABASE_URL': JSON.stringify('http://127.0.0.1:9'),
     'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('synthetic-local-key'),
     'import.meta.env.VITE_ENABLE_CLOUD_CASHIER_SALES': JSON.stringify('true') },
@@ -111,6 +120,8 @@ let browser;
 try {
   const { chromium } = await import(pathToFileURL(process.env.FINANCIAL_QA_PLAYWRIGHT).href);
   browser = await chromium.launch({ executablePath: process.env.FINANCIAL_QA_CHROMIUM });
+  await (await import('./guided-recovery.mjs')).runGuidedRecovery({ browser, origin, output });
+  if (process.env.GUIDED_ONLY !== 'true') {
   for (const [profile, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 390, height: 844 } })) {
     const context = await browser.newContext({ viewport, isMobile: profile === 'mobile', hasTouch: profile === 'mobile' });
     await context.route(url => url.origin !== origin, route => route.abort());
@@ -584,6 +595,7 @@ try {
   }
 
   if (scenarioFailures.length) throw new AggregateError(scenarioFailures.map(message => new Error(message)), scenarioFailures.join('; '));
+  }
 } finally {
   await writeFile(join(output, 'offline-browser-evidence.json'), JSON.stringify(evidence, null, 2));
   await writeFile(join(output, 'local-uncertain-checkout-evidence.json'), JSON.stringify(recovery, null, 2));

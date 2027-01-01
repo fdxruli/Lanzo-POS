@@ -484,10 +484,11 @@ describe('actor operational handoff barrier', () => {
         firstDispatchAt: '2026-08-18T20:00:00.000Z', lastDispatchAt: '2026-08-18T20:00:00.000Z',
         projectionStatus: 'PENDING', responsePayload: null
       },
-      { id: 'orphan-receipt', status: 'PENDING_RECEIPT', checkoutBinding: { orderId: order.id } }
+      { id: 'orphan-receipt', status: 'PENDING_RECEIPT', checkoutBinding: { orderId: order.id } },
+      { id: 'root-alias-receipt', saleId: order.id }
     ];
     expect(matchesParkedDirectEvidence(order, fixtures.state.intents[0], TENANT)).toBe(true);
-    expect(await checkoutIntentsForOrder(fixtures.db.table('financial_intents'), order.id, order, handle)).toHaveLength(2);
+    expect(await checkoutIntentsForOrder(fixtures.db.table('financial_intents'), order.id, order, handle)).toHaveLength(3);
 
     await refreshPersistedActorCheckoutOwnership({ tenant: TENANT });
 

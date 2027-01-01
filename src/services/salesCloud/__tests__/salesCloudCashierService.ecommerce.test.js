@@ -172,6 +172,7 @@ vi.mock('../salesCloudLocalRepository', () => ({
 }));
 
 import {
+  refreshRecoveredCloudInventory,
   salesCloudCashierService,
   salesCloudCashierServiceInternals
 } from '../salesCloudCashierService';
@@ -988,4 +989,17 @@ describe('confirmed Cloud inventory reconciliation', () => {
     expect(mocks.markStockVerificationPending).toHaveBeenCalledOnce();
     expect(mocks.reconcileProductById).not.toHaveBeenCalled();
   });
+});
+
+it('refreshes verified inventory for recovered POS items once, without dispatch or fallback writes', async () => {
+  mocks.pullCatalogChanges.mockResolvedValueOnce({ success: true, productIds: ['p'], syncSequence: 1 });
+  expect(await refreshRecoveredCloudInventory(['p', 'p'], mocks.actorHandle)).toBe(true);
+  expect(mocks.pullCatalogChanges).toHaveBeenCalledTimes(1);
+  expect(mocks.reconcileProductById).toHaveBeenCalledExactlyOnceWith('p', expect.objectContaining({
+    clearStockVerificationPending: true, verifiedCatalogSyncSequence: 1
+  }));
+  mocks.pullCatalogChanges.mockRejectedValueOnce(new Error('offline'));
+  expect(await refreshRecoveredCloudInventory(['p'], mocks.actorHandle)).toBe(false);
+  expect(mocks.reconcileProductById).toHaveBeenCalledTimes(1);
+  expect(mocks.createCloudCashierInventorySale).not.toHaveBeenCalled();
 });

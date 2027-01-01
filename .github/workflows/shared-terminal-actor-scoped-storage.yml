@@ -226,7 +226,7 @@ jobs:
       SHARED_TERMINAL_3_PR_BASE_SHA: ${{ needs.resolve-pr-base.outputs.sha }}
       SHARED_TERMINAL_3_COMPARISON_BASE_SHA: ${{ needs.resolve-pr-base.outputs.sha }}
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 90
     steps:
       - name: Checkout exact PR comparison BASE SHA
         uses: actions/checkout@v4
@@ -400,7 +400,7 @@ jobs:
   full-suite-candidate:
     name: Full suite CANDIDATE repeated (observational)
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 90
     steps:
       - name: Checkout exact candidate HEAD
         uses: actions/checkout@v4

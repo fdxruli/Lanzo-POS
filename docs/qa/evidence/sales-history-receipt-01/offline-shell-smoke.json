@@ -12,7 +12,7 @@
   "afterOffline": {
     "url": "http://127.0.0.1:5180/",
     "title": "Lanzo POS",
-    "rootText": "Preparando Lanzo POS...\n\nLa base local está lista. Estamos cargando el entorno administrativo.",
+    "rootText": "Comprobando la base local...\n\nLanzo está verificando que la base local pueda abrirse de forma segura.",
     "rootChildren": 1
   },
   "pageErrors": [],

@@ -30,7 +30,7 @@ const OrderTabs = ({
   return (
     <div className="order-tabs-container">
       <div className="order-tabs-scroll-area">
-        {ordersList.map(order => {
+        {ordersList.map((order, index) => {
           const isActive = order.id === currentOrderId;
           const itemCount = (order.items || []).reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
 
@@ -47,11 +47,13 @@ const OrderTabs = ({
           } else if (order.tableData) {
             displayName = order.tableData;
           } else {
-            displayName = `Orden #${shortId}`;
+            displayName = order.isSaved === false ? 'Pedido ' + (index + 1) : `Orden #${shortId}`;
           }
 
           if (isParkedEcommerceFinancialReview(order)) displayName += ' · Revisión financiera';
-          else if (isCommerciallyParkedCheckout(order)) displayName += ' · Cobro pendiente';
+          else if (isCommerciallyParkedCheckout(order)) {
+            displayName = 'Pedido ' + (index + 1) + ' · En revisión';
+          }
 
           return (
             <button

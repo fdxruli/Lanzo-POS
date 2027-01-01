@@ -1,4 +1,6 @@
 // src/hooks/usePos.js
+import { canReadSalesReports } from '../../services/auth/salesPermissionPolicy';
+import { useActorAccess } from '../../services/auth/useActorAccess';
 import { useFeatureConfig } from '../useFeatureConfig';
 import { usePosModals, useMobileCartModal } from './usePosModals';
 import { usePosSearch } from './usePosSearch';
@@ -13,6 +15,7 @@ import { useEcommercePosCheckoutGate } from './useEcommercePosCheckoutGate';
 import { useEcommercePosCheckoutSingleFlight } from './useEcommercePosCheckoutSingleFlight';
 
 export function usePos() {
+    const { runtimeSnapshot } = useActorAccess();
     const features = useFeatureConfig();
     const pos = usePosPage();
     const modals = usePosModals();
@@ -96,6 +99,8 @@ export function usePos() {
             tempPrescriptionData: prescription.tempPrescriptionData,
             paymentModalOwner: canonicalCheckout.getPaymentModalOwner(),
             checkoutModalOwner: canonicalCheckout.getCheckoutModalOwner(),
+            canReadHistory: canReadSalesReports(runtimeSnapshot || {}),
+            checking: canonicalCheckout.checking,
             checkoutPresentation: canonicalCheckout.checkoutPresentation
         },
 
