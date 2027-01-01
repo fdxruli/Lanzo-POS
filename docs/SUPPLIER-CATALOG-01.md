@@ -1,3 +1,69 @@
+# SUPPLIER-CATALOG-01 — R1.9
+
+## NO-GO por contención durante la activación
+
+Se conserva R1.8 (0d110333, main 029dd73e, Dexie v38). El piloto se distribuye únicamente como [parche experimental](../scripts/qa/supplier-catalog/r19-isolation.patch). No se habilita un lector ni una migración en la aplicación.
+
+**A** usa los almacenes de R1.8 con su lector experimental. **B** usa ese mismo lector adaptado a cuatro almacenes físicos de ofertas en la base del tenant, tres activos y uno libre para preparar la siguiente generación. Cada lista tiene su propio ID. El manifiesto indica el almacén y la lista publicados. Una lectura inicial permite determinar el alcance de la transacción de consulta. El lector comprueba de nuevo el manifiesto en la misma instantánea que las ofertas y reintenta si falta algún almacén. La activación verifica las filas y el digest dentro de la transacción que reemplaza el puntero y archiva la versión anterior. Las ofertas no se copian. Una versión archivada puede compartir almacén con una generación posterior, con rangos de índice distintos.
+
+La separación reduce la espera por preparación, pero falla durante la publicación. En el [diagnóstico B a 6×](reports/SUPPLIER-CATALOG-01-R19-Bdiag.json), la lectura inicial de supplier_heads tardó 1.865,8 ms. Coincidió durante 1.609,8 ms con la ventana entre el primer getAll observado sobre supplier_bank_3 y el evento complete de la transacción que también escribe supplier_heads. IndexedDB serializa esos accesos por almacén. Los tiempos incluyen entrega de eventos y no permiten atribuir toda la espera a CPU ni explicar cada tarea larga.
+
+**Decisión siguiente.** Evaluar la verificación transaccional en un Worker dedicado con autoridad revocable, conservando una sola base. Para evitar el bloqueo del manifiesto, probar un protocolo de lectura de la generación anterior mediante una concesión de lectura adquirida antes de iniciar la activación. Debe garantizar que cada consulta se pueda ordenar respecto del commit, invalidar la concesión entre pestañas antes de confirmar la sustitución y bloquear la reutilización de la generación mientras haya lectores. Exigir pruebas de cierre y revocación antes de aceptarlo. Mover solo el lector a un Worker deja intacta la espera del manifiesto.
+
+### Caso semanal en Chromium
+
+Tres XLSX de 1.967 ofertas. Se cancela una preparación, se comprueba el precio anterior y se sustituye el primer proveedor por una versión de 14,84 en lugar de 11,84. Las páginas comprueban empates, orden por PK, códigos, precios y proveedores. Si cambia la generación entre páginas se reintenta la pareja, incluyendo el tiempo del reintento. Se verifican tres listas completas publicadas y una archivada. Cada grupo lanza cuatro consultas concurrentes. P95 en ms por código / nombre / dos páginas de 10 / dos de 50. Se cuentan solo las iniciadas dentro de cada ventana de actividad. La publicación incluye desde la acción de usuario hasta el mensaje de éxito, con pocas muestras por corrida. Los JSON conservan primera página, continuación y tiempo conjunto. Los ceros en next para consultas de una sola página significan que no se pidió continuación.
+
+| Corrida | CPU | Reposo | Preparación y revisión | Publicación | Grupos en publicación |
+|---|---:|---|---|---|---:|
+| [A1](reports/SUPPLIER-CATALOG-01-R19-A1.json) | 6× | 43.7 / 53.9 / 96.9 / 164.3 | 1630.2 / 1656.1 / 1782.6 / 2333.6 | 1759.7 / 1761.1 / 1841.8 / 1933.1 | 5 |
+| [A1](reports/SUPPLIER-CATALOG-01-R19-A1.json) | 4× | 26.2 / 25.1 / 67.1 / 113.0 | 919.0 / 920.8 / 969.6 / 1082.5 | 42.9 / 44.0 / 1098.1 / 1117.9 | 9 |
+| [B1](reports/SUPPLIER-CATALOG-01-R19-B1.json) | 6× | 33.8 / 58.6 / 112.2 / 151.0 | 90.8 / 88.6 / 198.5 / 214.4 | 20.7 / 93.7 / 1429.9 / 1480.8 | 4 |
+| [B1](reports/SUPPLIER-CATALOG-01-R19-B1.json) | 4× | 32.0 / 33.6 / 80.3 / 110.7 | 123.4 / 146.2 / 374.3 / 461.2 | 71.0 / 72.9 / 146.1 / 1261.2 | 5 |
+| [B2](reports/SUPPLIER-CATALOG-01-R19-B2.json) | 6× | 44.8 / 44.4 / 97.6 / 172.8 | 178.4 / 174.0 / 360.7 / 467.4 | 1619.8 / 1641.8 / 1764.7 / 1820.4 | 5 |
+| [B2](reports/SUPPLIER-CATALOG-01-R19-B2.json) | 4× | 22.3 / 24.5 / 70.8 / 99.4 | 89.1 / 191.0 / 255.3 / 345.7 | 30.8 / 38.2 / 1357.5 / 1401.1 | 8 |
+| [A2](reports/SUPPLIER-CATALOG-01-R19-A2.json) | 6× | 49.2 / 58.2 / 142.4 / 235.8 | 2157.0 / 2157.0 / 2178.0 / 2407.9 | 1504.2 / 1504.1 / 1558.9 / 1632.1 | 6 |
+| [A2](reports/SUPPLIER-CATALOG-01-R19-A2.json) | 4× | 37.8 / 37.5 / 129.1 / 160.6 | 531.4 / 531.2 / 1351.8 / 1431.2 | 1038.1 / 1074.2 / 1102.4 / 1154.3 | 6 |
+
+Tiempos de interfaz en ms. Preparación desde antes del clic hasta observar la última fila, revisión hasta mostrar el resumen, activación hasta confirmar publicación. Cancelar mide desde el evento hasta dos cuadros y hasta comprobar job cancelado sin filas ni lista, con nueva comprobación 500 ms después. Escritura usa una sonda de teclado externa al formulario. Navegación usa la página siguiente del historial. Se conservan los máximos brutos de tareas y cuadros durante el trabajo sin restar el control de cinco segundos. Heap máximo de tres muestras del hilo principal en MiB, sin medición separada del Worker.
+
+| Corrida | CPU | Preparar / revisar / activar | Cancelar visual / durable | P95 tecla / clic | Navegar | Tarea / cuadro | Tarea control | Heap |
+|---|---:|---|---|---|---:|---|---:|---:|
+| A1 | 6 × | 9352 / 2093 / 3693 | 212 / 1207 | 99 / 596 | 1985 | 505 / 567 | 0 | 39.0 |
+| A1 | 4 × | 5418 / 1055 / 1963 | 109 / 607 | 64 / 165 | 1247 | 244 / 250 | 0 | 45.3 |
+| B1 | 6 × | 7401 / 1295 / 2155 | 164 / 808 | 95 / 164 | 1404 | 402 / 433 | 72 | 35.5 |
+| B1 | 4 × | 7349 / 1147 / 1950 | 110 / 815 | 86 / 110 | 2324 | 230 / 233 | 83 | 46.6 |
+| B2 | 6 × | 11875 / 2372 / 2754 | 552 / 2315 | 168 / 552 | 2238 | 382 / 550 | 0 | 38.0 |
+| B2 | 4 × | 6400 / 1536 / 2010 | 151 / 585 | 92 / 157 | 1373 | 360 / 367 | 0 | 48.8 |
+| A2 | 6 × | 10033 / 2495 / 2688 | 347 / 1762 | 218 / 347 | 2182 | 660 / 683 | 128 | 46.3 |
+| A2 | 4 × | 4386 / 1054 / 2025 | 86 / 868 | 48 / 255 | 786 | 183 / 200 | 0 | 47.5 |
+
+### Integridad, almacenamiento y límites
+
+- RED. La preparación de A retuvo consultas por encima de 200 ms en las cuatro ejecuciones. GREEN parcial. En B código y nombre durante preparación/revisión quedaron por debajo de 200 ms en las cuatro, pero la paginación, la activación y las tareas largas siguen en rojo. Se detuvo la matriz antes del XLSX de 20.000.
+- En B, navigator.storage.estimate informó 20.508.672 bytes de IndexedDB antes del reemplazo, 27.303.936 en revisión y 27.299.840 después, incluyendo la versión archivada. En A el total final fue de 23.699.456 a 23.744.512. El coste adicional observado de B fue de 3.555.328 a 3.600.384 bytes finales. La estimación de Chromium no identifica la causa física por índice.
+- El parche incluye 11 pruebas con fake-indexeddb. Pasaron migración v38, dos conexiones en competencia, abandono y recuperación tras vencer el lease, reapertura de READY, cambio de oferta, generaciones de actor y tenant obsoletas, revocación, cuota simulada al escribir el puntero, interrupción de limpieza y protección de la versión anterior. No equivalen a matar un proceso durante el commit, dos pestañas reales o agotar el disco. El piloto tiene cuatro almacenes fijos y solo adapta el camino de lectura del ensayo. No está aprobado para perfiles reales, restauración, transferencia ni uso offline.
+- En las pruebas semanales no se observaron orígenes HTTP externos. El [smoke offline](reports/SUPPLIER-CATALOG-01-R19-OFFLINE.json) corresponde a la ruta de la aplicación conservada, preparada y sin preparar, POS y Caja. Registra por separado los intentos de arranque del POS contra qa.invalid. No se añadió tráfico de aplicación.
+
+### Reproducción
+
+Crear dos copias desechables de este commit con dependencias instaladas y perfiles sintéticos sin datos comerciales. Aplicar solo en B con `git apply scripts/qa/supplier-catalog/r19-isolation.patch` y ejecutar allí `npx vitest run --maxWorkers=1 supplierGeneration`. Usar Chromium en /usr/bin/chromium y definir UPDATE_QA_PLAYWRIGHT con la ruta absoluta al módulo de Playwright. Compilar en ambas copias y servir una a la vez en el mismo puerto.
+
+```sh
+export VITE_SUPABASE_URL=https://qa.invalid VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-qa
+export VITE_QA_SUPPLIER_READER=1
+npx vite build --config vite.r12-qa.config.mjs --outDir dist-r12-qa
+npx vite preview --outDir dist-r12-qa --port 4178 --strictPort
+```
+
+En otra terminal ejecutar desde A para cada servidor en orden A1, B1, B2 y A2 con un archivo distinto. El fixture requiere una fecha de negocio entre 2026-12-28 y 2030-01-03. Para diagnóstico separado servir B y cambiar SUPPLIER_QA_CPU_RATES a 6 y SUPPLIER_MODE a diagnostic.
+
+```sh
+export SUPPLIER_QA_BASE_URL=http://localhost:4178 SUPPLIER_GENERATION_QA=1
+export SUPPLIER_QA_CPU_RATES=6,4 SUPPLIER_QA_OUTPUT=/tmp/A1.json
+node scripts/qa/supplier-catalog/r18-weekly.mjs
+```
+
 # SUPPLIER-CATALOG-01 — R1.8
 
 ## NO-GO por esperas concurrentes y pausas

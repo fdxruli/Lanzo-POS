@@ -155,6 +155,56 @@ window.__supplierR12QA = Object.freeze({
     handle.assertCurrent();
     return states;
   },
+  // Verify one independent snapshot per request. A continuation can cross
+  // activation, so restart it if the first provider changed generations.
+  generationQuery: async (n, kind) => {
+    const handle = captureSupplierCatalogHandle();
+    const pageSize = typeof kind === 'number' ? kind : 0;
+    const name = 'Café semanal';
+    const code = String(n).padStart(13, '0');
+    const term = pageSize ? name : kind === 'code' ? code : name + ' ' + code.slice(-4);
+    const lookup = kind === 'code' ? querySupplierOffersByBarcode : searchSupplierOffersByName;
+    const check = (rows, offset) => {
+      const versions = new Set();
+      if (rows.length !== (pageSize || 3)) throw Error('INCOMPLETE_PAGE');
+      for (const [i, { offer, list }] of rows.entries()) {
+        const rank = offset + i;
+        const expected = pageSize ? Math.floor(rank / 3) + 1 : n;
+        const version = Number(list.filename[0]);
+        if (list.status !== 'published' || offer.barcode !== String(expected).padStart(13, '0')
+          || ![1, 2, 3, 4].includes(version) || offer.finalPrice.amount !== (10 + version) + '.84') {
+          throw Error('MIXED_OFFER');
+        }
+        if (version === 1 || version === 4) versions.add(version);
+      }
+      if (versions.size !== 1) throw Error('MIXED_GENERATIONS');
+      return [...versions][0];
+    };
+    const start = performance.now();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const first = await lookup(handle, term, { pageSize: pageSize || 10 });
+      const split = performance.now();
+      const version = check(first.rows, 0);
+      const second = pageSize && await lookup(handle, term, { pageSize, after: first.nextCursor });
+      const end = performance.now();
+      if (second) {
+        const other = new Set(second.rows.map(r => Number(r.list.filename[0])));
+        if (!other.has(version)) continue;
+        check(second.rows, pageSize);
+      }
+      const joined = first.rows.concat(second ? second.rows : []);
+      for (let i = 0; i + 2 < joined.length; i += 3) {
+        const group = joined.slice(i, i + 3);
+        if (new Set(group.map(r => r.list.supplierId)).size !== 3
+          || group[0].offer.id >= group[1].offer.id || group[1].offer.id >= group[2].offer.id) {
+          throw Error('INVALID_GROUP');
+        }
+      }
+      handle.assertCurrent();
+      return { kind, version, start, end, ms: end-start, first: split-start, next: end-split, attempt };
+    }
+    throw Error('UNSTABLE_GENERATION');
+  },
   weeklyQuery: async (n, pageSize = 0) => {
     const handle = captureSupplierCatalogHandle();
     const code = String(n).padStart(13, '0');

@@ -13,6 +13,8 @@ const p95 = (values) => [...values].sort((a, b) => a - b)[Math.ceil(values.lengt
 const metrics = (samples) =>
   Object.fromEntries(Object.keys(samples[0]).map((k) => [k, p95(samples.map((s) => s[k]))]));
 const scenarios = [];
+const external = new Set();
+const isolate = process.env.SUPPLIER_GENERATION_QA === '1';
 function fixture(i) {
   const data = [
     ['Código de barras', 'Descripción', 'Presentación', 'Precio lista', 'Promoción', 'Periodo', 'Precio final']
@@ -40,6 +42,11 @@ try {
   for (const cpu of rates) {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
+    if (isolate)
+      page.on('request', (request) => {
+        const url = new URL(request.url());
+        if (/^https?:$/.test(url.protocol) && url.origin !== new URL(origin).origin) external.add(url.origin);
+      });
     page.setDefaultTimeout(60000);
     page.on('pageerror', (e) => console.error(e.message));
     const cdp = await context.newCDPSession(page);
@@ -50,8 +57,14 @@ try {
     const prepare = async (i) => {
       await page.locator('input[type=file]').setInputFiles(files[i - 1]);
       await page.getByText(/XLSX validado:/).waitFor();
-      await page.getByLabel('Vigencia desde').fill(i === 4 ? '2027-01-04' : '2026-12-28');
-      await page.getByLabel('Vigencia hasta (inclusive)').fill(i === 4 ? '2027-01-10' : '2027-01-03');
+      await page.getByLabel('Vigencia desde').fill(isolate ? '2026-12-28' : i === 4 ? '2027-01-04' : '2026-12-28');
+      await page
+        .getByLabel('Vigencia hasta (inclusive)')
+        .fill(isolate ? '2030-01-03' : i === 4 ? '2027-01-10' : '2027-01-03');
+      if (isolate && i === 4)
+        await page.evaluate(() => {
+          window.prepareStarted = performance.now();
+        });
       await button('Validar y preparar lista').click();
     };
     for (let i = 1; i <= 3; i++) {
@@ -122,14 +135,26 @@ try {
         // Dexie may retain the database transaction factory. Observe the
         // first request against the offer store, then that same tx's end.
         const seen = new WeakSet();
-        for (const [prototype, operation] of [[IDBObjectStore.prototype, 'add'], [IDBIndex.prototype, 'getAll']]) {
+        for (const [prototype, operation] of [
+          [IDBObjectStore.prototype, 'add'],
+          [IDBIndex.prototype, 'getAll']
+        ]) {
           const original = prototype[operation];
           prototype[operation] = function (...args) {
             const store = this.objectStore ?? this;
             const tx = store.transaction;
-            if (store.name === 'supplier_price_offers' && tx.mode === 'readwrite' && !seen.has(tx)) {
+            if (
+              /^supplier_(price_offers|bank_[0-3])$/.test(store.name) &&
+              tx.mode === 'readwrite' &&
+              !seen.has(tx)
+            ) {
               seen.add(tx);
-              const timing = { phase: window.phase, operation, start: performance.timeOrigin + performance.now() };
+              const timing = {
+                phase: window.phase,
+                stores: Array.from(tx.objectStoreNames),
+                operation,
+                start: performance.timeOrigin + performance.now()
+              };
               tx.addEventListener('complete', () => {
                 timing.end = performance.timeOrigin + performance.now();
                 window.writeTrace.push(timing);
@@ -165,6 +190,15 @@ try {
       );
       return stop;
     };
+    if (isolate) {
+      const { measureGeneration } = await import('./r19-weekly.mjs');
+      scenarios.push(
+        await measureGeneration({ page, cpu, button, prepare, stable, setPhase, heap, history, review, snapshot })
+      );
+      await writeFile(output, JSON.stringify({ scenarios, external: [...external] }, null, 2) + '\n');
+      await context.close();
+      continue;
+    }
     await setPhase('cancel-import');
     await prepare(4);
     await page.getByText(/filas guardadas en preparación local/).waitFor();

@@ -1,0 +1,631 @@
+diff --git a/scripts/qa/supplier-catalog/r18-read.worker.js b/scripts/qa/supplier-catalog/r18-read.worker.js
+index 622d71d4..a5055cee 100644
+--- a/scripts/qa/supplier-catalog/r18-read.worker.js
++++ b/scripts/qa/supplier-catalog/r18-read.worker.js
+@@ -39,21 +39,35 @@ async function read({ dbName, token, index, term, options }) {
+     import.meta.env.VITE_QA_SUPPLIER_TRACE === '1'
+       ? { index, start: performance.timeOrigin + performance.now() }
+       : undefined;
+-  const tx = connection.transaction(['supplier_price_lists', 'supplier_price_offers'], 'readonly');
++  // Determine transaction scope, then re-read the manifest inside the snapshot.
++  let tx;
++  let lists;
++  for (let attempt = 0; attempt < 3; attempt++) {
++    const pre = connection.transaction('supplier_heads','readonly');
++    const hint = await req(pre.objectStore('supplier_heads').getAll(undefined,33));
++    const names = [...new Set(hint.map(list=>list.bank))];
++    if (names.some(name=>!/^supplier_(bank_[0-3]|price_offers)$/.test(name))) throw Error();
++    tx = connection.transaction(['supplier_heads', ...names], 'readonly');
++    lists = await req(tx.objectStore('supplier_heads').getAll(undefined,33));
++    if (lists.every(list=>names.includes(list.bank))) break;
++    tx = null;
++  }
++  if (!tx) throw Error();
+   const done = new Promise((ok, fail) => {
+     tx.oncomplete = ok;
+     tx.onabort = fail;
+   });
+   done.catch(() => {});
+-  const lists = await req(tx.objectStore('supplier_price_lists').index('status').getAll('published', 33));
++
+   if (trace) trace.first = performance.timeOrigin + performance.now();
+   if (lists.length > 32) throw Error();
+-  const idx = tx.objectStore('supplier_price_offers').index('[listId+' + index + ']');
++
+   const rows = [];
+   const cmp = (a, b) => (a === b ? 0 : a < b ? -1 : 1);
+   const compare = (a, b) => cmp(a.offer[index], b.offer[index]) || cmp(a.offer.id, b.offer.id);
+   await Promise.all(
+     lists.map(async (list) => {
++      const idx = tx.objectStore(list.bank).index('[listId+' + index + ']');
+       const lower = [list.id, after?.key ?? term];
+       const upper = [list.id, index === 'barcode' ? term : term + '\uffff'];
+       const range = IDBKeyRange.bound(lower, upper);
+diff --git a/src/services/db/__tests__/supplierGenerationMigration.test.js b/src/services/db/__tests__/supplierGenerationMigration.test.js
+new file mode 100644
+index 00000000..092de55d
+--- /dev/null
++++ b/src/services/db/__tests__/supplierGenerationMigration.test.js
+@@ -0,0 +1,30 @@
++import 'fake-indexeddb/auto';
++import Dexie from 'dexie';
++import { expect, it } from 'vitest';
++import { createCanonicalLanzoDatabase } from '../dexie';
++it('imports only published pointers from v38 without copying offers', async () => {
++  const name = 'generation-' + crypto.randomUUID();
++  const old = new Dexie(name);
++  old
++    .version(38)
++    .stores({ supplier_price_lists: 'id,status', supplier_price_offers: 'id,listId,[listId+normalizedName]' });
++  const row = { id: '1', listId: 'a', normalizedName: 'cafe', barcode: '0001' };
++  await old.supplier_price_lists.bulkAdd([
++    { id: 'a', status: 'published' },
++    { id: 'b', status: 'staging' },
++    { id: 'c', status: 'archived' }
++  ]);
++  await old.supplier_price_offers.add(row);
++  old.close();
++  const db = createCanonicalLanzoDatabase(name);
++  try {
++    await db.open();
++    expect(db.verno).toBe(39);
++    expect(await db.table('supplier_heads').toArray()).toMatchObject([{ id: 'a', bank: 'supplier_price_offers' }]);
++    expect(await db.table('supplier_price_offers').toArray()).toEqual([row]);
++    for (let i = 0; i < 4; i++) expect(await db.table('supplier_bank_' + i).count()).toBe(0);
++  } finally {
++    db.close();
++    await Dexie.delete(name);
++  }
++});
+diff --git a/src/services/db/databaseSchema.js b/src/services/db/databaseSchema.js
+index e262e675..1f687df6 100644
+--- a/src/services/db/databaseSchema.js
++++ b/src/services/db/databaseSchema.js
+@@ -27,7 +27,7 @@ export const SUPPLIER_CATALOG_DEXIE_VERSION = 36;
+ export const SUPPLIER_IMPORT_LEASE_DEXIE_VERSION = 37;
+ export const SUPPLIER_SEARCH_DEXIE_VERSION = 38;
+ export const CURRENT_NATIVE_DATABASE_VERSION =
+-  SUPPLIER_SEARCH_DEXIE_VERSION * DEXIE_NATIVE_VERSION_MULTIPLIER;
++  39 * DEXIE_NATIVE_VERSION_MULTIPLIER;
+
+ export const RECOVERY_STORES = Object.freeze({
+   SALES_BACKUP: '__lanzo_sales_backup_v30',
+@@ -294,6 +294,15 @@ export const registerCanonicalDexieExtensions = (db, stores) => {
+     db.version(SUPPLIER_SEARCH_DEXIE_VERSION).stores({
+       [stores.SUPPLIER_PRICE_OFFERS]: offerIndexes + ', [listId+normalizedName]'
+     });
++    // QA only: four disjoint banks for three active generations plus one spare.
++    db.version(39).stores({
++      supplier_heads: 'id, status',
++      ...Object.fromEntries([0,1,2,3].map(n=>['supplier_bank_'+n, offerIndexes + ', [listId+normalizedName]']))
++    }).upgrade(async tx => {
++      await tx.table(stores.SUPPLIER_PRICE_LISTS).where('status').equals('published').each(list => {
++        tx.table('supplier_heads').put({id:list.id,supplierId:list.supplierId,filename:list.filename,status:list.status,bank:stores.SUPPLIER_PRICE_OFFERS});
++      });
++    });
+   }
+
+   registeredDatabases.add(db);
+diff --git a/src/services/suppliers/__tests__/supplierGenerationPilot.test.js b/src/services/suppliers/__tests__/supplierGenerationPilot.test.js
+new file mode 100644
+index 00000000..c6031e26
+--- /dev/null
++++ b/src/services/suppliers/__tests__/supplierGenerationPilot.test.js
+@@ -0,0 +1,298 @@
++// @vitest-environment node
++import 'fake-indexeddb/auto';
++import Dexie from 'dexie';
++import { afterEach, beforeEach, expect, it, vi } from 'vitest';
++
++vi.mock('../../db/dexie', async () => {
++  const { default: TestDexie } = await import('dexie');
++  const db = new TestDexie('supplier-catalog-repository-test');
++  db.version(1).stores({
++    menu: 'id, barcode',
++    product_batches: 'id, productId',
++    suppliers: 'id, nameKey, status, createdAt, updatedAt',
++    supplier_price_lists:
++      'id, supplierId, status, importedAt, validFrom, validTo, fileHash, [supplierId+fingerprint], [supplierId+status], [supplierId+importedAt], [supplierId+status+importedAt]',
++    supplier_price_offers:
++      'id, listId, barcode, normalizedName, quality, rowNumber, [listId+rowNumber], [listId+barcode], [listId+normalizedName], [listId+quality]',
++    supplier_heads: 'id,status',
++    ...Object.fromEntries(
++      [0, 1, 2, 3].map((i) => ['supplier_bank_' + i, 'id,listId,[listId+barcode],[listId+rowNumber]'])
++    ),
++    supplier_import_jobs:
++      'id, status, phase, listId, supplierId, tenantOpaqueId, tenantDatabaseName, tenantGeneration, actorGeneration, leaseExpiresAt, updatedAt, [status+leaseExpiresAt], [tenantOpaqueId+tenantDatabaseName+status+leaseExpiresAt], [tenantOpaqueId+tenantDatabaseName+updatedAt]'
++  });
++  return {
++    db,
++    STORES: {
++      SUPPLIERS: 'suppliers',
++      SUPPLIER_PRICE_LISTS: 'supplier_price_lists',
++      SUPPLIER_PRICE_OFFERS: 'supplier_price_offers',
++      SUPPLIER_IMPORT_JOBS: 'supplier_import_jobs'
++    }
++  };
++});
++vi.mock('../../auth/bindActorTransaction', () => ({ bindActorTransaction: vi.fn() }));
++vi.mock('../../storageManager', () => ({
++  default: { estimateQuota: async () => ({ quota: 1_000_000_000, usage: 0 }) }
++}));
++vi.mock('../../../store/useAppStore', () => ({
++  useAppStore: {
++    getState: () => ({ companyProfile: { timezone: 'America/Mexico_City' } })
++  }
++}));
++
++import { db } from '../../db/dexie';
++import {
++  cancelSupplierImport,
++  cleanupStagedSupplierImport,
++  createSupplier,
++  finishSupplierImportStaging,
++  getStagedSupplierOfferPage,
++  publishSupplierList,
++  recoverStaleSupplierImports,
++  stageSupplierImportBatch,
++  startSupplierImport
++} from '../supplierCatalogRepository';
++
++const tenant = { opaqueId: 'tenant-test', databaseName: db.name, generation: 1 };
++const handle = {
++  context: tenant,
++  actorHandle: {},
++  assertCurrent: () => ({
++    actorKey: 'admin:owner-test',
++    sessionId: 'session-test',
++    deviceRef: 'device-test',
++    generation: 1,
++    tenant
++  })
++};
++const handleFor = ({
++  actorKey = 'admin:owner-test',
++  sessionId = 'session-test',
++  deviceRef = 'device-test',
++  generation = 1,
++  actorGeneration = 1
++} = {}) => {
++  const contextTenant = { ...tenant, generation };
++  return {
++    context: contextTenant,
++    actorHandle: {},
++    assertCurrent: () => ({
++      actorKey,
++      sessionId,
++      deviceRef,
++      generation: actorGeneration,
++      tenant: contextTenant
++    })
++  };
++};
++
++const analysis = (fileHash) => ({
++  format: 'csv',
++  fileName: 'lista; semanal.csv',
++  fileBytes: 256,
++  rowCount: 3,
++  fileHash
++});
++const mapping = { barcode: 0, description: 1, listPrice: 2, finalPrice: 3 };
++const offer = (rowNumber, barcode, description, price) => ({
++  rowNumber,
++  sourceRow: rowNumber,
++  barcode,
++  barcodeState: 'valid',
++  description,
++  normalizedName: description.toLowerCase(),
++  presentation: 'caja',
++  listPrice: { state: 'valid', amount: price, raw: price },
++  finalPrice: { state: 'zero', amount: '0', raw: '0' },
++  currency: 'MXN',
++  promotion: '',
++  promotionValidityState: 'not_applicable',
++  quality: 'valid',
++  issues: []
++});
++
++const prepare = async ({
++  supplierId,
++  fileHash,
++  validFrom = '2026-12-21',
++  validTo = '2026-12-26',
++  rows,
++  summary = null,
++  conflictBarcodes = []
++}) => {
++  const started = await startSupplierImport(handle, {
++    supplierId,
++    analysis: analysis(fileHash),
++    mapping,
++    headerRow: 1,
++    sheetName: 'CSV',
++    currency: 'MXN',
++    validFrom,
++    validTo,
++    validityConfirmed: true
++  });
++  await stageSupplierImportBatch(handle, {
++    jobId: started.job.id,
++    leaseOwner: started.leaseOwner,
++    offset: 0,
++    rows,
++    nextOffset: 3,
++    totalRows: 3,
++    summary: summary || {
++      total: rows.length,
++      valid: rows.filter((row) => row.quality === 'valid').length,
++      incomplete: rows.filter((row) => row.quality === 'incomplete').length,
++      invalid: rows.filter((row) => row.quality === 'invalid').length,
++      ignored: rows.filter((row) => row.quality === 'ignored').length,
++      duplicateRows: 0,
++      conflictCodes: conflictBarcodes.length
++    },
++    conflictBarcodes
++  });
++  const hidden = await getStagedSupplierOfferPage(handle, started.list.id, { page: 0, pageSize: 50 });
++  expect(hidden).toMatchObject({ list: null, rows: [] });
++  const prepared = await finishSupplierImportStaging(handle, {
++    jobId: started.job.id,
++    leaseOwner: started.leaseOwner
++  });
++  return { started, prepared };
++};
++beforeEach(async () => {
++  db.close();
++  await Dexie.delete(db.name);
++  await db.open();
++});
++afterEach(() => {
++  db.close();
++  vi.unstubAllGlobals();
++  vi.restoreAllMocks();
++});
++
++const reopen = async () => {
++  db.close();
++  await db.open();
++};
++it.each(['quota', 'expired', 'changed', 'actor', 'tenant', 'cancel', 'restart', 'concurrent', 'revoked'])(
++  'generation %s',
++  async (mode) => {
++    const { id: supplierId } = await createSupplier(handle, 'Uno');
++    const seed = (fileHash) =>
++      prepare({
++        supplierId,
++        fileHash,
++        validFrom: '2020-01-01',
++        validTo: '2040-01-01',
++        rows: [offer(2, '01', 'Uno', '11'), offer(3, '02', 'Dos', '12')]
++      });
++    const args = ({ started, prepared }) => ({
++      listId: started.list.id,
++      jobId: started.job.id,
++      leaseOwner: started.leaseOwner,
++      confirmation: true,
++      confirmationEvidenceDigest: prepared.review.evidenceDigest
++    });
++    const first = args(await seed('initial'));
++    await publishSupplierList(handle, first);
++    const next = { ...args(await seed('weekly')), replaceListId: first.listId };
++    await reopen();
++    const heads = db.table('supplier_heads');
++    const spare = db.table('supplier_bank_1');
++    const jobs = db.table('supplier_import_jobs');
++    if (mode === 'quota')
++      vi.spyOn(heads, 'add').mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'));
++    if (mode === 'expired') await jobs.update(next.jobId, { leaseExpiresAt: 1 });
++    if (mode === 'changed') await spare.update((await spare.toCollection().first()).id, { description: 'other' });
++    if (mode === 'concurrent')
++      await expect(
++        startSupplierImport(handleFor({ sessionId: 'other' }), {
++          supplierId,
++          analysis: analysis('third'),
++          mapping,
++          headerRow: 1,
++          sheetName: 'CSV',
++          currency: 'MXN'
++        })
++      ).rejects.toThrow();
++    if (mode === 'cancel' || mode === 'concurrent') {
++      vi.spyOn(spare, 'bulkDelete').mockRejectedValueOnce(new Error('abort'));
++      await expect(cancelSupplierImport(handle, next)).rejects.toThrow('abort');
++      await reopen();
++      await cleanupStagedSupplierImport(handle, next.jobId);
++      expect(await spare.count()).toBe(0);
++    }
++    const active =
++      mode === 'actor'
++        ? handleFor({ actorGeneration: 3 })
++        : mode === 'tenant'
++          ? handleFor({ generation: 3 })
++          : mode === 'revoked'
++            ? {
++                ...handle,
++                assertCurrent() {
++                  throw Error('revoked');
++                }
++              }
++            : handle;
++    if (mode === 'restart') await publishSupplierList(handle, next);
++    else await expect(publishSupplierList(active, next)).rejects.toThrow();
++    await reopen();
++    expect(await cleanupStagedSupplierImport(handle, first.jobId)).toBe(false);
++    expect(await heads.toCollection().primaryKeys()).toEqual([mode === 'restart' ? next.listId : first.listId]);
++    expect(await db.table('supplier_bank_0').count()).toBe(2);
++    expect((await db.table('supplier_price_lists').get(first.listId)).status).toBe(
++      mode === 'restart' ? 'archived' : 'published'
++    );
++  }
++);
++it('arbitrates connections and recovers an interrupted staging transaction after expiry', async () => {
++  const { id: supplierId } = await createSupplier(handle, 'Concurrent');
++  const args = {
++    supplierId,
++    analysis: analysis('weekly'),
++    mapping,
++    headerRow: 1,
++    sheetName: 'CSV',
++    currency: 'MXN',
++    validFrom: '2020-01-01',
++    validTo: '2040-01-01',
++    validityConfirmed: true
++  };
++  const other = new Dexie(db.name);
++  await other.open();
++  const { STORES } = await import('../../db/dexie');
++  vi.resetModules();
++  vi.doMock('../../db/dexie', () => ({ db: other, STORES }));
++  try {
++    const repo = await import('../supplierCatalogRepository');
++    const handles = [handle, handleFor({ sessionId: 'other' })];
++    const results = await Promise.allSettled([
++      startSupplierImport(handle, args),
++      repo.startSupplierImport(handles[1], args)
++    ]);
++    expect(results.filter((r) => r.status === 'rejected')[0].reason.code).toBe('SUPPLIER_IMPORT_ALREADY_ACTIVE');
++    const index = results.findIndex((r) => r.status === 'fulfilled');
++    const { job, leaseOwner } = results[index].value;
++    await (index ? repo.stageSupplierImportBatch : stageSupplierImportBatch)(handles[index], {
++      jobId: job.id,
++      leaseOwner,
++      offset: 0,
++      rows: [offer(2, '01', 'Uno', '10')],
++      nextOffset: 2,
++      totalRows: 3,
++      summary: { total: 1, valid: 1, invalid: 0, incomplete: 0, ignored: 0, duplicateRows: 0, conflictCodes: 0 },
++      conflictBarcodes: []
++    });
++    other.close();
++    await reopen();
++    expect(await recoverStaleSupplierImports(handle)).toBe(0);
++    expect(await db.table('supplier_bank_0').count()).toBe(1);
++    await db.table('supplier_import_jobs').update(job.id, { leaseExpiresAt: 1 });
++    expect(await recoverStaleSupplierImports(handle)).toBe(1);
++    expect(await db.table('supplier_bank_0').count()).toBe(0);
++    expect(await db.table('supplier_heads').count()).toBe(0);
++  } finally {
++    other.close();
++    vi.doUnmock('../../db/dexie');
++  }
++});
+diff --git a/src/services/suppliers/supplierCatalogRepository.js b/src/services/suppliers/supplierCatalogRepository.js
+index 2f3d1968..f71db5c0 100644
+--- a/src/services/suppliers/supplierCatalogRepository.js
++++ b/src/services/suppliers/supplierCatalogRepository.js
+@@ -17,6 +17,7 @@ const TABLES = Object.freeze({
+   suppliers: STORES.SUPPLIERS,
+   lists: STORES.SUPPLIER_PRICE_LISTS,
+   offers: STORES.SUPPLIER_PRICE_OFFERS,
++  heads: 'supplier_heads',
+   jobs: STORES.SUPPLIER_IMPORT_JOBS
+ });
+
+@@ -27,13 +28,19 @@ const operationRuntimeId = uuid();
+ const cleanName = (value, max = 120) => normalizeSupplierName(value).slice(0, max);
+
+ const table = (key) => db.table(TABLES[key]);
+-const withTransaction = async (handle, mode, keys, operation) => {
++const bank = id => {
++  const slot = /^(?:slist|sjob)-bank([0-3])-/.exec(id)?.[1];
++  return slot === undefined ? TABLES.offers : 'supplier_bank_' + slot;
++};
++const onGeneration = id => (handle, mode, keys, operation) =>
++  withTransaction(handle, mode, keys, operation, bank(id));
++const withTransaction = async (handle, mode, keys, operation, target = TABLES.offers) => {
+   handle.assertCurrent();
+-  const tables = keys.map(table);
++  const tables = keys.map(key => key === 'offers' ? db.table(target) : table(key));
+   return db.transaction(mode, tables, async () => {
+     bindActorTransaction(Dexie.currentTransaction, handle.actorHandle);
+     handle.assertCurrent();
+-    const result = await operation(Object.fromEntries(keys.map((key) => [key, table(key)])));
++    const result = await operation(Object.fromEntries(keys.map((key,i) => [key,tables[i]])));
+     handle.assertCurrent();
+     return result;
+   });
+@@ -410,7 +417,7 @@ const offerConflictSignature = (offer) => JSON.stringify([offer.presentation ||
+
+ const markConflictGroup = async (handle, listId, barcode, { jobId, leaseOwner } = {}) => {
+   const context = handle.assertCurrent();
+-  const ids = await withTransaction(handle, 'r', ['offers', 'jobs'], async ({ offers, jobs }) => {
++  const ids = await onGeneration(jobId)(handle, 'r', ['offers', 'jobs'], async ({ offers, jobs }) => {
+     const job = await jobs.get(jobId);
+     if (!job || !jobMatchesCurrentContext(job, context) || job.status !== 'staging'
+       || job.leaseOwner !== leaseOwner || job.cancelRequested || Number(job.conflictsPending || 0) < 1) {
+@@ -422,7 +429,7 @@ const markConflictGroup = async (handle, listId, barcode, { jobId, leaseOwner }
+   if (!ids.length) throw supplierError('SUPPLIER_BATCH_CONFLICTS_INVALID');
+   for (let offset = 0; offset < ids.length; offset += 200) {
+     const batchIds = ids.slice(offset, offset + 200);
+-    await withTransaction(handle, 'rw', ['offers', 'jobs'], async ({ offers, jobs }) => {
++    await onGeneration(jobId)(handle, 'rw', ['offers', 'jobs'], async ({ offers, jobs }) => {
+       const job = await jobs.get(jobId);
+       if (!job || !jobMatchesCurrentContext(job, context) || job.status !== 'staging'
+         || job.leaseOwner !== leaseOwner || job.cancelRequested || Number(job.conflictsPending || 0) < 1) {
+@@ -526,7 +533,7 @@ const projectSupplierList = async (handle, list) => {
+   let count = 0;
+   while (true) {
+     handle.assertCurrent();
+-    const rows = await table('offers').where('[listId+rowNumber]')
++    const rows = await db.table(bank(list.id)).where('[listId+rowNumber]')
+       .between([list.id, lower], [list.id, Dexie.maxKey], false, true).limit(100).toArray();
+     handle.assertCurrent();
+     for (const row of rows) if (classify(row) !== 'incomplete') count++;
+@@ -628,12 +635,12 @@ export const startSupplierImport = async (handle, {
+   handle.assertCurrent();
+   if (!capacity.allowed) throw supplierError('SUPPLIER_STORAGE_SPACE_LOW', 'No hay espacio local suficiente. Libera espacio manualmente antes de importar.');
+
+-  const jobId = `sjob-${uuid()}`;
++
+   const leaseOwner = uuid();
+-  const listId = `slist-${uuid()}`;
++
+   const importedAt = nowIso();
+   const context = handle.assertCurrent();
+-  const result = await withTransaction(handle, 'rw', ['suppliers', 'lists', 'jobs'], async ({ suppliers, lists, jobs }) => {
++  const result = await withTransaction(handle, 'rw', ['suppliers', 'lists', 'jobs','heads'], async ({ suppliers, lists, jobs,heads }) => {
+     const supplier = await suppliers.get(supplierId);
+     if (!supplier || supplier.status !== 'active') throw supplierError('SUPPLIER_NOT_AVAILABLE');
+     const existing = await lists.where('[supplierId+fingerprint]').equals([supplierId, fingerprint]).first();
+@@ -653,6 +660,11 @@ export const startSupplierImport = async (handle, {
+     if (active) {
+       throw supplierError('SUPPLIER_IMPORT_ALREADY_ACTIVE', 'Ya hay una importación activa en este negocio. Termínala o limpia una preparación abandonada antes de iniciar otra.');
+     }
++    const used = new Set((await heads.toArray()).map(row=>row.bank));
++    const slot = [0,1,2,3].find(n=>!used.has('supplier_bank_'+n));
++    if(slot === undefined) throw supplierError('QA_NO_FREE_BANK');
++    const jobId = 'sjob-bank'+slot+'-'+uuid();
++    const listId = 'slist-bank'+slot+'-'+uuid();
+     const version = (await lists.where('supplierId').equals(supplierId).count()) + 1;
+     const businessProfileTimezone = currentBusinessTimezone(useAppStore.getState());
+     if (businessProfileTimezone !== businessTimeZone) throw supplierError('SUPPLIER_CONTEXT_STALE');
+@@ -710,7 +722,7 @@ export const stageSupplierImportBatch = async (handle, {
+     || !/^\d{1,64}$/.test(barcode))) throw supplierError('SUPPLIER_BATCH_CONFLICTS_INVALID');
+   const uniqueConflictBarcodes = [...new Set(conflictBarcodes)];
+   const context = handle.assertCurrent();
+-  const result = await withTransaction(handle, 'rw', ['offers', 'jobs'], async ({ offers, jobs }) => {
++  const result = await onGeneration(jobId)(handle, 'rw', ['offers', 'jobs'], async ({ offers, jobs }) => {
+     const job = await jobs.get(jobId);
+     if (!job || !jobMatchesCurrentContext(job, context) || job.status !== 'staging'
+       || job.leaseOwner !== leaseOwner || job.cancelRequested
+@@ -778,7 +790,7 @@ export const finishSupplierImportStaging = async (handle, { jobId, leaseOwner })
+     || Number(preflightJob.leaseExpiresAt) <= Date.now()) {
+     throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
+   }
+-  const current = await withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
++  const current = await onGeneration(jobId)(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
+     const job = await jobs.get(jobId);
+     if (!job || !jobMatchesCurrentContext(job, context) || !['staging', 'ready'].includes(job.status)
+       || job.leaseOwner !== leaseOwner || job.cancelRequested || Number(job.nextOffset) !== Number(job.totalRows)
+@@ -839,7 +851,7 @@ export const getSupplierPublicationReview = async (handle, listId) => {
+   if (!preflightList || preflightList.status !== 'staging' || preflightJob?.status !== 'ready'
+     || !jobMatchesCurrentContext(preflightJob, context)
+     || Number(preflightJob.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_LIST_NOT_STAGED');
+-  return withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
++  return onGeneration(listId)(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
+     let list = await lists.get(listId);
+     const job = list ? await jobs.where('listId').equals(listId).first() : null;
+     if (!list || list.status !== 'staging' || job?.status !== 'ready' || !jobMatchesCurrentContext(job, context)
+@@ -905,7 +917,7 @@ export const publishSupplierList = async (handle, {
+   // lease owned by this exact actor/runtime; publication still aborts if this window ends.
+   await renewSupplierImportLease(handle, { jobId, leaseOwner, leaseDurationMs: FINAL_PUBLICATION_LEASE_MS });
+   handle.assertCurrent();
+-  return withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
++  return onGeneration(listId)(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers','heads'], async ({ lists, jobs, offers, suppliers,heads }) => {
+     const list = await lists.get(listId);
+     const job = await jobs.get(jobId);
+     if (!list || !job || !jobMatchesCurrentContext(job, context) || job.leaseOwner !== leaseOwner
+@@ -984,6 +996,8 @@ export const publishSupplierList = async (handle, {
+     const published = { ...list, status: 'published', publishedAt: at, updatedAt: at,
+       publicationDecision: keepSeparate ? 'kept_separate' : replaceListId ? 'replaced' : 'no_overlap',
+       replacedListId: replaceListId };
++    if (replaceListId) await heads.delete(replaceListId);
++    await heads.add({id:listId,supplierId:list.supplierId,filename:list.filename,status:'published',bank:bank(listId)});
+     await lists.put(published);
+     await jobs.update(jobId, { status: 'completed', phase: 'published', progress: 100,
+       leaseExpiresAt: 0, completedAt: at, updatedAt: at });
+@@ -1032,7 +1046,7 @@ export const renewSupplierImportLease = async (handle, { jobId, leaseOwner, leas
+ export const cleanupStagedSupplierImport = async (handle, jobId) => {
+   const context = handle.assertCurrent();
+   while (true) {
+-    const batch = await withTransaction(handle, 'rw', ['offers', 'jobs', 'lists'], async ({ offers, jobs, lists }) => {
++    const batch = await onGeneration(jobId)(handle, 'rw', ['offers', 'jobs', 'lists'], async ({ offers, jobs, lists }) => {
+       const job = await jobs.get(jobId);
+       if (!job) return { eligible: false, deleted: 0 };
+       if (job.tenantOpaqueId !== context.tenant.opaqueId
+@@ -1078,7 +1092,7 @@ export const getSupplierOfferPage = async (handle, listId, { page = 0, pageSize
+   const list = await table('lists').get(listId);
+   handle.assertCurrent();
+   if (!list || list.status !== 'published') return { list: null, rows: [], page, pageSize: size };
+-  const rows = await table('offers').where('[listId+rowNumber]').between([listId, Dexie.minKey], [listId, Dexie.maxKey])
++  const rows = await db.table(bank(listId)).where('[listId+rowNumber]').between([listId, Dexie.minKey], [listId, Dexie.maxKey])
+     .offset(Math.max(0, page) * size).limit(size).toArray();
+   handle.assertCurrent();
+   return { list: await projectSupplierList(handle, list), rows, page, pageSize: size };
+@@ -1096,7 +1110,7 @@ export const getStagedSupplierOfferPage = async (handle, listId, { page = 0, pag
+     || !jobMatchesCurrentContext(job, context)) {
+     return { list: null, rows: [], page, pageSize: size };
+   }
+-  const rows = await table('offers').where('[listId+rowNumber]')
++  const rows = await db.table(bank(listId)).where('[listId+rowNumber]')
+     .between([listId, Dexie.minKey], [listId, Dexie.maxKey])
+     .offset(Math.max(0, page) * size).limit(size).toArray();
+   handle.assertCurrent();
+@@ -1109,7 +1123,7 @@ export const correctStagedSupplierBarcode = async (handle, { listId, offerId, ba
+   if (!/^\d{1,64}$/.test(corrected)) throw supplierError('SUPPLIER_BARCODE_CORRECTION_INVALID', 'El código corregido debe contener solo dígitos.');
+   const verifiedEvidence = typeof evidence === 'string' ? evidence.trim().slice(0, 300) : '';
+   if (verifiedEvidence.length < 8) throw supplierError('SUPPLIER_BARCODE_EVIDENCE_REQUIRED', 'Indica cómo verificaste el código, por ejemplo, lectura del empaque original.');
+-  return withTransaction(handle, 'rw', ['lists', 'offers', 'jobs', 'suppliers'], async ({ lists, offers, jobs, suppliers }) => {
++  return onGeneration(listId)(handle, 'rw', ['lists', 'offers', 'jobs', 'suppliers'], async ({ lists, offers, jobs, suppliers }) => {
+     const list = await lists.get(listId);
+     const offer = await offers.get(offerId);
+     const job = await jobs.where('listId').equals(listId).first();
+@@ -1276,17 +1290,18 @@ export const querySupplierOffersByBarcode = (handle, barcode, options) =>
+ export const searchSupplierOffersByName = (handle, query, options) =>
+   queryPublishedOfferPage(handle, 'normalizedName', supplierNameKey(query), options);
+
+-export const archiveSupplierList = async (handle, listId) => withTransaction(handle, 'rw', ['lists'], async ({ lists }) => {
++export const archiveSupplierList = async (handle, listId) => withTransaction(handle, 'rw', ['lists','heads'], async ({ lists,heads }) => {
+   const list = await lists.get(listId);
+   if (!list || list.status !== 'published') throw supplierError('SUPPLIER_LIST_NOT_FOUND');
+   const archived = { ...list, status: 'archived', archivedAt: nowIso(), updatedAt: nowIso() };
++  await heads.delete(listId);
+   await lists.put(archived);
+   return archived;
+ });
+
+ export const countSupplierListOffers = async (handle, listId) => {
+   handle.assertCurrent();
+-  const count = await table('offers').where('listId').equals(listId).count();
++  const count = await db.table(bank(listId)).where('listId').equals(listId).count();
+   handle.assertCurrent();
+   return count;
+ };
+diff --git a/src/services/tenant/localTenantPolicy.js b/src/services/tenant/localTenantPolicy.js
+index 61b3ded9..bab9d32f 100644
+--- a/src/services/tenant/localTenantPolicy.js
++++ b/src/services/tenant/localTenantPolicy.js
+@@ -38,6 +38,11 @@ export const LOCAL_STORE_CLASSIFICATION = Object.freeze({
+   deleted_sales: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   deleted_categories: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   suppliers: LOCAL_STORE_SCOPE.TENANT_OWNED,
++  supplier_heads: LOCAL_STORE_SCOPE.TENANT_OWNED,
++  supplier_bank_0: LOCAL_STORE_SCOPE.TENANT_OWNED,
++  supplier_bank_1: LOCAL_STORE_SCOPE.TENANT_OWNED,
++  supplier_bank_2: LOCAL_STORE_SCOPE.TENANT_OWNED,
++  supplier_bank_3: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   supplier_price_lists: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   supplier_price_offers: LOCAL_STORE_SCOPE.TENANT_OWNED,
+   supplier_import_jobs: LOCAL_STORE_SCOPE.TENANT_OWNED,
+--- a/scripts/qa/supplier-catalog/r12-runtime-harness.jsx
++++ b/scripts/qa/supplier-catalog/r12-runtime-harness.jsx
+@@ -149,7 +149,7 @@
+     const states = [];
+     for (const job of jobs) {
+       const list = await db.table('supplier_price_lists').get(job.listId);
+-      const rows = await db.table('supplier_price_offers').where('listId').equals(job.listId).count();
++      const rows = await db.table('supplier_bank_'+job.listId.match(/-bank([0-3])-/)[1]).where('listId').equals(job.listId).count();
+       states.push({ job: job.status, list: list?.status || null, rows, id: job.listId });
+     }
+     handle.assertCurrent();
