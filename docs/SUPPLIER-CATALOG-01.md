@@ -60,6 +60,58 @@ La paginación de 50 al publicar bajó de 845–1.939 ms en A a 512–898 ms en 
 
 Seguir la configuración QA y el orden de R1.9 descritos abajo. Aplicar el parche R1.9 en ambas copias y después `git apply scripts/qa/supplier-catalog/r110-leases.patch` únicamente en B. Compilar las dos y usar la misma versión de r18-weekly.mjs para todas las corridas, con salidas separadas. Para diagnóstico usar SUPPLIER_MODE=main-trace y SUPPLIER_QA_CPU_RATES=6, añadiendo SUPPLIER_QA_DISK=1 para la variante desde disco. Con B servido en localhost:4178, ejecutar `SUPPLIER_QA_OUTPUT=/tmp/recovery.json node scripts/qa/supplier-catalog/r110-recovery.mjs` en Linux. Este último ensayo lanza e interrumpe exclusivamente sus propios navegadores sintéticos. Para las pruebas de repositorio ejecutar `npx vitest run --maxWorkers=1 supplierGeneration` en B con Node 24.
 
+# SUPPLIER-CATALOG-01 — R1.11
+
+## NO-GO — se conserva R1.10
+
+Base del PR #774: `0999c22b2c67b037e8bdf7cb69013494d7dc97cd`. Main verificado: `029dd73e23732a888b33bc9936d13f8c75ffb507` (#773). El agrupador y su Worker permanecen como experimento de QA. No se trasladaron a `src/`, no se habilitó una ruta nueva y no se cambió el precaché de arranque.
+
+### Hallazgos
+
+- B agrupa hasta ocho mensajes, limita la cola a 32, consulta una vez por término compatible y vuelve a verificar autoridad y generación antes de entregar páginas. Una búsqueda duplicada fue deduplicada: cuatro mensajes, tres consultas únicas. Código distinto y búsqueda por nombre regresaron sus propios resultados. La solicitud reemplazada terminó `AbortError/Superseded`; la nueva devolvió su código.
+- El ensayo RED detectó que el Worker devolvía hasta una página por proveedor en lugar de una página global. Se corrigió recortando la mezcla ordenada al límite antes de serializar. B1 pasó esa comprobación a 6×, con orden y precios de los tres proveedores.
+- La transición sintética Staff → administrador autorizado → Staff descartó de inmediato la lectura antigua y reactivó el lector sin recarga después del ciclo de autoridad. La pestaña suspendida revalidó al volver, el cursor de otra generación se rechazó y la pestaña nueva durante la activación no mostró precios previos. Estas pruebas usan el `actorRuntimeController`, política Pro/admin y tenant guard reales con sesión sintética. La secuencia A→B→A de tenant tiene cobertura de repositorio, pero no se repitió como cambio de negocio Chromium con consultas pendientes.
+- B no pasó el rendimiento: la página completa de 10 resultados en reposo P95 fue 241,2 ms a 6×. Durante preparación y revisión, código/nombre llegaron a 1.402,4/1.403,3 ms y los recorridos paginados a 2.000,5 ms. Durante publicación, los recorridos de 10/50 llegaron a 740,7/740,9 ms. La tarea principal máxima fue 399 ms y la mayor pausa entre cuadros 433,3 ms. B2 también agotó su lectura con `UPDATING` durante la publicación. Se detuvo el experimento; no se ejecutó XLSX de 20.000 ni la matriz completa.
+
+### Comparación ligera A–B–B–A
+
+A es el lector R1.10 y B el lector agrupado R1.11, ambos QA-only. Tres proveedores con 1.967 ofertas XLSX, coincidencias entre listas, cancelación y sustitución semanal; perfiles nuevos; Chromium con ralentización 6× y 4×. P95 en ms: código / nombre / recorrido completo de dos páginas de 10 / recorrido completo de dos páginas de 50. En las corridas fallidas se conserva el error sin completar muestras. Los JSON contienen primera página, continuación, trazas y valores brutos.
+
+| Corrida | CPU | Reposo | Preparación y revisión | Publicación | Tarea máxima / cuadro |
+|---|---:|---|---|---|---:|
+| [A1](reports/SUPPLIER-CATALOG-01-R111-A1.json) | 6× | 100,2 / 90,3 / 173,4 / 203,5 | 339,3 / 339,4 / 636,2 / 681,4 | 415,4 / 366,2 / 1.081,8 / 1.172,9 | 435 / 750,0 ms |
+| A1 | 4× | 88,2 / 68,9 / 122,5 / 169,0 | 390,4 / 397,5 / 582,2 / 735,4 | 429,1 / 413,1 / 441,3 / 587,5 | 220 / 249,9 ms |
+| [B1](reports/SUPPLIER-CATALOG-01-R111-B1.json) | 6× | 109,4 / 112,3 / 241,2 / 241,2 | 1.402,4 / 1.403,3 / 2.000,5 / 2.000,5 | 205,1 / 203,4 / 740,7 / 740,9 | 399 / 433,3 ms |
+| B1 | 4× | corrida detenida con `UPDATING` durante publicación | — | — | — |
+| [B2](reports/SUPPLIER-CATALOG-01-R111-B2-RAW.txt) | 6× | corrida detenida con `UPDATING` durante publicación | — | — | — |
+| [A2](reports/SUPPLIER-CATALOG-01-R111-A2-final.json) | 6× | 101,8 / 87,0 / 177,7 / 219,6 | 269,0 / 257,3 / 657,8 / 728,5 | 711,4 / 699,0 / 1.613,5 / 1.681,2 | 302 / 350,1 ms |
+| A2 | 4× | 80,4 / 62,4 / 139,7 / 186,0 | 261,7 / 152,3 / 471,3 / 542,0 | 172,9 / 144,3 / 535,9 / 671,5 | 299 / 316,7 ms |
+
+Las mediciones no descuentan pausas. La escritura del campo tuvo P95 de 123,9 ms y los clics 236,1 ms en B a 6×. La cancelación de importación tardó 1.614 ms hasta estado durable estable. El heap medido en B fue 16,9–45,5 MB; el almacenamiento de perfil pasó de 20.508.672 bytes a 27.303.936 en revisión y 27.299.840 tras publicar. A conservó el mismo orden de magnitud. No se observó tráfico externo nuevo en las corridas (`externalOrigins: []`).
+
+Las trazas separan cola de Worker, ida/vuelta de mensaje, lectura indexada y comprobación compartida. En B a 6×, durante preparación, la comprobación de autoridad compartida llegó a 1.076 ms frente a 79 ms de trabajo IndexedDB informado y 90 ms de retorno de mensaje. En reposo, el recorrido paginado seguía sobre 200 ms. `navigator.locks.query()` está agregado con la verificación compartida y no tiene duración independiente; tampoco se obtuvo una atribución React por frame. Por eso el dominante observado es la espera en la comprobación durable del manifiesto/autoridad mientras la publicación escribe, y no el envío de mensajes. La pausa de hilo principal de 399 ms se conserva en bruto y no se atribuye a un callback específico.
+
+### Autoridad, regresiones y archivos
+
+[La recuperación adversarial](reports/SUPPLIER-CATALOG-01-R111-RECOVERY.json) conserva SIGKILL antes/después del commit, tres proveedores, reanudación de pestaña, invalidación de cursor, Staff/admin, deduplicación y supersesión. En Chromium, administrador → Staff devolvió `STALE` y bloqueó el acceso; Staff → admin pasó sin recarga tras completar el ciclo sintético de recuperación. Los tests de repositorio existentes cubren el cambio A→B→A de tenant. Los resultados previos de offline preparado/no preparado, backup y transferencia R1.10 siguen siendo los de la aplicación conservada; B no se adoptó ni se volvió a habilitar offline.
+
+El parche comprimido [R1.11 Worker piloto](../scripts/qa/supplier-catalog/r111-worker-pilot.patch.gz) registra el stack temporal completo para repetir la comparación desde el HEAD base (descomprimir y aplicar solo en una copia desechable de QA). Incluye prototipos anteriores necesarios para el build, no cambios aceptados de producto. [B1 stdout](reports/SUPPLIER-CATALOG-01-R111-B1-RAW.txt) y [B2 stdout](reports/SUPPLIER-CATALOG-01-R111-B2-RAW.txt) conservan los fallos tal cual. [El resumen estructurado](reports/SUPPLIER-CATALOG-01-R111-SUMMARY.json) contiene trazas, memoria, almacenamiento, límites de página y controles de autoridad.
+
+### Protocolo breve para Android real de gama baja
+
+1. Registrar modelo, RAM disponible, Android, versión de Chrome, estado térmico y si la instalación está fría o preparada offline. Usar una build QA local del mismo HEAD y datos sintéticos.
+2. Publicar tres proveedores de 1.967 ofertas cada uno. Importar una actualización semanal mientras se hacen búsquedas por código con ceros iniciales, nombre, resultados vacíos y páginas de 10/50; escribir en campos, navegar y cancelar.
+3. Con depuración USB y `chrome://inspect`, grabar una traza Performance de cada operación, Long Tasks y gaps de frames; guardar P95, memoria JS, almacenamiento y tiempo desde clic de cancelar hasta estado durable. Repetir diez veces con dispositivo enfriado y conservar todas las muestras.
+4. Cerrar Chrome abruptamente antes y después de activar, reabrir sin red y comprobar que solo esté activa la generación anterior o la nueva completa. Guardar trazas, logs, modelo y temperatura junto a los fixtures.
+
+### Presupuesto, builds y dictamen
+
+El build POS limpio (`npm run build`) y Store (`npm run build:store`) terminaron con las variables QA sintéticas. El auditor [R1.11 de precaché](reports/SUPPLIER-CATALOG-01-R111-PRECACHE.json) mide **6.708.600 / 6.725.000 bytes**, margen **16.400 bytes**. Los 44 recursos del precaché conservan `CashCloseReceiptDialog` y su CSS; solo `bot.worker` figura como worker de arranque. Los assets `SupplierCatalogPage` y `supplierImport.worker` están fuera del precaché. Store no emite ningún asset Supplier.
+
+Las regresiones focales del repositorio y tenant pasaron: 3 archivos, 63 tests; esquema, backup y transferencia pasaron: 3 archivos, 58 tests. El lint focal del piloto pasó. Estos resultados no convierten el piloto Worker en producto ni invalidan sus fallos de rendimiento. PR #777 para el fixture de recetas continúa separado, abierto en borrador y con sus checks verdes; no se integró en Main. El CI de #774 se debe leer en el HEAD posterior a esta documentación.
+
+**Dictamen R1.11: NO-GO.** El agrupamiento reduce mensajes duplicados, pero falla P95, tareas de hilo principal y continuidad de consulta en publicación. Se conserva R1.10, no se amplía el lease ni se inicia otra ronda especulativa.
+
 # SUPPLIER-CATALOG-01 — R1.9
 
 ## NO-GO por contención durante la activación

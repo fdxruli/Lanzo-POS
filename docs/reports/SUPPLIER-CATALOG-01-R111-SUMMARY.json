@@ -1,0 +1,590 @@
+{
+  "base": "0999c22b2c67b037e8bdf7cb69013494d7dc97cd",
+  "main": "029dd73e23732a888b33bc9936d13f8c75ffb507",
+  "scenario": "Three suppliers × 1,967 XLSX offers; one weekly replacement; Chromium; CPU throttling 6× then 4× per run; light acceptance harness; fresh profile per run.",
+  "order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+  ],
+  "variants": {
+    "A": "R1.10 Worker prototype",
+    "B": "R1.11 batched Worker prototype, QA only; not adopted"
+  },
+  "runs": [
+    {
+      "id": "A1",
+      "variant": "A",
+      "status": "complete",
+      "externalOrigins": [],
+      "scenarios": [
+        {
+          "cpu": 6,
+          "analysisMs": 1771.4000000059605,
+          "stagingMs": 11156.70000000298,
+          "reviewMs": 2672.2999999970198,
+          "publicationMs": 4317.4000000059605,
+          "cancelToDurableMs": 1915.0999999940395,
+          "interactionP95": {
+            "inputs": 119.20000000298023,
+            "clicks": 568.1999999880791
+          },
+          "mainTaskCount": 51,
+          "maxMainTaskMs": 435,
+          "idleMaxTaskMs": 0,
+          "maxFrameGapMs": 750,
+          "heapBytes": [
+            43098601,
+            41360448,
+            31718240
+          ],
+          "storageBytes": {
+            "before": {
+              "usage": 20508672,
+              "idb": 20508672
+            },
+            "ready": {
+              "usage": 27303936,
+              "idb": 27303936
+            },
+            "after": {
+              "usage": 27299840,
+              "idb": 27299840
+            }
+          },
+          "search": {
+            "idle": {
+              "10": {
+                "p95": 173.3999999910593,
+                "first": 97,
+                "next": 65.70000000298023
+              },
+              "50": {
+                "p95": 203.5,
+                "first": 105,
+                "next": 105.6000000089407
+              },
+              "code": {
+                "p95": 100.20000000298023,
+                "first": 100.20000000298023,
+                "next": 1.1000000089406967
+              },
+              "name": {
+                "p95": 90.29999999701977,
+                "first": 90.09999999403954,
+                "next": 0.4000000059604645
+              }
+            },
+            "duringStagingAndReview": {
+              "10": {
+                "p95": 636.2000000029802,
+                "first": 355,
+                "next": 256
+              },
+              "50": {
+                "p95": 681.4000000059605,
+                "first": 355.20000000298023,
+                "next": 270.6000000089407
+              },
+              "code": {
+                "p95": 339.29999999701977,
+                "first": 339.29999999701977,
+                "next": 1.1000000089406967
+              },
+              "name": {
+                "p95": 339.40000000596046,
+                "first": 339.40000000596046,
+                "next": 1.3999999910593033
+              }
+            },
+            "duringPublication": {
+              "10": {
+                "p95": 1081.7999999970198,
+                "first": 718.0999999940395,
+                "next": 363.70000000298023
+              },
+              "50": {
+                "p95": 1172.9000000059605,
+                "first": 717.5999999940395,
+                "next": 455.30000001192093
+              },
+              "code": {
+                "p95": 415.3999999910593,
+                "first": 415.3999999910593,
+                "next": 0.20000000298023224
+              },
+              "name": {
+                "p95": 366.20000000298023,
+                "first": 361.1000000089407,
+                "next": 5.0999999940395355
+              }
+            }
+          }
+        },
+        {
+          "cpu": 4,
+          "analysisMs": 1369.5999999940395,
+          "stagingMs": 9170.5,
+          "reviewMs": 2694.9000000059605,
+          "publicationMs": 2354,
+          "cancelToDurableMs": 1372.5,
+          "interactionP95": {
+            "inputs": 120.5,
+            "clicks": 216.80000001192093
+          },
+          "mainTaskCount": 36,
+          "maxMainTaskMs": 220,
+          "idleMaxTaskMs": 98,
+          "maxFrameGapMs": 249.90000000000146,
+          "heapBytes": [
+            37671994,
+            37322833,
+            45405985
+          ],
+          "storageBytes": {
+            "before": {
+              "usage": 20508672,
+              "idb": 20508672
+            },
+            "ready": {
+              "usage": 27308032,
+              "idb": 27308032
+            },
+            "after": {
+              "usage": 27299840,
+              "idb": 27299840
+            }
+          },
+          "search": {
+            "idle": {
+              "10": {
+                "p95": 122.5,
+                "first": 69.70000000298023,
+                "next": 58.599999994039536
+              },
+              "50": {
+                "p95": 169,
+                "first": 75.70000000298023,
+                "next": 101.09999999403954
+              },
+              "code": {
+                "p95": 88.20000000298023,
+                "first": 88.20000000298023,
+                "next": 0.10000000894069672
+              },
+              "name": {
+                "p95": 68.90000000596046,
+                "first": 68.90000000596046,
+                "next": 3.199999988079071
+              }
+            },
+            "duringStagingAndReview": {
+              "10": {
+                "p95": 582.1999999880791,
+                "first": 383.3999999910593,
+                "next": 282.29999999701977
+              },
+              "50": {
+                "p95": 735.4000000059605,
+                "first": 389.90000000596046,
+                "next": 484.90000000596046
+              },
+              "code": {
+                "p95": 390.3999999910593,
+                "first": 390.3999999910593,
+                "next": 0.5999999940395355
+              },
+              "name": {
+                "p95": 397.5,
+                "first": 397.5,
+                "next": 0.10000000894069672
+              }
+            },
+            "duringPublication": {
+              "10": {
+                "p95": 441.29999999701977,
+                "first": 416.70000000298023,
+                "next": 161.1000000089407
+              },
+              "50": {
+                "p95": 587.5,
+                "first": 428.20000000298023,
+                "next": 184.1000000089407
+              },
+              "code": {
+                "p95": 429.09999999403954,
+                "first": 429.09999999403954,
+                "next": 0.7000000029802322
+              },
+              "name": {
+                "p95": 413.1000000089407,
+                "first": 413.1000000089407,
+                "next": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "B1",
+      "variant": "B",
+      "status": "failed at 4× during publication query with UPDATING; 6× scenario completed",
+      "externalOrigins": [],
+      "scenarios": [
+        {
+          "cpu": 6,
+          "analysisMs": 2127.5,
+          "stagingMs": 10105.70000000298,
+          "reviewMs": 1912.2000000029802,
+          "publicationMs": 2843.199999988079,
+          "cancelToDurableMs": 1614.0999999940395,
+          "interactionP95": {
+            "inputs": 123.90000000596046,
+            "clicks": 236.09999999403954
+          },
+          "mainTaskCount": 52,
+          "maxMainTaskMs": 399,
+          "idleMaxTaskMs": 0,
+          "maxFrameGapMs": 433.2999999999993,
+          "heapBytes": [
+            45450493,
+            16930542,
+            39555363
+          ],
+          "storageBytes": {
+            "before": {
+              "usage": 20508672,
+              "idb": 20508672
+            },
+            "ready": {
+              "usage": 27303936,
+              "idb": 27303936
+            },
+            "after": {
+              "usage": 27299840,
+              "idb": 27299840
+            }
+          },
+          "search": {
+            "idle": {
+              "10": {
+                "p95": 241.20000000298023,
+                "first": 98.70000000298023,
+                "next": 156.30000001192093
+              },
+              "50": {
+                "p95": 241.20000000298023,
+                "first": 95.80000001192093,
+                "next": 147.80000001192093
+              },
+              "code": {
+                "p95": 109.40000000596046,
+                "first": 107.70000000298023,
+                "next": 1.2000000029802322
+              },
+              "name": {
+                "p95": 112.30000001192093,
+                "first": 112.30000001192093,
+                "next": 0
+              }
+            },
+            "duringStagingAndReview": {
+              "10": {
+                "p95": 2000.5,
+                "first": 1403.2000000029802,
+                "next": 597.2999999970198
+              },
+              "50": {
+                "p95": 2000.5,
+                "first": 1404,
+                "next": 596.5
+              },
+              "code": {
+                "p95": 1402.4000000059605,
+                "first": 1402.4000000059605,
+                "next": 0.09999999403953552
+              },
+              "name": {
+                "p95": 1403.2999999970198,
+                "first": 1403.2999999970198,
+                "next": 0.29999999701976776
+              }
+            },
+            "duringPublication": {
+              "10": {
+                "p95": 740.7000000029802,
+                "first": 643.5,
+                "next": 539.0999999940395
+              },
+              "50": {
+                "p95": 740.9000000059605,
+                "first": 644.5999999940395,
+                "next": 535.7000000029802
+              },
+              "code": {
+                "p95": 205.09999999403954,
+                "first": 205.09999999403954,
+                "next": 1.4000000059604645
+              },
+              "name": {
+                "p95": 203.40000000596046,
+                "first": 203.40000000596046,
+                "next": 0
+              }
+            }
+          }
+        }
+      ],
+      "failure": "Ready 6\n6 399 {\n  '10': {\n    count: 15,\n    p95: 2000.5,\n    max: 2000.5,\n    trace: {\n      clientQueueMs: null,\n      workerQueueMs: 0.300048828125,\n      messageReturnMs: 122.60009765625,\n      sharedAuthorityVerifyMs: 389.3999999910593,\n      gateMs: 10.900000005960464,\n      indexedDbMs: 162.30000001192093\n    },\n    batching: { requests: 90, unique: 90, deduped: 0 },\n    first: 1403.2000000029802,\n    next: 597.2999999970198\n  },\n  '50': {\n    count: 15,\n    p95: 2000.5,\n    max: 2000.5,\n    trace: {\n      clientQueueMs: null,\n      workerQueueMs: 0.300048828125,\n      messageReturnMs: 122.60009765625,\n      sharedAuthorityVerifyMs: 389.3999999910593,\n      gateMs: 10.900000005960464,\n      indexedDbMs: 162.30000001192093\n    },\n    batching: { requests: 90, unique: 90, deduped: 0 },\n    first: 1404,\n    next: 596.5\n  },\n  code: {\n    count: 30,\n    p95: 1402.4000000059605,\n    max: 1402.5,\n    trace: {\n      clientQueueMs: null,\n      workerQueueMs: 0.2001953125,\n      messageReturnMs: 89.599853515625,\n      sharedAuthorityVerifyMs: 1076.0999999940395,\n      gateMs: 10.900000005960464,\n      indexedDbMs: 79.29999999701977\n    },\n    batching: { requests: 120, unique: 120, deduped: 0 },\n    first: 1402.4000000059605,\n    next: 0.09999999403953552\n  },\n  name: {\n    count: 15,\n    p95: 1403.2999999970198,\n    max: 1403.2999999970198,\n    trace: {\n      clientQueueMs: null,\n      workerQueueMs: 0.199951171875,\n      messageReturnMs: 89.599853515625,\n      sharedAuthorityVerifyMs: 1076.0999999940395,\n      gateMs: 10.900000005960464,\n      indexedDbMs: 79.29999999701977\n    },\n    batching: { requests: 60, unique: 60, deduped: 0 },\n    first: 1403.2999999970198,\n    next: 0.29999999701976776\n  }\n} {\n  '10': {\n    count: 5,\n    p95: 740.7000000029802,\n    max: 740.7000000029802,\n    trace: {\n      clientQueueMs: null,\n      workerQueueMs: 0.199951171875,\n      messageReturnMs: 119.800048828125,\n      sharedAuthorityVerifyMs: 177,\n      gateMs: 5.4000000059604645,\n      indexedDbMs: 103.3999999910593\n    },\n    batching: { requests: 28, unique: 28, deduped: 0 },\n    first: 643.5,\n    next: 539.0999999940395\n  },\n  '50': {\n    count: 5,\n    p95: 740.9000000059605,\n    max: 740.9000000059605,\n    trace: {\n      clientQueueMs: null,\n      workerQueueMs: 0.199951171875,\n      messageReturnMs: 122.60009765625,\n      sharedAuthorityVerifyMs: 177,\n      gateMs: 5.4000000059604645,\n      indexedDbMs: 103.3999999910593\n    },\n    batching: { requests: 28, unique: 28, deduped: 0 },\n    first: 644.5999999940395,\n    next: 535.7000000029802\n  },\n  code: {\n    count: 10,\n    p95: 205.09999999403954,\n    max: 205.09999999403954,\n    trace: {\n      clientQueueMs: null,\n      workerQueueMs: 1.800048828125,\n      messageReturnMs: 20.2998046875,\n      sharedAuthorityVerifyMs: 87.5,\n      gateMs: 3.5,\n      indexedDbMs: 40.599999994039536\n    },\n    batching: { requests: 40, unique: 40, deduped: 0 },\n    first: 205.09999999403954,\n    next: 1.4000000059604645\n  },\n  name: {\n    count: 5,\n    p95: 203.40000000596046,\n    max: 203.40000000596046,\n    trace: {\n      clientQueueMs: null,\n      workerQueueMs: 1.800048828125,\n      messageReturnMs: 20.2998046875,\n      sharedAuthorityVerifyMs: 87.5,\n      gateMs: 3.5,\n      indexedDbMs: 40.599999994039536\n    },\n    batching: { requests: 20, unique: 20, deduped: 0 },\n    first: 203.40000000596046,\n    next: 0\n  }\n}\nReady 4\nnode:internal/modules/run_main:107\n    triggerUncaughtException(\n    ^\n\npage.evaluate: Error: UPDATING\n    at w (http://localhost:4178/assets/r18-reader-DR2LMt_k.js:1:3267)\n    at sample (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:88:34)\n    at async measure (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:111:19)\n    at async measureGeneration (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:153:19)\n    at async file:///tmp/r111/scripts/qa/supplier-catalog/r18-weekly.mjs:196:9 {\n  log: []\n}\n\nNode.js v24.22.3\n"
+    },
+    {
+      "id": "B2",
+      "variant": "B",
+      "status": "failed at 6× during publication query with UPDATING",
+      "failure": "Ready 6\nnode:internal/modules/run_main:107\n    triggerUncaughtException(\n    ^\n\npage.evaluate: Error: UPDATING\n    at w (http://localhost:4178/assets/r18-reader-DR2LMt_k.js:1:3267)\n    at sample (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:88:34)\n    at async measure (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:111:19)\n    at async measureGeneration (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:153:19)\n    at async file:///tmp/r111/scripts/qa/supplier-catalog/r18-weekly.mjs:196:9 {\n  log: []\n}\n\nNode.js v24.22.3\n"
+    },
+    {
+      "id": "A2",
+      "variant": "A",
+      "status": "complete",
+      "externalOrigins": [],
+      "scenarios": [
+        {
+          "cpu": 6,
+          "analysisMs": 2083.8999999910593,
+          "stagingMs": 12887.20000000298,
+          "reviewMs": 3219.2000000029802,
+          "publicationMs": 6661.79999999702,
+          "cancelToDurableMs": 798.7000000029802,
+          "interactionP95": {
+            "inputs": 107,
+            "clicks": 611.1000000089407
+          },
+          "mainTaskCount": 73,
+          "maxMainTaskMs": 546,
+          "idleMaxTaskMs": 348,
+          "maxFrameGapMs": 566.5999999999985,
+          "heapBytes": [
+            41226749,
+            40186069,
+            39307312
+          ],
+          "storageBytes": {
+            "before": {
+              "usage": 20508672,
+              "idb": 20508672
+            },
+            "ready": {
+              "usage": 27303936,
+              "idb": 27303936
+            },
+            "after": {
+              "usage": 27299840,
+              "idb": 27299840
+            }
+          },
+          "search": {
+            "idle": {
+              "10": {
+                "p95": 188.40000000596046,
+                "first": 130.8999999910593,
+                "next": 67.5
+              },
+              "50": {
+                "p95": 265.40000000596046,
+                "first": 134.79999999701977,
+                "next": 119.29999999701977
+              },
+              "code": {
+                "p95": 138.5,
+                "first": 138.5,
+                "next": 1.2999999970197678
+              },
+              "name": {
+                "p95": 120.20000000298023,
+                "first": 120.20000000298023,
+                "next": 1.0999999940395355
+              }
+            },
+            "duringStagingAndReview": {
+              "10": {
+                "p95": 931.5999999940395,
+                "first": 492.1000000089407,
+                "next": 485.70000000298023
+              },
+              "50": {
+                "p95": 992,
+                "first": 496.79999999701977,
+                "next": 625.1999999880791
+              },
+              "code": {
+                "p95": 471.5,
+                "first": 471.29999999701977,
+                "next": 0.8999999910593033
+              },
+              "name": {
+                "p95": 483.5,
+                "first": 483.5,
+                "next": 1.9000000059604645
+              }
+            },
+            "duringPublication": {
+              "10": {
+                "p95": 1846.5999999940395,
+                "first": 1530.8999999910593,
+                "next": 734.7000000029802
+              },
+              "50": {
+                "p95": 2046.0999999940395,
+                "first": 1578.2999999970198,
+                "next": 758.5999999940395
+              },
+              "code": {
+                "p95": 1579.0999999940395,
+                "first": 1579.0999999940395,
+                "next": 0.10000000894069672
+              },
+              "name": {
+                "p95": 541.3000000119209,
+                "first": 541.3000000119209,
+                "next": 0.20000000298023224
+              }
+            }
+          }
+        },
+        {
+          "cpu": 4,
+          "analysisMs": 2052.2999999970198,
+          "stagingMs": 12702.40000000596,
+          "reviewMs": 1618.7999999970198,
+          "publicationMs": 1797.6000000089407,
+          "cancelToDurableMs": 1830.7000000029802,
+          "interactionP95": {
+            "inputs": 87.90000000596046,
+            "clicks": 238.5
+          },
+          "mainTaskCount": 44,
+          "maxMainTaskMs": 488,
+          "idleMaxTaskMs": 99,
+          "maxFrameGapMs": 500,
+          "heapBytes": [
+            36849876,
+            21254130,
+            24853958
+          ],
+          "storageBytes": {
+            "before": {
+              "usage": 20508672,
+              "idb": 20508672
+            },
+            "ready": {
+              "usage": 27303936,
+              "idb": 27303936
+            },
+            "after": {
+              "usage": 27299840,
+              "idb": 27299840
+            }
+          },
+          "search": {
+            "idle": {
+              "10": {
+                "p95": 215.5,
+                "first": 153.1000000089407,
+                "next": 98.59999999403954
+              },
+              "50": {
+                "p95": 314.40000000596046,
+                "first": 169.09999999403954,
+                "next": 167.29999999701977
+              },
+              "code": {
+                "p95": 144.3999999910593,
+                "first": 144.3999999910593,
+                "next": 0.8999999910593033
+              },
+              "name": {
+                "p95": 135.79999999701977,
+                "first": 135.79999999701977,
+                "next": 2.199999988079071
+              }
+            },
+            "duringStagingAndReview": {
+              "10": {
+                "p95": 566.2000000029802,
+                "first": 325.80000001192093,
+                "next": 348
+              },
+              "50": {
+                "p95": 770.7999999970198,
+                "first": 329.5,
+                "next": 480.8999999910593
+              },
+              "code": {
+                "p95": 331.70000000298023,
+                "first": 331.59999999403954,
+                "next": 0.29999999701976776
+              },
+              "name": {
+                "p95": 324.5,
+                "first": 324.5,
+                "next": 1.0999999940395355
+              }
+            },
+            "duringPublication": {
+              "10": {
+                "p95": 374.80000001192093,
+                "first": 283.30000001192093,
+                "next": 91.5
+              },
+              "50": {
+                "p95": 381,
+                "first": 282.70000000298023,
+                "next": 180.70000000298023
+              },
+              "code": {
+                "p95": 143.5,
+                "first": 143.5,
+                "next": 0
+              },
+              "name": {
+                "p95": 176.30000001192093,
+                "first": 176.30000001192093,
+                "next": 0
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "workerConcurrency": {
+    "sameQuerySharesResult": true,
+    "distinctBarcode": "0000000000002",
+    "name": "Café semanal 0001",
+    "batchRequests": 4,
+    "uniqueRequests": 3,
+    "deduplicatedRequests": 1
+  },
+  "supersession": {
+    "old": {
+      "status": "AbortError",
+      "code": "Superseded"
+    },
+    "new": {
+      "status": "resolved",
+      "barcode": "0000000000011"
+    }
+  },
+  "authority": {
+    "restoredWithoutReload": true,
+    "stalePendingRejected": true,
+    "staleCursorRejected": true,
+    "suspendedTabResumed": true,
+    "newTabDuringActivation": true
+  },
+  "externalOriginsCandidate": [],
+  "verdict": "NO-GO: P95 full traversal and active publication queries exceed limits; application main-thread tasks exceed 200 ms."
+}

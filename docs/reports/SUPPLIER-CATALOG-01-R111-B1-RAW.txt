@@ -1,0 +1,147 @@
+Ready 6
+6 399 {
+  '10': {
+    count: 15,
+    p95: 2000.5,
+    max: 2000.5,
+    trace: {
+      clientQueueMs: null,
+      workerQueueMs: 0.300048828125,
+      messageReturnMs: 122.60009765625,
+      sharedAuthorityVerifyMs: 389.3999999910593,
+      gateMs: 10.900000005960464,
+      indexedDbMs: 162.30000001192093
+    },
+    batching: { requests: 90, unique: 90, deduped: 0 },
+    first: 1403.2000000029802,
+    next: 597.2999999970198
+  },
+  '50': {
+    count: 15,
+    p95: 2000.5,
+    max: 2000.5,
+    trace: {
+      clientQueueMs: null,
+      workerQueueMs: 0.300048828125,
+      messageReturnMs: 122.60009765625,
+      sharedAuthorityVerifyMs: 389.3999999910593,
+      gateMs: 10.900000005960464,
+      indexedDbMs: 162.30000001192093
+    },
+    batching: { requests: 90, unique: 90, deduped: 0 },
+    first: 1404,
+    next: 596.5
+  },
+  code: {
+    count: 30,
+    p95: 1402.4000000059605,
+    max: 1402.5,
+    trace: {
+      clientQueueMs: null,
+      workerQueueMs: 0.2001953125,
+      messageReturnMs: 89.599853515625,
+      sharedAuthorityVerifyMs: 1076.0999999940395,
+      gateMs: 10.900000005960464,
+      indexedDbMs: 79.29999999701977
+    },
+    batching: { requests: 120, unique: 120, deduped: 0 },
+    first: 1402.4000000059605,
+    next: 0.09999999403953552
+  },
+  name: {
+    count: 15,
+    p95: 1403.2999999970198,
+    max: 1403.2999999970198,
+    trace: {
+      clientQueueMs: null,
+      workerQueueMs: 0.199951171875,
+      messageReturnMs: 89.599853515625,
+      sharedAuthorityVerifyMs: 1076.0999999940395,
+      gateMs: 10.900000005960464,
+      indexedDbMs: 79.29999999701977
+    },
+    batching: { requests: 60, unique: 60, deduped: 0 },
+    first: 1403.2999999970198,
+    next: 0.29999999701976776
+  }
+} {
+  '10': {
+    count: 5,
+    p95: 740.7000000029802,
+    max: 740.7000000029802,
+    trace: {
+      clientQueueMs: null,
+      workerQueueMs: 0.199951171875,
+      messageReturnMs: 119.800048828125,
+      sharedAuthorityVerifyMs: 177,
+      gateMs: 5.4000000059604645,
+      indexedDbMs: 103.3999999910593
+    },
+    batching: { requests: 28, unique: 28, deduped: 0 },
+    first: 643.5,
+    next: 539.0999999940395
+  },
+  '50': {
+    count: 5,
+    p95: 740.9000000059605,
+    max: 740.9000000059605,
+    trace: {
+      clientQueueMs: null,
+      workerQueueMs: 0.199951171875,
+      messageReturnMs: 122.60009765625,
+      sharedAuthorityVerifyMs: 177,
+      gateMs: 5.4000000059604645,
+      indexedDbMs: 103.3999999910593
+    },
+    batching: { requests: 28, unique: 28, deduped: 0 },
+    first: 644.5999999940395,
+    next: 535.7000000029802
+  },
+  code: {
+    count: 10,
+    p95: 205.09999999403954,
+    max: 205.09999999403954,
+    trace: {
+      clientQueueMs: null,
+      workerQueueMs: 1.800048828125,
+      messageReturnMs: 20.2998046875,
+      sharedAuthorityVerifyMs: 87.5,
+      gateMs: 3.5,
+      indexedDbMs: 40.599999994039536
+    },
+    batching: { requests: 40, unique: 40, deduped: 0 },
+    first: 205.09999999403954,
+    next: 1.4000000059604645
+  },
+  name: {
+    count: 5,
+    p95: 203.40000000596046,
+    max: 203.40000000596046,
+    trace: {
+      clientQueueMs: null,
+      workerQueueMs: 1.800048828125,
+      messageReturnMs: 20.2998046875,
+      sharedAuthorityVerifyMs: 87.5,
+      gateMs: 3.5,
+      indexedDbMs: 40.599999994039536
+    },
+    batching: { requests: 20, unique: 20, deduped: 0 },
+    first: 203.40000000596046,
+    next: 0
+  }
+}
+Ready 4
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+page.evaluate: Error: UPDATING
+    at w (http://localhost:4178/assets/r18-reader-DR2LMt_k.js:1:3267)
+    at sample (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:88:34)
+    at async measure (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:111:19)
+    at async measureGeneration (/tmp/r111/scripts/qa/supplier-catalog/r19-weekly.mjs:153:19)
+    at async file:///tmp/r111/scripts/qa/supplier-catalog/r18-weekly.mjs:196:9 {
+  log: []
+}
+
+Node.js v24.22.3
