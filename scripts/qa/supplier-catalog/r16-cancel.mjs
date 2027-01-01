@@ -82,5 +82,5 @@ try {
     console.log(phase, stopMs);
     await page.close();
   }
-  await writeFile('docs/reports/SUPPLIER-CATALOG-01-R16-CANCEL.json', JSON.stringify(results, null, 2) + '\n');
+  await writeFile(process.env.SUPPLIER_QA_CANCEL_OUTPUT || 'docs/reports/SUPPLIER-CATALOG-01-R16-CANCEL.json', JSON.stringify(results, null, 2) + '\n');
 } finally { await browser.close(); }

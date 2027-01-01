@@ -1,3 +1,64 @@
+# SUPPLIER-CATALOG-01 — R1.7
+
+## NO-GO por pausas y paginación
+
+Base del PR 2cc15bc1 e integración de main 029dd73e (#773) en 659ec091. La integración automática conservó la recuperación FIN01 y las optimizaciones PWA. En el test de intención financiera solo cambió la referencia a la versión vigente de Dexie.
+
+### Consultas sobre publicaciones
+
+La versión 38 añade [listId+normalizedName]. La prueba desde v37 verifica que una oferta existente con código y precio conservados queda indexada sin reescritura. El código usa [listId+barcode]. Se lee el estado publicado en la misma transacción de lectura que las ofertas. Hasta 32 listas se aprovechan sus metadatos directamente. Con más historial se obtienen las claves publicadas y se recuperan los padres faltantes de la página.
+
+Se mezclan hasta cuatro rangos por turno, con hasta 32 ofertas por rango. Solo se retiene el mejor prefijo ordenado por clave y PK para continuar, además de la página solicitada. Si muchos empates cruzan el límite se busca por clave y PK. Las consultas con page pueden descartar varias páginas, por lo que conviene continuar con nextCursor. El coste depende del número de listas publicadas. Las listas legacy aún requieren una proyección por lista visible y consulta. No hay caché entre transacciones.
+
+RED en la base integrada con 1.967 filas ocultas al abrir el índice global. GREEN con rangos de la lista publicada. Se cubren tres proveedores, precios, ceros iniciales, páginas de 45 filas, empates y archivo entre llamadas. En Chromium 6× se midieron 50 búsquedas por índice y tamaño tras calentamiento. Una consulta adicional instrumentada confirmó un rango de ofertas por índice sobre la única lista publicada. La siembra reparte las filas entre staging y archivo.
+
+|Filas ocultas|P95 código ms|P95 nombre ms|
+|---:|---:|---:|
+|1.967|76,5|81,4|
+|10.000|58,8|66,2|
+|20.000|43,4|57,4|
+
+En el flujo con publicación anterior real del entorno sintético, buscar Control al cancelar la activación pasó de 9.938,4 ms en R16-CANCEL a 38,4 ms en R17-CANCEL. Es una observación individual. La cancelación se midió hasta mensaje y estado local durable, verificado otra vez 500 ms después. Preparación 762,8 ms y revisión 1.606,3 ms, ambas sin filas residuales. Publicación 202,5 ms, conservando 1.967 filas preparadas invisibles y el estado READY. En los tres casos se comprobó que la lista anterior seguía publicada y consultable.
+
+### XLSX de 20.000 a CPU 6× en Chromium
+
+Ejecuciones ligeras en serie, perfil nuevo y el mismo fixture. A incorpora el índice y la mezcla por lista. B además acumulaba los contadores durante la validación, evitaba la colección de 200 referencias y trasladaba la selección ordenada de campos del digest al Worker. Se mantuvieron las 100 transacciones, los grupos de 25, las lecturas de 50, el digest por bloques de 100, la autoridad y los leases. Se descartó B porque aumentaron las tareas largas en ambas parejas, con peor paginación por nombre en B2. A conserva la implementación de integridad de R1.6.
+
+|Variante|Análisis ms|Preparación y revisión ms|Publicación ms|P95 código ms|P95 nombre ms|Largas|Máxima ms|Pausa de cuadro ms|
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+|R1.6 histórica|2676|81867|15504|180,7|172,0|245|294|367|
+|A1|3571|80579|16892|152,6|109,8|222|498|633|
+|B1|2513|84681|25244|178,7|149,5|309|476|600|
+|B2|3095|77611|15609|123,4|163,9|242|290|317|
+|A2|3223|75489|16387|141,4|135,0|216|313|333|
+
+|Subgrupo ligero|A1 código|A1 nombre|A2 código|A2 nombre|
+|---|---:|---:|---:|---:|
+|Importados|82,8|101,3|79,7|75,4|
+|Tres proveedores|87,2|82,6|141,4|106,8|
+|Sin resultado|116,8|87,4|102,0|75,8|
+|Dos páginas|186,0|149,3|175,2|204,3|
+
+Cada repetición de A tuvo cinco tareas superiores a 200 ms. La mayor de A1 ocurrió durante análisis y la de A2 durante preparación y revisión. Hubo también tareas largas en reposo. No se descontaron ni se extrapoló una causa para cada pausa ligera a partir de otra ejecución. El umbral por subgrupo se incumplió en A2. Se detuvo la validación antes de la matriz completa.
+
+### Atribución separada
+
+R17-ATTRIBUTION contiene tiempos y ubicaciones resueltas con los mapas de Vite y Dexie. El diagnóstico de A registró 266 ms en la finalización de la transacción de búsqueda (dexie.js línea 992, envoltorio de callbacks), 226 ms en la entrega de getAll (línea 3552) y 225 ms al recibir el mensaje de Worker (supplierImportWorkerClient.js línea 84). La duración incluye las continuaciones del callback. No prueba que esos tiempos completos correspondan al coste interno de IndexedDB. La máxima instrumentada fue de 612 ms durante análisis, sin atribución completa a un solo script.
+
+El tiempo acumulado de pared en inserciones fue 57.545 ms. El despacho de add con clonación sumó 16.511 ms. El acceso inicial a result para observar deserialización sumó 4.744 ms y el despacho postMessage 3.298 ms. En el Worker se midieron 977 ms de serialización y 252 ms de hash. La espera explícita de Dexie sumó 460 ms, los controles de autoridad 3.912 ms y el render React 492 ms. Son ventanas superpuestas y algunas incluyen instrumentación. El trabajo pendiente se concentra en las entregas y continuaciones de IDB y Worker en el hilo principal. No se justifica ampliar el lease ni retirar controles de integridad.
+
+### Reproducción del candidato
+
+Usar el entorno sintético de R1.4 y las variables del escenario ligero de R1.6. En copia de trabajo, compilar vite.r12-qa.config.mjs y servir por localhost:4178. Desde la raíz ejecutar con Node los scripts de scripts/qa/supplier-catalog, con salidas separadas del histórico.
+
+- r12-react-acceptance.mjs con SUPPLIER_MODE=light, SUPPLIER_XLSX=1, SUPPLIER_QA_CPU_RATES=6, SUPPLIER_QA_ROWS=20000 y SUPPLIER_QA_OUTPUT distinto en cada repetición.
+- r17-hidden.mjs, r16-cancel.mjs con SUPPLIER_QA_CANCEL_OUTPUT y r12-offline-react-acceptance.mjs con SUPPLIER_QA_OFFLINE_OUTPUT. El smoke preparado tras reinicio verificó consulta e importación. El perfil sin preparación mostró el bloqueo local y permitió POS y Caja. Se conservan los fallos sintéticos contra qa.invalid.
+- Para diagnóstico compilar vite.r16-profile.config.mjs en otro directorio, servirlo en el mismo puerto y ejecutar r12-react-acceptance.mjs con SUPPLIER_MODE=diagnostic y salida docs/reports/SUPPLIER-CATALOG-01-R17-DIAGNOSTIC.json. Pasar el directorio compilado a r17-attribution.mjs. Los mapas ocultos pertenecen solo al build de diagnóstico.
+
+### Integración
+
+Pasaron 200 pruebas focales de 13 archivos, ESLint, POS y Store. Las auditorías del build integrado confirmaron 44 entradas y 6.708.600 bytes de precaché sobre 6.725.000, con margen de 16.400 bytes. Caja conserva JS y CSS. El Bot es el único Worker precargado. No se encontraron assets de Proveedores en el arranque ni en Store.
+
 # SUPPLIER-CATALOG-01 — R1.6
 
 ## NO-GO por tareas largas

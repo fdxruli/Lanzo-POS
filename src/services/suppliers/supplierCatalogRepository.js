@@ -1177,121 +1177,96 @@ const projectPageLists = async (handle, rows) => {
   }
 };
 
-// One key read and two request groups for small result sets. For a name
-// continuation the cursor must seek by both normalized name and primary key.
-const boundedOfferPage = async (handle, index, query, size, number, resume) => {
-  const exact = index === 'barcode';
-  if (!exact && resume) return null;
-  const where = table('offers').where(index);
-  const matches = exact ? where.equals(query) : where.between(query, query + '\uffff', true, true);
-  const keys = await matches.limit(129).primaryKeys();
-  if (keys.length > 128) return null;
-  handle.assertCurrent();
-  const candidates = keys.filter(id => typeof id === 'string' && id.includes(':') && (!resume || id > resume.id));
-  const parent = id => id.slice(0, id.lastIndexOf(':'));
-  const parents = await table('lists').bulkGet([...new Set(candidates.map(parent))]);
-  handle.assertCurrent();
-  const published = new Map(parents.filter(list => list?.status === 'published').map(list => [list.id, list]));
-  const visible = candidates.filter(id => published.has(parent(id)));
-  const start = resume ? 0 : number * size;
-  const selected = visible.slice(start, start + size);
-  const records = await table('offers').bulkGet(selected);
-  handle.assertCurrent();
-  const rows = [];
-  for (const offer of records) {
-    if (!offer || offer.listId !== parent(offer.id) || !(exact ? offer.barcode === query : offer.normalizedName?.startsWith(query))) return null;
-    rows.push({ offer, list: published.get(offer.listId) });
-  }
-  await projectPageLists(handle, rows);
-  const hasNextPage = visible.length > start + size;
-  return { rows, page: number, pageSize: size, hasNextPage,
-    nextCursor: hasNextPage ? { index, query, key: records.at(-1)[index], id: selected.at(-1) } : null };
+// The published list set and every range share one snapshot. Read only the
+// best remaining prefix per list; an unseen row cannot outrank that prefix.
+const compareKey = (a, b) => a === b ? 0 : a < b ? -1 : 1;
+
+const listRange = (store, listId, index, query, after, limit) => {
+  const source = store.index('[listId+' + index + ']');
+  const lower = [listId, after?.key ?? query];
+  const upper = [listId, index === 'barcode' ? query : query + '\uffff'];
+  const range = IDBKeyRange.bound(lower, upper);
+  return new Dexie.Promise((resolve, reject) => {
+    const request = source.getAll(range, limit);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const rows = request.result;
+      if (!after || !rows.length || rows[0][index] !== after.key || rows[0].id > after.id) return resolve(rows);
+      const remaining = rows.filter(row => row[index] !== after.key || row.id > after.id);
+      if (rows.length < limit) return resolve(remaining);
+      // A large tie straddles the cursor. Seek directly, including when the
+      // previous primary key has been deleted since the last query.
+      const result = [];
+      const seek = source.openCursor(range);
+      seek.onerror = () => reject(seek.error);
+      seek.onsuccess = () => {
+        const cursor = seek.result;
+        if (!cursor) return resolve(result);
+        if (cursor.key[1] === after.key) {
+          if (cursor.primaryKey < after.id) return cursor.continuePrimaryKey(lower, after.id);
+          if (cursor.primaryKey === after.id) return cursor.continue();
+        }
+        result.push(cursor.value);
+        if (result.length === limit) return resolve(result);
+        cursor.continue();
+      };
+    };
+  });
 };
 
-// List status and offers are read from one snapshot. Walk index keys only for
-// hidden lists and skipped pages. Offer primary keys are listId:rowNumber.
 const queryPublishedOfferPage = (handle, index, query, { page = 0, pageSize = 50, after = null } = {}) => {
   const size = Math.min(100, Math.max(1, Math.trunc(pageSize) || 1));
   const number = Math.max(0, Math.trunc(page) || 0);
   const exact = index === 'barcode';
+  const empty = { rows: [], page: number, pageSize: size, hasNextPage: false, nextCursor: null };
   if (exact ? !/^\d+$/.test(query) : query.length < 2) {
     handle.assertCurrent();
-    return Promise.resolve({ rows: [], page: number, pageSize: size, hasNextPage: false });
+    return Promise.resolve(empty);
   }
-  return withTransaction(handle, 'r', ['offers', 'lists'], async () => {
-    const tx = Dexie.currentTransaction.idbtrans;
-    const offers = tx.objectStore(TABLES.offers);
-    const lists = tx.objectStore(TABLES.lists);
-    const range = exact ? IDBKeyRange.only(query) : IDBKeyRange.bound(query, query + '\uffff');
-    const resume = after?.index === index && after.query === query && typeof after.id === 'string'
-      && typeof after.key === 'string' && range.includes(after.key) ? after : null;
-    const fast = await boundedOfferPage(handle, index, query, size, number, resume);
-    if (fast) return fast;
+  return withTransaction(handle, 'r', ['offers', 'lists'], async ({ lists }) => {
+    const store = Dexie.currentTransaction.idbtrans.objectStore(TABLES.offers);
+    let resume = after?.index === index && after.query === query && typeof after.id === 'string'
+      && typeof after.key === 'string' && (exact ? after.key === query
+        : after.key >= query && after.key <= query + '\uffff') ? after : null;
+    // Avoid a separate parent lookup for a small history. Larger catalogs
+    // retain only keys and the parent records needed for this page.
+    const first = await lists.where('status').equals('published').limit(33).toArray();
+    const parents = new Map(first.map(list => [list.id, list]));
+    const published = first.length < 33 ? [...parents.keys()]
+      : await lists.where('status').equals('published').primaryKeys();
+    handle.assertCurrent();
+    const compare = (a, b) => compareKey(a[index], b[index]) || compareKey(a.id, b.id);
+    const cursorFor = offer => ({ index, query, key: offer[index], id: offer.id });
     let skip = resume ? 0 : number * size;
     const rows = [];
-    let nextCursor = null;
-    let lastList;
-    let publishedExists = false;
-    let seeking = Boolean(resume);
-    const hasNextPage = await new Dexie.Promise((resolve, reject) => {
-      const request = offers.index(index).openKeyCursor(resume
-        ? IDBKeyRange.bound(resume.key, range.upper) : range);
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) return resolve(false);
-        const id = cursor.primaryKey;
-        if (typeof id !== 'string' || !id.includes(':')) return cursor.continue();
-        if (seeking) {
-          seeking = false;
-          if (cursor.key === resume.key && id < resume.id) {
-            seeking = true;
-            return cursor.continuePrimaryKey(resume.key, resume.id);
-          }
-          if (cursor.key === resume.key && id === resume.id) return cursor.continue();
-        }
-        const listId = id.slice(0, id.lastIndexOf(':'));
-        const visit = list => {
-          lastList = list;
-          // For ties the primary keys for one list form a contiguous prefix.
-          if (list?.status !== 'published') {
-            const advance = () => {
-              const end = listId + ';';
-              if (id < end && cursor.continuePrimaryKey) return cursor.continuePrimaryKey(cursor.key, end);
-              return cursor.continue();
-            };
-            if (publishedExists) return advance();
-            // Avoid traversing every distinct name when only hidden lists exist.
-            const probe = lists.index('status').getKey('published');
-            probe.onerror = () => reject(probe.error);
-            probe.onsuccess = () => {
-              if (probe.result === undefined) return resolve(false);
-              publishedExists = true;
-              advance();
-            };
-            return;
-          }
-          publishedExists = true;
-          if (skip > 0) { skip--; return cursor.continue(); }
-          if (rows.length === size) return resolve(true);
-          const read = offers.get(id);
-          read.onerror = () => reject(read.error);
-          read.onsuccess = () => {
-            if (read.result?.listId === listId) {
-              rows.push({ offer: read.result, list });
-              nextCursor = { index, query, key: cursor.key, id };
-            }
-            cursor.continue();
-          };
-        };
-        if (lastList?.id === listId) return visit(lastList);
-        const read = lists.get(listId);
-        read.onerror = () => reject(read.error);
-        read.onsuccess = () => visit(read.result);
-      };
-    });
+    while (true) {
+      const limit = Math.min(32, skip + size + 1 - rows.length);
+      const best = [];
+      for (let i = 0; i < published.length; i += 4) {
+        const pages = await Dexie.Promise.all(published.slice(i, i + 4)
+          .map(id => listRange(store, id, index, query, resume, limit)));
+        handle.assertCurrent();
+        for (const pageRows of pages) best.push(...pageRows);
+        best.sort(compare);
+        if (best.length > limit) best.length = limit;
+      }
+      const drop = Math.min(skip, best.length);
+      skip -= drop;
+      for (const offer of best.slice(drop)) rows.push({ offer });
+      if (best.length < limit || rows.length > size) break;
+      resume = cursorFor(best.at(-1));
+    }
+    const hasNextPage = rows.length > size;
+    if (hasNextPage) rows.pop();
+    if (!rows.length) return empty;
+    const ids = [...new Set(rows.map(row => row.offer.listId))];
+    const missing = ids.filter(id => !parents.has(id));
+    if (missing.length) for (const list of await lists.bulkGet(missing)) parents.set(list.id, list);
+    handle.assertCurrent();
+    for (const row of rows) row.list = parents.get(row.offer.listId);
     await projectPageLists(handle, rows);
-    return { rows, page: number, pageSize: size, hasNextPage, nextCursor: hasNextPage ? nextCursor : null };
+    return { rows, page: number, pageSize: size, hasNextPage,
+      nextCursor: hasNextPage ? cursorFor(rows.at(-1).offer) : null };
   });
 };
 

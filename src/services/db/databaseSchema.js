@@ -25,8 +25,9 @@ export const SUPPLIER_CATALOG_DEXIE_VERSION = 36;
 // Tenant-scoped import leases use a compound index so cross-tab exclusion and
 // stale recovery never walk other businesses' durable jobs.
 export const SUPPLIER_IMPORT_LEASE_DEXIE_VERSION = 37;
+export const SUPPLIER_SEARCH_DEXIE_VERSION = 38;
 export const CURRENT_NATIVE_DATABASE_VERSION =
-  SUPPLIER_IMPORT_LEASE_DEXIE_VERSION * DEXIE_NATIVE_VERSION_MULTIPLIER;
+  SUPPLIER_SEARCH_DEXIE_VERSION * DEXIE_NATIVE_VERSION_MULTIPLIER;
 
 export const RECOVERY_STORES = Object.freeze({
   SALES_BACKUP: '__lanzo_sales_backup_v30',
@@ -266,6 +267,10 @@ export const registerCanonicalDexieExtensions = (db, stores) => {
 
   if (stores.SUPPLIERS && stores.SUPPLIER_PRICE_LISTS
     && stores.SUPPLIER_PRICE_OFFERS && stores.SUPPLIER_IMPORT_JOBS) {
+    const offerIndexes = [
+      'id', 'listId', 'barcode', 'normalizedName', 'quality', 'rowNumber',
+      '[listId+rowNumber]', '[listId+barcode]', '[listId+quality]'
+    ].join(', ');
     db.version(SUPPLIER_CATALOG_DEXIE_VERSION).stores({
       [stores.SUPPLIERS]: 'id, nameKey, status, createdAt, updatedAt',
       [stores.SUPPLIER_PRICE_LISTS]: [
@@ -273,10 +278,7 @@ export const registerCanonicalDexieExtensions = (db, stores) => {
         'fileHash', '[supplierId+fingerprint]', '[supplierId+status]',
         '[supplierId+importedAt]', '[supplierId+status+importedAt]'
       ].join(', '),
-      [stores.SUPPLIER_PRICE_OFFERS]: [
-        'id', 'listId', 'barcode', 'normalizedName', 'quality', 'rowNumber',
-        '[listId+rowNumber]', '[listId+barcode]', '[listId+quality]'
-      ].join(', '),
+      [stores.SUPPLIER_PRICE_OFFERS]: offerIndexes,
       [stores.SUPPLIER_IMPORT_JOBS]: [
         'id', 'status', 'phase', 'listId', 'supplierId', 'leaseExpiresAt',
         'updatedAt', '[status+leaseExpiresAt]'
@@ -288,6 +290,9 @@ export const registerCanonicalDexieExtensions = (db, stores) => {
         '[status+leaseExpiresAt]', '[tenantOpaqueId+tenantDatabaseName+status+leaseExpiresAt]',
         '[tenantOpaqueId+tenantDatabaseName+updatedAt]'
       ].join(', ')
+    });
+    db.version(SUPPLIER_SEARCH_DEXIE_VERSION).stores({
+      [stores.SUPPLIER_PRICE_OFFERS]: offerIndexes + ', [listId+normalizedName]'
     });
   }
 
@@ -383,6 +388,7 @@ export const NATIVE_CURRENT_STORE_DEFINITIONS = Object.freeze({
     indexes: [
       index('listId'), index('barcode'), index('normalizedName'), index('quality'), index('rowNumber'),
       index('[listId+rowNumber]', ['listId', 'rowNumber']),
+      index('[listId+normalizedName]', ['listId', 'normalizedName']),
       index('[listId+barcode]', ['listId', 'barcode']),
       index('[listId+quality]', ['listId', 'quality'])
     ]

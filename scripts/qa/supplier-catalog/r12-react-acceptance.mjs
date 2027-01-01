@@ -149,6 +149,10 @@ try {
         if (data.requestId !== message.requestId || data.type === 'PROGRESS') return;
         this.removeEventListener('message', done);
         add(message.type, performance.now() - start);
+        if (message.type === 'HASH_EVIDENCE_BATCH' && data.payload?.hashingMs !== undefined) {
+          add('workerSerialization', data.payload.serializationMs);
+          add('workerHash', data.payload.hashingMs);
+        }
       };
       this.addEventListener('message', done);
       post.call(this, message, ...args);
@@ -186,7 +190,13 @@ try {
       const started = performance.now();
       const request = readIndex.apply(this, args);
       if (this.objectStore.name === 'supplier_price_offers') {
-        request.addEventListener('success', () => add('indexReadWall', performance.now() - started));
+        request.addEventListener('success', () => {
+          const delivered = performance.now();
+          add('indexReadWall', delivered - started);
+          // Force the first access here, before Dexie consumes the cached result.
+          void request.result;
+          add('indexResultAccess', performance.now() - delivered);
+        });
       }
       return request;
     };

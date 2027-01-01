@@ -6,6 +6,7 @@ import {
   FINANCIAL_INTENT_DEXIE_VERSION,
   PHARMACY_CATALOG_DEXIE_VERSION,
   SUPPLIER_IMPORT_LEASE_DEXIE_VERSION,
+  SUPPLIER_SEARCH_DEXIE_VERSION,
   SUPPLIER_CATALOG_DEXIE_VERSION,
   POS_SYNC_DEXIE_VERSION,
   PRIMARY_KEY_RECOVERY_DEXIE_VERSION,
@@ -47,6 +48,25 @@ afterEach(async () => {
 });
 
 describe('canonical Dexie registration', () => {
+  it('indexes existing v37 offers without rewriting their evidence', async () => {
+    const name = 'supplier-v37-' + crypto.randomUUID();
+    names.push(name);
+    const legacy = new Dexie(name);
+    legacy.version(SUPPLIER_IMPORT_LEASE_DEXIE_VERSION).stores({
+      supplier_price_offers: 'id, listId, barcode, normalizedName, quality, rowNumber, [listId+rowNumber], [listId+barcode], [listId+quality]'
+    });
+    const row = { id: 'a:1', listId: 'a', normalizedName: 'cafe', barcode: '0001', finalPrice: { amount: '10.10' } };
+    await legacy.table('supplier_price_offers').add(row);
+    legacy.close();
+    const upgraded = createCanonicalLanzoDatabase(name);
+    await upgraded.open();
+    try {
+      expect(upgraded.verno).toBe(SUPPLIER_SEARCH_DEXIE_VERSION);
+      expect(await upgraded.table('supplier_price_offers').where('[listId+normalizedName]')
+        .equals(['a', 'cafe']).toArray()).toEqual([row]);
+    } finally { upgraded.close(); }
+  });
+
   it('reuses the production declarations for an explicitly named canonical database', async () => {
     const productionStyleName = `lanzo-production-style-${crypto.randomUUID()}`;
     const destinationName = `lanzo-destination-style-${crypto.randomUUID()}`;
@@ -207,7 +227,7 @@ describe('canonical Dexie registration', () => {
     const upgraded = createCanonicalLanzoDatabase(name);
     await upgraded.open();
 
-    expect(upgraded.verno).toBe(SUPPLIER_IMPORT_LEASE_DEXIE_VERSION);
+    expect(upgraded.verno).toBe(SUPPLIER_SEARCH_DEXIE_VERSION);
     expect(upgraded.table('suppliers').schema.idxByName.nameKey).toBeTruthy();
     expect(upgraded.table('supplier_price_offers').schema.idxByName.barcode).toBeTruthy();
     expect(upgraded.table('supplier_price_offers').schema.idxByName.normalizedName).toBeTruthy();

@@ -3,6 +3,19 @@ import qa from './vite.r12-qa.config.mjs';
 // Diagnostic build only. Light acceptance uses the uninstrumented R12 config.
 export default env => {
   const config = qa(env);
+  config.build.sourcemap = 'hidden';
+  config.worker = { ...config.worker, plugins: () => [{
+    name: 'supplier-worker-timing',
+    enforce: 'pre',
+    transform(source, id) {
+      if (!id.endsWith('/supplierImport.worker.js')) return;
+      return source.replace('const bytes = new TextEncoder().encode(JSON.stringify(message.records',
+        'const startTime = performance.now(); const bytes = new TextEncoder().encode(JSON.stringify(message.records')
+        .replace('const result = await sha256(bytes.buffer);',
+          'const hashStart = performance.now(); const result = await sha256(bytes.buffer);')
+        .replace('digest: result }', 'digest: result, serializationMs: hashStart - startTime, hashingMs: performance.now() - hashStart }');
+    }
+  }] };
   config.plugins = [...config.plugins, {
     name: 'supplier-diagnostic-timings',
     enforce: 'pre',

@@ -99,6 +99,22 @@ window.__supplierR12QA = Object.freeze({
   grantStaff: () => grant('staff'),
   grantAdmin: () => grant('admin'),
   // Only present in the synthetic QA entry. Fixtures never run on application routes.
+  seedHidden: async (from, size) => {
+    if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');
+    const handle = captureSupplierCatalogHandle();
+    const lists = db.table('supplier_price_lists');
+    const offers = db.table('supplier_price_offers');
+    if (!from) await lists.bulkAdd(['published', 'staging', 'archived'].map(status => ({ id: status, status })));
+    for (let offset = from; offset < size; offset += 200) {
+      handle.assertCurrent();
+      await offers.bulkAdd(Array.from({ length: Math.min(200, size - offset) }, (_, n) => {
+        const i = n + offset;
+        const listId = i % 2 ? 'staging' : 'archived';
+        return { id: listId + ':' + i, rowNumber: i + 1, listId, barcode: '0007', normalizedName: 'control ' + i };
+      }));
+    }
+    handle.assertCurrent();
+  },
   seedSearch: async () => {
     if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');
     const handle = captureSupplierCatalogHandle();

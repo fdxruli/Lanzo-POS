@@ -11,7 +11,7 @@ vi.mock('../../db/dexie', async () => {
     product_batches: 'id, productId',
     suppliers: 'id, nameKey, status, createdAt, updatedAt',
     supplier_price_lists: 'id, supplierId, status, importedAt, validFrom, validTo, fileHash, [supplierId+fingerprint], [supplierId+status], [supplierId+importedAt], [supplierId+status+importedAt]',
-    supplier_price_offers: 'id, listId, barcode, normalizedName, quality, rowNumber, [listId+rowNumber], [listId+barcode], [listId+quality]',
+    supplier_price_offers: 'id, listId, barcode, normalizedName, quality, rowNumber, [listId+rowNumber], [listId+barcode], [listId+normalizedName], [listId+quality]',
     supplier_import_jobs: 'id, status, phase, listId, supplierId, tenantOpaqueId, tenantDatabaseName, tenantGeneration, actorGeneration, leaseExpiresAt, updatedAt, [status+leaseExpiresAt], [tenantOpaqueId+tenantDatabaseName+status+leaseExpiresAt], [tenantOpaqueId+tenantDatabaseName+updatedAt]'
   });
   return { db, STORES: {
@@ -701,6 +701,48 @@ describe('supplier catalog repository', () => {
       await lists.update(legacy.id, { status: 'archived' });
       expect((await lookup(handle, term)).rows).toEqual([]);
     });
+
+  it('merges three published suppliers across page boundaries and rechecks visibility', async () => {
+    const lists = db.table('supplier_price_lists');
+    const offers = db.table('supplier_price_offers');
+    for (const id of ['a', 'b', 'c']) {
+      await lists.add({ id, supplierId: 'supplier-' + id, status: 'published' });
+      await offers.bulkAdd(Array.from({ length: 40 }, (_, n) => ({
+        ...offer(n + 1, '0007', 'Cafe', '15'), listId: id, id: id + ':' + String(n).padStart(2, '0'),
+        finalPrice: { state: 'valid', amount: id === 'c' ? '12.80' : '13.10' }
+      })));
+    }
+    for (const [lookup, term] of [[querySupplierOffersByBarcode, '0007'], [searchSupplierOffersByName, 'CAFÉ']]) {
+      const first = await lookup(handle, term, { pageSize: 45 });
+      expect(first.rows.map(r => r.offer.id).slice(-2)).toEqual(['b:03', 'b:04']);
+      const options = { pageSize: 45, after: first.nextCursor };
+      const second = await lookup(handle, term, options);
+      expect(second.rows).toEqual((await lookup(handle, term, { pageSize: 45, page: 1 })).rows);
+      expect(second.rows.at(-1).offer).toMatchObject({ id: 'c:09', finalPrice: { amount: '12.80' } });
+      await lists.update('b', { status: 'archived' });
+      const changed = await lookup(handle, term, options);
+      expect(changed.rows).toHaveLength(40);
+      expect(changed.rows[0].offer.id).toBe('c:00');
+      expect(changed.hasNextPage).toBe(false);
+      await lists.update('b', { status: 'published' });
+    }
+  });
+
+  it('never opens global offer ranges when only hidden names and codes match', async () => {
+    await db.table('supplier_price_lists').bulkAdd(['staging','archived','published'].map(status => ({ id: status, status })));
+    await db.table('supplier_price_offers').bulkAdd(Array.from({ length: 1967 }, (_, i) => {
+      const listId = i % 2 ? 'archived' : 'staging';
+      return { id: listId + ':' + i, listId, barcode: '0007', normalizedName: 'control ' + i };
+    }));
+    const indexes = vi.spyOn(IDBObjectStore.prototype, 'index');
+    expect((await searchSupplierOffersByName(handle, 'Control')).rows).toEqual([]);
+    expect((await querySupplierOffersByBarcode(handle, '0007')).rows).toEqual([]);
+    const names = indexes.mock.calls.map(([name]) => name);
+    expect(names).not.toContain('normalizedName');
+    expect(names).not.toContain('barcode');
+    expect(names).toContain('[listId+normalizedName]');
+    expect(names).toContain('[listId+barcode]');
+  }, 30000);
 
   it('continues a bounded prefix page in index order after the cursor row disappears', async () => {
     await db.table('supplier_price_lists').add({ id: 'p', status: 'published' });
