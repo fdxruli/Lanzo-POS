@@ -360,11 +360,20 @@ jobs:
         run: |
           set -euo pipefail
           files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
-          if grep -Eq '^(supabase/migrations/20261203195717_pharmacy_catalog_f02_labs\.sql|supabase/migrations/20261204120000_pharmacy_catalog_f02_cloud_export_ecommerce_closeout\.sql|supabase/tests/fixtures/pharmacy-ecommerce-f02/|scripts/supabase/run-pharmacy-ecommerce-f02-postgres\.mjs|scripts/supabase/pharmacy-catalog-f02-(contract|portability|public-details)\.node-test\.mjs|src/services/ecommerce/)' <<< "$files"; then
+          if grep -Eq '^(supabase/migrations/20261203195717_pharmacy_catalog_f02_labs\.sql|supabase/migrations/20261204120000_pharmacy_catalog_f02_cloud_export_ecommerce_closeout\.sql|supabase/migrations/20270101013000_pos_direct_authority_s41\.sql|supabase/tests/fixtures/pharmacy-ecommerce-f02/|scripts/supabase/run-pharmacy-ecommerce-f02-postgres\.mjs|scripts/supabase/s41-.*|scripts/supabase/pharmacy-catalog-f02-(contract|portability|public-details|cloud-export-ecommerce-closeout)\.node-test\.mjs|src/services/ecommerce/)' <<< "$files"; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           else
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           fi
+      - name: Run pharmacy ecommerce F02 Node contract tests
+        if: github.event_name == 'workflow_dispatch' || steps.pharmacy_ecommerce_f02_contract.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          node --test \
+            scripts/supabase/pharmacy-catalog-f02-public-details.node-test.mjs \
+            scripts/supabase/pharmacy-catalog-f02-portability.node-test.mjs \
+            scripts/supabase/pharmacy-catalog-f02-contract.node-test.mjs \
+            scripts/supabase/pharmacy-catalog-f02-cloud-export-ecommerce-closeout.node-test.mjs
       - name: Apply and exercise the complete pharmacy F02 contract on PostgreSQL 17.6
         if: github.event_name == 'workflow_dispatch' || steps.pharmacy_ecommerce_f02_contract.outputs.changed == 'true'
         env:
