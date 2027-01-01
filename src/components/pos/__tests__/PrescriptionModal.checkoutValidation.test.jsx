@@ -12,9 +12,14 @@ vi.mock('../../../services/pharmacy/pharmacyPrescriptionLookup', () => ({
 import { usePrescriptionFlow } from '../../../hooks/pos/usePrescriptionFlow';
 import PrescriptionModal from '../PrescriptionModal';
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-15T12:00:00.000Z'));
   vi.clearAllMocks();
   mocks.lookup.mockResolvedValue({ found: false, dispensedQuantity: 0, history: [] });
 });
@@ -43,6 +48,31 @@ const fillPrescription = ({ prescribedQuantity = 2, stampDeclared = false, reten
 const submitPrescription = (container) => fireEvent.submit(container.querySelector('form'));
 
 describe('PrescriptionModal checkout validation', () => {
+
+  it.each([
+    ['valid date in the current window', '2026-12-15T12:00:00.000Z', false],
+    ['inclusive expiration day in America/Merida', '2027-01-01T05:59:59.999Z', false],
+    ['day after expiration in America/Merida', '2027-01-01T06:00:00.000Z', true]
+  ])('uses a deterministic clock for %s', async (_case, now, expired) => {
+    vi.setSystemTime(new Date(now));
+    const onConfirm = vi.fn();
+    const { container } = render(
+      <PrescriptionModal show onClose={vi.fn()} onConfirm={onConfirm} itemsRequiringPrescription={[controlledItem()]} />
+    );
+    fillPrescription({ stampDeclared: true });
+    submitPrescription(container);
+
+    if (expired) {
+      expect(await screen.findByRole('alert')).toHaveTextContent('Verifica las fechas de expedición y vigencia.');
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(mocks.lookup).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(mocks.lookup).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('rejects empty required fields before confirming or opening payment', async () => {
     const onConfirm = vi.fn();
     const { container } = render(
