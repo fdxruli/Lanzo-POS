@@ -1,3 +1,5 @@
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -131,7 +133,7 @@ function simulate(t, { prior = '', ready = true, changedLedger = false, tamper =
     pushed = true;
     return '';
   };
-  return { start: inputs => release({ ...inputs, RUNNER_TEMP: temp }, exec), pushes: () => pushes };
+  return { exec, temp, start: inputs => release({ ...inputs, RUNNER_TEMP: temp }, exec), pushes: () => pushes };
 }
 
 test('READY plus independent DRY_RUN then APPLY pushes exactly one pinned migration', t => {
@@ -161,4 +163,79 @@ test('canonical workflow route excludes the new version and release has isolated
   assert.ok(job.includes('s41-overlay.mjs'));
   assert.ok(workflow.includes("canonical-migration-deploy:\n    if: inputs.isolated_release == 'none'"));
   assert.ok(workflow.includes('*,20270101013000,*'));
+});
+
+// Exercise the real command wrapper while keeping every external call local.
+function failedCommand(t, failure, inputs = env, stopAt = 'link') {
+  const { exec, temp } = simulate(t);
+  const calls = [];
+  const mock = t.mock.method(childProcess, 'execFileSync', (program, args, { cwd }) => {
+    if (program === 'supabase') {
+      calls.push(args[0]);
+      if (args[0] === stopAt) throw Object.assign(new Error('private fixture'), failure);
+    }
+    return exec(cwd, program, args);
+  });
+  syncBuiltinESMExports();
+  try {
+    let message;
+    assert.throws(() => release({ ...inputs, RUNNER_TEMP: temp }), error => {
+      assert.deepEqual(Object.keys(error), []);
+      assert.equal(error.cause, undefined);
+      assert.doesNotMatch(error.stack, /private fixture|fakePass|fakeToken|::warning::/u);
+      message = error.message;
+      return true;
+    });
+    assert.deepEqual(calls, stopAt === 'link' ? ['--version', 'link'] : ['--version']);
+    assert.deepEqual(fs.readdirSync(temp), []);
+    return message;
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+const diagnostic = (category, phase = 'unknown') =>
+  'supabase link failed phase=' + phase + ' category=' + category;
+
+test('link failure aborts both modes before list, probe or push and discards private output', t => {
+  for (const inputs of [env, apply]) {
+    assert.equal(failedCommand(t, {
+      status: 1, stdout: 'postgres://user:fakePass@host/db\n::warning::fakeToken',
+      stderr: 'Unexpected error retrieving remote project status: {"message":"Unauthorized","token":"fakeToken"}'
+    }, inputs), diagnostic('authentication_rejected', 'project_status'));
+  }
+});
+
+test('link reports only closed categories from CLI and child process evidence', t => {
+  for (const [failure, category, phase] of [
+    [{ stdout: Buffer.from('HTTP/2 403 Forbidden') }, 'authorization_denied'],
+    [{ stderr: 'HTTP status 429' }, 'rate_limited'],
+    [{ stderr: 'HTTP/1.1 502 Bad Gateway' }, 'http_error'],
+    [{ stderr: 'Authorization failed for the access token and project ref pair: fakeToken' }, 'unknown', 'api_keys'],
+    [{ stderr: 'failed to get api keys: fakeToken' }, 'unknown', 'api_keys'],
+    [{ stderr: 'Invalid access token' }, 'authentication_rejected'],
+    [{ stderr: 'failed to get api keys: dial tcp: lookup private: no such host' }, 'dns_error', 'api_keys'],
+    [{ stderr: 'failed to retrieve remote project status: i/o timeout' }, 'network_timeout', 'project_status'],
+    [{ stderr: 'dial tcp: connection refused' }, 'network_error'],
+    [{ stderr: 'tls: failed to verify certificate: x509: certificate expired' }, 'tls_error'],
+    [{ stderr: 'failed to parse config: fakePass' }, 'configuration_error', 'configuration'],
+    [{ stderr: 'open supabase/.temp/project-ref: permission denied' }, 'filesystem_error'],
+    [{ code: 'ENOENT' }, 'process_error', 'process'],
+    [{ signal: 'SIGKILL', status: null }, 'process_error', 'process']
+  ]) assert.equal(failedCommand(t, failure), diagnostic(category, phase));
+});
+
+test('ambiguous or conflicting link evidence stays unknown and other commands are unchanged', t => {
+  for (const failure of [
+    { stdout: 'postgres://forbidden:unauthorized@host/db' },
+    { status: 0, stderr: 'HTTP 401' },
+    { status: 1 }, { status: 403, stdout: 'password=401' },
+    { signal: 'fakePass', code: 'fakeToken', stderr: '::warning::category=authorization_denied' },
+    { stderr: 'HTTP 401', stdout: 'HTTP 403' },
+    { stderr: 'HTTP 502\nHTTP 503' },
+    { stderr: 'failed to get api keys: i/o timeout', stdout: 'HTTP 403' },
+    { stderr: 'failed to retrieve remote project status: no such host', stdout: 'failed to get api keys: no such host' }
+  ]) assert.equal(failedCommand(t, failure), diagnostic('unknown'));
+  assert.equal(failedCommand(t, { stderr: 'HTTP 403' }, env, '--version'), 'supabase --version failed');
 });
