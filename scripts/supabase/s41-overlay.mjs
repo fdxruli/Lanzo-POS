@@ -13,7 +13,7 @@ export const spec = Object.freeze({
   package: 'pos_direct_authority_s41',
   project: 'odlrhijtfyavryeqivaa',
   candidateFile: '20270101013000_pos_direct_authority_s41.sql',
-  candidateSha256: 'b1d5e532a5dc6df32ff73138ba0897208f09e81e47660ab0e1aa7505c25fd812',
+  candidateSha256: '2040bf997705bb0e691dcc6374b1e929d7f4d6f057cdd057042729af70f4b8cc',
   candidateVersion: '20270101013000',
   expectedVersions: '20270101013000'
 });
@@ -22,7 +22,7 @@ const catalogVersion = '20261230130000';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const baselineLedgerPin = '31d29f62e5d8ab76fd852a831a732693ae8e9b3b5dc09486f3d00c82cbaa4e2d';
 const baselineVersionsPin = '2c94e88c01956d6323e95e62351dbc304247c1453156a0c079999e8ccb402db3';
-const probePin = '5ea77caabe30f47a756c9698226607d1928d047160db97ec88b40382d213cd50';
+const probePin = '84868a486fc9ab39a68a8fc075e5a8ebe03d174e4916d0f37f444798f10fe481';
 
 export function checkHistory(tree, remote, applied) {
   const rows = tree.trimEnd().split('\n').filter(Boolean);
@@ -49,13 +49,14 @@ export function checkProbe(csv, bytes, applied) {
     .filter(line => line !== '(1 row)' && line !== 'Connecting to remote database...')
     .map(line => line.split(',').map(value => value.replace(/^"([^"]*)"$/, '$1')).join(','));
   assert.equal(lines.length, 2, 'ambiguous read-only production probe');
-  assert.equal(lines[0], 'baseline_ledger,baseline_ok,writers_ok,candidate_sql');
-  const [ledger, baselineOk, rpcOk, recorded, ...extra] = lines[1].split(',');
+  assert.equal(lines[0], 'baseline_ledger,baseline_ok,writers_ok,authority_ok,candidate_sql');
+  const [ledger, baselineOk, rpcOk, authorityOk, recorded, ...extra] = lines[1].split(',');
+  assert.ok(['true','t'].includes(authorityOk), 'S41 dark installation drift');
+  const expected = applied ? digest(JSON.stringify(parseSqlStatements(bytes.toString('utf8')))) : 'pending';
+  assert.equal(recorded, expected, 'recorded candidate SQL differs from pinned bytes');
   assert.ok(!extra.length && ledger === baselineLedgerPin, 'historical ledger drift');
   assert.ok(['true', 't'].includes(baselineOk), 'PR #759 history row or migration identity is not verified');
   assert.ok(['true', 't'].includes(rpcOk), 'financial graph definition, owner, ACL or security changed');
-  const expected = applied ? digest(JSON.stringify(parseSqlStatements(bytes.toString('utf8')))) : 'pending';
-  assert.equal(recorded, expected, 'recorded candidate SQL differs from pinned bytes');
   return [ledger, baselineOk, rpcOk].join(':');
 }
 

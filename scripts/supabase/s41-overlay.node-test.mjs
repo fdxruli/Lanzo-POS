@@ -26,7 +26,7 @@ const expected = baseRows.map(row => row.split('\t')[1].slice(0, 14))
   .filter(value => value !== spec.candidateVersion && value !== '20261230130000' && !gitOnly.includes(value))
   .concat(remoteOnly, '20261230130000').sort();
 const csv = (recorded = 'pending', baseline = '31d29f62e5d8ab76fd852a831a732693ae8e9b3b5dc09486f3d00c82cbaa4e2d', verified = 'true') =>
-  'baseline_ledger,baseline_ok,writers_ok,candidate_sql\n' + [baseline, verified, verified, recorded].join(',');
+  'baseline_ledger,baseline_ok,writers_ok,authority_ok,candidate_sql\n' + [baseline, verified, verified, verified, recorded].join(',');
 const remoteOutput = versions => 'Local | Remote | Time\n' + versions.map(value => ' | ' + value + ' | ').join('\n');
 const remote = expected;
 const env = {

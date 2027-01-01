@@ -32,11 +32,6 @@ create table private.s41_attempt (
          (decision='EXECUTED' and decided_at is not null and receipt is not null) or
          (decision='DEFINITIVELY_NOT_EXECUTED' and decided_at is not null and receipt is null))
 );
--- A row exists for every Cloud license. FOR SHARE conflicts with enrollment's
--- UPDATE and makes an old REPEATABLE READ snapshot abort after the cutover.
-insert into private.s41_cohort(license_id,enrolled,enabled)
-select id,false,false from public.licenses on conflict(license_id) do nothing;
-
 create function private.s41_license_gate() returns trigger language plpgsql security definer set search_path='' as $$
 begin
   insert into private.s41_cohort(license_id,enrolled,enabled)
@@ -46,6 +41,11 @@ end $$;
 revoke all on function private.s41_license_gate() from public,anon,authenticated,service_role;
 create trigger s41_license_gate after insert on public.licenses
 for each row execute function private.s41_license_gate();
+
+-- A row exists for every Cloud license. FOR SHARE conflicts with enrollment's
+-- UPDATE and makes an old REPEATABLE READ snapshot abort after the cutover.
+insert into private.s41_cohort(license_id,enrolled,enabled)
+select id,false,false from public.licenses on conflict(license_id) do nothing;
 
 create table private.s41_settlement (
   xid xid8 not null default pg_current_xact_id(), operation_id uuid not null,
@@ -458,6 +458,12 @@ begin
   if p_command in ('execute','close') and
      (not (p_body ? 'attempt') or not (p_body ? 'generation') or not (p_body ? 'k') or not (p_body ? 'h')
        or p_body->'confirmed' is distinct from 'true'::jsonb) then return uncertain; end if;
+  -- Only omitted selectors may be inferred. Match the replay grammar before allocation.
+  if (p_body ? 'generation' and (jsonb_typeof(p_body->'generation') is distinct from 'number'
+      or (p_body->>'generation') !~ '^[1-9][0-9]{0,9}$'))
+     or (p_body ? 'order_id' and jsonb_typeof(p_body->'order_id') is distinct from 'string')
+     or (p_body ? 'predecessor' and jsonb_typeof(p_body->'predecessor') is distinct from 'string')
+    then return uncertain; end if;
   requested_nonce:=p_nonce;
   if p_body ? 'nonce' then
     begin
@@ -714,7 +720,7 @@ begin
         or epoch is null or shift_id is null then return uncertain; end if;
       if p_body ? 'predecessor' then
         begin select * into parent from private.s41_attempt where id=(p_body->>'predecessor')::uuid
-          and license_id=tenant and decision='DEFINITIVELY_NOT_EXECUTED' for update;
+          and license_id=tenant and generation<2147483647 and decision='DEFINITIVELY_NOT_EXECUTED' for update;
         exception when invalid_text_representation then return uncertain; end;
         if parent.id is null or parent.order_id<>requested_order or parent.operation<>op
           or (parent.actor,parent.device) is distinct from (actor,dev)
@@ -959,7 +965,9 @@ end $patch$;
 -- No enrollment, public RPC or capability announcement at install time.
 do $post$
 begin
-  if exists(select from private.s41_cohort where enrolled or enabled) or exists(select from private.s41_attempt)
+  if exists(select from public.licenses l where not exists(
+       select from private.s41_cohort c where c.license_id=l.id))
+     or exists(select from private.s41_cohort where enrolled or enabled) or exists(select from private.s41_attempt)
      or exists(select from private.s41_settlement) or exists(select from private.s41_witness) or exists(
        select from pg_catalog.pg_proc p cross join (values('anon'),('authenticated'),('service_role')) a(role_name)
        where pronamespace='private'::regnamespace and left(proname,4)='s41_'

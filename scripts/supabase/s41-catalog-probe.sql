@@ -361,7 +361,7 @@ expected(signature,roles,body_hash,definer) as (values
   ('public.pos_sale_cancellations')
 ), helpers(name,body_hash,definer) as (values
   ('s41_admit','989f157ff8bf4dac64b8487af4b183077a23fc568a24e1bda05facfebf381db9',true),
-  ('s41_command','b629a57a7be2cc62ef90d9c6b7edca052bc139ca59e6f993a23f891fdb8ca72b',true),
+  ('s41_command','1fc90bbc25d74425b92d8e6dbcab45b2ab58c45eaa24ed5fc6b0f2e20b457506',true),
   ('s41_identity_matches','eaa768e751d8485c40af2c7e75c98d726c5a111f0169f450921727e29ebf0c44',false),
   ('s41_leaf','6c0377abbee4b5f9d99f61ab8d332e0e12143b60baec1ba103a8408feebd0b85',true),
   ('s41_license_gate','ffbc010595d996c43e8828cac9cc6300d5c3b4f2290c1fc3ee425fb64a2a0462',true),
@@ -412,7 +412,10 @@ select
       (has_table_privilege(r,c.oid,priv) or case when priv in ('INSERT','UPDATE')
        then has_any_column_privilege(r,c.oid,priv) else false end)
         is distinct from (not applied and rel like 'public.%' and r='service_role'))
-  and (select case when applied then
+    as writers_ok,
+  (select case when applied then
+    (select count(*)=8 from pg_proc where pronamespace='private'::regnamespace and left(proname,4)='s41_')
+    and
     (select count(*)=8 from pg_proc p where pronamespace='private'::regnamespace
       and proconfig=array['search_path=""']::text[] and left(proname,4)='s41_' and proowner='postgres'::regrole and not exists(
         select from (values('anon'),('authenticated'),('service_role')) a(r)
@@ -425,18 +428,32 @@ select
       where t.tgrelid=to_regclass(e.rel) and t.tgname=e.name and t.tgenabled='O'
         and p.pronamespace='private'::regnamespace and p.proname=e.fn and t.tgtype=e.flags))
     and (select count(*)=4 from pg_class c where relnamespace='private'::regnamespace
-      and relname in ('s41_attempt','s41_cohort','s41_witness','s41_settlement') and relowner='postgres'::regrole
+      and relkind='r' and relname in ('s41_attempt','s41_cohort','s41_witness','s41_settlement') and relowner='postgres'::regrole
       and not exists(select from (values('anon'),('authenticated'),('service_role')) a(r)
         where has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
           or has_any_column_privilege(r,c.oid,'SELECT,INSERT,UPDATE')))
-    and exists(select from pg_attribute a where a.attrelid='private.s41_attempt'::regclass
+    and exists(select from pg_attribute a where a.attrelid=to_regclass('private.s41_attempt')
       and a.attname='order_id' and a.atttypid='uuid'::regtype and a.attnotnull and not a.attisdropped)
-    and exists(select from pg_constraint c where c.conrelid='private.s41_attempt'::regclass
+    and exists(select from pg_constraint c where c.conrelid=to_regclass('private.s41_attempt')
       and c.conname='s41_attempt_license_id_order_id_generation_key' and c.contype='u'
       and pg_get_constraintdef(c.oid)='UNIQUE (license_id, order_id, generation)')
-    and (select count(*)=4 from pg_attribute a where a.attrelid='private.s41_cohort'::regclass
+    and (select count(*)=4 from pg_attribute a where a.attrelid=to_regclass('private.s41_cohort')
       and a.attname in ('license_id','enrolled','enabled','changed_at') and not a.attisdropped)
-    else to_regclass('private.s41_attempt') is null end from state) as writers_ok,
+    -- Parse the fixed, aggregate-only check only after installation.
+    and case when to_regclass('private.s41_attempt') is not null
+        and to_regclass('private.s41_witness') is not null and to_regclass('private.s41_settlement') is not null
+        and to_regclass('private.s41_cohort') is not null then
+      xmlexists('/table/row/ok[text()="1"]' passing by value query_to_xml($audit$
+        select 1 as ok where not exists(
+          select from public.licenses l full join private.s41_cohort c on c.license_id=l.id
+          where l.id is null or c.license_id is null or c.enrolled is not false or c.enabled is not false)
+          and not exists(select from private.s41_attempt)
+          and not exists(select from private.s41_witness)
+          and not exists(select from private.s41_settlement)
+      $audit$,false,false,'')) else false end
+    else not exists(select from pg_class where relnamespace='private'::regnamespace and left(relname,4)='s41_')
+      and not exists(select from pg_proc where pronamespace='private'::regnamespace and left(proname,4)='s41_')
+    end from state) as authority_ok,
   case when not exists(select from candidate) then 'pending'
     when (select name from candidate)='pos_direct_authority_s41'
       then (select encode(sha256(convert_to(array_to_json(statements)::text,'UTF8')),'hex') from candidate)

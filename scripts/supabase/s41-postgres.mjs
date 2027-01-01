@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { parseSqlStatements } from './ecom-free-local-720-overlay.mjs';
+import { spec, checkProbe } from './s41-overlay.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
@@ -320,7 +323,35 @@ async function exerciseAuthority() {
     'loy-cash-a','r1-zero-legacy-k')->>'success'`;
   const baseLegacyOutcome = await errorCodeIn(baseDatabase, zeroLegacySql);
   assert.equal(baseLegacyOutcome, 'CLOUD_CLIENT_UPDATE_REQUIRED');
-  await run('-1', '-f', 'supabase/migrations/20270101013000_pos_direct_authority_s41.sql');
+  const candidatePath = 'supabase/migrations/' + spec.candidateFile;
+  const bytes = readFileSync(candidatePath);
+  const statements = JSON.stringify(parseSqlStatements(bytes.toString()));
+  const shaCandidate = value => createHash('sha256').update(value).digest('hex');
+  assert.equal(shaCandidate(bytes), spec.candidateSha256);
+  await sql('create schema if not exists supabase_migrations; create table if not exists supabase_migrations.schema_migrations(version text primary key,name text,statements text[])');
+  // PR338 lacks the Nexo ledger and full graph. Require the independent authority
+  // column and recorded SQL to match, and the production verifier to reject this clone.
+  async function inspectAuthority(recorded, expected, before = '') {
+    const output = await run('-F', ',', '-c', 'begin;' + before, '-f', 'scripts/supabase/s41-catalog-probe.sql');
+    const fields = output.split(',');
+    assert.equal(fields.length, 5, output);
+    assert.equal(fields[3], expected, output);
+    assert.equal(fields[4], recorded, output);
+    assert.equal(fields[1], 'f');
+    assert.throws(() => checkProbe('baseline_ledger,baseline_ok,writers_ok,authority_ok,candidate_sql\n' + output,
+      bytes, recorded !== 'pending'), expected === 't' ? /historical ledger drift/ : /dark installation drift/);
+  }
+  await inspectAuthority('pending', 't');
+  await run('-1', '-f', candidatePath);
+  await inspectAuthority('pending', 'f');
+  await sql(`insert into supabase_migrations.schema_migrations(version,name,statements)
+    select '20270101013000','pos_direct_authority_s41',array(select jsonb_array_elements_text('${statements.replaceAll("'", "''")}'::jsonb))`);
+  await inspectAuthority(shaCandidate(statements), 't');
+  await inspectAuthority(shaCandidate(statements), 'f', 'alter table private.s41_attempt disable trigger s41_terminal');
+  await inspectAuthority(shaCandidate(statements), 'f', 'grant select on private.s41_attempt to service_role');
+  await inspectAuthority(shaCandidate(statements), 'f',
+    'alter table private.s41_cohort disable trigger s41_sticky; delete from private.s41_cohort; alter table private.s41_cohort enable trigger s41_sticky');
+  console.log('real probe before/after, incomplete history, trigger and ACL drift passed');
   assert.deepEqual(await invoke('prepare', randomUUID(), { ...body, order_id: randomUUID() }), { outcome: 'UNRESOLVED' });
   assert.equal(await sql("select enrolled || ':' || enabled from private.s41_cohort where license_id='" + tenant + "'"), 'false:false');
   const candidateZeroStart = process.hrtime.bigint();
@@ -846,6 +877,36 @@ async function exerciseAuthority() {
   })).outcome, 'UNRESOLVED');
 
   // Every selector supplied to READ/EXECUTE/CLOSE must identify one durable row.
+  const initialBooks = await books();
+  const attempts = () => sql('select md5(jsonb_agg(t order by id)::text) from private.s41_attempt t');
+  const prepareOrder = randomUUID();
+  let previous;
+  for (const generation of [1, 2]) {
+    const nonce = randomUUID();
+    const input = { ...body, order_id: prepareOrder, generation,
+      ...(previous ? { predecessor: previous.attempt, confirmed: true } : {}) };
+    const snapshot = await attempts();
+    for (const invalid of [null, String(generation), true, false, 1.5, 2147483648, 0, -1, generation + 1]) {
+      assert.deepEqual(await invoke('prepare', nonce, { ...input, generation: invalid }), { outcome: 'UNRESOLVED' });
+    }
+    for (const invalid of [{ predecessor: null }, { predecessor: randomUUID() }, { order_id: null }]) {
+      assert.deepEqual(await invoke('prepare', nonce, { ...input, ...invalid }), { outcome: 'UNRESOLVED' });
+    }
+    assert.equal(await attempts(), snapshot);
+    const result = await invoke('prepare', nonce, input);
+    assert.equal(result.generation, generation);
+    const after = await attempts();
+    assert.deepEqual(await invoke('prepare', nonce, input), result);
+    assert.deepEqual(await invoke('prepare', randomUUID(), input), result);
+    assert.deepEqual(await invoke('read', null, { order_id: prepareOrder, generation }), result);
+    assert.deepEqual(await invoke('prepare', nonce, { ...input, generation: null }), { outcome: 'UNRESOLVED' });
+    assert.equal(await attempts(), after);
+    if (!previous) previous = await invoke('close', nonce, identity(result));
+    assert.equal(previous.outcome, negative);
+    assert.deepEqual(await invoke('read', previous.nonce), previous);
+    assert.equal(await books(), initialBooks);
+  }
+  console.log('PREPARE generation grammar and canonical retries passed');
   const [strictNonce, strictProof] = await prepare();
   const strictBooks = await books();
   const strictState = await sql(`select jsonb_build_object('attempts',count(*),
