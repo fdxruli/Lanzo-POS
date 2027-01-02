@@ -23,6 +23,7 @@ const runtime = vi.hoisted(() => ({
   currentCashSession: vi.fn(),
   stationState: vi.fn(),
   openCashSession: vi.fn(),
+  localCloseCashSession: vi.fn(),
   applyCloudCashSession: vi.fn(),
   pullIncremental: vi.fn(() => Promise.resolve()),
   invalidateCashCache: vi.fn(),
@@ -62,7 +63,8 @@ vi.mock('./cashLocalRepository', () => ({
     applyCloudCashSession: (...args) => runtime.applyCloudCashSession(...args),
     loadProjection: vi.fn(async () => ({ movements: [], totals: { ventasContado: '0', abonosFiado: '0' } })),
     getHistory: vi.fn(async () => []),
-    getMovementsForSession: vi.fn()
+    getMovementsForSession: vi.fn(),
+    closeCashSession: (...args) => runtime.localCloseCashSession(...args)
   }
 }));
 vi.mock('./cashStation', () => ({
@@ -558,4 +560,56 @@ it('filters local historical movements by unambiguous session and current statio
   expect(result.movements.map(row => row.id)).toEqual(['station-a']);
   expect(result.historyCoverage).toMatchObject({ complete: false, omittedCount: 3 });
   expect(rows[0]).toEqual({ id: 'station-a', cash_session_id: 'closed-a', actorKey: 'admin:shared', localStationKey: localStationA, monto: '1' });
+});
+
+it('reconstructs closed local sale cash effects from the authorized session projection', async () => {
+  const localStationA = 'local:device:station-a';
+  runtime.mode.authority = 'local';
+  runtime.mode.cloudEnabled = false;
+  runtime.station = { ...runtime.station, cashStationId: null, localStationKey: localStationA };
+  const session = { id: 'closed-cash', status: 'closed', estado: 'cerrada', actorKey: 'admin:shared',
+    localStationKey: localStationA, fecha_apertura: '2027-01-01T10:00:00Z', fecha_cierre: '2027-01-01T12:00:00Z' };
+  cashLocalRepository.getHistory.mockResolvedValue([session]);
+  cashLocalRepository.getMovementsForSession.mockResolvedValue([
+    { id: 'entry', cash_session_id: session.id, actorKey: 'admin:shared', localStationKey: localStationA, tipo: 'entrada', monto: '50' },
+    { id: 'exit', cash_session_id: session.id, actorKey: 'admin:shared', localStationKey: localStationA, tipo: 'salida', monto: '10' },
+    { id: 'later-payment', cash_session_id: session.id, actorKey: 'admin:shared', localStationKey: localStationA, tipo: 'abono_cliente', monto: '30' }
+  ]);
+  cashLocalRepository.loadProjection.mockResolvedValue({ movements: [
+    { id: 'entry', cash_session_id: session.id, tipo: 'entrada', monto: '50' },
+    { id: 'exit', cash_session_id: session.id, tipo: 'salida', monto: '10' },
+    { id: 'later-payment', cash_session_id: session.id, tipo: 'abono_cliente', monto: '30' },
+    { id: 'sale-cash', tipo: 'venta', monto: '80', sale: { id: 'sale-cash', cash_session_id: session.id } },
+    { id: 'sale-credit:cash', tipo: 'abono', monto: '10', sale: { id: 'sale-credit', cash_session_id: session.id } },
+    { id: 'sale-credit:info', tipo: 'venta_credito', monto: '30', sale: { id: 'sale-credit', cash_session_id: session.id } },
+    { id: 'sale-card', tipo: 'venta_tarjeta', monto: '40', sale: { id: 'sale-card', cash_session_id: session.id } },
+    { id: 'entry', tipo: 'venta', monto: '50', sale: { id: 'duplicate-sale', cash_session_id: session.id } },
+    { id: 'other-actor-sale', tipo: 'venta', monto: '9', sale: { id: 'other-actor-sale', cash_session_id: session.id, actorKey: 'staff:other' } },
+    { id: 'other-station-sale', tipo: 'venta', monto: '8', sale: { id: 'other-station-sale', cash_session_id: session.id, localStationKey: 'local:device:station-b' } },
+    { id: 'legacy-time-only', tipo: 'venta', monto: '7', sale: { id: 'legacy-time-only', timestamp: '2027-01-01T11:00:00Z' } }
+  ] });
+
+  const result = await cashRepository.readClosedMovements(session.id);
+  expect(result.movements.map(row => row.id)).toEqual([
+    'entry', 'exit', 'later-payment', 'sale-cash', 'sale-credit:cash', 'sale-credit:info', 'sale-card'
+  ]);
+  const cashNet = result.movements.reduce((sum, row) => {
+    if (['salida', 'ajuste_salida', 'cancelacion', 'cancelacion_venta', 'cancelacion_abono_inicial'].includes(row.tipo)) return sum - Number(row.monto);
+    if (['entrada', 'ajuste_entrada', 'abono_cliente', 'abono', 'venta', 'venta_efectivo'].includes(row.tipo)) return sum + Number(row.monto);
+    return sum;
+  }, 0);
+  expect(cashNet).toBe(160);
+  expect(result.historyCoverage).toMatchObject({ complete: false, omittedCount: 3 });
+  expect(cashLocalRepository.loadProjection).toHaveBeenCalledWith(session);
+});
+
+it('binds the closing snapshot name to the authenticated local actor', async () => {
+  runtime.mode.authority = 'local';
+  runtime.mode.cloudEnabled = false;
+  runtime.mode.actor = { actorKey: 'admin:shared', isStaff: false, deviceRole: 'admin', responsibleName: 'Owner QA' };
+  runtime.localCloseCashSession.mockResolvedValue({ success: true });
+  await cashRepository.closeCashSession({ cashSessionId: 'cash-local', countedAmount: '10', nextShiftFund: '0' });
+  expect(runtime.localCloseCashSession).toHaveBeenCalledWith(expect.objectContaining({
+    cashSessionId: 'cash-local', actorKey: 'admin:shared', closingActorName: 'Owner QA'
+  }));
 });

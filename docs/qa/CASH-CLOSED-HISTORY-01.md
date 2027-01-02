@@ -1,0 +1,26 @@
+# CASH-CLOSED-HISTORY-01
+
+Base `7d6f1fe7e4bc52fe10f49740998e639daee6167a`.
+
+## D05
+
+`cashRepository.readClosedMovements` still validates durable movement rows against the selected closed session, actor and station. It now also reads the existing `cashLocalRepository.loadProjection` for that same authorized session. Sales and their initial cash payments enter the history only when their persisted sale points explicitly to the selected `cash_session_id`. Projection rows with conflicting actor or station evidence are omitted and counted. Timestamp-only legacy sales remain unassociated and keep coverage partial. Existing official movements are retained by their verified ID. The projection's own identity-based deduplication avoids synthetic duplicates.
+
+The new repository regression first failed against the base because the read returned only the three stored movement rows. It now expects those three plus the $80 cash sale, $10 initial payment, and informational credit/card rows. The cash effect calculation is $160. A same-ID duplicate is ignored. A mismatched actor, mismatched station and timestamp-only sale are omitted. Local history remains marked partial because it cannot prove complete cross-device coverage.
+
+## D06
+
+The normal close caller passes the authenticated cash actor's captured display label into the local writer and Cloud close payload. Free stores it beside `closedByActorKey`. Cloud stores it in the close payload metadata. The existing close RPC persists the payload as `close_detail`, and the session mapper projects `close_detail.metadata.closed_by_actor_name` to `closedByName`. The receipt already reads that field. The actor key remains the identity source. Legacy sessions with no snapshot remain unattributed.
+
+Admin audited closures continue to render the existing explicit `Cierre administrativo` label. This change does not infer an individual name for an administrative closure.
+
+## Validation
+
+RED observed for the D05 repository test on the base: only `entry`, `exit`, and `later-payment` were returned. GREEN after implementation:
+
+- `src/services/cash/cashRepository.stationAlignment.test.js`
+- `src/services/cash/cashLocalRepository.test.js`
+- `src/services/cash/cashMapper.test.js`
+- `src/services/cash/cashCloseReceipt.test.js`
+
+The first focused run passed 72 tests across the first three files. A later run includes the two receipt tests and the strengthened actor/station controls. Complete Pro UI end-to-end verification and full `test:ci` remain pending. No database migration or production write is part of this change.

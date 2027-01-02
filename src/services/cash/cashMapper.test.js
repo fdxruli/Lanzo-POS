@@ -7,6 +7,28 @@ import {
 import { getCashSessionStationLabel } from './businessCashSummary.js';
 
 describe('cashMapper cloud opening contract', () => {
+  it('preserves a verified closing actor name from the durable close payload', () => {
+    const local = cloudCashSessionToLocal({
+      id: 'cash-closed',
+      status: 'closed',
+      actor_key: 'admin:owner',
+      closed_by_actor_key: 'admin:owner',
+      close_detail: { metadata: { closed_by_actor_name: 'Owner QA' } }
+    });
+    expect(local).toMatchObject({
+      actorKey: 'admin:owner',
+      closedByActorKey: 'admin:owner',
+      closedByName: 'Owner QA'
+    });
+  });
+
+  it('does not infer a closing name from the opening responsible name', () => {
+    const local = cloudCashSessionToLocal({
+      id: 'cash-legacy', status: 'closed', responsible_name: 'Opening staff'
+    });
+    expect(local.closedByName).toBeNull();
+  });
+
   it('does not send local auto-opening flags to Supabase', () => {
     const payload = localOpeningToCloudPayload({
       montoInicial: '100',
