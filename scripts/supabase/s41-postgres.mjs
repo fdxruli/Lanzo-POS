@@ -208,8 +208,8 @@ const tables = [
   'private.pos_loyalty_period_budgets',
   'private.pos_loyalty_rights_lots'
 ];
-const books = () =>
-  sql(
+const books = (query = sql) =>
+  query(
     tables
       .map(
         (t) =>
@@ -351,6 +351,16 @@ async function exerciseAuthority() {
   await inspectAuthority(shaCandidate(statements), 'f', 'grant select on private.s41_attempt to service_role');
   await inspectAuthority(shaCandidate(statements), 'f',
     'alter table private.s41_cohort disable trigger s41_sticky; delete from private.s41_cohort; alter table private.s41_cohort enable trigger s41_sticky');
+  if (process.argv.includes('--s42a')) {
+    const database = 's42a_fixture';
+    await sqlIn('postgres', 'create database ' + database + ' template ' + PGDATABASE);
+    const query = statement => sqlIn(database, statement);
+    const { testGateway } = await import('./s42a-postgres.mjs');
+    await testGateway({ query, queryDatabase: sqlIn, auth, tenant, books: () => books(query),
+      race: (first, second) => race(first, second, 'commit', async () => {}, database) });
+    // Exercise all existing compatibility assertions with the gateway installed dark.
+    await run('-1', '-f', M + '20270101023000_pos_direct_gateway_s42a.sql');
+  }
   console.log('real probe before/after, incomplete history, trigger and ACL drift passed');
   assert.deepEqual(await invoke('prepare', randomUUID(), { ...body, order_id: randomUUID() }), { outcome: 'UNRESOLVED' });
   assert.equal(await sql("select enrolled || ':' || enabled from private.s41_cohort where license_id='" + tenant + "'"), 'false:false');

@@ -37,6 +37,8 @@ on:
       - 'scripts/supabase/gen-batch-receipt-747-*'
       - 'scripts/supabase/sales-history-receipt-748-*'
       - 'scripts/supabase/loy-exclusions-catalog-01-*'
+      - 'scripts/supabase/s42a-*'
+      - 'supabase/migrations/20270101023000_pos_direct_gateway_s42a.sql'
       - 'scripts/supabase/s41-*'
       - 'supabase/tests/s41-layaway.sql'
       - 'supabase/migrations/20270101013000_pos_direct_authority_s41.sql'
@@ -299,8 +301,10 @@ jobs:
           node --test scripts/supabase/loy-policy-closed-guard-01-contract.node-test.mjs scripts/supabase/loy-policy-closed-guard-01-overlay.node-test.mjs
           node scripts/supabase/run-loy-foundation-01-postgres.mjs --isolated-fixture
           docker exec "$POSTGRES_SERVICE" createdb -U postgres -T pr338_integrated_fixture s41_fixture
-          node --test scripts/supabase/s41-overlay.node-test.mjs
-          PGDATABASE=s41_fixture node scripts/supabase/s41-postgres.mjs --isolated-fixture
+          export S42A_PRODUCT_PAYLOAD_PATH="$RUNNER_TEMP/s42a-ordinary-product.json"
+          npm exec -- vitest run src/services/__test__/sales/processSaleCore.test.js src/store/slices/license/freeLocalSetupContinuity.test.js scripts/supabase/s42a-product.test.js
+          node --test scripts/supabase/s41-overlay.node-test.mjs scripts/supabase/s42a-overlay.node-test.mjs
+          PGDATABASE=s41_fixture node scripts/supabase/s41-postgres.mjs --isolated-fixture --s42a
           bash scripts/supabase/test-history-reward.sh
           LOY_WALLET_SQL_REJECTION="$LOY_FOUNDATION_01_EVIDENCE_DIR/rejection-loy-eligibility-uncategorized.json" \
             npm exec -- vitest run src/services/financial/__tests__/financialIntentDexieConcurrency.test.js -t 'exact server rollback evidence'
