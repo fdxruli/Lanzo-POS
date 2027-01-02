@@ -9,7 +9,7 @@ export const spec = Object.freeze({
   package: 'pos_direct_gateway_s42a',
   project: previous.project,
   candidateFile: '20270101023000_pos_direct_gateway_s42a.sql',
-  candidateSha256: 'df0d58e46c8e364211fa675f4af5d7d6efc6b11a00e9552782f2bfd00678fd49',
+  candidateSha256: '6d1891bff9a923fcb10a14923010ba8ce3faffa067d9856877e5625e2e8ec121',
   candidateVersion: '20270101023000',
   expectedVersions: '20270101023000'
 });
@@ -22,7 +22,7 @@ export function compileProbe(prior) {
   assert.equal(digest(migration), spec.candidateSha256);
   const signatures = [
     'private.s42_sku_digest(public.pos_products)',
-    'private.s42_batch_stock_evidence(uuid,text,text,numeric)',
+    'private.s42_batch_stock_evidence(uuid,text,text,numeric,numeric)',
     'private.s42_cash(uuid,jsonb,jsonb)',
     'private.s42_identity(private.s41_attempt)',
     'public.pos_direct_v1(text,text,text,text,integer,text,jsonb)'

@@ -295,9 +295,10 @@ AS $function$
     quantity,
     key,
     occurredAt = 'null',
-    unitCost = 20
+    unitCost = 20,
+    batchId = null
   ) => `set role authenticated;select public.pos_add_inventory_entry(
-    ${writerAuth},'${targetProductId}'::text,null::text,${quantity}::numeric,'pza'::text,${quantity}::numeric,'pza'::text,${unitCost}::numeric,null::text,null::text,null::timestamptz,${occurredAt},
+    ${writerAuth},'${targetProductId}'::text,${batchId === null ? 'null' : "'"+batchId+"'"}::text,${quantity}::numeric,'pza'::text,${quantity}::numeric,'pza'::text,${unitCost}::numeric,null::text,null::text,null::timestamptz,${occurredAt},
     'restock'::text,'{}'::jsonb,'${key}'::text)`;
   const receivedA = JSON.parse(
     await query(receiveSql(productId, 3, 's42a-pilot-receipt-a', literal(occurredA) + '::timestamptz'))
@@ -491,8 +492,85 @@ AS $function$
     ),
     't'
   );
-  // Real RPC, independent commits: the former candidate admitted this update
-  // even though the ledger stayed at five units and the projection became six.
+  const editCost = (q, batch, cost, key) =>
+    d04UpsertBatch(q, productId, batch.id, { cost }, 's42a-d06-' + key);
+  const costSnapshot = q => q(`select jsonb_build_array(p.cost,
+    private.s42_sku_digest(p)=b.approved_products->>p.id,
+    (select array_agg(cost order by created_at,id) from pos_product_batches where product_id=p.id),
+    (select count(*) from pos_inventory_movements where product_id=p.id))
+    from pos_products p join private.s42_business b using(license_id) where p.id='${productId}'`).then(JSON.parse);
+  const restockA = (q, cost, key) =>
+    q(receiveSql(productId,1,key,'null',cost,receivedA.batch.id)).then(JSON.parse);
+  const unavailable = {mode:'UNAVAILABLE',outcome:'UNRESOLVED'};
+  await withD04Database('s42a_d06', async q => {
+    const {identity} = await d04Rpc(q,'prepare',prepare());
+    const before = await d04Counters(q);
+    const reject = async () => {
+      assert.deepEqual(await d04Rpc(q,'prepare',prepare()),unavailable);
+      assert.deepEqual(await d04Rpc(q,'execute',act(identity,'execute')),unavailable);
+      assert.equal((await d04Rpc(q,'read',{identity})).prepared,true);
+    };
+    await editCost(q,receivedA.batch,10,'a');
+    await reject();
+    await editCost(q,receivedB.batch,35,'b');
+    assert.deepEqual(await costSnapshot(q),[20,true,[10,35],2]);
+    await reject();
+    assert.deepEqual(await d04Counters(q),before);
+    assert.equal((await restockA(q,'null','d06-fallback')).success,true);
+    assert.equal(await q(`select unit_cost is null and total_cost is null from pos_inventory_movements where batch_id='${receivedA.batch.id}'
+      and idempotency_key='d06-fallback'`),'t');
+    // Even a refreshed product digest cannot authorize conflicting acquisitions.
+    await q(`update private.s42_business b set approved_products=jsonb_build_object(p.id,private.s42_sku_digest(p))
+      from pos_products p where p.license_id=b.license_id and p.id='${productId}'`);
+    await reject();
+    assert.equal((await d04Rpc(q,'close',act(identity,'close'))).outcome,'DEFINITIVELY_NOT_EXECUTED');
+  });
+  await withD04Database('s42a_d06_valid', async q => {
+    assert.equal((await restockA(q,20,'d06-valid')).success,true);
+    assert.deepEqual(await costSnapshot(q),[20,true,[20,20],3]);
+    const {identity} = await d04Rpc(q,'prepare',prepare());
+    const sold = await d04Rpc(q,'execute',act(identity,'execute'));
+    assert.equal(sold.outcome,'EXECUTED');
+    const costs = () => q(`select jsonb_agg(jsonb_build_array(m.movement_type,i.unit_cost,m.unit_cost,m.total_cost,m.quantity)
+      order by m.movement_type) from pos_sale_items i join pos_inventory_movements m
+      on m.license_id=i.license_id and m.sale_id=i.sale_id and m.sale_item_id=i.id
+      where i.license_id='${tenant}' and i.sale_id='${identity.alias}'`).then(JSON.parse);
+    assert.deepEqual(await costs(),[['sale_out',20,20,20,1]]);
+    assert.deepEqual(await d04Rpc(q,'execute',act(identity,'execute')),sold);
+    await editCost(q,receivedA.batch,10,'post-sale');
+    const cancel = () => d04Cancel(q,identity.alias,'d06-cancel');
+    const result = await cancel();
+    assert.equal(result.success,true);
+    assert.deepEqual(await cancel(),result);
+    assert.deepEqual(await costs(),[['return_in',20,20,20,1],['sale_out',20,20,20,1]]);
+    assert.deepEqual(await d04Rpc(q,'read',{identity}),sold);
+    assert.deepEqual(await d04Rpc(q,'prepare',prepare()),unavailable);
+  });
+  await withD04Database('s42a_d06_mixed', async q => {
+    assert.equal((await restockA(q,30,'d06-mixed')).success,true);
+    assert.equal(await q(`select private.s42_batch_stock_evidence('${tenant}','${productId}',
+      '${receivedA.batch.id}',4,30)`),'f');
+  });
+  // Ordinary FIN01 may apply zero even with valid stock. Roll back every effect.
+  await withD04Database('s42a_d06_ordinary', async q => {
+    await q(`update business_profiles set business_type='{abarrotes}' where license_id='${tenant}';
+      update private.s42_business r set profile_digest=sha256(convert_to(jsonb_build_array(
+        b.id,b.license_id,b.business_name,b.business_type,b.user_id)::text,'UTF8'))
+      from business_profiles b where r.license_id=b.license_id and b.license_id='${tenant}'`);
+    const {identity} = await d04Rpc(q,'prepare',prepare());
+    assert.ok(identity);
+    const before = await d04Counters(q);
+    assert.deepEqual(await d04Rpc(q,'execute',act(identity,'execute')),unavailable);
+    assert.deepEqual(await d04Counters(q),before);
+    assert.equal((await d04Rpc(q,'read',{identity})).prepared,true);
+    assert.equal((await d04Rpc(q,'close',act(identity,'close'))).outcome,'DEFINITIVELY_NOT_EXECUTED');
+    await editCost(q,receivedA.batch,10,'ordinary');
+    assert.equal((await restockA(q,'null','d06-ordinary')).success,true);
+    assert.equal(await q(`select unit_cost=10 and total_cost=10 from pos_inventory_movements
+      where batch_id='${receivedA.batch.id}' and idempotency_key='d06-ordinary'`),'t');
+    assert.equal(await q(`select private.s42_batch_stock_evidence('${tenant}','${productId}',
+      '${receivedA.batch.id}',4,10)`),'f');
+  });
   const d04PrePrepareRequest = prepare();
   await withD04Database('s42a_d04_pre', async (d04Query) => {
     const before = await d04Counters(d04Query);
@@ -557,6 +635,10 @@ AS $function$
       { batch_id: secondReceived.batch.id, quantity: 3 },
       { batch_id: secondLot.batch.id, quantity: 1 }
     ]);
+    assert.equal(await d04Query(`select count(*)=2 and sum(m.total_cost)=80
+      and bool_and((m.unit_cost=20 and m.total_cost=m.quantity*20 and i.unit_cost=20) is true)
+      from pos_inventory_movements m join pos_sale_items i on i.license_id=m.license_id and i.id=m.sale_item_id
+      where m.license_id='${tenant}' and m.sale_id='${prepared.identity.alias}' and m.movement_type='sale_out'`),'t');
     const originalReceipt = JSON.parse(await d04Query(`select response_payload from pos_financial_operations
       where license_id='${tenant}' and idempotency_key='${prepared.identity.k}' and status='completed'`));
     assert.deepEqual(executed.receipt, originalReceipt);
@@ -574,9 +656,17 @@ AS $function$
     assert.equal(await d04Cash(d04Query, secondProductId, request.request), 't');
     // Missing reversal evidence must not disappear from bool_and as SQL NULL.
     await d04Query(`create table private.d05_copy as table public.pos_inventory_movements;
-      do $$ begin execute replace(pg_get_functiondef('private.s42_batch_stock_evidence(uuid,text,text,numeric)'::regprocedure),
+      do $$ begin execute replace(pg_get_functiondef('private.s42_batch_stock_evidence(uuid,text,text,numeric,numeric)'::regprocedure),
         'public.pos_inventory_movements','private.d05_copy'); end $$;
-      update private.d05_copy set metadata=metadata-'reversal'
+      alter table private.d05_copy alter column unit_cost type numeric, alter column total_cost type numeric`);
+    for (const invalid of ['unit_cost=null','total_cost=null','total_cost=1',
+      "unit_cost='NaN',total_cost='NaN'","total_cost='Infinity'","unit_cost='-Infinity'"]) {
+      assert.equal(await d04Query(`begin;update private.d05_copy set ${invalid}
+        where batch_id='${secondLot.batch.id}' and movement_type='manual_in';
+        select private.s42_batch_stock_evidence('${tenant}','${secondProductId}','${secondLot.batch.id}',2,20);
+        rollback`),'f',invalid);
+    }
+    await d04Query(`update private.d05_copy set metadata=metadata-'reversal'
       where license_id='${tenant}' and sale_id='${prepared.identity.alias}' and movement_type='return_in'`);
     assert.equal(await d04Cash(d04Query, secondProductId, request.request), 'f');
   });
@@ -669,6 +759,18 @@ AS $function$
     assert.equal(closed.outcome, 'DEFINITIVELY_NOT_EXECUTED');
     assert.deepEqual(await d04Rpc(d04Query, 'prepare', prepare()),
       { mode: 'UNAVAILABLE', outcome: 'UNRESOLVED' });
+    // Independent lots can carry different costs after explicit product review.
+    await d04Query(`update private.s42_business b set review_id=gen_random_uuid(),
+      approved_products=jsonb_build_object(p.id,private.s42_sku_digest(p))
+      from pos_products p where p.license_id=b.license_id and p.id='${productId}'`);
+    const fresh = await d04Rpc(d04Query,'prepare',prepare(6));
+    const sale = await d04Rpc(d04Query,'execute',act(fresh.identity,'execute'));
+    assert.equal(sale.outcome,'EXECUTED');
+    assert.equal(await d04Query(`select count(*)=3 and sum(m.quantity)=6 and sum(m.total_cost)=140
+      and bool_and((i.unit_cost=round(140::numeric/6,4)) is true)
+      from pos_inventory_movements m join pos_sale_items i on i.license_id=m.license_id and i.id=m.sale_item_id
+      where m.license_id='${tenant}' and m.sale_id='${fresh.identity.alias}' and m.movement_type='sale_out'`),'t');
+    assert.deepEqual(await d04Rpc(d04Query,'read',{identity:fresh.identity}),sale);
   });
 
   // Downward stock edits and reservations are also outside the pilot contract.

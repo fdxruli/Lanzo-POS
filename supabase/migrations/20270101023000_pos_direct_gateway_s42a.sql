@@ -41,14 +41,20 @@ $$;
 -- paths. The product/batch projection and a surviving receipt marker alone
 -- cannot authorize stock edited later through the catalogue RPC.
 create function private.s42_batch_stock_evidence(
-  p_license_id uuid,p_product_id text,p_batch_id text,p_stock numeric
+  p_license_id uuid,p_product_id text,p_batch_id text,p_stock numeric,p_batch_cost numeric
 ) returns boolean language sql stable set search_path='' as $$
   select coalesce(
     count(*)>0
     and count(*) filter(where m.movement_type='manual_in' and m.source='inventory_entry')>0
     and sum(m.new_batch_stock-m.previous_batch_stock) is not distinct from p_stock
     and bool_and((
-      m.quantity>0 and m.previous_batch_stock is not null and m.new_batch_stock is not null
+      -- Every acquisition must support the same positive cost. A later
+      -- fallback receipt cannot overwrite contrary history. Check both
+      -- directions too, including the original cost returned on cancellation.
+      m.unit_cost>0 and m.unit_cost<'Infinity'::numeric and m.unit_cost=p_batch_cost
+      and m.total_cost>0 and m.total_cost<'Infinity'::numeric
+      and m.total_cost=m.quantity*m.unit_cost
+      and m.quantity>0 and m.previous_batch_stock is not null and m.new_batch_stock is not null
       and m.previous_batch_stock>=0 and m.new_batch_stock>=0
       and abs(m.new_batch_stock-m.previous_batch_stock)=m.quantity
       and case
@@ -147,7 +153,7 @@ begin
            or b.attributes is not null and b.attributes<>'{}'::jsonb
            or b.committed_stock is distinct from 0
            or b.metadata->>'source' is distinct from 'inventory_entry'
-           or private.s42_batch_stock_evidence(tenant,product.id,b.id,b.stock) is not true))
+           or private.s42_batch_stock_evidence(tenant,product.id,b.id,b.stock,b.cost) is not true))
        or product.stock is distinct from (select coalesce(sum(b.stock),0) from public.pos_product_batches b
          where b.license_id=tenant and b.product_id=product.id and b.deleted_at is null)
        or product.committed_stock is distinct from (select coalesce(sum(b.committed_stock),0)
@@ -175,7 +181,7 @@ begin
 end $$;
 
 revoke all on function private.s42_cash(uuid,jsonb,jsonb),private.s42_sku_digest(public.pos_products),
-  private.s42_batch_stock_evidence(uuid,text,text,numeric)
+  private.s42_batch_stock_evidence(uuid,text,text,numeric,numeric)
   from public,anon,authenticated,service_role;
 
 create function private.s42_identity(a private.s41_attempt) returns jsonb
@@ -338,6 +344,21 @@ begin
   if answer->>'attempt' is null then return unavailable; end if;
   select * into strict current_attempt from private.s41_attempt a where a.id=(answer->>'attempt')::uuid
     and a.license_id=tenant and a.actor=v_actor and a.device=dev and a.operation='sale.cashier_inventory';
+  -- FIN01 can normalize an absent cost to zero. Reject the whole transaction
+  -- if the applied allocations or the final weighted sale line disagree.
+  if command='execute' and answer->>'outcome'='EXECUTED' and not (
+    select count(*)=jsonb_array_length(current_attempt.request->'items')
+      and bool_and((c.valid and c.units=i.quantity and i.unit_cost=c.cost) is true)
+    from public.pos_sale_items i cross join lateral (
+      select sum(m.quantity) units,round(sum(m.total_cost)/nullif(sum(m.quantity),0),4) cost,
+        bool_and((m.unit_cost=b.cost and m.total_cost=m.quantity*b.cost
+          and m.quantity>0 and b.cost>0 and b.cost<'Infinity'::numeric) is true) valid
+      from public.pos_inventory_movements m left join public.pos_product_batches b
+        on b.license_id=m.license_id and b.product_id=m.product_id and b.id=m.batch_id
+      where m.license_id=i.license_id and m.sale_id=i.sale_id and m.sale_item_id=i.id
+        and m.product_id=i.product_id and m.movement_type='sale_out' and m.source='sale'
+    ) c where i.license_id=tenant and i.sale_id='s41:'||current_attempt.id
+  ) then raise exception 'S42_COST_MISMATCH'; end if;
   if command='prepare' and current_attempt.prepared_xid=pg_current_xact_id() then
     insert into private.s42_origin values(current_attempt.id,review.review_id,profile.id)
       on conflict(attempt) do nothing;
