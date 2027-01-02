@@ -23,3 +23,7 @@ The current Cloud credit repository invalidates its customer-credit cache after 
 ## Scope limitation
 
 The exact transient payload/state seen by the Muse browser is unavailable. The stable QA note is currently correctly reconciled in PostgreSQL. This branch fixes the demonstrated UI timing and per-note authority bugs but cannot claim it recreated the exact original Muse trigger or fully validated authenticated Pro Cloud in Chromium.
+
+## Build validation
+
+The Vite production build completed after restoring the worktree `node_modules` link. The PWA plugin emitted missing-glob warnings for optional route chunks but completed. Postbuild audits passed with 29 startup assets, 0 core Local route assets, 5 bot assets, and 30 static offline dependencies. The `useAppStore` chunk remains above 1 MB and triggers the existing chunk-size warning. No PWA limits were changed.
