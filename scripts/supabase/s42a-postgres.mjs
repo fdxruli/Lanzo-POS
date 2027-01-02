@@ -38,11 +38,9 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
     's42_origin alter column profile_id drop not null',
     's42_origin alter column review_id type text',
     's42_business alter column suspended set default false',
-    's42_origin disable trigger all',
-    'alter table public.pos_product_batches disable trigger s42_batch_mutation_guard'
+    's42_origin disable trigger all'
   ])
-    await inspect(digest, 'f', mutation.startsWith('alter table public.')
-      ? mutation : 'alter table private.' + mutation);
+    await inspect(digest, 'f', 'alter table private.' + mutation);
   await inspect(digest, 'f', 'grant select on private.s42_origin to service_role');
   await inspect(
     digest,
@@ -116,14 +114,71 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
     'create or replace function public.pos_upsert_product_legacy_r2d('
   );
   await query(catalogCore);
-  const batchCatalogCore = extractFunction(
-    migration('20260624013300'),
-    'public.pos_upsert_product_batch'
-  ).replace(
-    /create or replace function public\.pos_upsert_product_batch\(/i,
-    'create or replace function public.pos_upsert_product_batch_legacy_r2d('
-  );
-  await query(batchCatalogCore);
+  // Installed rate-limit wrappers, captured via pg_get_functiondef for the isolated fixture.
+  await query(`CREATE OR REPLACE FUNCTION public.pos_upsert_product_batch_legacy_r2d(p_license_key text, p_device_fingerprint text, p_security_token text, p_staff_session_token text DEFAULT NULL::text, p_batch jsonb DEFAULT '{}'::jsonb, p_expected_version integer DEFAULT NULL::integer, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+      DECLARE
+        v_rate_limit jsonb;
+      BEGIN
+        v_rate_limit := public.enforce_pos_rpc_rate_limit_v2(
+          p_license_key := $1,
+          p_device_fingerprint := $2,
+          p_staff_session_token := $4,
+          p_rpc_name := 'pos_upsert_product_batch',
+          p_scope := 'POS_WRITE',
+          p_max_attempts := 120,
+          p_window_seconds := 600,
+          p_block_seconds := 300,
+          p_code := 'RPC_RATE_LIMITED',
+          p_metadata := '{}'::jsonb
+        );
+
+        IF COALESCE((v_rate_limit->>'allowed')::boolean, false) IS FALSE THEN
+          RETURN public.build_pos_rpc_rate_limited_response(v_rate_limit)::jsonb;
+        END IF;
+
+        RETURN public.pos_upsert_product_batch_unlimited($1, $2, $3, $4, $5, $6, $7)::jsonb;
+      END;
+      $function$
+;
+CREATE OR REPLACE FUNCTION public.pos_delete_product_batch_legacy_r2d(p_license_key text, p_device_fingerprint text, p_security_token text, p_staff_session_token text DEFAULT NULL::text, p_batch_id text DEFAULT NULL::text, p_expected_version integer DEFAULT NULL::integer, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+      DECLARE
+        v_rate_limit jsonb;
+      BEGIN
+        v_rate_limit := public.enforce_pos_rpc_rate_limit_v2(
+          p_license_key := $1,
+          p_device_fingerprint := $2,
+          p_staff_session_token := $4,
+          p_rpc_name := 'pos_delete_product_batch',
+          p_scope := 'POS_WRITE',
+          p_max_attempts := 120,
+          p_window_seconds := 600,
+          p_block_seconds := 300,
+          p_code := 'RPC_RATE_LIMITED',
+          p_metadata := '{}'::jsonb
+        );
+
+        IF COALESCE((v_rate_limit->>'allowed')::boolean, false) IS FALSE THEN
+          RETURN public.build_pos_rpc_rate_limited_response(v_rate_limit)::jsonb;
+        END IF;
+
+        RETURN public.pos_delete_product_batch_unlimited($1, $2, $3, $4, $5, $6, $7)::jsonb;
+      END;
+      $function$
+;`);
+  await loadFunction('20260826010000', 'public.pos_delete_product_batch_unlimited');
+  await query(`revoke all on function public.pos_delete_product_batch_unlimited(text,text,text,text,text,integer,text),
+    public.pos_delete_product_batch_legacy_r2d(text,text,text,text,text,integer,text)
+    from public,anon,authenticated,service_role`);
   for (const name of [
     'private.has_product_inventory_permission',
     'private.validate_product_inventory_actor',
@@ -363,10 +418,6 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
     return result;
   };
   const loadArchiveRpc = async (d04Query) => {
-    const archiveCore = extractFunction(migration('20260624013300'), 'public.pos_delete_product_batch')
-      .replace(/create or replace function public\.pos_delete_product_batch\(/i,
-        'create or replace function public.pos_delete_product_batch_legacy_r2d(');
-    await d04Query(archiveCore);
     await d04Query(extractFunction(migration('20260826010000'), 'public.pos_delete_product_batch'));
     await d04Query(`revoke all on function public.pos_delete_product_batch_legacy_r2d(
       text,text,text,text,text,integer,text) from public,anon,authenticated,service_role;
@@ -380,9 +431,7 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
   await denied('capability', {}, auth.replace('license-a', 'license-b'));
   await denied('capability', {}, auth.replace('admin-session', 'expired'));
   await assert.rejects(query(call('capability', {}, auth, 1, 'service_role')), /permission denied/);
-  // The real v2 cancellation of an executed S42 sale waits while another
-  // prepared attempt for the same SKU is open, then preserves its return.
-  await withD04Database('s42a_d04_cancel', async (d04Query) => {
+  for (const offline of [false,true]) await withD04Database('s42a_d04_cancel', async (d04Query) => {
     await d04Query(`select private.s41_switch('${tenant}',true);
       insert into private.s42_business(license_id,profile_id,profile_digest,review_id,valid_until,suspended,approved_products)
       select b.license_id,b.id,sha256(convert_to(jsonb_build_array(b.id,b.license_id,b.business_name,b.business_type,b.user_id)::text,'UTF8')),
@@ -397,29 +446,17 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
     assert.equal(firstReceipt.outcome, 'EXECUTED', JSON.stringify(firstReceipt));
     const pending = await d04Rpc(d04Query, 'prepare', prepare());
     assert.equal(pending.prepared, true, JSON.stringify(pending));
-    const cancelKey = 's42a-d04-cancel-while-prepared';
-    const blockedCancel = await d04Cancel(d04Query, first.identity.alias, cancelKey).then(
-      (value) => ({ value }),
-      (error) => ({ error })
-    );
-    const cancellationError = blockedCancel.error
-      ? String(blockedCancel.error.stderr ?? blockedCancel.error.message) : '';
-    const cancellationDenied = /S42_BATCH_MUTATION_BLOCKED_OPEN_ATTEMPT/.test(cancellationError)
-      || blockedCancel.value?.code === 'S42_BATCH_MUTATION_BLOCKED_OPEN_ATTEMPT';
-    console.log('D04 cancellation guard result', JSON.stringify({
-      denied: cancellationDenied,
-      success: blockedCancel.value?.success ?? null,
-      code: blockedCancel.value?.code ?? null,
-      processError: Boolean(blockedCancel.error)
-    }));
-    assert.ok(cancellationDenied,
-      'cancellation must be fenced while this SKU has an unresolved S42 attempt');
-    assert.equal(await d04Query(`select count(*) from pos_sale_cancellations
-      where license_id='${tenant}' and sale_id='${first.identity.alias}'`), '0');
-    const secondReceipt = await d04Rpc(d04Query, 'execute', act(pending.identity, 'execute'));
-    assert.equal(secondReceipt.outcome, 'EXECUTED', JSON.stringify(secondReceipt));
+    if (offline) await d04Query(`update private.s42_business set suspended=true;
+      update license_devices set is_active=device_fingerprint='lab-device-b' where license_id='${tenant}';
+      update license_devices set device_mode='shared',security_token='lab-device-token-b' where device_fingerprint='lab-device-b';
+      insert into license_admin_sessions(id,license_id,admin_user_id,device_id,session_token_hash,expires_at,last_used_at)
+      select gen_random_uuid(),s.license_id,s.admin_user_id,d.id,extensions.crypt('other-admin',extensions.gen_salt('bf')),
+        now()+interval '1 day',now() from license_admin_sessions s join license_devices d on d.license_id=s.license_id
+        where d.device_fingerprint='lab-device-b' and extensions.crypt('lab-admin-session',s.session_token_hash)=s.session_token_hash limit 1`);
+    const operator = offline ? sql => d04Query(sql.replaceAll('device-a','device-b').replaceAll('token-a','token-b')
+      .replaceAll('lab-admin-session','other-admin')) : d04Query;
     const beforeReturn = await d04Counters(d04Query);
-    const cancelAfter = () => d04Cancel(d04Query, first.identity.alias, 's42a-d04-cancel-after-terminal');
+    const cancelAfter = () => d04Cancel(operator, first.identity.alias, 's42a-d05-cancel');
     const cancelled = await cancelAfter();
     assert.equal(cancelled.success, true, JSON.stringify(cancelled));
     assert.deepEqual(await cancelAfter(), cancelled);
@@ -427,6 +464,8 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
     assert.equal(await d04Query(`select count(*) from pos_inventory_movements
       where license_id='${tenant}' and sale_id='${first.identity.alias}'
         and movement_type='return_in' and source='sale_cancellation'`), '1');
+    if (offline) await d04Query("update license_devices set is_active=true where device_fingerprint='lab-device-a'");
+    assert.equal((await d04Rpc(d04Query,'read',{identity:pending.identity})).prepared,true);
     assert.deepEqual(await d04Rpc(d04Query, 'read', { identity: first.identity }), firstReceipt);
     assert.equal(await d04Cash(d04Query, productId, prepare().request), 't');
   });
@@ -533,113 +572,71 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
     assert.deepEqual(await d04Cancel(d04Query, prepared.identity.alias, 's42a-d04-fifo-cancel'), cancelled);
     assert.deepEqual(await d04Counters(d04Query), afterCancel);
     assert.equal(await d04Cash(d04Query, secondProductId, request.request), 't');
+    // Missing reversal evidence must not disappear from bool_and as SQL NULL.
+    await d04Query(`create table private.d05_copy as table public.pos_inventory_movements;
+      do $$ begin execute replace(pg_get_functiondef('private.s42_batch_stock_evidence(uuid,text,text,numeric)'::regprocedure),
+        'public.pos_inventory_movements','private.d05_copy'); end $$;
+      update private.d05_copy set metadata=metadata-'reversal'
+      where license_id='${tenant}' and sale_id='${prepared.identity.alias}' and movement_type='return_in'`);
+    assert.equal(await d04Cash(d04Query, secondProductId, request.request), 'f');
   });
 
-  // The established archive RPC locks a lot and then its projection update
-  // locks the product. S42 execute locks the product before FIN01 locks lots.
-  // A test-only AFTER UPDATE barrier makes the real inversion observable.
-  await withD04Database('s42a_d04_archive_race', async (d04Query) => {
-    const request = prepare();
-    const prepared = await d04Rpc(d04Query, 'prepare', request);
-    assert.equal(prepared.prepared, true, JSON.stringify(prepared));
-    const financialBefore = await d04Counters(d04Query);
-    await loadArchiveRpc(d04Query);
-    await d04Query('alter table public.pos_product_batches disable trigger s42_batch_mutation_guard');
-    await d04Query(`create function private.s42a_test_pause_archive() returns trigger
-      language plpgsql set search_path='' as $$ begin
-        if current_setting('application_name')='d04_archive_lock'
-           and new.deleted_at is not null and old.deleted_at is null then perform pg_sleep(2.5); end if;
-        return new;
-      end $$;
-      create trigger s42a_test_pause_archive after update on public.pos_product_batches
-      for each row execute function private.s42a_test_pause_archive()`);
-    const archiveSql = `set application_name='d04_archive_lock';set deadlock_timeout='5s';
-      set statement_timeout='15s';set role authenticated;select public.pos_delete_product_batch(
-      ${writerAuth},'${receivedA.batch.id}',null,'s42a-d04-archive-race')`;
-    const executeSql = `set application_name='d04_execute_lock';set deadlock_timeout='5s';
-      set statement_timeout='15s';set role authenticated;select public.pos_direct_v1(
-      ${auth},1,'execute',${literal(act(prepared.identity, 'execute'))}::jsonb)`;
-    const deadlocksBefore = Number(await d04Query(`select deadlocks from pg_stat_database
-      where datname=current_database()`));
-    const capture = (job) => job.then((value) => ({ value }), (error) => ({ error }));
-    const archive = capture(d04Query(archiveSql));
-    let sleeping = false;
-    for (let i = 0; i < 120; i++) {
-      sleeping = (await d04Query(`select count(*) from pg_stat_activity
-        where application_name='d04_archive_lock' and wait_event='PgSleep'`)) === '1';
-      if (sleeping) break;
-      await delay(25);
+  // Hold the real writer after its batch update. A separate row-lock witness
+  // proves the writer owns the lot while EXECUTE must return without queuing.
+  for (const cancel of [false,true]) await withD04Database('s42a_d05_overlap', async (q) => {
+    await loadArchiveRpc(q);
+    assert.equal(await q(`select count(*) from pg_proc where pronamespace='public'::regnamespace
+      and (oid::regprocedure::text,md5(prosrc)) in (
+        ('pos_delete_product_batch(text,text,text,text,text,integer,text)','28c2000ecd49b55f018aa068f1661c41'),
+        ('pos_upsert_product_batch_legacy_r2d(text,text,text,text,jsonb,integer,text)','2688fc43c148ee41f3a5195f3dbd279b'),
+        ('pos_delete_product_batch_legacy_r2d(text,text,text,text,text,integer,text)','004398355038528e340535c226e4c15a'),
+        ('pos_delete_product_batch_unlimited(text,text,text,text,text,integer,text)','c5d63ab31801e2151927649ec7067ee2'),
+        ('pos_upsert_product_batch(text,text,text,text,jsonb,integer,text)','689498e2fbe90493fa37faf7fa4f0b93'),
+        ('pos_upsert_product_batch_unlimited(text,text,text,text,jsonb,integer,text)','62b0e25674517ab8f0d1e48ae6d3b506')
+      )`),'6');
+    let sale;
+    if (cancel) {
+      sale = (await d04Rpc(q,'prepare',prepare())).identity;
+      assert.equal((await d04Rpc(q,'execute',act(sale,'execute'))).outcome,'EXECUTED');
     }
-    const archiveBeforeCycle = sleeping ? null : await archive;
-    const archiveResponse = archiveBeforeCycle?.value ? JSON.parse(archiveBeforeCycle.value) : null;
-    assert.ok(sleeping, `archive did not reach the test-only post-update barrier ` +
-      `(success=${archiveResponse?.success ?? 'unknown'}, code=${archiveResponse?.code ?? 'none'}, ` +
-      `processError=${Boolean(archiveBeforeCycle?.error)})`);
-    const execute = capture(d04Query(executeSql));
-    const expectedCycle = [
-      ['d04_archive_lock', 'd04_execute_lock'],
-      ['d04_execute_lock', 'd04_archive_lock']
-    ];
-    let observedCycle = [];
-    for (let i = 0; i < 250; i++) {
-      const edges = JSON.parse(await d04Query(`select coalesce(json_agg(array[w.application_name,b.application_name]
-        order by w.application_name),'[]'::json) from pg_stat_activity w
-        join pg_stat_activity b on b.pid=any(pg_blocking_pids(w.pid))
-        where w.datname=current_database() and w.application_name in ('d04_archive_lock','d04_execute_lock')`));
-      if (edges.length === 2) { observedCycle = edges; break; }
-      await delay(20);
+    const {identity} = await d04Rpc(q,'prepare',prepare());
+    const before = await d04Counters(q);
+    const deadlocks = () => q('select deadlocks from pg_stat_database where datname=current_database()');
+    const initial = await deadlocks();
+    await q(`create function private.pause_writer() returns trigger language plpgsql as $$
+      begin perform pg_sleep(4); return new; end $$;
+      create trigger pause_writer after update on pos_product_batches for each row execute function private.pause_writer()`);
+    const writer = sql => q("set application_name='d05_writer';set statement_timeout='12s';"+sql);
+    const mutation = (cancel ? d04Cancel(writer,sale.alias,'d05-overlap-cancel')
+      : writer(`set role authenticated;select public.pos_delete_product_batch(
+        ${writerAuth},'${receivedA.batch.id}',null,'d05-overlap-archive')`).then(JSON.parse)).catch(error=>({error}));
+    const paused = () => q(`select exists(select from pg_stat_activity where datname=current_database()
+      and application_name='d05_writer' and wait_event='PgSleep' and cardinality(pg_blocking_pids(pid))=0)`);
+    for(let i=0;i<40 && await paused()!=='t';i++) await delay(50);
+    assert.equal(await paused(),'t');
+    const witness = q(`set application_name='d05_witness';select id from pos_product_batches
+      where license_id='${tenant}' and product_id='${productId}' for update`);
+    let blocked;
+    for(let i=0;i<20;i++) {
+      blocked = await q(`select exists(select from pg_stat_activity w join pg_stat_activity b
+        on b.pid=any(pg_blocking_pids(w.pid)) where w.datname=current_database()
+        and w.application_name='d05_witness' and b.application_name='d05_writer')`);
+      if(blocked==='t') break;
+      await delay(40);
     }
-    assert.deepEqual(observedCycle, expectedCycle, 'real archive/checkout row-lock cycle was not observed');
-    const [archiveResult, executeResult] = await Promise.all([archive, execute]);
-    const archiveValue = archiveResult.value ? JSON.parse(archiveResult.value) : null;
-    const executeValue = executeResult.value ? JSON.parse(executeResult.value) : null;
-    const archiveCommitted = archiveValue?.success === true;
-    const checkoutCommitted = executeValue?.outcome === 'EXECUTED';
-    assert.notEqual(archiveCommitted, checkoutCommitted,
-      'the deadlock must permit at most one of archive or checkout to commit');
-    const deadlocksAfter = Number(await d04Query(`select deadlocks from pg_stat_database
-      where datname=current_database()`));
-    assert.equal(deadlocksAfter, deadlocksBefore + 1,
-      'the observed row-lock cycle must be resolved by PostgreSQL deadlock detection');
-    const financialAfter = await d04Counters(d04Query);
-    if (executeValue?.outcome === 'EXECUTED') {
-      assert.deepEqual(financialAfter, financialBefore.map((value, index) => value + [1, 1, 1, 1, 1][index]));
-      assert.deepEqual(await d04Rpc(d04Query, 'read', { identity: prepared.identity }), executeValue);
-    } else {
-      assert.deepEqual(financialAfter, financialBefore);
-      assert.equal((await d04Rpc(d04Query, 'close', act(prepared.identity, 'close'))).outcome,
-        'DEFINITIVELY_NOT_EXECUTED');
-      assert.equal(await d04Query(`select decision from private.s41_attempt where id='${prepared.identity.attempt}'`),
-        'DEFINITIVELY_NOT_EXECUTED');
-    }
-    console.log('D04 archive/checkout lock inversion observed', JSON.stringify({
-      cycle: observedCycle, deadlocks: deadlocksAfter - deadlocksBefore,
-      archiveCommitted, checkoutOutcome: executeValue?.outcome ?? 'unavailable'
-    }));
-  });
-
-  // GREEN: the candidate guard denies the lock-inverting archive before it
-  // reaches product projection; the already prepared checkout can then settle.
-  await withD04Database('s42a_d04_archive_guard', async (d04Query) => {
-    await loadArchiveRpc(d04Query);
-    const request = prepare();
-    const prepared = await d04Rpc(d04Query, 'prepare', request);
-    assert.equal(prepared.prepared, true, JSON.stringify(prepared));
-    const before = await d04Counters(d04Query);
-    const archived = await d04Query(`set role authenticated;select public.pos_delete_product_batch(
-      ${writerAuth},'${receivedA.batch.id}',null,'s42a-d04-archive-guard')`).then(
-      (value) => JSON.parse(value),
-      (error) => ({ success: false, error: String(error.stderr ?? error.message) })
-    );
-    assert.equal(archived.success, false);
-    assert.ok(/S42_BATCH_MUTATION_BLOCKED_OPEN_ATTEMPT/.test(archived.error ?? archived.code ?? ''));
-    assert.equal(await d04Query(`select deleted_at is null and stock=3 from pos_product_batches
-      where license_id='${tenant}' and id='${receivedA.batch.id}'`), 't');
-    const executed = await d04Rpc(d04Query, 'execute', act(prepared.identity, 'execute'));
-    assert.equal(executed.outcome, 'EXECUTED', JSON.stringify(executed));
-    assert.deepEqual(await d04Rpc(d04Query, 'execute', act(prepared.identity, 'execute')), executed);
-    assert.deepEqual(await d04Counters(d04Query), before.map((value, index) => value + 1));
-    assert.deepEqual(await d04Rpc(d04Query, 'read', { identity: prepared.identity }), executed);
+    assert.equal(blocked,'t');
+    const execute = () => d04Rpc(q,'execute',act(identity,'execute'));
+    const dispatch = d04Rpc(sql => q("set application_name='d05_execute';"+sql),
+      'execute',act(identity,'execute'));
+    assert.deepEqual(await dispatch,{mode:'UNAVAILABLE',outcome:'UNRESOLVED'});
+    assert.equal(await paused(),'t');
+    const [result] = await Promise.all([mutation,witness]);
+    assert.equal(result.success,true,JSON.stringify(result));
+    assert.equal(await deadlocks(),initial);
+    if (!cancel) assert.deepEqual(await execute(),{mode:'UNAVAILABLE',outcome:'UNRESOLVED'});
+    assert.equal((await d04Rpc(q,'read',{identity})).prepared,true);
+    assert.equal((await d04Rpc(q,'close',act(identity,'close'))).outcome,'DEFINITIVELY_NOT_EXECUTED');
+    assert.deepEqual(await d04Counters(q),before.map((v,i)=>v+Number(cancel && (i===2||i===3))));
   });
 
   // A weighted-cost change participates in the approved SKU digest. It blocks
@@ -688,7 +685,7 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
       assert.equal(await d04Query(`select count(*) from private.s41_attempt where order_id='${request.order_id}'`), '0');
     });
   }
-  console.log('D04 GREEN: movement-backed stock, FIFO replay/returns, archive/cancel guard and cost re-review verified');
+  console.log('D04 GREEN: movement-backed stock, FIFO replay/returns, D05 archive/cancel overlap and cost re-review verified');
   const pilotPrepare = () => prepare();
   const pilotBalance = async () =>
     JSON.parse(
@@ -1042,8 +1039,7 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
     query,
     call('prepare', prepare(), renewed),
     `select public.pos_execute_financial_operation_v2(${auth},'r1-recovery-cash-close',
-    ${cashCloseHash},'cash.close','${cashCloseJson}'::jsonb,'${cashCloseContract}'::jsonb)#>>'{payload,success}'`,
-    productId
+    ${cashCloseHash},'cash.close','${cashCloseJson}'::jsonb,'${cashCloseContract}'::jsonb)#>>'{payload,success}'`
   );
   assert.equal(flight.prepared, true);
   assert.equal(closed, true);

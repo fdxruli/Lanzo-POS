@@ -9,7 +9,7 @@ export const spec = Object.freeze({
   package: 'pos_direct_gateway_s42a',
   project: previous.project,
   candidateFile: '20270101023000_pos_direct_gateway_s42a.sql',
-  candidateSha256: 'ba051a2a81ad1a8aa1e8b3337d30020830355e59824aae8a969e24de2792888d',
+  candidateSha256: 'df0d58e46c8e364211fa675f4af5d7d6efc6b11a00e9552782f2bfd00678fd49',
   candidateVersion: '20270101023000',
   expectedVersions: '20270101023000'
 });
@@ -17,13 +17,12 @@ export const spec = Object.freeze({
 export function compileProbe(prior) {
   assert.equal(digest(prior), '84868a486fc9ab39a68a8fc075e5a8ebe03d174e4916d0f37f444798f10fe481');
   const template = readFileSync(new URL('./s42a-catalog-probe.sql', import.meta.url), 'utf8');
-  assert.equal(digest(template), '0d51d2d592b91de2d431d5d102ef2b261406124a1f86ab213e7b266a28b6b2f0');
+  assert.equal(digest(template), '930a522cbff7f048eb748531045a7e2c8a3588f98f0f82eec226d016d52abc2a');
   const migration = readFileSync(new URL('../../supabase/migrations/' + spec.candidateFile, import.meta.url), 'utf8');
   assert.equal(digest(migration), spec.candidateSha256);
   const signatures = [
     'private.s42_sku_digest(public.pos_products)',
     'private.s42_batch_stock_evidence(uuid,text,text,numeric)',
-    'private.s42_batch_mutation_guard()',
     'private.s42_cash(uuid,jsonb,jsonb)',
     'private.s42_identity(private.s41_attempt)',
     'public.pos_direct_v1(text,text,text,text,integer,text,jsonb)'

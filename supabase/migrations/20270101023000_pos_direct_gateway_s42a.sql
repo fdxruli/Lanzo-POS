@@ -47,7 +47,7 @@ create function private.s42_batch_stock_evidence(
     count(*)>0
     and count(*) filter(where m.movement_type='manual_in' and m.source='inventory_entry')>0
     and sum(m.new_batch_stock-m.previous_batch_stock) is not distinct from p_stock
-    and bool_and(
+    and bool_and((
       m.quantity>0 and m.previous_batch_stock is not null and m.new_batch_stock is not null
       and m.previous_batch_stock>=0 and m.new_batch_stock>=0
       and abs(m.new_batch_stock-m.previous_batch_stock)=m.quantity
@@ -96,31 +96,11 @@ create function private.s42_batch_stock_evidence(
                   and r.source='sale_cancellation' and r.metadata->>'reversal_of'=o.id)=1
           )
         else false
-      end
+      end) is true
     ),false)
   from public.pos_inventory_movements m
   where m.license_id=p_license_id and m.product_id=p_product_id and m.batch_id=p_batch_id
 $$;
-
--- Archive and cancellation writers lock a batch before recalculating its
--- product, opposite to the checkout's product-then-batch order. Refuse those
--- two batch mutations while a matching S4.1 attempt is unresolved so the
--- writer releases its batch lock before it can wait on the checkout product.
-create function private.s42_batch_mutation_guard() returns trigger
-language plpgsql set search_path='' as $$
-begin
-  if not ((new.deleted_at is not null and old.deleted_at is null)
-      or new.metadata->>'lastInventoryCancellationId' is distinct from old.metadata->>'lastInventoryCancellationId')
-     then return new; end if;
-  if exists(select from private.s41_attempt a where a.license_id=new.license_id
-      and a.decision='PREPARED'
-      and a.request @> jsonb_build_object('items',jsonb_build_array(jsonb_build_object('product_id',new.product_id))))
-     then raise exception 'S42_BATCH_MUTATION_BLOCKED_OPEN_ATTEMPT' using errcode='P0001'; end if;
-  return new;
-end $$;
-revoke all on function private.s42_batch_mutation_guard() from public,anon,authenticated,service_role;
-create trigger s42_batch_mutation_guard before update of deleted_at,metadata on public.pos_product_batches
-  for each row execute function private.s42_batch_mutation_guard();
 
 -- Validate by reconstructing the ONLY accepted input from locked catalogue
 -- rows. Equality also rejects extra fields, client aliases and JSON nulls.
@@ -135,9 +115,16 @@ begin
      or jsonb_typeof(req->'cash_session_id') is distinct from 'string'
      or length(req->>'cash_session_id') not between 1 and 160 then return false; end if;
   for item in select value from jsonb_array_elements(req->'items') order by value->>'product_id' loop
+    -- Cancellation may already own the product and need our shift.
     select * into product from public.pos_products p
-      where p.license_id=tenant and p.id=item->>'product_id' for update;
-    if not found or product.id=any(seen) or product.deleted_at is not null
+      where p.license_id=tenant and p.id=item->>'product_id' for update nowait;
+    if not found then return false; end if;
+    -- Archive and cancellation can already hold a batch and need this product.
+    -- Never queue behind them while holding the product. The RPC exception
+    -- boundary rolls back all locks and writes on lock_not_available.
+    perform 1 from public.pos_product_batches b
+      where b.license_id=tenant and b.product_id=product.id order by b.id for update nowait;
+    if product.id=any(seen) or product.deleted_at is not null
        or product.track_stock is not true or product.is_active is not true
        or product.product_type is distinct from 'sellable' or product.sale_type is distinct from 'unit'
        or product.requires_prescription is not null or product.prescription_type is not null
@@ -158,7 +145,7 @@ begin
            or b.track_stock is not true or b.expiry_date is not null or b.alert_target_date is not null
            or b.alert_type is not null or b.manufacturer_batch_id is not null
            or b.attributes is not null and b.attributes<>'{}'::jsonb
-           or b.committed_stock<>0
+           or b.committed_stock is distinct from 0
            or b.metadata->>'source' is distinct from 'inventory_entry'
            or private.s42_batch_stock_evidence(tenant,product.id,b.id,b.stock) is not true))
        or product.stock is distinct from (select coalesce(sum(b.stock),0) from public.pos_product_batches b

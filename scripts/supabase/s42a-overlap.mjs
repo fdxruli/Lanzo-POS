@@ -2,14 +2,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
-// Hold the catalogue before either RPC starts. Both sessions must be inside
+// Hold the shift before either RPC starts. Both sessions must be inside
 // their RPC at the same time, not blocked behind a completed transaction.
 export async function overlap(
   query,
   first,
-  second,
-  productId = 'loy-tender-product',
-  secondProductId = 'loy-budget-product-1'
+  second
 ) {
   const { PSQL_BIN, PGPORT, PGHOST } = process.env;
   assert.equal(PGHOST, '127.0.0.1');
@@ -36,8 +34,7 @@ export async function overlap(
   const jobs = [];
   try {
     holder.stdin.write(`begin; set application_name='s42_writer';
-      select id from public.pos_products where id in ('${productId}','${secondProductId}')
-        order by id for update; select 'ready';\n`);
+      select id from public.pos_cash_sessions where id='loy-cash-a' for update; select 'ready';\n`);
     for (let i = 0; i < 200 && !output.includes('ready'); i++) await delay(25);
     assert.match(output, /ready/);
     for (const [name, statement] of [
@@ -102,9 +99,7 @@ export async function exerciseOverlap({ query, auth, tenant, productId, secondPr
     const prepared = await overlap(
       query,
       call('prepare', a),
-      call('prepare', b, secondAuth),
-      productId,
-      secondProductId
+      call('prepare', b, secondAuth)
     );
     assert.equal(await books(), before);
     assert.ok(prepared.every((x) => x.prepared));
@@ -124,9 +119,7 @@ export async function exerciseOverlap({ query, auth, tenant, productId, secondPr
     const committed = await overlap(
       query,
       exec(prepared[0], auth),
-      exec(prepared[1], secondAuth),
-      productId,
-      secondProductId
+      exec(prepared[1], secondAuth)
     );
     assert.deepEqual(
       (await balance()).map((x, i) => x - base[i]),
@@ -156,7 +149,10 @@ export async function replenishDuringCheckoutAndCapability({ query, productId, r
   holder.stderr.pipe(process.stderr);
   const before = Number(await query('select deadlocks from pg_stat_database where datname=current_database()'));
   const statements = [
-    ['s42_restock', receipt],
+    // The fixture holds the shift in the receipt transaction to keep the
+    // checkout and capability queued while the product is unavailable.
+    ['s42_restock', `begin;do $$ begin perform 1 from public.pos_cash_sessions
+      where id='loy-cash-a' for update;end $$;${receipt};commit`],
     ['s42_checkout', checkout],
     ['s42_capability_timeout', "set statement_timeout='1500ms';" + capability]
   ];
