@@ -51,13 +51,20 @@ select prior.baseline_ledger,
   prior.baseline_ok and prior.candidate_sql='c69547efb973b6f531489efcbe0fe7e921cee7b8a90b365e14637c27ef3bd246' as baseline_ok,
   prior.writers_ok,
   prior.authority_ok and
+  exists(select from pg_proc p where p.oid=to_regprocedure(
+      'private.apply_sale_inventory_effects(uuid,text,jsonb,uuid,uuid,text,text,text)')
+    and p.proowner='postgres'::regrole and p.prosecdef and p.proacl='{postgres=X/postgres}'::aclitem[]
+    and p.proconfig=array['search_path=pg_catalog, public, private, pg_temp']
+    and encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=case when exists(select from candidate)
+      then '4fcba044df578967b46200f348caefdbcd2691fa855ec760b9c792bcf193f237'
+      else '0585bffa8ccc23fe2033c746a5e78c97e3ff3b512af9afe7ab8d2370ec6035e8' end) and
   (select count(*)=50 from pg_trigger t join pg_proc p on p.oid=t.tgfoid
     where p.pronamespace='private'::regnamespace and left(p.proname,4)='s41_' and t.tgenabled='O')
   and case when exists(select from candidate) then
-    (select count(*)=4 from api)
+    (select count(*)=5 from api)
     and not exists(select from interfaces i left join api p on p.oid=to_regprocedure(i.signature)
       where p.oid is null or p.proowner<>'postgres'::regrole or p.prosecdef<>i.exposed
-        or p.prorettype<>case when p.proname='s42_cash' then 'boolean'::regtype
+        or p.prorettype<>case when p.proname in ('s42_cash','s42_batch_stock_evidence') then 'boolean'::regtype
           when p.proname='s42_sku_digest' then 'text'::regtype else 'jsonb'::regtype end
         or p.proconfig is distinct from array['search_path=""']::text[]
         or encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')<>i.body_hash
