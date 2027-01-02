@@ -71,6 +71,63 @@ describe('diagnosticCalculations', () => {
     ]));
   });
 
+  it('values active batch inventory at each lot cost instead of the parent weighted cost', () => {
+    const product = { id: 'lot-product', name: 'Lotes', trackStock: true, batchManagement: { enabled: true },
+      stock: 8, committedStock: 0, minStock: 0, cost: 23.75 };
+    const batchA = { id: 'A', productId: product.id, stock: 5, committedStock: 0, cost: 20, isActive: true };
+    const batchB = { id: 'B', productId: product.id, stock: 3, committedStock: 0, cost: 30, isActive: true };
+    const value = (stock, batches, committedStock = 0) => buildDiagnosticResult({
+      diagnosticType: DIAGNOSTIC_TYPES.INVENTORY,
+      period,
+      source: 'local',
+      menu: [{ ...product, stock, committedStock }],
+      batches
+    });
+
+    expect(value(8, [batchA, batchB]).metrics.capitalDetained).toBe(190);
+    expect(value(5, [batchA, { ...batchB, stock: 0 }]).metrics.capitalDetained).toBe(100);
+    expect(value(4, [{ ...batchA, stock: 4 }, { ...batchB, stock: 0 }]).metrics.capitalDetained).toBe(80);
+    expect(value(5, [batchA, { ...batchB, stock: 0 }]).metrics.capitalDetained).toBe(100);
+    expect(value(5, [batchA, { ...batchB, stock: 3, isActive: false }]).metrics.capitalDetained).toBe(100);
+    expect(value(5, [{ ...batchA, stock: 5, committedStock: 1 }, { ...batchB, stock: 0, committedStock: 0 }], 1).metrics.capitalDetained).toBe(80);
+    expect(value(2, [
+      { ...batchA, id: 'variant-a', stock: 1, attributes: { color: 'rojo' } },
+      { ...batchB, id: 'variant-b', stock: 1, attributes: { color: 'azul' } }
+    ]).metrics.capitalDetained).toBe(50);
+  });
+
+  it('withholds lot valuation when batch quantities, cost evidence, or committed allocation contradict stock', () => {
+    const product = { id: 'lot-product', name: 'Lotes', trackStock: true, batchManagement: { enabled: true },
+      stock: 5, committedStock: 0, minStock: 0, cost: 23.75 };
+    const batch = { id: 'A', productId: product.id, stock: 5, cost: 20, isActive: true };
+    const build = (overrides = {}, batches = [batch]) => buildDiagnosticResult({
+      diagnosticType: DIAGNOSTIC_TYPES.INVENTORY,
+      period,
+      menu: [{ ...product, ...overrides }],
+      batches
+    });
+
+    expect(build({}, [{ ...batch, stock: 4 }])).toMatchObject({ metrics: { capitalDetained: 0 }, warnings: [expect.any(String)] });
+    expect(build({}, [{ ...batch, cost: null }])).toMatchObject({ metrics: { capitalDetained: 0 }, warnings: [expect.any(String)] });
+    expect(build({ committedStock: 1 })).toMatchObject({ metrics: { capitalDetained: 0 }, warnings: [expect.any(String)] });
+    expect(build({ stock: 0 }, [{ ...batch, stock: 0, cost: null }])).toMatchObject({ metrics: { capitalDetained: 0 } });
+  });
+
+  it('keeps sold-line COGS tied to historical lot cost after inventory valuation changes', () => {
+    const result = buildDiagnosticResult({
+      diagnosticType: DIAGNOSTIC_TYPES.FINANCIAL,
+      period,
+      source: 'local',
+      sales: [sale({ total: 120, items: [
+        { id: 'p', quantity: 2, price: 40, unit_cost: 30 },
+        { id: 'p', quantity: 1, price: 40, unit_cost: 30 }
+      ] })]
+    });
+
+    expect(result.metrics.costOfSales).toBe(90);
+    expect(result.metrics.grossProfit).toBe(30);
+  });
+
   it('excludes cancelled, reverted and duplicate ecommerce sales and preserves missing-cost quality', () => {
     const result = buildDiagnosticResult({
       diagnosticType: DIAGNOSTIC_TYPES.FINANCIAL,
