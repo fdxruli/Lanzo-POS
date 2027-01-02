@@ -9,7 +9,8 @@ export const SUPPLIER_IMPORT_LIMITS = Object.freeze({
   maxExpandedBytes: 40 * 1024 * 1024,
   maxZipEntries: 300,
   maxFieldLength: 2_000,
-  batchSize: 200,
+  // Shorter write transactions materially reduce query delay at 20k rows / CPU 6x.
+  batchSize: 100,
   previewRows: 12
 });
 

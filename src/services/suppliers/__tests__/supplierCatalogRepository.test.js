@@ -301,6 +301,95 @@ describe('supplier catalog repository', () => {
     expect(await db.table('supplier_price_offers').count()).toBe(2);
   });
 
+  it('rechecks staged offer evidence readonly and keeps atomic activation off the offer store', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor consulta concurrente');
+    const { started, prepared } = await prepare({ supplierId: supplier.id, fileHash: 'readonly-publication-audit', rows: [
+      offer(2, '000891', 'Producto concurrente uno', '10'),
+      offer(3, '000892', 'Producto concurrente dos', '20')
+    ] });
+    const transactions = [];
+    const transaction = db.transaction.bind(db);
+    const spy = vi.spyOn(db, 'transaction').mockImplementation((mode, scopes, ...rest) => {
+      transactions.push({ mode, stores: scopes.map((scope) => typeof scope === 'string' ? scope : scope.name) });
+      return transaction(mode, scopes, ...rest);
+    });
+    try {
+      await publishSupplierList(handle, { listId: prepared.list.id, jobId: started.job.id,
+        leaseOwner: started.leaseOwner, confirmation: true,
+        confirmationEvidenceDigest: prepared.review.evidenceDigest });
+    } finally { spy.mockRestore(); }
+
+    expect(transactions).toContainEqual({ mode: 'r', stores: expect.arrayContaining([
+      'supplier_price_lists', 'supplier_import_jobs', 'supplier_price_offers', 'suppliers'
+    ]) });
+    const atomicActivation = transactions.find((entry) => entry.mode === 'rw'
+      && entry.stores.includes('supplier_price_lists') && entry.stores.includes('supplier_import_jobs')
+      && entry.stores.includes('suppliers'));
+    expect(atomicActivation).toBeDefined();
+    expect(atomicActivation.stores).not.toContain('supplier_price_offers');
+    expect(await db.table('supplier_price_lists').get(prepared.list.id)).toMatchObject({ status: 'published' });
+  });
+
+  it('validates completed staging readonly and commits its READY review without locking offers for writing', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor staging concurrente');
+    const started = await startSupplierImport(handle, { supplierId: supplier.id, analysis: analysis('readonly-staging-audit'),
+      mapping, headerRow: 1, sheetName: 'CSV', currency: 'MXN', validFrom: '2026-12-21',
+      validTo: '2026-12-26', validityConfirmed: true });
+    await stageSupplierImportBatch(handle, { jobId: started.job.id, leaseOwner: started.leaseOwner,
+      offset: 0, nextOffset: 3, totalRows: 3,
+      rows: [offer(2, '000893', 'Producto staging uno', '10'), offer(3, '000894', 'Producto staging dos', '20')],
+      summary: { total: 2, valid: 2, incomplete: 0, invalid: 0, ignored: 0, duplicateRows: 0, conflictCodes: 0 },
+      conflictBarcodes: [] });
+    const transactions = [];
+    const transaction = db.transaction.bind(db);
+    const spy = vi.spyOn(db, 'transaction').mockImplementation((mode, scopes, ...rest) => {
+      transactions.push({ mode, stores: scopes.map((scope) => typeof scope === 'string' ? scope : scope.name) });
+      return transaction(mode, scopes, ...rest);
+    });
+    let ready;
+    try {
+      ready = await finishSupplierImportStaging(handle, { jobId: started.job.id, leaseOwner: started.leaseOwner });
+    } finally { spy.mockRestore(); }
+
+    expect(transactions).toContainEqual({ mode: 'r', stores: expect.arrayContaining([
+      'supplier_price_lists', 'supplier_import_jobs', 'supplier_price_offers', 'suppliers'
+    ]) });
+    const readyCommit = transactions.find((entry) => entry.mode === 'rw'
+      && entry.stores.includes('supplier_price_lists') && entry.stores.includes('supplier_import_jobs')
+      && entry.stores.includes('suppliers'));
+    expect(readyCommit).toBeDefined();
+    expect(readyCommit.stores).not.toContain('supplier_price_offers');
+    expect(ready).toMatchObject({ job: { status: 'ready' }, list: { status: 'staging' } });
+  });
+
+  it('keeps publication review inspection readonly and renews only the metadata lease', async () => {
+    const supplier = await createSupplier(handle, 'Proveedor revisión concurrente');
+    const { prepared } = await prepare({ supplierId: supplier.id, fileHash: 'readonly-review-audit', rows: [
+      offer(2, '000895', 'Producto review uno', '10'),
+      offer(3, '000896', 'Producto review dos', '20')
+    ] });
+    const transactions = [];
+    const transaction = db.transaction.bind(db);
+    const spy = vi.spyOn(db, 'transaction').mockImplementation((mode, scopes, ...rest) => {
+      transactions.push({ mode, stores: scopes.map((scope) => typeof scope === 'string' ? scope : scope.name) });
+      return transaction(mode, scopes, ...rest);
+    });
+    let review;
+    try {
+      review = await getSupplierPublicationReview(handle, prepared.list.id);
+    } finally { spy.mockRestore(); }
+
+    expect(review.evidenceDigest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(transactions).toContainEqual({ mode: 'r', stores: expect.arrayContaining([
+      'supplier_price_lists', 'supplier_import_jobs', 'supplier_price_offers', 'suppliers'
+    ]) });
+    const leaseRenewal = transactions.find((entry) => entry.mode === 'rw'
+      && entry.stores.includes('supplier_price_lists') && entry.stores.includes('supplier_import_jobs')
+      && entry.stores.includes('suppliers'));
+    expect(leaseRenewal).toBeDefined();
+    expect(leaseRenewal.stores).not.toContain('supplier_price_offers');
+  });
+
   it('rejects publication when a ready offer was deleted and preserves the prior publication', async () => {
     const supplier = await createSupplier(handle, 'Proveedor evidencia');
     const current = await prepare({ supplierId: supplier.id, fileHash: 'integrity-current',

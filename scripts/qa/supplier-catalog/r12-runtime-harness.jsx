@@ -1,4 +1,5 @@
 import { db } from '../../../src/services/db/dexie.js';
+import { Profiler } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../../src/index.css';
 import { actorRuntimeController } from '../../../src/services/auth/actorRuntimeController.js';
@@ -19,7 +20,7 @@ import {
 } from '../../../src/services/suppliers/supplierCatalogPolicy.js';
 import { useAppStore } from '../../../src/store/useAppStore.js';
 import { addBusinessCalendarDays, getBusinessDateKey } from '../../../src/utils/businessTime.js';
-import { compareSupplierBarcodeOffers } from '../../../src/services/suppliers/supplierOfferComparison.js';
+import { assessSupplierOffer, compareSupplierBarcodeOffers } from '../../../src/services/suppliers/supplierOfferComparison.js';
 
 // The read-only experiment is restricted to the QA entry and synthetic fixtures.
 const readPilot = import.meta.env.VITE_QA_SUPPLIER_READER === '1' && location.pathname.endsWith('r12-runtime-harness.html')
@@ -84,8 +85,19 @@ if (location.pathname.endsWith('r12-runtime-harness.html')) {
   const moduleLoadCompletedAt = performance.now();
   const moduleAssetUrls = Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
     .map((link) => link.href).filter((href) => !preexistingLinks.has(href));
-  const render = () => root.render(<SupplierCatalogPage moduleLoadStartedAt={moduleLoadStartedAt}
-    moduleLoadCompletedAt={moduleLoadCompletedAt} moduleAssetUrls={moduleAssetUrls} />);
+  const profileRender = (id, phase, actualDuration, baseDuration, startTime, commitTime) => {
+    window.__supplierR1ProfilerSamples ||= [];
+    window.__supplierR1ProfilerSamples.push({ id, phase, actualDuration, baseDuration, startTime, commitTime });
+    if (window.__supplierR1Interaction?.active
+      && document.querySelector('.supplier-comparison, .supplier-name-results')) {
+      window.__supplierR1Interaction.resultCommitAt = commitTime;
+      window.__supplierR1Interaction.reactActualDurationMs = actualDuration;
+    }
+  };
+  const render = () => root.render(<Profiler id="supplier-catalog" onRender={profileRender}>
+    <SupplierCatalogPage moduleLoadStartedAt={moduleLoadStartedAt}
+      moduleLoadCompletedAt={moduleLoadCompletedAt} moduleAssetUrls={moduleAssetUrls} />
+  </Profiler>);
   render();
 }
 
@@ -266,25 +278,39 @@ window.__supplierR12QA = Object.freeze({
   benchmarkPr2Queries: async () => {
     const handle = captureSupplierCatalogHandle();
     const barcode = '0000000000001';
-    const exactStart = performance.now();
-    const exact = await querySupplierOffersByBarcode(handle, barcode, { pageSize: 100 });
-    const exactMs = performance.now() - exactStart;
-    const compareStart = performance.now();
-    const comparison = compareSupplierBarcodeOffers({ rows: exact.rows, barcode, today: getBusinessDateKey(new Date(), timeZone),
-      timeZone, complete: !exact.hasNextPage });
-    const comparisonMs = performance.now() - compareStart;
-    const nameStart = performance.now();
-    const namePage = await searchSupplierOffersByName(handle, 'producto semanal', { pageSize: 30 });
-    const nameFirstMs = performance.now() - nameStart;
-    const nextStart = performance.now();
-    const nameNext = namePage.hasNextPage ? await searchSupplierOffersByName(handle, 'producto semanal',
-      { pageSize: 30, page: 1, after: namePage.nextCursor }) : null;
-    const nameNextMs = performance.now() - nextStart;
-    handle.assertCurrent();
-    return { exactMs, comparisonMs, nameFirstMs, nameNextMs, exactCount: exact.rows.length,
-      currentCount: comparison.groups[0]?.currentCount || 0, bestSupplier: comparison.groups[0]?.bestOffers[0]?.supplier?.name || null,
-      nameFirstCount: namePage.rows.length, nameHasNextPage: namePage.hasNextPage,
-      nameNextCount: nameNext?.rows.length || 0 };
+    const previousPhase = window.__supplierR1Phase;
+    try {
+      window.__supplierR1Phase = 'repository-exact-barcode';
+      const exactStart = performance.now();
+      const exact = await querySupplierOffersByBarcode(handle, barcode, { pageSize: 100 });
+      const exactMs = performance.now() - exactStart;
+      window.__supplierR1Phase = 'comparison-processing';
+      const compareStart = performance.now();
+      const comparison = compareSupplierBarcodeOffers({ rows: exact.rows, barcode, today: getBusinessDateKey(new Date(), timeZone),
+        timeZone, complete: !exact.hasNextPage });
+      const comparisonMs = performance.now() - compareStart;
+      window.__supplierR1Phase = 'repository-description-first-page';
+      const nameStart = performance.now();
+      const namePage = await searchSupplierOffersByName(handle, 'producto semanal', { pageSize: 10 });
+      const nameFirstMs = performance.now() - nameStart;
+      window.__supplierR1Phase = 'offer-assessment-processing';
+      const assessmentStart = performance.now();
+      const assessedNameRows = namePage.rows.map((row) => ({ ...row,
+        assessment: assessSupplierOffer({ offer: row.offer, list: row.list, today: getBusinessDateKey(new Date(), timeZone), timeZone }) }));
+      const assessmentMs = performance.now() - assessmentStart;
+      window.__supplierR1Phase = 'repository-description-continuation';
+      const nextStart = performance.now();
+      const nameNext = namePage.hasNextPage ? await searchSupplierOffersByName(handle, 'producto semanal',
+        { pageSize: 10, page: 1, after: namePage.nextCursor }) : null;
+      const nameNextMs = performance.now() - nextStart;
+      handle.assertCurrent();
+      return { exactMs, comparisonMs, nameFirstMs, assessmentMs, nameNextMs, exactCount: exact.rows.length,
+        currentCount: comparison.groups[0]?.currentCount || 0, bestSupplier: comparison.groups[0]?.bestOffers[0]?.supplier?.name || null,
+        nameFirstCount: namePage.rows.length, assessedNameCount: assessedNameRows.length, nameHasNextPage: namePage.hasNextPage,
+        nameNextCount: nameNext?.rows.length || 0 };
+    } finally {
+      window.__supplierR1Phase = previousPhase || 'idle';
+    }
   },
   writePr2StagingRows: async (rowCount) => {
     if (!Number.isInteger(rowCount) || rowCount < 1 || rowCount > 20_000) throw Error('PR2_UPDATE_SIZE_INVALID');

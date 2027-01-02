@@ -107,6 +107,19 @@ describe('SupplierOfferExplorer', () => {
     expect(screen.getByText(/17\.84.*19\.00/u)).toBeInTheDocument();
   });
 
+  it('mounts offer source details only after the user opens the disclosure', async () => {
+    fx.barcodeQuery.mockResolvedValue({ rows: [row('one', '19.00')], hasNextPage: false, nextCursor: null });
+    render(<SupplierOfferExplorer {...props()} />);
+    await search('0001234567890');
+
+    const details = document.querySelector('.supplier-offer-card__details');
+    expect(details?.querySelector('dl')).not.toBeInTheDocument();
+    expect(details?.querySelector('button')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Archivo y datos de origen'));
+    expect(await screen.findByText('Archivo', { selector: 'dt' })).toBeInTheDocument();
+  });
+
   it('does not choose a winner when offers disagree on presentation or currency', async () => {
     fx.barcodeQuery.mockResolvedValue({ rows: [
       row('mxn', '19.00'),
@@ -167,8 +180,9 @@ describe('SupplierOfferExplorer', () => {
     fx.barcodeQuery.mockResolvedValue({ rows: [row('one', '19.00'), row('two', '20.00')], hasNextPage: false, nextCursor: null });
     render(<SupplierOfferExplorer {...props()} />);
     await search('medicamento');
-    expect(fx.nameQuery).toHaveBeenCalledWith(expect.anything(), 'medicamento', expect.objectContaining({ pageSize: 30 }));
-    fireEvent.click(screen.getByRole('button', { name: /Comparar todas las ofertas de 0001234567890/i }));
+    expect(fx.nameQuery).toHaveBeenCalledWith(expect.anything(), 'medicamento', expect.objectContaining({ pageSize: 10 }));
+    fireEvent.click(screen.getByText('Archivo y datos de origen'));
+    fireEvent.click(await screen.findByRole('button', { name: /Comparar todas las ofertas de 0001234567890/i }));
     await waitFor(() => expect(screen.getByText('Mejor precio vigente acreditado')).toBeInTheDocument());
     expect(fx.barcodeQuery).toHaveBeenCalledWith(expect.anything(), '0001234567890', expect.anything());
   });
@@ -184,6 +198,51 @@ describe('SupplierOfferExplorer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
     expect(screen.getByText('Ofertas 31–60 de 80')).toBeInTheDocument();
     expect(document.querySelectorAll('.supplier-offer-card')).toHaveLength(30);
+  });
+
+  it('paginates exact offers across presentation and currency groups without losing the tail', async () => {
+    const rows = [
+      ...Array.from({ length: 20 }, (_, index) => row(`pack20-${index}`, '19.00', { presentation: 'Caja con 20 tabletas' })),
+      ...Array.from({ length: 20 }, (_, index) => row(`pack10-${index}`, '15.00', { presentation: 'Caja con 10 tabletas', currency: 'USD' }))
+    ].map((entry, index) => ({ ...entry, offer: { ...entry.offer, id: `offer-${index}` } }));
+    fx.barcodeQuery.mockResolvedValue({ rows, hasNextPage: false, nextCursor: null });
+    render(<SupplierOfferExplorer {...props()} />);
+    await search('0001234567890');
+
+    expect(screen.getByText('Ofertas 1–30 de 40')).toBeInTheDocument();
+    expect(document.querySelectorAll('.supplier-offer-card')).toHaveLength(30);
+    const firstPageSuppliers = [...document.querySelectorAll('.supplier-offer-card__identity > strong')].map((item) => item.textContent);
+    expect(firstPageSuppliers).toContain('Distribuidor pack20-19');
+    expect(firstPageSuppliers).toContain('Distribuidor pack10-9');
+    expect(firstPageSuppliers).not.toContain('Distribuidor pack10-10');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+    expect(screen.getByText('Ofertas 31–40 de 40')).toBeInTheDocument();
+    expect(document.querySelectorAll('.supplier-offer-card')).toHaveLength(10);
+    const secondPageSuppliers = [...document.querySelectorAll('.supplier-offer-card__identity > strong')].map((item) => item.textContent);
+    expect(secondPageSuppliers).toContain('Distribuidor pack10-10');
+    expect(secondPageSuppliers).toContain('Distribuidor pack10-19');
+  });
+
+  it('renders description search in bounded pages and continues from its cursor', async () => {
+    const firstRows = Array.from({ length: 10 }, (_, index) => row(`first-${index}`, '19.00'))
+      .map((entry, index) => ({ ...entry, offer: { ...entry.offer, id: `first-offer-${index}` } }));
+    const nextRows = Array.from({ length: 10 }, (_, index) => row(`next-${index}`, '20.00'))
+      .map((entry, index) => ({ ...entry, offer: { ...entry.offer, id: `next-offer-${index}` } }));
+    const nextCursor = { key: 'medicamento', id: 'cursor-next' };
+    fx.nameQuery.mockResolvedValueOnce({ rows: firstRows, hasNextPage: true, nextCursor })
+      .mockResolvedValueOnce({ rows: nextRows, hasNextPage: false, nextCursor: null });
+    render(<SupplierOfferExplorer {...props()} />);
+    await search('medicamento');
+
+    expect(document.querySelectorAll('.supplier-name-result')).toHaveLength(10);
+    expect(screen.getByText('Página 1 · hay más')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+    await waitFor(() => expect(screen.getByText('Página 2')).toBeInTheDocument());
+    expect(document.querySelectorAll('.supplier-name-result')).toHaveLength(10);
+    expect(document.querySelector('.supplier-name-result')?.textContent).toContain('Distribuidor next-0');
+    expect(fx.nameQuery).toHaveBeenLastCalledWith(expect.anything(), 'medicamento',
+      expect.objectContaining({ page: 1, pageSize: 10, after: nextCursor }));
   });
 
   it('discards a late search response and clears visible data on an authority change', async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Clock3, Search, Star, WifiOff, X } from 'lucide-react';
 import {
   getSupplierHistoricalBarcodeOffers,
@@ -11,11 +11,13 @@ import { assessSupplierOffer, compareSupplierBarcodeOffers, compareSupplierOffer
 import { getSupplierListValidityStatus } from '../../services/suppliers/supplierImportRules';
 import './SupplierOfferExplorer.css';
 
-const PAGE_SIZE = 30;
+const NAME_PAGE_SIZE = 10;
+const COMPARISON_PAGE_SIZE = 30;
 const EXACT_PAGE_SIZE = 100;
 const EXACT_COMPARISON_LIMIT = 500;
 const LOCAL_STATE_VERSION = 2;
 const EMPTY_ROWS = Object.freeze([]);
+const currencyFormatters = new Map();
 const VALIDITY_LABELS = Object.freeze({
   current: 'Vigente', future: 'Futura', expired: 'Vencida',
   unconfirmed: 'Vigencia no confirmada', incomplete: 'Incompleta', archived: 'Archivada'
@@ -46,7 +48,12 @@ const money = (value, currency) => {
   try {
     const amount = Number(value);
     if (!Number.isFinite(amount)) return `${value} ${currency || ''}`.trim();
-    return new Intl.NumberFormat('es-MX', { style: 'currency', currency, maximumFractionDigits: 2 }).format(amount);
+    let formatter = currencyFormatters.get(currency);
+    if (!formatter) {
+      formatter = new Intl.NumberFormat('es-MX', { style: 'currency', currency, maximumFractionDigits: 2 });
+      currencyFormatters.set(currency, formatter);
+    }
+    return formatter.format(amount);
   } catch {
     return `${value} ${currency || ''}`.trim();
   }
@@ -68,6 +75,64 @@ const dateDistance = (from, to) => {
   return Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000);
 };
 
+const SupplierOfferSearchInput = memo(forwardRef(function SupplierOfferSearchInput({ loading, onInputStart, onSearch }, ref) {
+  const [term, setTerm] = useState('');
+  const debounceTimer = useRef(null);
+  const isEditing = useRef(false);
+
+  useEffect(() => () => clearTimeout(debounceTimer.current), []);
+
+  const submitValue = useCallback((value) => {
+    const nextValue = String(value || '');
+    clearTimeout(debounceTimer.current);
+    isEditing.current = false;
+    setTerm(nextValue);
+    onInputStart();
+    onSearch(nextValue);
+  }, [onInputStart, onSearch]);
+
+  useImperativeHandle(ref, () => ({ submitValue }), [submitValue]);
+
+  const handleChange = (value) => {
+    setTerm(value);
+    if (!isEditing.current) {
+      isEditing.current = true;
+      onInputStart();
+    }
+    clearTimeout(debounceTimer.current);
+    if (!value.trim()) {
+      isEditing.current = false;
+      onSearch('');
+      return;
+    }
+    debounceTimer.current = window.setTimeout(() => {
+      isEditing.current = false;
+      onSearch(value);
+    }, 180);
+  };
+
+  return <form className="supplier-offer-search" role="search" onSubmit={(event) => {
+    event.preventDefault();
+    clearTimeout(debounceTimer.current);
+    isEditing.current = false;
+    onSearch(term);
+  }}>
+    <label htmlFor="supplier-offer-query">Código de barras o descripción</label>
+    <div className="supplier-offer-search__field">
+      <Search size={21} aria-hidden="true" />
+      <input id="supplier-offer-query" value={term} onChange={(event) => handleChange(event.target.value)}
+        placeholder="Escanea o escribe un producto" autoComplete="off" autoCapitalize="off" spellCheck="false"
+        inputMode={/^\d*$/.test(term) ? 'numeric' : 'search'} aria-describedby="supplier-offer-search-hint" />
+      {term && <button type="button" className="supplier-offer-search__clear" aria-label="Limpiar búsqueda"
+        onClick={() => submitValue('')}><X size={18} /></button>}
+      <button type="submit" className="supplier-offer-search__submit" disabled={loading || !term.trim()}>
+        {loading ? 'Buscando…' : 'Buscar'}
+      </button>
+    </div>
+    <small id="supplier-offer-search-hint">Código exacto o inicio de la descripción. Un lector que escribe y confirma con Enter funciona en este campo.</small>
+  </form>;
+}));
+
 const getExpiryNotices = (lists, today, timeZone) => {
   if (!today) return [];
   return lists.flatMap((list) => {
@@ -85,7 +150,7 @@ const getExpiryNotices = (lists, today, timeZone) => {
   });
 };
 
-function OfferDetails({ row, today, timeZone, accessKey, recommended = false, onCompare }) {
+const OfferDetails = memo(function OfferDetails({ row, today, timeZone, accessKey, recommended = false, onCompare }) {
   const [historyState, setHistoryState] = useState({ status: 'idle', lists: [] });
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { offer, list, supplier } = row;
@@ -134,42 +199,44 @@ function OfferDetails({ row, today, timeZone, accessKey, recommended = false, on
       if (open) void loadHistory();
     }}>
       <summary>Archivo y datos de origen</summary>
-      <dl>
-        <div><dt>Archivo</dt><dd>{safeFilename(list?.filename)}</dd></div>
-        <div><dt>Versión</dt><dd>{list?.version ?? '—'}</dd></div>
-        <div><dt>Moneda</dt><dd>{offer?.currency || list?.currency || 'Sin confirmar'}</dd></div>
-        <div><dt>Precio de lista</dt><dd>{money(offer?.listPrice?.amount, offer?.currency)}</dd></div>
-        <div><dt>Precio final</dt><dd>{money(offer?.finalPrice?.amount, offer?.currency)}</dd></div>
-        <div><dt>Promoción</dt><dd>{offer?.promotion || offer?.promotionPeriod || 'Sin promoción acreditada'}</dd></div>
-        {(offer?.promotion || offer?.promotionPeriod) && <div><dt>Vigencia de promoción</dt>
-          <dd>{promotionLabel(offer, today)} · {offer.promotionValidFrom || '—'} a {offer.promotionValidTo || '—'}</dd></div>}
-        <div><dt>Vigencia de lista</dt><dd>{list?.validFrom || '—'} a {list?.validTo || '—'} · {list?.businessTimeZone || timeZone || 'zona sin confirmar'}</dd></div>
-      </dl>
-      {offer?.barcodeState !== 'valid' && <p className="supplier-offer-card__warning">Código ausente o sin verificar. Esta oferta no participa en la comparación.</p>}
-      {offer?.barcodeState === 'valid' && onCompare && <button type="button" className="supplier-offer-link" onClick={() => onCompare(offer.barcode)}>
-        Comparar todas las ofertas de {offer.barcode} <ArrowRight size={16} aria-hidden="true" />
-      </button>}
-      {detailsOpen && offer?.barcodeState === 'valid' && list?.status === 'published' && <section className="supplier-offer-history" aria-label="Variación histórica local">
-        <strong>Variación histórica local</strong>
-        {visibleHistoryState.status === 'loading' && <p>Consultando versiones archivadas…</p>}
-        {visibleHistoryState.status === 'error' && <p>No se pudo consultar el historial local. Vuelve a abrir los detalles para reintentar.</p>}
-        {visibleHistoryState.status === 'ready' && history.state === 'comparable' && <p>
-          Desde el precio final publicado en la versión {history.comparison.list.version ?? '—'}:
-          {' '}{money(history.comparison.previousAmount, history.comparison.currency)} a{' '}
-          {money(history.comparison.currentAmount, history.comparison.currency)}
-          {' '}({new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1, signDisplay: 'always' }).format(Number(history.comparison.change))}{' '}{history.comparison.currency}
-          {history.comparison.changePercent !== null ? `, ${history.comparison.changePercent}%` : ''}).
-          <small>Versión histórica archivada; no es una oferta vigente.</small>
-        </p>}
-        {visibleHistoryState.status === 'ready' && history.state !== 'comparable' && <p>
-          {history.state === 'no-history'
-            ? 'No hay versiones archivadas para este proveedor y código.'
-            : 'No hay una versión archivada con la misma presentación, moneda e identidad acreditada.'}
-        </p>}
-      </section>}
+      {detailsOpen && <>
+        <dl>
+          <div><dt>Archivo</dt><dd>{safeFilename(list?.filename)}</dd></div>
+          <div><dt>Versión</dt><dd>{list?.version ?? '—'}</dd></div>
+          <div><dt>Moneda</dt><dd>{offer?.currency || list?.currency || 'Sin confirmar'}</dd></div>
+          <div><dt>Precio de lista</dt><dd>{money(offer?.listPrice?.amount, offer?.currency)}</dd></div>
+          <div><dt>Precio final</dt><dd>{money(offer?.finalPrice?.amount, offer?.currency)}</dd></div>
+          <div><dt>Promoción</dt><dd>{offer?.promotion || offer?.promotionPeriod || 'Sin promoción acreditada'}</dd></div>
+          {(offer?.promotion || offer?.promotionPeriod) && <div><dt>Vigencia de promoción</dt>
+            <dd>{promotionLabel(offer, today)} · {offer.promotionValidFrom || '—'} a {offer.promotionValidTo || '—'}</dd></div>}
+          <div><dt>Vigencia de lista</dt><dd>{list?.validFrom || '—'} a {list?.validTo || '—'} · {list?.businessTimeZone || timeZone || 'zona sin confirmar'}</dd></div>
+        </dl>
+        {offer?.barcodeState !== 'valid' && <p className="supplier-offer-card__warning">Código ausente o sin verificar. Esta oferta no participa en la comparación.</p>}
+        {offer?.barcodeState === 'valid' && onCompare && <button type="button" className="supplier-offer-link" onClick={() => onCompare(offer.barcode)}>
+          Comparar todas las ofertas de {offer.barcode} <ArrowRight size={16} aria-hidden="true" />
+        </button>}
+        {offer?.barcodeState === 'valid' && list?.status === 'published' && <section className="supplier-offer-history" aria-label="Variación histórica local">
+          <strong>Variación histórica local</strong>
+          {visibleHistoryState.status === 'loading' && <p>Consultando versiones archivadas…</p>}
+          {visibleHistoryState.status === 'error' && <p>No se pudo consultar el historial local. Vuelve a abrir los detalles para reintentar.</p>}
+          {visibleHistoryState.status === 'ready' && history.state === 'comparable' && <p>
+            Desde el precio final publicado en la versión {history.comparison.list.version ?? '—'}:
+            {' '}{money(history.comparison.previousAmount, history.comparison.currency)} a{' '}
+            {money(history.comparison.currentAmount, history.comparison.currency)}
+            {' '}({new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1, signDisplay: 'always' }).format(Number(history.comparison.change))}{' '}{history.comparison.currency}
+            {history.comparison.changePercent !== null ? `, ${history.comparison.changePercent}%` : ''}).
+            <small>Versión histórica archivada; no es una oferta vigente.</small>
+          </p>}
+          {visibleHistoryState.status === 'ready' && history.state !== 'comparable' && <p>
+            {history.state === 'no-history'
+              ? 'No hay versiones archivadas para este proveedor y código.'
+              : 'No hay una versión archivada con la misma presentación, moneda e identidad acreditada.'}
+          </p>}
+        </section>}
+      </>}
     </details>
   </article>;
-}
+});
 
 function ExpiryNoticePanel({ lists, today, timeZone, localState, onAcknowledge }) {
   const notices = useMemo(() => getExpiryNotices(lists, today, timeZone), [lists, today, timeZone]);
@@ -207,7 +274,6 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
   const storageKey = scopedStorageKey(access);
   const [localState, setLocalState] = useState(() => readLocalState(storageKey));
   const [stateAccessKey, setStateAccessKey] = useState(accessKey);
-  const [term, setTerm] = useState('');
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [searchError, setSearchError] = useState('');
@@ -217,7 +283,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
   const [detailPage, setDetailPage] = useState(0);
   const [isOnline, setIsOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const requestGeneration = useRef(0);
-  const debounceTimer = useRef(null);
+  const searchInputRef = useRef(null);
   const currentAccessKey = useRef(accessKey);
   const resultRef = useRef(result);
   currentAccessKey.current = accessKey;
@@ -261,7 +327,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
       const handle = captureSupplierCatalogHandle();
       const lookup = async (cursor, nextPage) => barcodeMode
         ? querySupplierOffersByBarcode(handle, query, { after: cursor, page: nextPage, pageSize: EXACT_PAGE_SIZE })
-        : searchSupplierOffersByName(handle, query, { after: cursor, page: nextPage, pageSize: PAGE_SIZE });
+        : searchSupplierOffersByName(handle, query, { after: cursor, page: nextPage, pageSize: NAME_PAGE_SIZE });
       let first;
       if (appendExact && resultRef.current?.kind === 'barcode') {
         first = await lookup(after, page);
@@ -305,9 +371,16 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
     }
   }, [accessKey, updateLocalState]);
 
+  const handleSearchInputStart = useCallback(() => {
+    requestGeneration.current += 1;
+    setResult(null);
+    setLoading(false);
+    setSearchError('');
+    setDetailPage(0);
+  }, []);
+
   useEffect(() => {
     requestGeneration.current += 1;
-    setTerm('');
     setResult(null);
     setLoading(false);
     setSearchError('');
@@ -318,18 +391,6 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
     setStateAccessKey(accessKey);
     setLocalState(readLocalState(storageKey));
   }, [accessKey, storageKey]);
-
-  useEffect(() => {
-    clearTimeout(debounceTimer.current);
-    if (!term.trim()) {
-      requestGeneration.current += 1;
-      setResult(null);
-      setLoading(false);
-      return undefined;
-    }
-    debounceTimer.current = window.setTimeout(() => { void executeSearch(term); }, 180);
-    return () => clearTimeout(debounceTimer.current);
-  }, [term, executeSearch]);
 
   useEffect(() => {
     const handle = (() => { try { return captureSupplierCatalogHandle(); } catch { return null; } })();
@@ -381,7 +442,6 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
 
   const stateMatchesAuthority = stateAccessKey === accessKey;
   const visibleResult = stateMatchesAuthority && result?.accessKey === accessKey ? result : null;
-  const visibleTerm = stateMatchesAuthority ? term : '';
   const visibleLoading = stateMatchesAuthority && loading;
   const visibleSearchError = stateMatchesAuthority ? searchError : '';
   const allRows = visibleResult?.rows || EMPTY_ROWS;
@@ -403,27 +463,8 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
       .sort((left, right) => String(left.name).localeCompare(String(right.name), 'es-MX'));
   }, [suppliers, allRows]);
 
-  const startImmediateSearch = () => {
-    clearTimeout(debounceTimer.current);
-    void executeSearch(term);
-  };
-  const changeTerm = (value) => {
-    requestGeneration.current += 1;
-    setTerm(value);
-    setResult(null);
-    setSearchError('');
-    setDetailPage(0);
-  };
-  const searchFavorite = (favorite) => {
-    changeTerm(favorite.barcode);
-    clearTimeout(debounceTimer.current);
-    void executeSearch(favorite.barcode);
-  };
-  const compareBarcode = (barcode) => {
-    changeTerm(barcode);
-    clearTimeout(debounceTimer.current);
-    void executeSearch(barcode);
-  };
+  const searchFavorite = (favorite) => searchInputRef.current?.submitValue(favorite.barcode);
+  const compareBarcode = useCallback((barcode) => searchInputRef.current?.submitValue(barcode), []);
   const toggleFavorite = (row) => {
     if (row.offer?.barcodeState !== 'valid' || !/^\d+$/.test(row.offer?.barcode || '')) return;
     const barcode = row.offer.barcode;
@@ -443,8 +484,25 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
     void executeSearch(result.query, { after, page: nextPage });
   };
 
-  const visibleDetails = filteredRows.slice(detailPage * PAGE_SIZE, (detailPage + 1) * PAGE_SIZE);
-  const detailPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const visibleDetails = filteredRows.slice(detailPage * NAME_PAGE_SIZE, (detailPage + 1) * NAME_PAGE_SIZE);
+  const detailPages = Math.max(1, Math.ceil(filteredRows.length / COMPARISON_PAGE_SIZE));
+  const comparisonPage = useMemo(() => {
+    if (!comparison) return { groups: [], separate: [] };
+    const pageStart = detailPage * COMPARISON_PAGE_SIZE;
+    const pageEnd = pageStart + COMPARISON_PAGE_SIZE;
+    let offset = 0;
+    const groups = comparison.groups.map((group) => {
+      const groupStart = offset;
+      offset += group.offers.length;
+      const start = Math.max(0, pageStart - groupStart);
+      const end = Math.min(group.offers.length, Math.max(0, pageEnd - groupStart));
+      return { ...group, pageOffers: group.offers.slice(start, end) };
+    });
+    const separateStart = offset;
+    const start = Math.max(0, pageStart - separateStart);
+    const end = Math.min(comparison.separate.length, Math.max(0, pageEnd - separateStart));
+    return { groups, separate: comparison.separate.slice(start, end) };
+  }, [comparison, detailPage]);
   const resultSupplierNames = new Map(allRows.map((row) => [row.list?.supplierId, row.supplier?.name || row.list?.supplierName]));
 
   return <section className="supplier-offer-explorer" aria-labelledby="supplier-explorer-title">
@@ -453,25 +511,15 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
         <p>Busca por código o descripción. Los precios y las listas se consultan localmente.</p></div>
       {!isOnline && <span className="supplier-offer-explorer__offline"><WifiOff size={16} aria-hidden="true" /> Sin conexión · consulta local</span>}
     </div>
-    <form className="supplier-offer-search" role="search" onSubmit={(event) => { event.preventDefault(); startImmediateSearch(); }}>
-      <label htmlFor="supplier-offer-query">Código de barras o descripción</label>
-      <div className="supplier-offer-search__field">
-        <Search size={21} aria-hidden="true" />
-          <input id="supplier-offer-query" value={visibleTerm} onChange={(event) => changeTerm(event.target.value)}
-          placeholder="Escanea o escribe un producto" autoComplete="off" autoCapitalize="off" spellCheck="false"
-          inputMode={/^\d*$/.test(term) ? 'numeric' : 'search'} aria-describedby="supplier-offer-search-hint" />
-        {visibleTerm && <button type="button" className="supplier-offer-search__clear" aria-label="Limpiar búsqueda" onClick={() => changeTerm('')}><X size={18} /></button>}
-        <button type="submit" className="supplier-offer-search__submit" disabled={visibleLoading || !visibleTerm.trim()}>{visibleLoading ? 'Buscando…' : 'Buscar'}</button>
-      </div>
-      <small id="supplier-offer-search-hint">Código exacto o inicio de la descripción. Un lector que escribe y confirma con Enter funciona en este campo.</small>
-    </form>
+    <SupplierOfferSearchInput key={accessKey} ref={searchInputRef} loading={visibleLoading}
+      onInputStart={handleSearchInputStart} onSearch={executeSearch} />
 
     <div className="supplier-offer-shortcuts">
       {favorites.length > 0 && <div className="supplier-offer-shortcuts__group"><span><Star size={15} fill="currentColor" aria-hidden="true" /> Favoritos</span>
         {favorites.slice(0, 5).map((favorite) => <button key={favorite.barcode} type="button" onClick={() => searchFavorite(favorite)} title={favorite.label}>
           {favorite.label.slice(0, 24)} · {favorite.barcode}</button>)}</div>}
       {recent.length > 0 && <div className="supplier-offer-shortcuts__group"><span>Recientes</span>
-        {recent.slice(0, 4).map((item) => <button key={`${item.kind}:${item.value}`} type="button" onClick={() => { changeTerm(item.value); clearTimeout(debounceTimer.current); void executeSearch(item.value); }}>
+        {recent.slice(0, 4).map((item) => <button key={`${item.kind}:${item.value}`} type="button" onClick={() => searchInputRef.current?.submitValue(item.value)}>
           {item.value}</button>)}</div>}
     </div>
 
@@ -496,7 +544,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
     {!visibleLoading && visibleResult?.kind === 'barcode' && comparison && <div className="supplier-comparison" aria-label="Comparación de ofertas por código exacto">
       {hasFilters && <p className="supplier-comparison__scope">Filtro activo: la recomendación se limita a las ofertas que se muestran.</p>}
       {comparison.warnings.map((warning) => <p key={warning} className="supplier-offer-status supplier-offer-status--warning">{warning}</p>)}
-      {comparison.groups.map((group) => <section key={group.key} className="supplier-comparison__group">
+      {comparisonPage.groups.map((group) => <section key={group.key} className="supplier-comparison__group">
         <div className="supplier-comparison__heading"><div><h3>{group.presentation}</h3><span>{group.currency} · código {visibleResult.query}</span></div>
           <div className="supplier-comparison__actions">
             {group.offers[0]?.offer?.barcodeState === 'valid' && <button type="button" className="supplier-comparison__favorite"
@@ -510,13 +558,13 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
           </div>
         </div>
         {group.blockedReason && <p className="supplier-offer-status supplier-offer-status--warning">{group.blockedReason}</p>}
-        <div className="supplier-comparison__offers">{group.offers.slice(detailPage * PAGE_SIZE, (detailPage + 1) * PAGE_SIZE)
+        <div className="supplier-comparison__offers">{group.pageOffers
           .map((row) => <OfferDetails key={row.offer.id} row={row} today={today} timeZone={timeZone} accessKey={accessKey}
           recommended={group.bestOffers.some((best) => best.offer.id === row.offer.id)} />)}</div>
       </section>)}
       {comparison.separate.length > 0 && <section className="supplier-comparison__group">
         <h3>Ofertas sin comparación suficiente</h3>
-        <div className="supplier-comparison__offers">{comparison.separate.slice(detailPage * PAGE_SIZE, (detailPage + 1) * PAGE_SIZE)
+        <div className="supplier-comparison__offers">{comparisonPage.separate
           .map((row) => <OfferDetails key={row.offer.id} row={row} today={today} timeZone={timeZone} accessKey={accessKey} />)}</div>
       </section>}
       {visibleResult.hasMore && <div className="supplier-offer-more"><p>Hay más coincidencias exactas. No se recomienda un ganador hasta revisar todas.</p>
@@ -544,9 +592,9 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
       {visibleResult.hasMore && <p className="supplier-offer-status">La búsqueda por descripción se consulta por páginas; los códigos se comparan aparte para no mezclar productos por nombre.</p>}
     </div>}
 
-    {visibleResult?.kind === 'barcode' && filteredRows.length > PAGE_SIZE && <div className="supplier-offer-pager">
+    {visibleResult?.kind === 'barcode' && filteredRows.length > COMPARISON_PAGE_SIZE && <div className="supplier-offer-pager">
       <button type="button" className="btn btn-secondary" disabled={detailPage <= 0} onClick={() => setDetailPage((page) => Math.max(0, page - 1))}>Anterior</button>
-      <span>Ofertas {detailPage * PAGE_SIZE + 1}–{Math.min((detailPage + 1) * PAGE_SIZE, filteredRows.length)} de {filteredRows.length}</span>
+      <span>Ofertas {detailPage * COMPARISON_PAGE_SIZE + 1}–{Math.min((detailPage + 1) * COMPARISON_PAGE_SIZE, filteredRows.length)} de {filteredRows.length}</span>
       <button type="button" className="btn btn-secondary" disabled={detailPage + 1 >= detailPages} onClick={() => setDetailPage((page) => Math.min(detailPages - 1, page + 1))}>Siguiente</button>
     </div>}
 
