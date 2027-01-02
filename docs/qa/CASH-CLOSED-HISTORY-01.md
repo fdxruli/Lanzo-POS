@@ -23,4 +23,4 @@ RED observed for the D05 repository test on the base: only `entry`, `exit`, and 
 - `src/services/cash/cashMapper.test.js`
 - `src/services/cash/cashCloseReceipt.test.js`
 
-The first focused run passed 72 tests across the first three files. A later run includes the two receipt tests and the strengthened actor/station controls. Complete Pro UI end-to-end verification and full `test:ci` remain pending. No database migration or production write is part of this change.
+The final block-focused run passed 106 tests across four suites, including the receipt tests and strengthened actor/station controls. The consolidated branch passed 16 suites and 496 tests across the five blocks. ESLint passed on changed files. GitHub Chromium and comparison workflows are running on the Draft PR. Complete Pro UI end-to-end verification remains pending. No database migration or production write is part of this change.
