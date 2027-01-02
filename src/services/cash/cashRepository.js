@@ -2100,6 +2100,7 @@ export const cashRepository = {
         comments,
         expectedVersion,
         actorKey: mode.actor.actorKey,
+        closingActorName: mode.actor.responsibleName || null,
         cashStationId: null,
         localStationKey: station.localStationKey,
         actorContext,
@@ -2133,6 +2134,7 @@ export const cashRepository = {
           comments,
           metadata: {
             closed_by_actor_key: mode.actor.actorKey,
+            closed_by_actor_name: mode.actor.responsibleName || null,
             cash_station_id: isCanonicalCashStation(authoritativeCashStationId)
               ? authoritativeCashStationId
               : null,
@@ -2795,8 +2797,55 @@ export const cashRepository = {
       }
       movements.push(row);
     }
+    const projection = await cashLocalRepository.loadProjection(authorizedSession);
+    await check();
+    const verifiedMovements = new Map(movements.map((movement) => [String(movement.id), movement]));
+    const projectedMovements = [...verifiedMovements.values()];
+    const projectedIds = new Set(projectedMovements.map((movement) => String(movement.id)));
+    for (const projected of projection?.movements || []) {
+      if (!projected?.id || projected.deletedAt || projected.deleted_at) continue;
+      const idKey = String(projected.id);
+      if (projectedIds.has(idKey)) continue;
+      if (projected.sale) {
+        const sale = projected.sale;
+        const linkedSessionId = sale.cash_session_id || sale.cashSessionId || null;
+        if (String(linkedSessionId || '') !== String(id)) {
+          omittedCount += 1;
+          continue;
+        }
+        const saleActorEvidence = [sale?.actor_key, sale?.actorKey, sale?.cashOriginActorKey,
+          sale?.originActorKey, sale?.metadata?.cashOriginActorKey, sale?.metadata?.originActorKey]
+          .filter(hasCloudValue).map((value) => String(value).trim());
+        if (saleActorEvidence.length > 0 && (saleActorEvidence.some((value) => value !== saleActorEvidence[0])
+          || saleActorEvidence[0] !== mode.actor?.actorKey)) {
+          omittedCount += 1;
+          continue;
+        }
+        const saleStationEvidence = getStationIdentityEvidence(sale);
+        const saleStation = getUnambiguousStationIdentity(sale);
+        if (saleStationEvidence.length > 0 && (!saleStation || !areCashStationsEquivalent(saleStation, sessionStationId))) {
+          omittedCount += 1;
+          continue;
+        }
+        const amount = resolveHistoricalMovementAmount(projected);
+        if (amount.status !== 'available') {
+          omittedCount += 1;
+          continue;
+        }
+        projectedMovements.push(projected);
+        projectedIds.add(idKey);
+        continue;
+      }
+      const verified = verifiedMovements.get(idKey);
+      if (verified) {
+        projectedMovements.push(verified);
+        projectedIds.add(idKey);
+      } else {
+        omittedCount += 1;
+      }
+    }
     return {
-      movements,
+      movements: projectedMovements,
       historyCoverage: {
         complete: false,
         source: 'local_projection',

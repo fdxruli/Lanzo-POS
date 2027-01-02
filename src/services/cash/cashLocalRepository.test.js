@@ -687,6 +687,7 @@ describe('cashLocalRepository shared-terminal financial ownership', () => {
       cashSessionId: session.id,
       countedAmount: '100',
       nextShiftFund: '0',
+      closingActorName: 'Alicia QA',
       actorKey: 'admin:a',
       localStationKey: stationKey
     });
@@ -698,7 +699,7 @@ describe('cashLocalRepository shared-terminal financial ownership', () => {
       localStationKey: stationKey
     });
 
-    expect(firstClose.cashSession.closedByActorKey).toBe('admin:a');
+    expect(firstClose.cashSession).toMatchObject({ closedByActorKey: 'admin:a', closedByName: 'Alicia QA' });
     expect(retryClose).toMatchObject({ success: true, alreadyClosed: true, cashSession: { id: session.id, estado: 'cerrada' } });
   });
 

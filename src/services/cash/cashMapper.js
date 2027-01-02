@@ -180,6 +180,14 @@ export const cloudCashSessionToLocal = (session = {}, existing = null) => {
     reconciliationStatus: session.reconciliation_status || null,
     closureReasonCode: session.closure_reason_code || null,
     closedByAdminUserId: session.closed_by_admin_user_id || null,
+    closedByName: firstSafeLabel(
+      session.closed_by_actor_name,
+      session.closedByActorName,
+      session.close_detail?.metadata?.closed_by_actor_name,
+      session.closeDetail?.metadata?.closed_by_actor_name,
+      session.closedByName,
+      existing?.closedByName
+    ),
     metadata: session.metadata || existing?.metadata || {},
     updatedAt: session.updated_at || session.created_at || syncedAt,
     syncStatus: CASH_SYNC_STATUS.SYNCED,

@@ -570,7 +570,7 @@ export const cashLocalRepository = {
     });
   },
 
-  async closeCashSession({ cashSessionId, countedAmount, nextShiftFund, comments = '', expectedVersion = null, idempotencyKey = null, actorKey = null, cashStationId = null, localStationKey = null, actorContext = null }) {
+  async closeCashSession({ cashSessionId, countedAmount, nextShiftFund, comments = '', expectedVersion = null, idempotencyKey = null, actorKey = null, closingActorName = null, cashStationId = null, localStationKey = null, actorContext = null }) {
     await ensureOpen();
     const initialSession = await db.table(STORES.CAJAS).get(cashSessionId);
     if (initialSession && !isOpenSession(initialSession)) {
@@ -638,6 +638,9 @@ export const cashLocalRepository = {
         comentarios_auditoria: comments,
         estado: 'cerrada',
         closedByActorKey: actorKey,
+        ...(typeof closingActorName === 'string' && closingActorName.trim()
+          ? { closedByName: closingActorName.trim() }
+          : {}),
         closedByDeviceId: cashSession.deviceId || null,
         lastCloseIdempotencyKey: idempotencyKey || null,
         updatedAt: nowIso(),

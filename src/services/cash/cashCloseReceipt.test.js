@@ -37,6 +37,20 @@ const cloudSession = (overrides = {}) => ({
 });
 
 describe('buildCashCloseReceipt', () => {
+  it('shows the captured actor who closed the session', () => {
+    const receipt = buildCashCloseReceipt({ session: localSession({
+      closedByActorKey: 'admin:owner', closedByName: 'Owner QA'
+    }) });
+    expect(receipt.closingResponsible).toBe('Owner QA');
+  });
+
+  it('keeps legacy sessions without a closing-name snapshot unattributed', () => {
+    const receipt = buildCashCloseReceipt({ session: localSession({
+      closedByActorKey: 'admin:owner', responsable_apertura: 'Opening staff'
+    }) });
+    expect(receipt.closingResponsible).toBe('Responsable de cierre no disponible');
+  });
+
   it('builds a deterministic normal Local receipt from one closed session without mutating it', () => {
     const session = Object.freeze(localSession());
     const receipt = buildCashCloseReceipt({ session, source: 'history_local', businessTimezone: 'America/Merida' });
