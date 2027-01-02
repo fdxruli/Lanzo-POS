@@ -18,7 +18,9 @@ En `src/services/diagnostics/__tests__/diagnosticCalculations.test.js`:
 - Se prueban lotes archivados y lotes que representan variantes.
 - El control histórico de ventas mantiene COGS `$90` y utilidad `$30`.
 
-Validación focal en Node 24: 2 archivos y 43 pruebas aprobadas (`diagnosticCalculations` e `inventoryEntryService`). ESLint focal y `git diff --check` aprobaron. El build global fue iniciado y su resultado se registrará en el checkpoint del commit.
+Validación focal en Node 24: `diagnosticCalculations` e `inventoryEntryService`, 43 pruebas aprobadas; el caso adicional de compatibilidad `hasBatches` aprobó 12 pruebas en `diagnosticCalculations`. RED reprodujo `$118.75`. ESLint focal y `git diff --check` aprobaron.
+
+`npm run build` terminó correctamente en 6m41s y ejecutó los postbuild existentes. El build de esta sesión no recibió las variables sintéticas del workflow PWA. `dist/sw.js` contiene 48 URLs únicas, 3,940,844 bytes precacheados, 39 archivos JavaScript y un máximo JavaScript de 1,006,686 bytes. La prueba `adminPwaArchitecture` junto con `adminLazyRouteRecoveryArchitecture` tuvo 28 PASS, 1 SKIP y 1 FAIL: el test que espera chunks JavaScript y CSS separados de Supplier no los encontró en esta salida; el worker sí se emitió. Este bloque no tocó configuración ni presupuesto PWA. La cifra no se presenta como comparación BASE/candidata porque esta ejecución carece del perfil sintético requerido para esa comparación.
 
 ## Límites
 
