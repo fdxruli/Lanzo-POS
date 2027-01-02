@@ -1,7 +1,7 @@
 # SALES-CANCELLATION-EVIDENCE-01 R2 · Matriz previa a implementación
 
-Base de código auditada: `393e45c3f5f42fd1ea274a9af2ffb4a4780533d1`  
-Base de integración requerida: `68c7314224d666e3b8ca389f85fb1235448cb3e2`  
+Base de código auditada: `393e45c3f5f42fd1ea274a9af2ffb4a4780533d1`<br>
+Base de integración requerida: `68c7314224d666e3b8ca389f85fb1235448cb3e2`<br>
 Alcance: contratos de cancelación Free Local/Pro Cloud. S4.1/S4.2 y FIN01 permanecen fuera de alcance, salvo el harness de pruebas de #779.
 
 ## Invariantes
@@ -52,4 +52,8 @@ Estado tras el primer GREEN focal (aún no es aceptación integral):
 - RED conservada en commit `4773881b238b192b3e3a4bab6977ff437024c39a`: 8 fallos de evidencia observados antes de implementar (reembolso de Caja excluido, PAYMENT sin timestamp omitido, refund superior al pago inicial rechazado, cancelación duplicada sumada, snapshot pre-R1 rechazado, restitución legacy ignorada, cantidades `Symbol` lanzando y estado Cloud `applied` representado como no devuelto).
 - GREEN focal actual: seis suites, 145 pruebas; incluyen escritor real de cancelación y cobro de cliente en Dexie, reconstrucción tras lectura, servicio y `HistoricalSaleReceiptDialog` montado, flujo completo de abono inicial + pago posterior + devolución, y mapper Cloud.
 - Los eventos de inventario previos a R1 solo acreditan devolución legacy completa cuando venta, plan, IDs, timestamp, producto, total y lotes señalados concuerdan. Si el evento agrupó varios lotes y no guardó cantidad por lote, la restitución permanece desconocida.
-- Pendiente: PostgreSQL 17/RPC Cloud con fixture desechable, Chromium real, reapertura y jornada completa Free/Pro, regresiones amplias, CI y medición del precache contra main. La forma Nexo se prueba con un fixture construido del escritor histórico; el artefacto QA original no está disponible en el workspace de esta sesión.
+- El build de producción integrado de `main` pasó (44 entradas precacheadas, 6,708,600 B); el build candidato también termina, pero queda en 6,730,792 B, 5,792 B por encima del límite fijo de 6,725,000 B. El inventario exacto está en `docs/qa/evidence/sales-cancellation-evidence-r2/precache.json`. No se amplió el límite.
+- Chromium real instaló el Service Worker y montó el shell sin errores al recargar con el servidor detenido; el resultado está en `docs/qa/evidence/sales-cancellation-evidence-r2/offline-shell-smoke.json`. Este smoke no autentica ni consulta una venta Dexie.
+- La suite amplia de 66 archivos reportó 843/850 pruebas. Sus siete fallos se repitieron sin cambio en `main`: una expectativa FEFO de variantes comerciales y seis expectativas de mock en WhatsApp. No se atribuyen a este delta.
+- La primera ejecución CI del PR falló el chequeo de espacio en blanco de este documento (corregido localmente) y la barrera oficial de precache por el mismo exceso de 5,792 B. El build/postbuild no fallan por compilación. Quedan pendientes CI posterior a la corrección del documento y resolver el margen PWA.
+- Pendiente esencial: PostgreSQL 17/RPC Cloud con fixture desechable, jornada completa Free/Pro con Chromium y Dexie, recarga/reapertura de esa jornada y aceptación de los escritores Cloud efectivos. Hay PostgreSQL 17.12 local aislado, pero no un backend Supabase desechable/RPC de la aplicación; no se llamó a proyectos Cloud existentes. La forma Nexo se prueba con un fixture derivado del escritor histórico; el registro QA original no está disponible en el workspace.
