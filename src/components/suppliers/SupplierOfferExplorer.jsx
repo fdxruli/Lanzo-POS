@@ -77,7 +77,7 @@ const dateDistance = (from, to) => {
 
 const SupplierOfferSearchInput = memo(forwardRef(function SupplierOfferSearchInput({ loading, onInputStart, onSearch }, ref) {
   const [hasTerm, setHasTerm] = useState(false);
-  const [inputMode, setInputMode] = useState('numeric');
+  const [inputMode, setInputMode] = useState('search');
   const inputElement = useRef(null);
   const debounceTimer = useRef(null);
   const isEditing = useRef(false);
@@ -90,7 +90,7 @@ const SupplierOfferSearchInput = memo(forwardRef(function SupplierOfferSearchInp
     isEditing.current = false;
     if (inputElement.current) inputElement.current.value = nextValue;
     setHasTerm(Boolean(nextValue));
-    setInputMode(/^\d*$/.test(nextValue) ? 'numeric' : 'search');
+    setInputMode(/^\d+$/.test(nextValue) ? 'numeric' : 'search');
     onInputStart();
     onSearch(nextValue);
   }, [onInputStart, onSearch]);
@@ -103,7 +103,7 @@ const SupplierOfferSearchInput = memo(forwardRef(function SupplierOfferSearchInp
       onInputStart();
     }
     setHasTerm(Boolean(value));
-    const nextInputMode = /^\d*$/.test(value) ? 'numeric' : 'search';
+    const nextInputMode = /^\d+$/.test(value) ? 'numeric' : 'search';
     setInputMode((current) => current === nextInputMode ? current : nextInputMode);
     clearTimeout(debounceTimer.current);
     if (!value.trim()) {

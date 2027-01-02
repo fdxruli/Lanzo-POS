@@ -191,7 +191,7 @@ describe('SupplierOfferExplorer', () => {
     fx.nameQuery.mockResolvedValue({ rows: [], hasNextPage: false, nextCursor: null });
     render(<SupplierOfferExplorer {...props()} />);
     const input = screen.getByLabelText(/código de barras o descripción/i);
-    expect(input).toHaveAttribute('inputmode', 'numeric');
+    expect(input).toHaveAttribute('inputmode', 'search');
 
     fireEvent.change(input, { target: { value: '0001234567890' } });
     expect(input).toHaveValue('0001234567890');
