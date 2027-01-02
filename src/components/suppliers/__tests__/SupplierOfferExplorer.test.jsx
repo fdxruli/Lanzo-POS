@@ -187,6 +187,29 @@ describe('SupplierOfferExplorer', () => {
     expect(fx.barcodeQuery).toHaveBeenCalledWith(expect.anything(), '0001234567890', expect.anything());
   });
 
+  it('keeps scanned leading zeroes and switches the mobile keyboard for text', async () => {
+    fx.nameQuery.mockResolvedValue({ rows: [], hasNextPage: false, nextCursor: null });
+    render(<SupplierOfferExplorer {...props()} />);
+    const input = screen.getByLabelText(/código de barras o descripción/i);
+    expect(input).toHaveAttribute('inputmode', 'numeric');
+
+    fireEvent.change(input, { target: { value: '0001234567890' } });
+    expect(input).toHaveValue('0001234567890');
+    expect(input).toHaveAttribute('inputmode', 'numeric');
+    fireEvent.submit(input.closest('form'));
+    await waitFor(() => expect(fx.barcodeQuery).toHaveBeenCalledWith(
+      expect.anything(), '0001234567890', expect.objectContaining({ pageSize: 100 })
+    ));
+
+    fireEvent.change(input, { target: { value: 'amoxicilina' } });
+    expect(input).toHaveAttribute('inputmode', 'search');
+    expect(input).toHaveValue('amoxicilina');
+    fireEvent.submit(input.closest('form'));
+    await waitFor(() => expect(fx.nameQuery).toHaveBeenCalledWith(
+      expect.anything(), 'amoxicilina', expect.objectContaining({ pageSize: 10 })
+    ));
+  });
+
   it('paginates large exact-code result sets without rendering every offer card', async () => {
     const rows = Array.from({ length: 80 }, (_, index) => row(`supplier-${index}`, '19.00'))
       .map((entry, index) => ({ ...entry, offer: { ...entry.offer, id: `offer-${index}` } }));

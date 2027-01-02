@@ -76,7 +76,9 @@ const dateDistance = (from, to) => {
 };
 
 const SupplierOfferSearchInput = memo(forwardRef(function SupplierOfferSearchInput({ loading, onInputStart, onSearch }, ref) {
-  const [term, setTerm] = useState('');
+  const [hasTerm, setHasTerm] = useState(false);
+  const [inputMode, setInputMode] = useState('numeric');
+  const inputElement = useRef(null);
   const debounceTimer = useRef(null);
   const isEditing = useRef(false);
 
@@ -86,7 +88,9 @@ const SupplierOfferSearchInput = memo(forwardRef(function SupplierOfferSearchInp
     const nextValue = String(value || '');
     clearTimeout(debounceTimer.current);
     isEditing.current = false;
-    setTerm(nextValue);
+    if (inputElement.current) inputElement.current.value = nextValue;
+    setHasTerm(Boolean(nextValue));
+    setInputMode(/^\d*$/.test(nextValue) ? 'numeric' : 'search');
     onInputStart();
     onSearch(nextValue);
   }, [onInputStart, onSearch]);
@@ -94,11 +98,13 @@ const SupplierOfferSearchInput = memo(forwardRef(function SupplierOfferSearchInp
   useImperativeHandle(ref, () => ({ submitValue }), [submitValue]);
 
   const handleChange = (value) => {
-    setTerm(value);
     if (!isEditing.current) {
       isEditing.current = true;
       onInputStart();
     }
+    setHasTerm(Boolean(value));
+    const nextInputMode = /^\d*$/.test(value) ? 'numeric' : 'search';
+    setInputMode((current) => current === nextInputMode ? current : nextInputMode);
     clearTimeout(debounceTimer.current);
     if (!value.trim()) {
       isEditing.current = false;
@@ -115,17 +121,19 @@ const SupplierOfferSearchInput = memo(forwardRef(function SupplierOfferSearchInp
     event.preventDefault();
     clearTimeout(debounceTimer.current);
     isEditing.current = false;
-    onSearch(term);
+    const value = inputElement.current?.value || '';
+    setHasTerm(Boolean(value));
+    onSearch(value);
   }}>
     <label htmlFor="supplier-offer-query">Código de barras o descripción</label>
     <div className="supplier-offer-search__field">
       <Search size={21} aria-hidden="true" />
-      <input id="supplier-offer-query" value={term} onChange={(event) => handleChange(event.target.value)}
+      <input id="supplier-offer-query" ref={inputElement} defaultValue="" onChange={(event) => handleChange(event.target.value)}
         placeholder="Escanea o escribe un producto" autoComplete="off" autoCapitalize="off" spellCheck="false"
-        inputMode={/^\d*$/.test(term) ? 'numeric' : 'search'} aria-describedby="supplier-offer-search-hint" />
-      {term && <button type="button" className="supplier-offer-search__clear" aria-label="Limpiar búsqueda"
+        inputMode={inputMode} aria-describedby="supplier-offer-search-hint" />
+      {hasTerm && <button type="button" className="supplier-offer-search__clear" aria-label="Limpiar búsqueda"
         onClick={() => submitValue('')}><X size={18} /></button>}
-      <button type="submit" className="supplier-offer-search__submit" disabled={loading || !term.trim()}>
+      <button type="submit" className="supplier-offer-search__submit" disabled={loading || !hasTerm}>
         {loading ? 'Buscando…' : 'Buscar'}
       </button>
     </div>

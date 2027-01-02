@@ -328,7 +328,7 @@ try {
         await finishInteraction('description', descriptionSamples);
       }
 
-      for (let index = 0; index < Math.min(10, uiSamples); index += 1) {
+      for (let index = 0; index < uiSamples; index += 1) {
         process.stderr.write(`[supplier-r1] filters rows=${rowCount} cpu=${cpuRate}x sample=${index + 1}\n`);
         const providerFilter = page.locator('.supplier-offer-filters label').nth(0).locator('select');
         await startInteraction('supplier-filter');
@@ -352,7 +352,7 @@ try {
         await commercialFilter.selectOption('all');
       }
 
-      for (let index = 0; index < Math.min(10, uiSamples); index += 1) {
+      for (let index = 0; index < uiSamples; index += 1) {
         process.stderr.write(`[supplier-r1] pagination rows=${rowCount} cpu=${cpuRate}x sample=${index + 1}\n`);
         if (index > 0) {
           await page.getByRole('button', { name: 'Anterior', exact: true }).click();
@@ -364,7 +364,7 @@ try {
         await finishInteraction('pagination-next', paginationSamples);
       }
 
-      for (let index = 0; index < Math.min(10, uiSamples); index += 1) {
+      for (let index = 0; index < uiSamples; index += 1) {
         process.stderr.write(`[supplier-r1] comparison rows=${rowCount} cpu=${cpuRate}x sample=${index + 1}\n`);
         await resetSearch();
         await startInteraction('description-before-comparison');
