@@ -1,0 +1,42 @@
+{
+  "baseCommit": "7d6f1fe7e4bc52fe10f49740998e639daee6167a",
+  "candidateSourceBase": "20b9b2b33d8b0b95fdf24d7cd16a302ffa657ddf + uncommitted R1 PWA compaction",
+  "limits": {
+    "totalBytes": 6725000,
+    "workboxPerFileBytes": 3145728,
+    "viteChunkSizeWarningLimitKB": 1000,
+    "workboxSetting": "vite.config.js: injectManifest.maximumFileSizeToCacheInBytes",
+    "viteWarningSetting": "vite.config.js: build.chunkSizeWarningLimit"
+  },
+  "delta": {
+    "entries": 0,
+    "totalBytes": 7818,
+    "scriptEntries": 0,
+    "scriptBytes": 7818
+  },
+  "margins": {
+    "candidateTotalBytes": 8582,
+    "candidateLargestScriptBytes": 241421
+  },
+  "logicalChanges": [],
+  "base": {
+    "entries": 44,
+    "totalBytes": 6708600,
+    "scripts": 35,
+    "scriptBytes": 5753302,
+    "largestScript": {
+      "url": "assets/App-CahFkh0l.js",
+      "bytes": 2895646
+    }
+  },
+  "candidate": {
+    "entries": 44,
+    "totalBytes": 6716418,
+    "scripts": 35,
+    "scriptBytes": 5761120,
+    "largestScript": {
+      "url": "assets/App-zJZWlTHj.js",
+      "bytes": 2904307
+    }
+  }
+}

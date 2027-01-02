@@ -2,6 +2,11 @@ import { Money } from '../../utils/moneyMath';
 import { normalizeRestaurantSplitPaymentMethod } from './paymentMethodContract';
 import { getSalePaymentCollections, getSalePaymentSources } from './saleRefunds';
 
+const incomplete = (reason) => ({ complete: false, reason });
+const executionWithoutEvidence = (state = 'unknown', lineQuantities = []) => ({
+  state, evidence: false, lineQuantities
+});
+
 const ACTION_ALIASES = Object.freeze({
   restock: 'RESTOCK', restore: 'RESTOCK', returned_to_stock: 'RESTOCK',
   no_return: 'NO_RETURN', noreturn: 'NO_RETURN', disposed: 'NO_RETURN',
@@ -70,54 +75,54 @@ export const readCancellationFinancialEvidence = (sale = {}) => {
   const snakeRecord = sale.cancellation_financials;
   if (camelRecord && snakeRecord && camelRecord !== snakeRecord
       && JSON.stringify(camelRecord) !== JSON.stringify(snakeRecord)) {
-    return { complete: false, reason: 'cancellation_snapshot_alias_conflict' };
+    return incomplete('cancellation_snapshot_alias_conflict');
   }
   const record = camelRecord || snakeRecord;
-  if (!record || Number(record.version) !== 1) return { complete: false, reason: 'snapshot_missing' };
+  if (!record || Number(record.version) !== 1) return incomplete('snapshot_missing');
 
   const localSaleId = getConsistentIdentity(sale, ['id', 'localSaleId', 'local_sale_id']);
   const cloudSaleId = getConsistentIdentity(sale, ['cloudSaleId', 'cloud_sale_id']);
   const localSaleIdentityPresent = aliasValues(sale, ['id', 'localSaleId', 'local_sale_id']).length > 0;
   if (localSaleIdentityPresent && !localSaleId.ok) {
-    return { complete: false, reason: 'sale_identity_missing_or_ambiguous' };
+    return incomplete('sale_identity_missing_or_ambiguous');
   }
   const saleId = localSaleId.value ? localSaleId : cloudSaleId;
   const cancellationId = getConsistentIdentity(record, ['cancellationId', 'cancellation_id'], { required: true });
   const saleCancellationId = getConsistentIdentity(sale, ['cancellationId', 'cancellation_id'], { required: true });
-  if (!saleId.ok || !saleId.value) return { complete: false, reason: 'sale_identity_missing_or_ambiguous' };
-  if (!cancellationId.ok) return { complete: false, reason: aliasValues(record, ['cancellationId', 'cancellation_id']).length
-    ? 'cancellation_identity_conflict' : 'cancellation_identity_missing' };
-  if (!saleCancellationId.ok) return { complete: false, reason: aliasValues(sale, ['cancellationId', 'cancellation_id']).length
-    ? 'cancellation_identity_conflict' : 'cancellation_identity_missing' };
+  if (!saleId.ok || !saleId.value) return incomplete('sale_identity_missing_or_ambiguous');
+  if (!cancellationId.ok) return incomplete(aliasValues(record, ['cancellationId', 'cancellation_id']).length
+    ? 'cancellation_identity_conflict' : 'cancellation_identity_missing');
+  if (!saleCancellationId.ok) return incomplete(aliasValues(sale, ['cancellationId', 'cancellation_id']).length
+    ? 'cancellation_identity_conflict' : 'cancellation_identity_missing');
   if (!sameIdentity(cancellationId.value, saleCancellationId.value)) {
-    return { complete: false, reason: 'cancellation_identity_conflict' };
+    return incomplete('cancellation_identity_conflict');
   }
 
   const recordDate = getConsistentInstant(record, ['cancelledAt', 'cancelled_at'], { required: true });
   const saleDate = getConsistentInstant(sale, ['cancelledAt', 'cancelled_at'], { required: true });
   if (!recordDate.ok || !saleDate.ok || parseInstant(recordDate.value) === null || parseInstant(saleDate.value) === null) {
-    return { complete: false, reason: 'cancellation_date_missing_or_invalid' };
+    return incomplete('cancellation_date_missing_or_invalid');
   }
-  if (!sameInstant(recordDate.value, saleDate.value)) return { complete: false, reason: 'cancellation_date_conflict' };
+  if (!sameInstant(recordDate.value, saleDate.value)) return incomplete('cancellation_date_conflict');
 
   const totalField = getConsistentMoney(record, ['refundTotal', 'refund_total'], { required: true });
   const cashField = getConsistentMoney(record, ['cashRefundTotal', 'cash_refund_total'], { required: true });
-  if (!totalField.ok || !cashField.ok) return { complete: false, reason: 'refund_total_invalid_or_ambiguous' };
+  if (!totalField.ok || !cashField.ok) return incomplete('refund_total_invalid_or_ambiguous');
   if (totalField.value.lt(0) || cashField.value.lt(0) || cashField.value.gt(totalField.value)) {
-    return { complete: false, reason: 'refund_total_invalid' };
+    return incomplete('refund_total_invalid');
   }
   const refunds = record.refunds;
-  if (!Array.isArray(refunds)) return { complete: false, reason: 'refund_rows_missing' };
+  if (!Array.isArray(refunds)) return incomplete('refund_rows_missing');
 
   const sourceRows = [...getSalePaymentSources(sale), ...getSalePaymentCollections(sale)];
   const sourcesById = new Map();
   for (const source of sourceRows) {
-    if (!present(source?.id)) return { complete: false, reason: 'payment_source_identity_missing' };
+    if (!present(source?.id)) return incomplete('payment_source_identity_missing');
     const key = String(source.id).trim();
-    if (sourcesById.has(key)) return { complete: false, reason: 'payment_source_identity_ambiguous' };
+    if (sourcesById.has(key)) return incomplete('payment_source_identity_ambiguous');
     let amount;
-    try { amount = Money.init(source.amount); } catch { return { complete: false, reason: 'payment_source_invalid' }; }
-    if (amount.lte(0)) return { complete: false, reason: 'payment_source_invalid' };
+    try { amount = Money.init(source.amount); } catch { return incomplete('payment_source_invalid'); }
+    if (amount.lte(0)) return incomplete('payment_source_invalid');
     sourcesById.set(key, { ...source, amount });
   }
 
@@ -126,53 +131,53 @@ export const readCancellationFinancialEvidence = (sale = {}) => {
   const refundIds = new Set();
   const rows = [];
   for (const refund of refunds) {
-    if (!refund || typeof refund !== 'object' || Array.isArray(refund)) return { complete: false, reason: 'refund_row_invalid' };
+    if (!refund || typeof refund !== 'object' || Array.isArray(refund)) return incomplete('refund_row_invalid');
     const refundId = getConsistentIdentity(refund, ['refundId', 'refund_id'], { required: true });
-    if (!refundId.ok || refundIds.has(refundId.value)) return { complete: false, reason: 'refund_identity_missing_or_ambiguous' };
+    if (!refundId.ok || refundIds.has(refundId.value)) return incomplete('refund_identity_missing_or_ambiguous');
     refundIds.add(refundId.value);
     const methodFields = aliasValues(refund, ['method', 'paymentMethod', 'payment_method']);
     const method = normalizeRestaurantSplitPaymentMethod(methodFields[0]?.value);
     if (!method || !['cash', 'card', 'transfer'].includes(method)
         || methodFields.some(({ value }) => normalizeRestaurantSplitPaymentMethod(value) !== method)) {
-      return { complete: false, reason: 'refund_method_invalid_or_ambiguous' };
+      return incomplete('refund_method_invalid_or_ambiguous');
     }
     const amountField = getConsistentMoney(refund, ['amount', 'monto'], { required: true });
-    if (!amountField.ok || amountField.value.lte(0)) return { complete: false, reason: 'refund_amount_invalid' };
+    if (!amountField.ok || amountField.value.lte(0)) return incomplete('refund_amount_invalid');
     const returnedAt = getConsistentInstant(refund, ['returnedAt', 'returned_at'], { required: true });
     if (!returnedAt.ok || parseInstant(returnedAt.value) === null || !sameInstant(returnedAt.value, recordDate.value)) {
-      return { complete: false, reason: 'refund_date_missing_or_conflicting' };
+      return incomplete('refund_date_missing_or_conflicting');
     }
 
     const sourcePaymentAliases = aliasValues(refund, ['sourcePayments', 'source_payments']);
     if (!sourcePaymentAliases.length || sourcePaymentAliases.some(({ value }) => !Array.isArray(value))
         || sourcePaymentAliases.some(({ value }) => !structurallyEqual(value, sourcePaymentAliases[0].value))) {
-      return { complete: false, reason: 'refund_sources_missing_or_ambiguous' };
+      return incomplete('refund_sources_missing_or_ambiguous');
     }
     const sourcePayments = sourcePaymentAliases[0].value;
-    if (!Array.isArray(sourcePayments) || sourcePayments.length === 0) return { complete: false, reason: 'refund_sources_missing' };
+    if (!Array.isArray(sourcePayments) || sourcePayments.length === 0) return incomplete('refund_sources_missing');
     const allocations = [];
     for (const allocation of sourcePayments) {
       const sourceId = readRefundSourceId(allocation);
       const sourceAmount = readRefundSourceAmount(allocation);
       if (!sourceId.ok || !sourceAmount.ok || sourceAmount.value.lte(0)) {
-        return { complete: false, reason: 'refund_source_invalid' };
+        return incomplete('refund_source_invalid');
       }
       const key = sourceId.value;
-      if (usedSources.has(key)) return { complete: false, reason: 'refund_source_reused' };
+      if (usedSources.has(key)) return incomplete('refund_source_reused');
       const known = sourcesById.get(key);
-      if (!known || known.method !== method) return { complete: false, reason: 'refund_source_unmatched' };
+      if (!known || known.method !== method) return incomplete('refund_source_unmatched');
       usedSources.add(key);
       sourceTotals.set(key, Money.add(sourceTotals.get(key) || 0, sourceAmount.value));
       allocations.push({ paymentId: key, amount: sourceAmount.value, source: known });
     }
     const allocated = allocations.reduce((sum, entry) => Money.add(sum, entry.amount), Money.init(0));
-    if (!allocated.eq(amountField.value)) return { complete: false, reason: 'refund_source_total_conflict' };
+    if (!allocated.eq(amountField.value)) return incomplete('refund_source_total_conflict');
 
     const movementId = getConsistentIdentity(refund, ['cashMovementId', 'cash_movement_id'], { required: method === 'cash' });
     const sessionId = getConsistentIdentity(refund, ['cashSessionId', 'cash_session_id'], { required: method === 'cash' });
-    if (!movementId.ok || !sessionId.ok) return { complete: false, reason: 'cash_refund_identity_missing_or_ambiguous' };
+    if (!movementId.ok || !sessionId.ok) return incomplete('cash_refund_identity_missing_or_ambiguous');
     if (method !== 'cash' && (movementId.value || sessionId.value)) {
-      return { complete: false, reason: 'non_cash_refund_has_cash_identity' };
+      return incomplete('non_cash_refund_has_cash_identity');
     }
     rows.push({
       id: refundId.value,
@@ -188,22 +193,22 @@ export const readCancellationFinancialEvidence = (sale = {}) => {
 
   for (const [id, refunded] of sourceTotals) {
     const source = sourcesById.get(id);
-    if (!source || refunded.gt(source.amount)) return { complete: false, reason: 'refund_exceeds_payment_source' };
+    if (!source || refunded.gt(source.amount)) return incomplete('refund_exceeds_payment_source');
   }
   const sum = rows.reduce((value, row) => Money.add(value, row.amount), Money.init(0));
   const cash = rows.filter((row) => row.method === 'cash')
     .reduce((value, row) => Money.add(value, row.amount), Money.init(0));
-  if (!sum.eq(totalField.value) || !cash.eq(cashField.value)) return { complete: false, reason: 'refund_total_conflict' };
+  if (!sum.eq(totalField.value) || !cash.eq(cashField.value)) return incomplete('refund_total_conflict');
 
   const cashRows = rows.filter((row) => row.method === 'cash');
   const movementId = getConsistentIdentity(record, ['cashRefundMovementId', 'cash_refund_movement_id'], { required: cash.gt(0) });
   const sessionId = getConsistentIdentity(record, ['cashRefundSessionId', 'cash_refund_session_id'], { required: cash.gt(0) });
-  if (!movementId.ok || !sessionId.ok) return { complete: false, reason: 'cash_refund_identity_missing_or_ambiguous' };
-  if (cashRows.length > 1) return { complete: false, reason: 'cash_refund_rows_ambiguous' };
+  if (!movementId.ok || !sessionId.ok) return incomplete('cash_refund_identity_missing_or_ambiguous');
+  if (cashRows.length > 1) return incomplete('cash_refund_rows_ambiguous');
   if (cashRows.length === 1 && (cashRows[0].cashMovementId !== movementId.value || cashRows[0].cashSessionId !== sessionId.value)) {
-    return { complete: false, reason: 'cash_refund_identity_conflict' };
+    return incomplete('cash_refund_identity_conflict');
   }
-  if (cashRows.length === 0 && (movementId.value || sessionId.value)) return { complete: false, reason: 'unexpected_cash_refund_identity' };
+  if (cashRows.length === 0 && (movementId.value || sessionId.value)) return incomplete('unexpected_cash_refund_identity');
 
   return {
     complete: true,
@@ -252,7 +257,7 @@ const movementAmount = (row = {}) => getConsistentMoney(row, ['monto', 'amount']
 /** Verifies the actual cash writer row against each recorded cash refund effect. */
 export const reconcileCancellationCashRefundEvidence = (sale = {}, movements = []) => {
   const financial = readCancellationFinancialEvidence(sale);
-  if (!financial.complete) return { complete: false, reason: financial.reason };
+  if (!financial.complete) return incomplete(financial.reason);
   const cashRefunds = financial.refunds.filter((refund) => refund.method === 'cash');
   const rows = Array.isArray(movements) ? movements : [];
   const relatedRows = rows.filter((row) => (
@@ -263,17 +268,17 @@ export const reconcileCancellationCashRefundEvidence = (sale = {}, movements = [
   ));
   if (cashRefunds.length === 0) return relatedRows.length === 0
     ? { complete: true, reason: null, movementIds: [] }
-    : { complete: false, reason: 'unexpected_cash_refund_movement' };
+    : incomplete('unexpected_cash_refund_movement');
 
-  if (cashRefunds.length !== 1) return { complete: false, reason: 'cash_refund_rows_ambiguous' };
+  if (cashRefunds.length !== 1) return incomplete('cash_refund_rows_ambiguous');
   const refund = cashRefunds[0];
   const movementMatches = rows.filter((row) => {
     const id = movementIdentity(row, ['id', 'movementId', 'movement_id']);
     return id.ok && sameIdentity(id.value, refund.cashMovementId);
   });
   if (relatedRows.length !== 1 || movementMatches.length !== 1) {
-    return { complete: false, reason: relatedRows.length > 1 || movementMatches.length > 1
-      ? 'cash_refund_movement_duplicate' : 'cash_refund_movement_missing' };
+    return incomplete(relatedRows.length > 1 || movementMatches.length > 1
+      ? 'cash_refund_movement_duplicate' : 'cash_refund_movement_missing');
   }
   const [movement] = movementMatches;
   const directSaleReference = movementIdentity(movement, ['saleId', 'sale_id']);
@@ -295,10 +300,10 @@ export const reconcileCancellationCashRefundEvidence = (sale = {}, movements = [
       || !amount.ok || amount.value.lte(0) || !amount.value.eq(refund.amount)
       || movementType(movement) !== 'salida' || movementSource(movement) !== 'sale_cancellation'
       || !referenceTypeValid || !date || !sameInstant(date, refund.returnedAt)) {
-    return { complete: false, reason: 'cash_refund_movement_conflict' };
+    return incomplete('cash_refund_movement_conflict');
   }
   if (!sameIdentity(financial.cashRefundMovementId, movementIdentity(movement, ['id', 'movementId', 'movement_id']).value)) {
-    return { complete: false, reason: 'cash_refund_movement_identity_conflict' };
+    return incomplete('cash_refund_movement_identity_conflict');
   }
   return { complete: true, reason: null, movementIds: [String(movement.id || movement.movementId || movement.movement_id)] };
 };
@@ -347,38 +352,38 @@ const ledgerAllocationAmount = (allocation = {}) => getConsistentMoney(allocatio
  * optional CANCEL_CHARGE the actual writer emits for positive balance only. */
 export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows = [], { creditAmount } = {}) => {
   const financial = readCancellationFinancialEvidence(sale);
-  if (!financial.complete) return { complete: false, reason: financial.reason };
+  if (!financial.complete) return incomplete(financial.reason);
   let expectedCredit;
-  try { expectedCredit = Money.init(creditAmount); } catch { return { complete: false, reason: 'credit_origin_missing' }; }
-  if (expectedCredit.lt(0)) return { complete: false, reason: 'credit_origin_invalid' };
+  try { expectedCredit = Money.init(creditAmount); } catch { return incomplete('credit_origin_missing'); }
+  if (expectedCredit.lt(0)) return incomplete('credit_origin_invalid');
   if (expectedCredit.eq(0)) return { complete: true, reason: null, outstanding: expectedCredit };
 
   const rows = Array.isArray(ledgerRows) ? ledgerRows : [];
   const charges = rows.filter((row) => ledgerType(row) === 'CHARGE'
     && ledgerSaleReference(row).ok && sameIdentity(ledgerSaleReference(row).value, financial.saleId));
-  if (charges.length !== 1) return { complete: false, reason: 'credit_charge_missing_or_duplicate' };
+  if (charges.length !== 1) return incomplete('credit_charge_missing_or_duplicate');
   const charge = ledgerAmount(charges[0]);
   const chargeAt = ledgerInstant(charges[0]);
   if (!charge.ok || !charge.value.eq(expectedCredit) || !chargeAt || Date.parse(chargeAt) > Date.parse(financial.cancelledAt)) {
-    return { complete: false, reason: 'credit_charge_conflict' };
+    return incomplete('credit_charge_conflict');
   }
 
   let paidBeforeCancellation = Money.init(0);
   const paymentRows = rows.filter((row) => ledgerType(row) === 'PAYMENT');
   for (const row of paymentRows) {
     const allocationResult = ledgerAllocations(row);
-    if (!allocationResult.ok) return { complete: false, reason: 'credit_payment_allocations_ambiguous' };
+    if (!allocationResult.ok) return incomplete('credit_payment_allocations_ambiguous');
     const allocations = allocationResult.value;
     if (!allocations) {
       const direct = ledgerSaleReference(row);
-      if (!direct.ok || sameIdentity(direct.value, financial.saleId)) return { complete: false, reason: 'credit_payment_allocations_missing' };
+      if (!direct.ok || sameIdentity(direct.value, financial.saleId)) return incomplete('credit_payment_allocations_missing');
       continue;
     }
     const saleAllocations = [];
     for (const allocation of allocations) {
       const id = ledgerAllocationIdentity(allocation);
       const amount = ledgerAllocationAmount(allocation);
-      if (!id.ok || !amount.ok || amount.value.lte(0)) return { complete: false, reason: 'credit_payment_allocation_invalid' };
+      if (!id.ok || !amount.ok || amount.value.lte(0)) return incomplete('credit_payment_allocation_invalid');
       if (sameIdentity(id.value, financial.saleId)) saleAllocations.push(amount.value);
     }
     if (!saleAllocations.length) continue;
@@ -386,18 +391,18 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
     const paymentAt = ledgerInstant(row);
     if (!paymentAmount.ok || paymentAmount.value.gte(0) || !paymentAt
         || Date.parse(paymentAt) > Date.parse(financial.cancelledAt)) {
-      return { complete: false, reason: 'credit_payment_conflict' };
+      return incomplete('credit_payment_conflict');
     }
     const allocated = saleAllocations.reduce((sum, value) => Money.add(sum, value), Money.init(0));
     paidBeforeCancellation = Money.add(paidBeforeCancellation, allocated);
   }
   const outstanding = Money.subtract(expectedCredit, paidBeforeCancellation);
-  if (outstanding.lt(0)) return { complete: false, reason: 'credit_payment_overallocated' };
+  if (outstanding.lt(0)) return incomplete('credit_payment_overallocated');
 
   const cancellations = rows.filter((row) => ledgerType(row) === 'CANCEL_CHARGE'
     && ledgerSaleReference(row).ok && sameIdentity(ledgerSaleReference(row).value, financial.saleId));
   const expectedRows = outstanding.gt(0) ? 1 : 0;
-  if (cancellations.length !== expectedRows) return { complete: false, reason: 'credit_cancellation_charge_missing_or_duplicate' };
+  if (cancellations.length !== expectedRows) return incomplete('credit_cancellation_charge_missing_or_duplicate');
   if (outstanding.gt(0)) {
     const reversal = cancellations[0];
     const amount = ledgerAmount(reversal);
@@ -406,7 +411,7 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
     if (!amount.ok || !amount.value.eq(Money.multiply(outstanding, -1))
         || !cancellationId.ok || !sameIdentity(cancellationId.value, financial.cancellationId)
         || !at || !sameInstant(at, financial.cancelledAt)) {
-      return { complete: false, reason: 'credit_cancellation_charge_conflict' };
+      return incomplete('credit_cancellation_charge_conflict');
     }
   }
 
@@ -416,10 +421,10 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
     for (const source of refund.sourcePayments) {
       if (source.source?.source !== 'customer_payment') continue;
       const collectionId = source.paymentId;
-      if (usedCollectionIds.has(collectionId)) return { complete: false, reason: 'credit_refund_collection_reused' };
+      if (usedCollectionIds.has(collectionId)) return incomplete('credit_refund_collection_reused');
       usedCollectionIds.add(collectionId);
       const matches = collections.filter((row) => sameIdentity(row?.id, collectionId));
-      if (matches.length !== 1) return { complete: false, reason: 'credit_refund_collection_missing_or_duplicate' };
+      if (matches.length !== 1) return incomplete('credit_refund_collection_missing_or_duplicate');
       const collection = matches[0];
       const paymentId = getConsistentIdentity(collection, ['paymentId', 'payment_id'], { required: true });
       const amount = getConsistentMoney(collection, ['amount', 'monto'], { required: true });
@@ -428,14 +433,14 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
       const at = ledgerInstant(collection);
       if (!paymentId.ok || !amount.ok || !method || methodAliases.some(({ value }) => normalizeRestaurantSplitPaymentMethod(value) !== method)
           || amount.value.lt(source.amount) || !at || Date.parse(at) > Date.parse(refund.returnedAt)) {
-        return { complete: false, reason: 'credit_refund_collection_conflict' };
+        return incomplete('credit_refund_collection_conflict');
       }
       const paymentMatches = paymentRows.filter((row) => sameIdentity(row?.id, paymentId.value));
-      if (paymentMatches.length !== 1) return { complete: false, reason: 'credit_refund_payment_missing_or_duplicate' };
+      if (paymentMatches.length !== 1) return incomplete('credit_refund_payment_missing_or_duplicate');
       const payment = paymentMatches[0];
       const allocationResult = ledgerAllocations(payment);
       if (!allocationResult.ok || !allocationResult.value) {
-        return { complete: false, reason: 'credit_refund_payment_allocation_conflict' };
+        return incomplete('credit_refund_payment_allocation_conflict');
       }
       const allocations = allocationResult.value;
       const saleAllocation = allocations.filter((entry) => ledgerAllocationIdentity(entry).ok
@@ -449,7 +454,7 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
       if (saleAllocation.length === 0 || !allocated.eq(amount.value) || !paymentAt
           || !sameInstant(paymentAt, at) || ledgerMethod !== method
           || Date.parse(paymentAt) > Date.parse(refund.returnedAt)) {
-        return { complete: false, reason: 'credit_refund_payment_allocation_conflict' };
+        return incomplete('credit_refund_payment_allocation_conflict');
       }
       if (method === 'cash') {
         const collectionSession = getConsistentIdentity(collection, ['cashSessionId', 'cash_session_id'], { required: true });
@@ -459,7 +464,7 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
         if (!collectionSession.ok || !collectionMovement.ok || !paymentSession.ok || !paymentMovement.ok
             || !sameIdentity(collectionSession.value, paymentSession.value)
             || !sameIdentity(collectionMovement.value, paymentMovement.value)) {
-          return { complete: false, reason: 'credit_refund_cash_payment_conflict' };
+          return incomplete('credit_refund_cash_payment_conflict');
         }
       }
     }
@@ -510,31 +515,31 @@ const compareExecution = (sale, plan, restock) => {
   if (restock.length === 0) return { state: 'not_required', evidence: false, lineQuantities: [] };
   const executionAliases = aliasValues(sale, ['inventoryDispositionExecution', 'inventory_disposition_execution']);
   if (executionAliases.length > 1 && executionAliases.some(({ value }) => !structurallyEqual(value, executionAliases[0].value))) {
-    return { state: 'unknown', evidence: false, lineQuantities: [] };
+    return executionWithoutEvidence();
   }
   const execution = executionAliases[0]?.value;
   if (!execution || Number(execution.version) !== 1 || !Array.isArray(execution.originalItems)
       || !Array.isArray(execution.eventIds) || !Array.isArray(execution.events)) {
-    return { state: 'unknown', evidence: false, lineQuantities: [] };
+    return executionWithoutEvidence();
   }
   const cancellationId = getConsistentIdentity(sale, ['cancellationId', 'cancellation_id'], { required: true });
   const executionCancellationId = getConsistentIdentity(execution, ['cancellationId', 'cancellation_id'], { required: true });
   const executionAppliedAt = getConsistentInstant(execution, ['appliedAt', 'applied_at'], { required: true });
   if (!cancellationId.ok || !executionCancellationId.ok || !executionAppliedAt.ok || parseInstant(executionAppliedAt.value) === null
       || !sameIdentity(executionCancellationId.value, cancellationId.value)) {
-    return { state: 'unknown', evidence: false, lineQuantities: [] };
+    return executionWithoutEvidence();
   }
   const saleEventIdAliases = aliasValues(sale, ['inventoryReversalEventIds', 'inventory_reversal_event_ids']);
   if (saleEventIdAliases.length > 1
       && saleEventIdAliases.some(({ value }) => !structurallyEqual(value, saleEventIdAliases[0].value))) {
-    return { state: 'unknown', evidence: false, lineQuantities: [] };
+    return executionWithoutEvidence();
   }
   const saleEventIds = saleEventIdAliases[0]?.value;
   if (!Array.isArray(saleEventIds) || !saleEventIds.length
       || new Set(saleEventIds.map(String)).size !== saleEventIds.length
       || execution.eventIds.length !== saleEventIds.length
       || execution.eventIds.some((id, index) => !sameIdentity(id, saleEventIds[index]))) {
-    return { state: 'unknown', evidence: false, lineQuantities: [] };
+    return executionWithoutEvidence();
   }
   const eventIds = new Set();
   const restoredTargets = [];
@@ -544,23 +549,23 @@ const compareExecution = (sale, plan, restock) => {
         || event.type !== 'INVENTORY_REVERSAL'
         || !sameIdentity(event.saleId, saleIdForInventoryEvent(sale))
         || !sameIdentity(event.operationId, cancellationId.value)
-        || !Array.isArray(event.restoredTargets)) return { state: 'unknown', evidence: false, lineQuantities: [] };
+        || !Array.isArray(event.restoredTargets)) return executionWithoutEvidence();
     eventIds.add(String(event.id));
     let eventDelta;
-    try { eventDelta = Money.init(event.delta); } catch { return { state: 'unknown', evidence: false, lineQuantities: [] }; }
-    if (eventDelta.lte(0)) return { state: 'unknown', evidence: false, lineQuantities: [] };
+    try { eventDelta = Money.init(event.delta); } catch { return executionWithoutEvidence(); }
+    if (eventDelta.lte(0)) return executionWithoutEvidence();
     let targetSum = Money.init(0);
     for (const target of event.restoredTargets) {
-      if (!sameIdentity(target?.productId || '', event.productId || '')) return { state: 'unknown', evidence: false, lineQuantities: [] };
+      if (!sameIdentity(target?.productId || '', event.productId || '')) return executionWithoutEvidence();
       targetSum = Money.add(targetSum, target?.restoredQuantity);
       restoredTargets.push(target);
     }
-    if (!targetSum.eq(eventDelta)) return { state: 'unknown', evidence: false, lineQuantities: [] };
+    if (!targetSum.eq(eventDelta)) return executionWithoutEvidence();
   }
-  if (eventIds.size !== saleEventIds.length) return { state: 'unknown', evidence: false, lineQuantities: [] };
+  if (eventIds.size !== saleEventIds.length) return executionWithoutEvidence();
   const originals = originalSaleItems(sale);
   if (originals.length !== plan.length || execution.originalItems.length !== originals.length) {
-    return { state: 'plan_incomplete', evidence: false, lineQuantities: [] };
+    return executionWithoutEvidence('plan_incomplete');
   }
   for (let index = 0; index < originals.length; index += 1) {
     const original = originals[index];
@@ -576,7 +581,7 @@ const compareExecution = (sale, plan, restock) => {
         || !sameIdentity(snapshot.productId || '', original.productId || '')
         || finiteQuantity(snapshot.quantity) !== original.quantity
         || (original.saleQuantity !== null && finiteQuantity(snapshot.saleQuantity) !== original.saleQuantity)) {
-      return { state: 'plan_incomplete', evidence: false, lineQuantities: [] };
+      return executionWithoutEvidence('plan_incomplete');
     }
   }
 
@@ -586,7 +591,7 @@ const compareExecution = (sale, plan, restock) => {
     const type = String(target?.type || '').toLowerCase();
     const quantity = finiteQuantity(target?.restoredQuantity ?? target?.quantity);
     if (!id.ok || !['batch', 'product'].includes(type) || quantity === null) {
-      return { state: 'unknown', evidence: false, lineQuantities: [] };
+      return executionWithoutEvidence();
     }
     const key = `${type}:${id.value}`;
     targetTotals.set(key, (targetTotals.get(key) || 0) + quantity);
@@ -595,9 +600,9 @@ const compareExecution = (sale, plan, restock) => {
   const lineTargets = [];
   for (const entry of restock) {
     const original = originals.find((row) => row.lineId === entry.lineId);
-    if (!original) return { state: 'plan_incomplete', evidence: false, lineQuantities: [] };
+    if (!original) return executionWithoutEvidence('plan_incomplete');
     const targets = getLineTargets(original.item);
-    if (!targets) return { state: 'unknown', evidence: false, lineQuantities: [] };
+    if (!targets) return executionWithoutEvidence();
     for (const target of targets) {
       const key = `${target.type}:${target.id}`;
       expectedTotals.set(key, (expectedTotals.get(key) || 0) + target.quantity);
@@ -608,7 +613,7 @@ const compareExecution = (sale, plan, restock) => {
   for (const key of keys) {
     const actual = targetTotals.get(key) || 0;
     const expected = expectedTotals.get(key) || 0;
-    if (actual > expected + 1e-8) return { state: 'unknown', evidence: false, lineQuantities: [] };
+    if (actual > expected + 1e-8) return executionWithoutEvidence();
   }
   const lineQuantities = lineTargets.map(({ entry, targets }) => {
     const ratios = targets.map((target) => Math.min(1, (targetTotals.get(`${target.type}:${target.id}`) || 0)
@@ -617,7 +622,7 @@ const compareExecution = (sale, plan, restock) => {
     return { lineId: entry.lineId, quantity: Number((entry.quantity * ratio).toFixed(6)) };
   });
   const actualTotal = [...targetTotals.values()].reduce((sum, value) => sum + value, 0);
-  if (actualTotal <= 0) return { state: 'unknown', evidence: false, lineQuantities };
+  if (actualTotal <= 0) return executionWithoutEvidence('unknown', lineQuantities);
   const state = [...expectedTotals.keys()].every((key) => Math.abs((targetTotals.get(key) || 0) - expectedTotals.get(key)) < 1e-8)
     ? 'complete' : 'partial';
   return { state, evidence: true, lineQuantities };
@@ -646,7 +651,7 @@ export const summarizeCancellationDisposition = (sale = {}) => {
   const waste = lines('WASTE');
   const noReturn = lines('NO_RETURN');
   const execution = planAmbiguous
-    ? { state: 'plan_incomplete', evidence: false, lineQuantities: [] }
+    ? executionWithoutEvidence('plan_incomplete')
     : compareExecution(sale, plan, restock);
   const restored = execution.evidence;
   const allReturned = completePlan && restock.length > 0 && execution.state === 'complete';
