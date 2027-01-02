@@ -5,7 +5,7 @@
 ## Base y alcance
 
 - **BASE:** `7d6f1fe7e4bc52fe10f49740998e639daee6167a` (PR1 #774 integrado).
-- **HEAD:** pendiente de commit final; `origin/main` no avanzó desde BASE durante esta validación.
+- **HEAD probado:** `b07564b800534b5094fef1fead59960063d2b0e0`. `origin/main` se mantuvo en BASE; el commit posterior solo actualiza esta evidencia.
 - **Rama:** `codex/supplier-catalog-02`.
 - Proveedores continúa en Dexie local, con autoridad de actor/sesión/dispositivo/negocio, digest y publicación atómica de PR1. No se añaden tablas, consultas ni sincronización de precios con Supabase.
 - No se enlaza con inventario/Productos ni se modifica POS, Caja, ventas o Store.
@@ -90,13 +90,12 @@ Durante una escritura staging sintética de 20.000 filas a CPU 6×: la escritura
 - Offline: [smoke reproducible](reports/SUPPLIER-CATALOG-02-OFFLINE.json) pasó con endpoint de loopback y clave ficticia del build QA, sin conectar a Supabase. El perfil preparado cacheó página, CSS y Worker como recursos opcionales; consultas online/offline P95 de muestra: 8.8/6.8 ms por código y 8.6/4.2 ms por descripción. Tras reiniciar el contexto, ambas consultas siguieron disponibles. En perfil limpio, no se precargó ningún asset de Proveedores y la ruta mostró el gate de módulo no preparado. Las rutas POS y Caja estuvieron disponibles sin conexión. `externalRequests` quedó vacío. Se registra aparte que el primer intento sin variables de entorno falló antes de montar la aplicación, condición del build QA y no de Proveedores.
 - Android físico: este entorno no dispone de dispositivo Android. No se declara acreditado; queda el recorrido Chromium de 320 px y el protocolo físico R1.11.
 - El lint focal de los archivos tocados pasó (los dos `.css` son ignorados por la configuración ESLint). `npm run lint` global ya había mostrado errores ajenos al módulo.
-- `npm run test:ci` sobre el árbol Candidate duró **22 min 31,49 s (1.351,49 s)**: **927 archivos de prueba pasaron, 25 fallaron y 4 se omitieron; 12.295 tests pasaron, 43 fallaron y 52 se omitieron**. Los fallos incluyen suites Node/Deno incluidas por Vitest que no exponen `describe`/Deno o no contienen suite Vitest, paquete faltante `@testing-library/react-hooks`, `publicDeploymentArchitecture` que exige checkout limpio y fallos de store/ventas/AI/contratos ajenos al diff. En BASE se reprodujeron los mismos **9** fallos de `salesProfitabilityHistory.test.js` y **5** de `useOrderStore.test.js`; `scripts/qa/single-instance-f012a/recovery.test.js` pasó en BASE aunque falló durante la corrida completa Candidate. Los 185 tests focales/de arquitectura del módulo sí pasaron. CI global queda **rojo**.
+- `npm run test:ci` sobre el HEAD `b07564b8` duró **22 min 04,55 s (1.324,55 s)**: **929 archivos pasaron, 23 fallaron y 4 se omitieron; 12.298 tests pasaron, 40 fallaron y 52 se omitieron**. Vitest también intenta cargar scripts Node/Deno que no definen suites Vitest; falta `@testing-library/react-hooks`, y `publicDeploymentArchitecture` quedó bloqueado porque el entorno no tiene el ejecutable `vercel`. Las fallas de AI/Store/ventas y contratos están fuera del diff. En BASE se reprodujeron **9** fallos de `salesProfitabilityHistory.test.js` y **5** de `useOrderStore.test.js`; `scripts/qa/single-instance-f012a/recovery.test.js` pasó en BASE cuando falló bajo la carga completa Candidate. Los 185 tests focales/de arquitectura de Proveedores pasan. CI global queda **rojo**.
 
-## Pendientes de revisión
+## Pendientes para pasar a GO
 
 1. Reducir la espera de continuación por descripción y el tiempo de la interacción de UI con CPU 4×/6×, y volver a medir durante publicación/importación real por Worker.
-2. Adjuntar al HEAD final el resultado focal verde de Proveedores; la suite CI global sigue roja con los fallos enumerados arriba.
-3. Completar comparación de tráfico de arranque BASE/Candidate.
-4. Ejecutar protocolo Android real si se habilita hardware; el perfil no se sustituye por una emulación de CPU de escritorio.
+2. Corregir las fallas de CI global ajenas al módulo y habilitar el ejecutable Vercel requerido por la prueba pública.
+3. Ejecutar protocolo Android real si se habilita hardware; el perfil no se sustituye por una emulación de CPU de escritorio.
 
 No se inició PDF/OCR, compras automáticas, despliegue ni cambios en Supabase. El PR queda en borrador hasta revisión independiente.
