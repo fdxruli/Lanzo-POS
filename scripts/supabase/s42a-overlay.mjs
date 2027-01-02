@@ -9,7 +9,7 @@ export const spec = Object.freeze({
   package: 'pos_direct_gateway_s42a',
   project: previous.project,
   candidateFile: '20270101023000_pos_direct_gateway_s42a.sql',
-  candidateSha256: '6d1891bff9a923fcb10a14923010ba8ce3faffa067d9856877e5625e2e8ec121',
+  candidateSha256: '675bfc9d37178d94fe906ed232c3dcd2f3e28e81b25bb4f45d65d34f7f68986c',
   candidateVersion: '20270101023000',
   expectedVersions: '20270101023000'
 });
@@ -17,7 +17,7 @@ export const spec = Object.freeze({
 export function compileProbe(prior) {
   assert.equal(digest(prior), '84868a486fc9ab39a68a8fc075e5a8ebe03d174e4916d0f37f444798f10fe481');
   const template = readFileSync(new URL('./s42a-catalog-probe.sql', import.meta.url), 'utf8');
-  assert.equal(digest(template), '930a522cbff7f048eb748531045a7e2c8a3588f98f0f82eec226d016d52abc2a');
+  assert.equal(digest(template), '72853bbf2593719a663b689037df911a6b28968cb8cb86e715dbaff6e19952ff');
   const migration = readFileSync(new URL('../../supabase/migrations/' + spec.candidateFile, import.meta.url), 'utf8');
   assert.equal(digest(migration), spec.candidateSha256);
   const signatures = [
@@ -32,6 +32,10 @@ export function compileProbe(prior) {
   const bindings = signatures
     .map((name, i) => "('" + name + "','" + bodies[i] + "'," + name.startsWith('public.') + ')')
     .join(',\n');
+  // S41 pins the shared consumer. Require its exact replacement only after installation.
+  const consumer = "'0585bffa8ccc23fe2033c746a5e78c97e3ff3b512af9afe7ab8d2370ec6035e8'";
+  assert.equal(prior.split(consumer).length, 2);
+  prior = prior.replace(consumer, "(case when exists(select from supabase_migrations.schema_migrations where version='20270101023000') then '4fcba044df578967b46200f348caefdbcd2691fa855ec760b9c792bcf193f237' else " + consumer + " end)");
   return template
     .replace('/*BODIES*/', () => bindings)
     .replace('/*S41*/', () =>

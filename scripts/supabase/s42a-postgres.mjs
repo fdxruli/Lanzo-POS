@@ -17,7 +17,9 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
     const result = await query('begin;' + mutation + ';' + probe + 'rollback;');
     assert.deepEqual(result.split('|').slice(3), [ok, recorded], result);
   };
+  const costDrift = 'alter function private.apply_sale_inventory_effects(uuid,text,jsonb,uuid,uuid,text,text,text) reset search_path';
   await inspect('pending', 't');
+  await inspect('pending','f',costDrift);
   await inspect('pending', 'f', 'create table private.s42_origin(attempt uuid primary key)');
   const historical = await books();
   await query(candidate);
@@ -26,6 +28,7 @@ export async function testGateway({ query, queryDatabase, auth, tenant, books, r
     select '${spec.candidateVersion}','pos_direct_gateway_s42a',
     array(select jsonb_array_elements_text(${literal(statements)}::jsonb))`);
   await inspect(digest, 't');
+  await inspect(digest,'f',costDrift);
   for (const mutation of [
     's42_origin drop constraint s42_origin_pkey',
     's42_business drop constraint s42_business_pkey',
@@ -470,6 +473,79 @@ AS $function$
     assert.deepEqual(await d04Rpc(d04Query, 'read', { identity: first.identity }), firstReceipt);
     assert.equal(await d04Cash(d04Query, productId, prepare().request), 't');
   });
+  for (const qty of [1,4]) await withD04Database('s42a_fifo_ordinary', async q => {
+    await q(extractFunction(migration('20261108201400'),'private.resolve_sale_inventory_allocations'));
+    await q(migration('20261201110000'));
+    await q(`update public.plans set features=features || '{"cloud_reports_sync":true,"cloud_sales_reports_final":true}'::jsonb`);
+    await q(`update business_profiles set business_type='{abarrotes}' where license_id='${tenant}'`);
+    const sku = {...pilotProduct,id:'ordinary-fifo',name:'FIFO ordinario',name_key:'fifo ordinario'};
+    assert.equal(JSON.parse(await q(`set role authenticated;select public.pos_upsert_product(
+      ${writerAuth},${literal(sku)}::jsonb,'[]'::jsonb,null::integer,'fifo-create')`)).success,true);
+    const receive = (qty,cost,key,time) => q(receiveSql(sku.id,qty,key,literal(time)+'::timestamptz',cost)).then(JSON.parse);
+    const a = await receive(3,20,'fifo-a',occurredA);
+    const b = await receive(3,35,'fifo-b',occurredB);
+    assert.ok(a.success && b.success);
+    const order = qty => prepare(qty,sku.id,sku.name);
+    const req = order(1).request;
+    req.sale.id='ordinary-control';
+    req.items[0].id='ordinary-control-line';
+    req.items[0].unit_cost=999;
+    req.payments[0].id='ordinary-control-payment';
+    const contract = {contract_version:2,capabilities:['historical_credit_preservation_v1',
+      'customer_projection_safe_apply_v1','financial_operation_result_v1','loyalty_wallet_v1']};
+    const hash = await q(`select private.financial_operation_hash('sale.cashier_inventory',
+      private.canonical_financial_request_v1('sale.cashier_inventory',${literal(req)}::jsonb),
+      'admin:00000000-0000-0000-0000-0000000000aa','loy-cash-a','lab-station-a')`);
+    const control = await q(`begin;set role authenticated;select public.pos_execute_financial_operation_v2(
+      ${writerAuth},'ordinary-control-key','${hash}','sale.cashier_inventory',${literal(req)}::jsonb,
+      ${literal(contract)}::jsonb)->'payload'; rollback`).then(JSON.parse);
+    // Non-enrolled FIN01 control is rolled back. Preserve the existing
+    // behavior while demonstrating that the browser cannot set cost.
+    assert.equal(control.success,true);
+    assert.equal(control.items[0].unit_cost,0);
+    assert.equal(await q(`select count(*) from pg_proc where
+      (proname,md5(prosrc)) in (('resolve_sale_inventory_allocations','141746463e7492d1a14f9a9879a83cdc'),
+      ('pos_get_sales_profit_report_unlimited','70a0b87d331285b86bf75d3a199cccf8'))`),'2');
+    await q(`select private.s41_switch('${tenant}',true);
+      insert into private.s42_business(license_id,profile_id,profile_digest,review_id,valid_until,suspended,approved_products)
+      select b.license_id,b.id,sha256(convert_to(jsonb_build_array(b.id,b.license_id,b.business_name,b.business_type,b.user_id)::text,'UTF8')),
+        gen_random_uuid(),clock_timestamp()+interval '1 hour',false,jsonb_build_object(p.id,private.s42_sku_digest(p))
+      from business_profiles b join pos_products p using(license_id) where b.license_id='${tenant}' and p.id='${sku.id}'`);
+    const tampered = order(qty);
+    tampered.request.items[0].unit_cost=999;
+    assert.equal((await d04Rpc(q,'prepare',tampered)).mode,'UNAVAILABLE');
+    const {identity} = await d04Rpc(q,'prepare',order(qty));
+    const sale = await d04Rpc(q,'execute',act(identity,'execute'));
+    assert.equal(sale.outcome,'EXECUTED');
+    const total = qty===1 ? 20 : 95;
+    assert.equal(sale.receipt.items[0].unit_cost,total/qty);
+    const report = await q(`set role authenticated;select public.pos_get_sales_profit_report(
+      ${writerAuth},now()-interval '1 day',now()+interval '1 hour','mine',null,'${sku.id}')`).then(JSON.parse);
+    const line = report.rows.find(r=>r.sale_id===identity.alias);
+    assert.equal(line.cogs,total);
+    assert.equal(line.unit_cost,total/qty);
+    assert.equal(line.movement_cost,total);
+    assert.equal(line.gross_profit,qty*100-total);
+    assert.equal(line.cost_source,'inventory_movement');
+    const movements = () => q(`select jsonb_agg(jsonb_build_array(m.movement_type,m.batch_id,m.quantity,
+      m.unit_cost,m.total_cost,i.unit_cost) order by m.movement_type desc,m.batch_id)
+      from pos_inventory_movements m join pos_sale_items i on i.license_id=m.license_id and i.id=m.sale_item_id
+      where m.license_id='${tenant}' and m.sale_id='${identity.alias}'`).then(JSON.parse);
+    const expected = [['sale_out',a.batch.id,Math.min(qty,3),20,20*Math.min(qty,3),total/qty]];
+    if(qty===4) expected.push(['sale_out',b.batch.id,1,35,35,total/qty]);
+    assert.deepEqual(await movements(),expected);
+    assert.deepEqual(await d04Rpc(q,'read',{identity}),sale);
+    const cancel = () => d04Cancel(q,identity.alias,'fifo-ordinary-cancel');
+    const reversed = await cancel();
+    assert.equal(reversed.success,true);
+    const final = await d04Counters(q);
+    assert.deepEqual(await cancel(),reversed);
+    assert.deepEqual(await d04Rpc(q,'read',{identity}),sale);
+    assert.deepEqual(await d04Rpc(q,'execute',act(identity,'execute')),sale);
+    assert.deepEqual(await d04Counters(q),final);
+    console.log('S42 ordinary FIFO reconciled', {qty,total});
+    assert.deepEqual(await movements(),expected.concat(expected.map(([, ...rest])=>['return_in',...rest])));
+  });
   await query(gate(true));
   await denied('capability');
   await denied('prepare', prepare());
@@ -551,19 +627,9 @@ AS $function$
     assert.equal(await q(`select private.s42_batch_stock_evidence('${tenant}','${productId}',
       '${receivedA.batch.id}',4,30)`),'f');
   });
-  // Ordinary FIN01 may apply zero even with valid stock. Roll back every effect.
+  // A conventional receipt can copy an edited batch cost when input is absent.
   await withD04Database('s42a_d06_ordinary', async q => {
-    await q(`update business_profiles set business_type='{abarrotes}' where license_id='${tenant}';
-      update private.s42_business r set profile_digest=sha256(convert_to(jsonb_build_array(
-        b.id,b.license_id,b.business_name,b.business_type,b.user_id)::text,'UTF8'))
-      from business_profiles b where r.license_id=b.license_id and b.license_id='${tenant}'`);
-    const {identity} = await d04Rpc(q,'prepare',prepare());
-    assert.ok(identity);
-    const before = await d04Counters(q);
-    assert.deepEqual(await d04Rpc(q,'execute',act(identity,'execute')),unavailable);
-    assert.deepEqual(await d04Counters(q),before);
-    assert.equal((await d04Rpc(q,'read',{identity})).prepared,true);
-    assert.equal((await d04Rpc(q,'close',act(identity,'close'))).outcome,'DEFINITIVELY_NOT_EXECUTED');
+    await q(`update business_profiles set business_type='{abarrotes}' where license_id='${tenant}'`);
     await editCost(q,receivedA.batch,10,'ordinary');
     assert.equal((await restockA(q,'null','d06-ordinary')).success,true);
     assert.equal(await q(`select unit_cost=10 and total_cost=10 from pos_inventory_movements

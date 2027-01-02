@@ -378,3 +378,53 @@ end $$;
 revoke all on function public.pos_direct_v1(text,text,text,text,integer,text,jsonb)
   from public,anon,authenticated,service_role;
 grant execute on function public.pos_direct_v1(text,text,text,text,integer,text,jsonb) to anon,authenticated;
+
+
+-- Patch only the installed allocation consumer. Retain its owner, ACL,
+-- search path, financial guards and pharmacy behavior.
+do $fifo$
+declare
+  target regprocedure := 'private.apply_sale_inventory_effects(uuid,text,jsonb,uuid,uuid,text,text,text)'::regprocedure;
+  body text;
+  patched text;
+begin
+  select prosrc into strict body from pg_proc where oid=target and prosecdef
+    and proowner='postgres'::regrole and proconfig=array['search_path=pg_catalog, public, private, pg_temp']
+    and proacl='{postgres=X/postgres}'::aclitem[]
+    and encode(sha256(convert_to(prosrc,'UTF8')),'hex')='0585bffa8ccc23fe2033c746a5e78c97e3ff3b512af9afe7ab8d2370ec6035e8';
+  patched := replace(body,$old$  v_response jsonb;$old$,$new$  v_response jsonb;
+  v_gateway_fifo boolean := false;
+  v_priced jsonb;$new$);
+  patched := replace(patched,$old$  v_response := private.apply_sale_inventory_effects_direct_rest_inv5($old$,$new$  -- Only the current authorized S42 dispatch has both witness and origin.
+  -- D06 already locked and reconciled all batches. Preserve the resolver's
+  -- quantities, identities and order, replacing only its normalized cost.
+  if left(p_sale_id,4)='s41:' and not private.far001_financial_pharmacy(p_license_id) then
+    select exists(
+      select from private.s41_witness w
+      join private.s41_attempt a on a.id=w.attempt
+      join private.s42_origin o on o.attempt=a.id
+      where w.xid=pg_current_xact_id_if_assigned() and w.reversal is null
+        and a.license_id=p_license_id and 's41:'||a.id=p_sale_id
+        and a.operation='sale.cashier_inventory'
+    ) into v_gateway_fifo;
+  end if;
+  if v_gateway_fifo then
+    select jsonb_agg(jsonb_set(x.item,'{unit_cost}',to_jsonb(b.cost)) order by x.n)
+    into v_priced
+    from jsonb_array_elements(p_allocations) with ordinality x(item,n)
+    join public.pos_product_batches b on b.license_id=p_license_id
+      and b.product_id=x.item->>'product_id' and b.id=x.item->>'batch_id'
+    where b.cost>0 and b.cost<'Infinity'::numeric and x.item->>'stock_source'='batch';
+    if v_priced is null or jsonb_array_length(v_priced)<>jsonb_array_length(p_allocations)
+      then raise exception 'S42_FIFO_ALLOCATION_INVALID'; end if;
+    p_allocations := v_priced;
+  end if;
+  v_response := private.apply_sale_inventory_effects_direct_rest_inv5($new$);
+  patched := replace(patched,$old$  if private.far001_financial_pharmacy(p_license_id) then
+    perform private.r2b_finalize_inventory_costs_v1$old$,$new$  if v_gateway_fifo or private.far001_financial_pharmacy(p_license_id) then
+    perform private.r2b_finalize_inventory_costs_v1$new$);
+  execute replace(pg_get_functiondef(target),body,patched);
+  if not exists(select from pg_proc where oid=target and
+    encode(sha256(convert_to(prosrc,'UTF8')),'hex')='4fcba044df578967b46200f348caefdbcd2691fa855ec760b9c792bcf193f237')
+    then raise exception 'S42_FIFO_DRIFT'; end if;
+end $fifo$;
