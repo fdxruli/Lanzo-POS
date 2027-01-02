@@ -11,6 +11,19 @@ afterEach(() => {
 });
 
 describe('SalesHistory ecommerce references', () => {
+  it('presents the persisted lowercase disposition as a full inventory restoration', () => {
+    render(<SalesHistory sales={[{
+      id: 'cancelled-audit-1', folio: 'FN-01-000012', timestamp: '2027-01-01T18:00:00.000Z',
+      status: 'cancelled', total: 40, items: [{ id: 'product-a', name: 'QA', quantity: 1, price: 40 }],
+      cancellationDisposition: [{ lineId: 'product-a:0', action: 'restock', quantity: 1 }],
+      inventoryRestored: true, inventoryReversalEventIds: ['inventory-reversal-1']
+    }]} />);
+    fireEvent.click(screen.getByText('FN-01-000012'));
+    expect(screen.getByText('Stock devuelto completamente (1 línea, 1 pieza)')).toBeVisible();
+    expect(screen.getByText(/Restitución aplicada: 1 línea, 1 pieza/)).toBeVisible();
+    expect(screen.queryByText('Stock devuelto (parcial)')).not.toBeInTheDocument();
+  });
+
   it('renders EC as the primary reference and V as a separate secondary line', () => {
     window.innerWidth = 320;
     render(

@@ -433,6 +433,34 @@ describe('historical receipt model', () => {
     });
     expect(canceled.model.statusLabel).toBe('Venta cancelada');
     expect(canceled.canExport).toBe(false);
+    expect(canceled.model.canConsult).toBe(true);
+    expect(canceled.model.canExportCancellation).toBe(false);
+    const cloudCanceled = buildHistoricalReceiptModel({
+      sale: localSale({ status: 'cancelled', sourceMode: 'cloud_committed', sourceModeKnown: true,
+        cashReversalStatus: 'not_required', inventoryReversalStatus: 'applied', creditReversalStatus: 'not_applied' }),
+      sourceMode: 'cloud_final', businessName: 'Farmacia Nexo', businessTimezone: authorizedContext.businessTimezone
+    });
+    expect(cloudCanceled.model.canExport).toBe(false);
+    expect(cloudCanceled.model.canExportCancellation).toBe(true);
+  });
+
+  it('allows consultation and explicitly identified cancellation export without exporting a live sale', async () => {
+    const sale = localSale({
+      status: 'cancelled',
+      cancellationFinancials: { version: 1, refundTotal: '0', cashRefundTotal: '0', refunds: [] },
+      cancellationDisposition: [{ lineId: 'line-1', action: 'restock', quantity: 1 }],
+      inventoryRestored: true,
+      inventoryReversalEventIds: ['inventory-reversal-1']
+    });
+    const localSales = { getSalesByIds: vi.fn(async () => [sale]) };
+    const service = createHistoricalReceiptService({ authority: authority(), getContext: () => authorizedContext, localSales });
+    const result = await service.resolve({ selectedSale: { id: sale.id }, source: { mode: 'local' }, contextKey: authorizedContext.contextKey });
+    await expect(result.assertCurrent()).resolves.toBe(true);
+    await expect(result.assertExportable()).resolves.toBe(true);
+    expect(result.model.canExport).toBe(false);
+    expect(result.model.canExportCancellation).toBe(true);
+    expect(result.model.statusLabel).toBe('Venta cancelada');
+    expect(result.model.cancellation.inventory.inventoryText).toContain('completamente');
   });
 
   it('keeps a confirmed split child independent from its parent amount', () => {
@@ -519,7 +547,8 @@ describe('historical receipt authorized adapter', () => {
     expect(result.model.canExport).toBe(true);
     sale.status = 'cancelled';
     await expect(result.assertCurrent()).rejects.toMatchObject({ code: 'RECEIPT_SALE_STATUS_CHANGED' });
-    expect(localSales.getSalesByIds).toHaveBeenCalledTimes(2);
+    await expect(result.assertExportable()).rejects.toMatchObject({ code: 'RECEIPT_SALE_STATUS_CHANGED' });
+    expect(localSales.getSalesByIds).toHaveBeenCalledTimes(3);
   });
 
   it('revalidates Cloud status through the same authorized final-history scope before an export', async () => {

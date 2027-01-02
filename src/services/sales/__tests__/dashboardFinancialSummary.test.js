@@ -190,7 +190,7 @@ describe('summarizeLocalDashboardFinance', () => {
       range
     });
     expect(reversed.collected).toMatchObject({ value: null, status: 'incomplete' });
-    expect(reversed.creditGenerated).toMatchObject({ value: null, status: 'incomplete' });
+    expect(reversed.creditGenerated).toMatchObject({ value: 0, status: 'complete' });
 
     const cancelledCredit = summarizeLocalDashboardFinance({
       sales: [],
@@ -208,6 +208,62 @@ describe('summarizeLocalDashboardFinance', () => {
     });
     expect(cancelledCredit.creditGenerated).toMatchObject({ value: null, status: 'incomplete' });
     expect(cancelledCredit.currentDebt).toMatchObject({ value: null, status: 'incomplete' });
+  });
+
+  it('reconciles a fully evidenced card cancellation without blocking unrelated collections or credit', () => {
+    const cashSale = sale({ id: 'cash-sale', total: '80', amountPaid: '80', paymentMethod: 'cash', payments: [{ method: 'cash', amount: '80' }] });
+    const creditSale = sale({ id: 'credit-sale', total: '40', amountPaid: '10', abono: '10', paymentMethod: 'credit', payments: [{ method: 'cash', amount: '10' }] });
+    const cancelledCard = sale({
+      id: 'cancel-card', status: 'cancelled', total: '40', amountPaid: '40', paymentMethod: 'card',
+      timestamp: range.start, cancelledAt: range.start, payments: [{ id: 'cancel-card:payment', method: 'card', amount: '40' }],
+      cancellationFinancials: { version: 1, cancellationId: 'cancel-1', cancelledAt: range.start,
+        refundTotal: '40', cashRefundTotal: '0', refunds: [{ method: 'card', amount: '40', returnedAt: range.start,
+          sourcePayments: [{ paymentId: 'cancel-card:payment', amount: '40' }] }] }
+    });
+    const result = summarizeLocalDashboardFinance({
+      sales: [cashSale, creditSale], cancelledSales: [cancelledCard], currentDebt: 0, range,
+      customerLedger: [{ id: 'later-payment', type: 'PAYMENT', amount: '-30', timestamp: range.start,
+        allocationPayload: [{ saleId: 'credit-sale', amountApplied: '30' }] }]
+    });
+    expect(result.collected).toMatchObject({ value: 120, status: 'complete' });
+    expect(result.creditGenerated).toMatchObject({ value: 30, status: 'complete' });
+  });
+
+  it('keeps only collections incomplete when cancellation refund evidence is missing', () => {
+    const result = summarizeLocalDashboardFinance({
+      sales: [sale({ total: '20', paymentMethod: 'credit', abono: 0 })],
+      cancelledSales: [sale({ id: 'cancel-card', status: 'cancelled', total: '40', amountPaid: '40', abono: '40',
+        paymentMethod: 'card', timestamp: range.start, cancelledAt: range.start })],
+      currentDebt: 0, range
+    });
+    expect(result.collected).toMatchObject({ value: null, status: 'incomplete' });
+    expect(result.creditGenerated).toMatchObject({ value: 20, status: 'complete' });
+  });
+
+  it('nets a partial card refund in its cancellation period while preserving the original sale period', () => {
+    const cancelled = sale({ id: 'partial-card', status: 'cancelled', total: '50', amountPaid: '50', paymentMethod: 'card',
+      payments: [{ id: 'payment-1', method: 'card', amount: '50' }], timestamp: '2026-11-07T10:00:00.000Z',
+      cancelledAt: range.start, cancellationFinancials: { version: 1, cancellationId: 'cancel-2', cancelledAt: range.start,
+        refundTotal: '20', cashRefundTotal: '0', refunds: [{ method: 'card', amount: '20',
+          sourcePayments: [{ paymentId: 'payment-1', amount: '20' }] }] } });
+    const currentPeriod = summarizeLocalDashboardFinance({ cancelledSales: [cancelled], currentDebt: 0, range });
+    expect(currentPeriod.collected).toMatchObject({ value: -20, status: 'complete' });
+    const salePeriod = summarizeLocalDashboardFinance({ cancelledSales: [cancelled], currentDebt: 0,
+      range: { start: '2026-11-07T00:00:00.000Z', end: '2026-11-07T23:59:59.999Z' } });
+    expect(salePeriod.collected).toMatchObject({ value: 50, status: 'complete' });
+  });
+
+  it('matches a cash refund to its movement once and keeps duplicated reversal evidence incomplete', () => {
+    const cancelled = sale({ id: 'cash-cancel', status: 'cancelled', total: '40', amountPaid: '40', paymentMethod: 'cash',
+      payments: [{ id: 'cash-payment-1', method: 'cash', amount: '40' }], timestamp: range.start, cancelledAt: range.start,
+      cancellationFinancials: { version: 1, cancellationId: 'cancel-cash', cancelledAt: range.start,
+        refundTotal: '10', cashRefundTotal: '10', cashRefundMovementId: 'refund-movement-1',
+        refunds: [{ method: 'cash', amount: '10', sourcePayments: [{ paymentId: 'cash-payment-1', amount: '10' }] }] } });
+    const movement = { id: 'refund-movement-1', type: 'sale_refund', timestamp: range.start };
+    expect(summarizeLocalDashboardFinance({ cancelledSales: [cancelled], cashReversalMovements: [movement], currentDebt: 0, range })
+      .collected).toMatchObject({ value: 30, status: 'complete' });
+    expect(summarizeLocalDashboardFinance({ cancelledSales: [cancelled], cashReversalMovements: [movement, movement], currentDebt: 0, range })
+      .collected).toMatchObject({ value: null, status: 'incomplete' });
   });
 
   it('attributes later payments by their event timestamp and flags unlocated rows in bounded periods', () => {

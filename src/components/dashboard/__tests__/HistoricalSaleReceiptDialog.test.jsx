@@ -76,6 +76,23 @@ const renderDialog = ({
 );
 
 describe('HistoricalSaleReceiptDialog', () => {
+  it('shows a canceled original as a consultation and keeps all export actions disabled', async () => {
+    const original = receiptResult();
+    original.model.canExport = false;
+    original.canExport = false;
+    original.model.canExportCancellation = true;
+    original.model.statusLabel = 'Venta cancelada';
+    original.model.imageModel.rows[0].value = 'Venta cancelada';
+    original.assertCurrent = vi.fn().mockResolvedValue(true);
+    original.assertExportable = vi.fn().mockResolvedValue(true);
+    renderDialog({ service: { resolve: vi.fn().mockResolvedValue(original) } });
+    expect(await screen.findByText('Venta cancelada')).toBeVisible();
+    expect(screen.getByText(/Consulta informativa de la operación original/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Imprimir' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Descargar documento cancelado' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Compartir' })).toBeEnabled();
+    expect(original.assertCurrent).toHaveBeenCalled();
+  });
   it.each(['Imprimir', 'Descargar imagen', 'Compartir'])('discards delayed %s across close, B and A again', async name => {
     for (const backToA of [false, true]) {
       const gate = Promise.withResolvers();

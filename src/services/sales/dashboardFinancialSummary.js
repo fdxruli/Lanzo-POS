@@ -6,6 +6,7 @@ import {
 } from './paymentMethodContract';
 import { normalizeCustomerDebtCents } from '../db/customerDebtIndex';
 import { normalizeFinancialNumber, summarizeFinancialSales } from './financialPolicy';
+import { readCancellationFinancialEvidence } from './cancellationEvidence';
 
 const CLOSED_STATUSES = new Set(['closed', 'completed']);
 const PAYMENT_REVERSAL_TYPES = new Set(['CANCEL_PAYMENT', 'PAYMENT_REVERSAL', 'REFUND']);
@@ -265,20 +266,76 @@ export const summarizeLocalDashboardFinance = ({
     return Number.isFinite(amount) ? Money.add(sum, Math.abs(amount)) : sum;
   }, Money.init(0));
 
-  const cancellationSignals = (cancelledSales || []).length > 0
+  const cancellationRows = (cancelledSales || []).map((sale) => {
+    const payment = resolveInitialPaidAmount(sale);
+    const financial = readCancellationFinancialEvidence(sale);
+    const cancellationAt = sale.cancelledAt || sale.cancelled_at
+      || financial.record?.cancelledAt || financial.record?.cancelled_at || null;
+    const soldAt = eventTimestamp(sale);
+    const saleInPeriod = !finiteRange || (soldAt ? isInRange(soldAt, range) : false);
+    const cancellationInPeriod = !finiteRange || (cancellationAt ? isInRange(cancellationAt, range) : false);
+    const cancellationDateMissing = finiteRange && !cancellationAt;
+    const relevant = saleInPeriod || cancellationInPeriod || cancellationDateMissing;
+    const paymentRelevant = saleInPeriod && !payment.paymentComplete;
+    const refundRelevant = cancellationInPeriod && (!financial.complete || !payment.paymentComplete
+      || financial.refundTotal.gt(payment.amount));
+    return { sale, payment, financial, saleInPeriod, cancellationInPeriod, cancellationDateMissing, relevant,
+      paymentRelevant, refundRelevant };
+  });
+  const cancellationOrRefundInPeriod = cancellationRows.some((row) => row.relevant)
     || (cashReversalMovements || []).some(isCashReversalMovement)
     || inPeriodLedger.some((row) => ['CANCEL_CHARGE', ...PAYMENT_REVERSAL_TYPES].includes(ledgerType(row)));
-  const cancellationOrRefundInPeriod = cancellationSignals;
+  const cancelledInitialCollections = cancellationRows.reduce((sum, row) => (
+    row.saleInPeriod && row.payment.paymentComplete ? Money.add(sum, row.payment.amount) : sum
+  ), Money.init(0));
+  const cancellationRefunds = cancellationRows.reduce((sum, row) => (
+    row.cancellationInPeriod && row.financial.complete ? Money.add(sum, row.financial.refundTotal) : sum
+  ), Money.init(0));
+  const cancellationEvidenceIncomplete = cancellationRows.some((row) => (
+    row.paymentRelevant || row.refundRelevant || row.cancellationDateMissing
+  ));
+  const cancellationRefundMovementIds = new Set(cancellationRows.flatMap((row) => (
+    row.financial.complete && row.financial.cashRefundTotal.gt(0)
+      ? [String(row.financial.record.cashRefundMovementId || row.financial.record.cash_refund_movement_id)] : []
+  )));
+  const reversalMovementIds = (cashReversalMovements || []).filter(isCashReversalMovement)
+    .map((movement) => String(movement.id || movement.movementId || '')).filter(Boolean);
+  const hasDuplicateCashReversal = new Set(reversalMovementIds).size !== reversalMovementIds.length;
+  const unmatchedCashReversal = (cashReversalMovements || []).some((movement) => (
+    isCashReversalMovement(movement) && !cancellationRefundMovementIds.has(String(movement.id || movement.movementId || ''))
+  ));
+  const paymentReversalsWithoutCancellationEvidence = paymentReversals.some((row) => {
+    if (ledgerType(row) === 'CANCEL_CHARGE') return false;
+    const referenceType = String(row?.referenceType || row?.reference_type || '').toLowerCase();
+    const reference = String(row?.saleId || row?.sale_id
+      || (referenceType === 'sale' ? row?.reference : null) || '');
+    return !cancellationRows.some((entry) => String(entry.sale?.id || '') === reference && entry.financial.complete);
+  });
 
-  const collectionsBlocked = cancellationOrRefundInPeriod || hasIncompleteInitialPayment
+  const collectionsBlocked = cancellationEvidenceIncomplete || unmatchedCashReversal || hasDuplicateCashReversal
+    || paymentReversalsWithoutCancellationEvidence || hasIncompleteInitialPayment
     || unlocatedPayment || unconfirmedPayment
     || relevantLedger.some((row) => !Number.isFinite(ledgerAmount(row)));
 
-  const creditBlocked = cancellationOrRefundInPeriod || hasIncompleteCreditEvidence;
+  const cancelledCreditEvidenceIncomplete = cancellationRows.some((row) => {
+    if (!row.saleInPeriod || !row.payment.creditComplete) return row.saleInPeriod;
+    if (!(row.payment.creditAmount > 0)) return false;
+    const saleId = String(row.sale?.id || row.sale?.saleId || row.sale?.sale_id || '');
+    const linked = (customerLedger || []).filter((entry) => {
+      const referenceType = String(entry?.referenceType || entry?.reference_type || '').toLowerCase();
+      const reference = entry?.saleId || entry?.sale_id || (referenceType === 'sale' ? entry?.reference : null);
+      return String(reference || '') === saleId;
+    });
+    const hasCharge = linked.some((entry) => ledgerType(entry) === 'CHARGE');
+    const hasChargeReversal = linked.some((entry) => ledgerType(entry) === 'CANCEL_CHARGE');
+    return !hasCharge || !hasChargeReversal;
+  });
+  const creditBlocked = hasIncompleteCreditEvidence || hasUnresolvedCreditCancellation || cancelledCreditEvidenceIncomplete;
 
-  const collectedTotal = paymentReversals.length > 0
-    ? null
-    : Money.add(initialCollections, ledgerCollections);
+  const collectedTotal = Money.subtract(
+    Money.add(Money.add(initialCollections, ledgerCollections), cancelledInitialCollections),
+    cancellationRefunds
+  );
 
   let currentDebtMetric;
   const parsedCurrentDebt = normalizeFinancialNumber(currentDebt, Number.NaN);
@@ -294,11 +351,11 @@ export const summarizeLocalDashboardFinance = ({
     totalSales: salesSummary.totalRevenue,
     salesCount: salesSummary.totalSales,
     collected: collectionsBlocked
-      ? INCOMPLETE(cancellationOrRefundInPeriod ? 'cancellation_or_refund_in_period' : 'payment_evidence_incomplete')
+      ? INCOMPLETE(cancellationOrRefundInPeriod ? 'cancellation_financial_evidence_incomplete' : 'payment_evidence_incomplete')
       : COMPLETE(collectedTotal),
     creditGenerated: creditBlocked
-      ? INCOMPLETE(cancellationOrRefundInPeriod
-        ? 'credit_cancellation_in_period'
+      ? INCOMPLETE(hasUnresolvedCreditCancellation || cancelledCreditEvidenceIncomplete
+        ? 'credit_cancellation_not_reconciled'
         : 'initial_payment_evidence_incomplete')
       : COMPLETE(creditGenerated),
     currentDebt: currentDebtMetric,
