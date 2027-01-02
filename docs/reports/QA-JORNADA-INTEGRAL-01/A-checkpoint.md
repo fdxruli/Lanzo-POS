@@ -8,5 +8,5 @@
 - D04 shares disposition normalization for uppercase/lowercase and legacy action spellings. The reader distinguishes lines from units and requires durable reversal evidence before claiming a full restoration.
 - New regressions cover full and partial card refunds, cash refund movement identity, duplicates, date periods, credit independence, local/Cloud canceled receipt policy, concurrent status change and disposition display.
 - Final block-focused run passed 95 tests across five suites. The consolidated branch passed 16 suites and 496 tests across the five blocks. ESLint passed for every changed file.
-- The integration production build with the synthetic CI profile is still running. The changed code does not update PWA configuration or precache limits.
-- No real authenticated Cloud journey or complete mounted-screen journey was performed in this block; synthetic Free/Cloud receipt paths and mounted history dialog regressions were run.
+- The integration production build with the synthetic CI profile passed. Postbuild passed; Chromium real passed startup, service-worker control, offline boot, and cash-receipt JS/CSS. Against the exact BASE with the same profile, precache grew by 13,370 bytes (0.20%), with 44 entries in both; no PWA limit changed.
+- No authenticated Cloud transaction journey or single complete mounted-screen journey was performed. Synthetic Free/Cloud receipt paths and mounted history dialog regressions were run.
