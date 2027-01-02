@@ -68,6 +68,64 @@ describe('Cloud purchase history', () => {
     expect(screen.getByText('Deuda Actual').nextElementSibling.textContent).toContain('55.00');
     expect(screen.getByText(/ledger histórico no está completo/)).toBeTruthy();
   });
+  it('keeps a credit note in a checking state until its separate financial summary resolves', async () => {
+    let resolveSummary;
+    io.summary.mockReturnValue(new Promise((resolve) => { resolveSummary = resolve; }));
+    render(<PurchaseHistoryModal {...props} customer={{ ...props.customer, debt: 0 }} />);
+    const saleButton = await screen.findByRole('button', { name: /FM-01-000045/ });
+    expect(saleButton.textContent).toContain('Verificando conciliación');
+    expect(saleButton.textContent).not.toContain('Sin conciliar por nota');
+    await act(async () => resolveSummary(creditSummary({
+      customer: { debt: 0 },
+      credit_sales: [{ ...credit, original_balance_due: 30, assigned_payments_total: 30, current_balance_due: 0, amount_paid: 10 }]
+    })));
+    await waitFor(() => expect(saleButton.textContent).toContain('Liquidada'));
+    expect(saleButton.textContent).toContain('0.00');
+  });
+  it('distinguishes an unavailable summary from an unlinked or unreconciled note', async () => {
+    let rejectSummary;
+    io.summary.mockReturnValue(new Promise((_resolve, reject) => { rejectSummary = reject; }));
+    render(<PurchaseHistoryModal {...props} />);
+    let saleButton = await screen.findByRole('button', { name: /FM-01-000045/ });
+    expect(saleButton.textContent).toContain('Verificando conciliación');
+    await act(async () => rejectSummary(new Error('offline')));
+    expect(await screen.findByText(/No se pudo consultar el crédito/)).toBeTruthy();
+    await waitFor(() => expect(saleButton.textContent).toContain('Resumen no disponible'));
+    cleanup();
+
+    io.summary.mockResolvedValue(creditSummary({ credit_sales: [] }));
+    render(<PurchaseHistoryModal {...props} />);
+    saleButton = await screen.findByRole('button', { name: /FM-01-000045/ });
+    await waitFor(() => expect(saleButton.textContent).toContain('Nota sin correspondencia'));
+    cleanup();
+
+    io.summary.mockResolvedValue(creditSummary({
+      credit_sales: [{ ...credit, current_balance_due: null, credit_allocation_status: 'historical_unallocated' }]
+    }));
+    render(<PurchaseHistoryModal {...props} />);
+    saleButton = await screen.findByRole('button', { name: /FM-01-000045/ });
+    await waitFor(() => expect(saleButton.textContent).toContain('Conciliación histórica insuficiente'));
+  });
+  it('rejects a negative current balance even when a summary labels the row reconciled', async () => {
+    io.summary.mockResolvedValue(creditSummary({
+      customer: { debt: 0 },
+      credit_sales: [{ ...credit, current_balance_due: '-1.00', credit_allocation_status: 'reconciled' }]
+    }));
+    render(<PurchaseHistoryModal {...props} />);
+    const saleButton = await screen.findByRole('button', { name: /FM-01-000045/ });
+    await waitFor(() => expect(saleButton.textContent).toContain('Conciliación histórica insuficiente'));
+    expect(saleButton.textContent).not.toContain('-1.00');
+  });
+  it('uses per-sale reconciliation even when another customer note makes the aggregate status incomplete', async () => {
+    io.summary.mockResolvedValue(creditSummary({
+      sale_allocation_status: 'historical_unallocated',
+      credit_sales: [{ ...credit, original_balance_due: 30, assigned_payments_total: 30, current_balance_due: 0, amount_paid: 10 }]
+    }));
+    render(<PurchaseHistoryModal {...props} customer={{ ...props.customer, debt: 0 }} />);
+    const saleButton = await screen.findByRole('button', { name: /FM-01-000045/ });
+    await waitFor(() => expect(saleButton.textContent).toContain('Liquidada'));
+    expect(saleButton.textContent).toContain('0.00');
+  });
   it('does not treat an unreconciled historical note as paid', async () => {
     io.summary.mockResolvedValue(creditSummary({
       sale_allocation_status: 'historical_unallocated',
@@ -76,10 +134,10 @@ describe('Cloud purchase history', () => {
     render(<PurchaseHistoryModal {...props} />);
     fireEvent.click(await screen.findByText('FM-01-000045'));
     const saleButton = screen.getByRole('button', { name: /FM-01-000045/ });
-    expect(saleButton.querySelector('.info-sub')?.textContent).toContain('Sin conciliar por nota');
-    expect(saleButton.querySelector('.amount')?.textContent).toContain('Sin conciliar por nota');
+    expect(saleButton.querySelector('.info-sub')?.textContent).toContain('Conciliación histórica insuficiente');
+    expect(saleButton.querySelector('.amount')?.textContent).toContain('Conciliación histórica insuficiente');
     expect(saleButton.textContent).not.toContain('Pago pendiente');
-    expect(screen.getByText('Saldo vigente:').parentElement.textContent).toContain('Sin conciliar por nota');
+    expect(screen.getByText('Saldo vigente:').parentElement.textContent).toContain('Conciliación histórica insuficiente');
   });
   it('excludes cancelled sales from valid totals and filters while retaining traceability', async () => {
     io.history.mockImplementation(async (filters) => page(filters, [sale, creditSale, { ...creditSale, id: 'cancelled', cloudSaleId: 'cancelled', posFolio: 'CANCEL-1', total: 40, status: 'cancelled' }]));
@@ -154,6 +212,25 @@ describe('Cloud purchase history', () => {
     expect(await screen.findByText('FM-01-000045')).toBeTruthy();
     await act(async () => resolve(page({ dateFrom: '', dateTo: '' }, [sale])));
     expect(screen.queryByText('FM-01-000044')).toBeNull();
+  });
+  it('discards a late credit summary after changing customer and keeps the new note authoritative', async () => {
+    let resolveOldSummary;
+    io.summary.mockImplementationOnce(() => new Promise((resolve) => { resolveOldSummary = resolve; }))
+      .mockResolvedValueOnce(creditSummary({
+        customer: { debt: 0 },
+        credit_sales: [{ ...credit, original_balance_due: 30, assigned_payments_total: 30, current_balance_due: 0, amount_paid: 10 }]
+      }));
+    const view = render(<PurchaseHistoryModal {...props} />);
+    await screen.findByText('FM-01-000045');
+    view.rerender(<PurchaseHistoryModal {...props} customer={{ ...props.customer, id: 'other' }} />);
+    const saleButton = await screen.findByRole('button', { name: /FM-01-000045/ });
+    await waitFor(() => expect(saleButton.textContent).toContain('Liquidada'));
+    await act(async () => resolveOldSummary(creditSummary({
+      customer: { debt: 99 },
+      credit_sales: [{ ...credit, current_balance_due: 99 }]
+    })));
+    expect(screen.getByText('Deuda Actual').nextElementSibling.textContent).toContain('0.00');
+    expect(saleButton.textContent).toContain('Liquidada');
   });
   it('reconciles different local and Cloud identifiers without exposing a stale local copy', async () => {
     io.local.mockResolvedValue([{ id: 'local-note', saldoPendiente: 999, status: 'closed', items: [] }]);
