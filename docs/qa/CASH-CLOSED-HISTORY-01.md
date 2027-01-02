@@ -23,4 +23,6 @@ RED observed for the D05 repository test on the base: only `entry`, `exit`, and 
 - `src/services/cash/cashMapper.test.js`
 - `src/services/cash/cashCloseReceipt.test.js`
 
-The final block-focused run passed 106 tests across four suites, including the receipt tests and strengthened actor/station controls. The consolidated branch passed 16 suites and 496 tests across the five blocks. ESLint passed on changed files. GitHub Chromium and comparison workflows are running on the Draft PR. Complete Pro UI end-to-end verification remains pending. No database migration or production write is part of this change.
+The final block-focused run passed 106 tests across four suites, including the receipt tests and strengthened actor/station controls. The consolidated branch passed 16 suites and 496 tests across the five blocks. ESLint passed on changed files. Chromium real passed the production boot/offline check, including the mounted shell and cached cash-close receipt assets.
+
+The isolated PostgreSQL 17.12 fixture reran `pos_pull_cash_snapshot_v2` from the repository migration with synthetic support functions and read-only transaction cleanup. Cursor pages returned the five session effects `+50, -10, +80, +10, +30`; a $999 movement attached to a different actor/session was excluded. This verifies the Pro RPC control and pagination. It does not replace a Pro UI/session-auth end-to-end run, which remains pending. No database migration or production write is part of this change.
