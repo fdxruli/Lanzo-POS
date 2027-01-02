@@ -27,6 +27,7 @@ const resultMessage = (result) => {
   if (result.status === 'not_authorized') return result.message || 'La autoridad actual no permite consultar esta venta.';
   if (result.status === 'error') return result.message || 'No se pudo recuperar el historial. Puedes reintentar.';
   if (result.status === 'unavailable') return result.reason || result.message || 'El historial no tiene evidencia suficiente para este comprobante.';
+  if (result.model?.canExportCancellation) return 'Venta cancelada. El documento conserva el comprobante original y se identifica expresamente como cancelado.';
   if (result.model?.canExport === false) return result.model.warnings?.join(' ') || 'Este registro permite consulta, pero no emitir un comprobante vigente.';
   return '';
 };
@@ -126,12 +127,12 @@ export default function HistoricalSaleReceiptDialog({
         setResult(resolved);
         setResultBinding(currentRequestKey);
         setLoading(false);
-        if (!resolved?.model || !resolved.model.canExport) return;
+        if (!resolved?.model || (!resolved.model.canExport && !resolved.model.canExportCancellation)) return;
 
         setRenderingImage(true);
         const safeReference = resolved.model.reference?.primary?.value || 'sin-folio';
         const rendered = await renderReceiptModelImage(resolved.model.imageModel, {
-          filename: `comprobante-${safeReference}`,
+          filename: `comprobante${resolved.model.canExportCancellation ? '-cancelado' : ''}-${safeReference}`,
           maxHeight: 16000
         });
         if (!isRequestCurrent()) return;
@@ -175,7 +176,7 @@ export default function HistoricalSaleReceiptDialog({
   }, [isOpen, selectedSale, contextKey, sourceKey, service, retryCount]);
 
   const beginAction = () => {
-    if (actionLockRef.current || !visibleResult?.model?.canExport) return null;
+    if (actionLockRef.current || (!visibleResult?.model?.canExport && !visibleResult?.model?.canExportCancellation)) return null;
     const generation = requestIdRef.current;
     const receipt = visibleResult;
     const model = receipt.model;
@@ -185,7 +186,7 @@ export default function HistoricalSaleReceiptDialog({
     const ownsDialog = () => requestIdRef.current === generation;
     const assertBound = () => {
       if (!ownsDialog() || resultRef.current !== receipt || receipt.model !== model
-        || !model.canExport || (image && imageRef.current !== image)
+        || (!model.canExport && !model.canExportCancellation) || (image && imageRef.current !== image)
         || !selectionCheckRef.current?.(saleId, contextKey, mode, selectedSale)) {
         throw new Error('RECEIPT_CONTEXT_CHANGED');
       }
@@ -193,7 +194,8 @@ export default function HistoricalSaleReceiptDialog({
     const revalidate = async () => {
       assertBound();
       try {
-        await receipt.assertCurrent?.();
+        if (receipt.assertExportable) await receipt.assertExportable();
+        else await receipt.assertCurrent?.();
       } catch (error) {
         if (ownsDialog() && resultRef.current === receipt && error?.code?.startsWith?.('RECEIPT_SALE_')) {
           setImageResult(null);
@@ -337,7 +339,7 @@ export default function HistoricalSaleReceiptDialog({
   if (!isOpen) return null;
   const model = visibleResult?.model || null;
   const currentStatus = visibleResult?.status || (loading ? 'loading' : null);
-  const canExport = Boolean(model?.canExport);
+  const canExport = Boolean(model?.canExport || model?.canExportCancellation);
   const canUseImage = Boolean(visibleImageResult?.ok);
 
   return (
@@ -399,7 +401,7 @@ export default function HistoricalSaleReceiptDialog({
             <Printer size={16} aria-hidden="true" /> Imprimir
           </button>
           <button type="button" className="history-secondary-btn" onClick={handleDownload} disabled={!canExport || !canUseImage || performingAction}>
-            <Download size={16} aria-hidden="true" /> Descargar imagen
+            <Download size={16} aria-hidden="true" /> {model?.canExportCancellation ? 'Descargar documento cancelado' : 'Descargar imagen'}
           </button>
           <button type="button" className="history-secondary-btn" onClick={handleShare} disabled={!canExport || !canUseImage || performingAction}>
             <Share2 size={16} aria-hidden="true" /> Compartir

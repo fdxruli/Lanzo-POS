@@ -25,6 +25,7 @@ import {
   saleMatchesReference
 } from '../../services/sales/saleReference';
 import HistoricalSaleReceiptDialog from './HistoricalSaleReceiptDialog';
+import { summarizeCancellationDisposition } from '../../services/sales/cancellationEvidence';
 import './SalesHistory.css';
 import './SalesHistory.reconciliation.css';
 
@@ -127,12 +128,7 @@ const PAYMENT_STATUS_FILTER_LABELS = Object.freeze({
 const buildCancellationSummary = (sale = {}) => {
   if (getSaleStatus(sale) !== 'cancelled') return null;
 
-  const disposition = Array.isArray(sale.cancellationDisposition)
-    ? sale.cancellationDisposition
-    : [];
-  const restockCount = disposition.filter((entry) => entry.action === 'RESTOCK').length;
-  const wasteCount = disposition.filter((entry) => entry.action === 'WASTE').length;
-  const noReturnCount = disposition.filter((entry) => entry.action === 'NO_RETURN').length;
+  const disposition = summarizeCancellationDisposition(sale);
   const cloudReversals = [
     sale.cashReversalStatus || sale.cash_reversal_status ? `Caja: ${sale.cashReversalStatus || sale.cash_reversal_status}` : null,
     sale.inventoryReversalStatus || sale.inventory_reversal_status ? `Inventario: ${sale.inventoryReversalStatus || sale.inventory_reversal_status}` : null,
@@ -142,17 +138,14 @@ const buildCancellationSummary = (sale = {}) => {
   return {
     cancelledBy: sale.cancelledBy || sale.cancelled_by || sale.actorName || 'No registrado',
     cancelReason: sale.cancelReason || sale.cancel_reason || sale.deletedReason || 'Sin motivo',
-    inventoryText: sale.inventoryRestored
-      ? `Stock devuelto (${restockCount || 'parcial'})`
-      : (cloudReversals.length ? cloudReversals.join(' | ') : 'Stock no devuelto'),
+    inventoryText: disposition.plan.length
+      ? disposition.inventoryText
+      : (cloudReversals.length ? cloudReversals.join(' | ') : disposition.inventoryText),
     wasteText: sale.cancellationWasteRecordIds?.length
       ? `${sale.cancellationWasteRecordIds.length} merma(s) registrada(s)`
-      : (wasteCount ? `${wasteCount} item(s) enviados a merma` : 'Sin merma'),
-    dispositionText: [
-      restockCount ? `${restockCount} reposicion` : null,
-      wasteCount ? `${wasteCount} merma` : null,
-      noReturnCount ? `${noReturnCount} sin retorno` : null
-    ].filter(Boolean).join(' | ') || (cloudReversals.length ? 'Reversas cloud aplicadas' : 'Sin plan detallado')
+      : (disposition.waste.length ? `${disposition.waste.length} línea(s) enviada(s) a merma` : 'Sin merma'),
+    dispositionText: disposition.plan.length ? disposition.dispositionText
+      : (cloudReversals.length ? 'Reversas cloud aplicadas' : disposition.dispositionText)
   };
 };
 

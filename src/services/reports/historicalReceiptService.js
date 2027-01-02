@@ -6,6 +6,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { getLicenseKeyFromDetails } from '../sync/syncConstants';
 import { salesRepository } from '../db/sales';
+import { db, STORES } from '../db/dexie';
 import { reportsRepository } from './reportsRepository';
 import { Money } from '../../utils/moneyMath';
 import { formatBusinessInstant } from '../../utils/businessTime';
@@ -16,6 +17,7 @@ import {
   getSaleOperationalFolio,
   isEcommerceSale
 } from '../sales/saleReference';
+import { readCancellationFinancialEvidence, summarizeCancellationDisposition } from '../sales/cancellationEvidence';
 
 const EMPTY_ARRAY = Object.freeze([]);
 const RECEIPT_TITLES = Object.freeze({
@@ -590,11 +592,28 @@ const hasReturnEvidence = (sale = {}) => (
   || Boolean(sale.returnedAt || sale.returned_at || sale.refundedAt || sale.refunded_at)
 );
 
-const hasUnsettledOrAppliedReversal = (sale = {}) => [
-  sale.cashReversalStatus || sale.cash_reversal_status,
-  sale.inventoryReversalStatus || sale.inventory_reversal_status,
-  sale.creditReversalStatus || sale.credit_reversal_status
-].some((value) => hasValue(value) && !['not_required', 'none', 'not_applied'].includes(String(value).toLowerCase()));
+const readReversalStatus = (sale, keys) => {
+  const values = keys.filter((key) => hasValue(sale?.[key]))
+    .map((key) => String(sale[key]).trim().toLowerCase());
+  if (!values.length) return null;
+  return values.every((value) => value === values[0]) ? values[0] : 'conflicting_aliases';
+};
+
+const getLiveReversalBarrierReason = (sale = {}) => {
+  const fields = [
+    ['efectivo', readReversalStatus(sale, ['cashReversalStatus', 'cash_reversal_status'])],
+    ['inventario', readReversalStatus(sale, ['inventoryReversalStatus', 'inventory_reversal_status'])],
+    ['crédito', readReversalStatus(sale, ['creditReversalStatus', 'credit_reversal_status'])]
+  ];
+  const allowed = new Set(['none', 'not_required', 'not_applied']);
+  const blocked = new Set(['applied', 'pending', 'pending_cloud', 'unconfirmed', 'failed', 'conflict', 'unknown']);
+  const issue = fields.find(([, value]) => hasValue(value)
+    && (blocked.has(String(value).toLowerCase()) || !allowed.has(String(value).toLowerCase())));
+  return issue
+    ? `La venta sigue vigente y el estado de reversión de ${issue[0]} ${issue[1] === 'conflicting_aliases'
+      ? 'tiene aliases contradictorios' : `es «${String(issue[1])}»`}. El comprobante no se puede exportar hasta que el historial acredite la cancelación o descarte esa reversión.`
+    : null;
+};
 
 const addWarning = (warnings, warning) => {
   if (warning && !warnings.includes(warning)) warnings.push(warning);
@@ -613,6 +632,19 @@ const buildImageModel = (model) => {
     { label: 'Fecha de venta original', value: model.date.display },
     { label: 'Total comercial original', value: model.total.display }
   ];
+  if (model.cancellation) {
+    rows.push({ label: 'Estado actual', value: 'Cancelada; el contenido anterior corresponde a la operación original' });
+    if (model.cancellation.cancelledAt) rows.push({ label: 'Fecha de cancelación', value: model.cancellation.cancelledAt });
+    if (model.cancellation.reason) rows.push({ label: 'Motivo de cancelación registrado', value: model.cancellation.reason });
+    if (model.cancellation.financialEvidence?.complete) {
+      rows.push({ label: 'Devolución financiera registrada', value: formatHistoricalMoney(model.cancellation.financialEvidence.refundTotal.toString(), model.currency) });
+      rows.push({ label: 'Devolución en efectivo registrada', value: formatHistoricalMoney(model.cancellation.financialEvidence.cashRefundTotal.toString(), model.currency) });
+    } else if (Object.values(model.cancellation.reversalStatuses || {}).some(hasValue)) {
+      rows.push({ label: 'Reversión de efectivo', value: model.cancellation.reversalStatuses.cash || 'No disponible' });
+      rows.push({ label: 'Reversión de crédito', value: model.cancellation.reversalStatuses.credit || 'No disponible' });
+    } else rows.push({ label: 'Reversión financiera', value: 'No se pudo acreditar completamente desde este registro' });
+    rows.push({ label: 'Reversión de inventario', value: model.cancellation.inventory.inventoryText });
+  }
   if (model.reference.entries.length > 1) {
     model.reference.entries.slice(1).forEach((reference) => rows.push({ label: reference.label, value: reference.value }));
   }
@@ -656,10 +688,13 @@ const buildImageModel = (model) => {
   }
   return {
     businessName: model.businessName,
-    title: model.state === 'partial' ? RECEIPT_TITLES.partial : RECEIPT_TITLES.available,
+    title: model.cancellation ? 'Comprobante informativo de venta cancelada'
+      : (model.state === 'partial' ? RECEIPT_TITLES.partial : RECEIPT_TITLES.available),
     rows,
     sections,
-    footer: 'Representación informativa de la operación original. No es factura fiscal.'
+    footer: model.cancellation
+      ? 'Representación informativa de la venta original, identificada como cancelada y con sus reversiones conocidas. No es factura fiscal.'
+      : 'Representación informativa de la operación original. No es factura fiscal.'
   };
 };
 
@@ -875,9 +910,11 @@ export const buildHistoricalReceiptModel = ({
     state: 'unavailable', canExport: false, title: RECEIPT_TITLES.unavailable,
     reason: 'La cuenta separada padre no tiene autoridad comercial propia. Consulta un ticket hijo.', warnings, model: null
   };
-  if (hasReturnEvidence(sale) || hasUnsettledOrAppliedReversal(sale)) return {
+  const canceled = ['cancelled', 'canceled'].includes(status.code);
+  const liveReversalBarrier = !canceled ? getLiveReversalBarrierReason(sale) : null;
+  if ((!canceled && hasReturnEvidence(sale)) || liveReversalBarrier) return {
     state: 'unavailable', canExport: false, title: RECEIPT_TITLES.unavailable,
-    reason: 'La venta tiene evidencia de devolución. La representación original requiere una autoridad de devolución que este historial no ofrece.', warnings, model: null
+    reason: liveReversalBarrier || 'La venta tiene evidencia de devolución. La representación original requiere una autoridad de devolución que este historial no ofrece.', warnings, model: null
   };
   if (!['closed', 'completed', 'cancelled', 'canceled'].includes(status.code)) return {
     state: 'unavailable', canExport: false, title: RECEIPT_TITLES.unavailable,
@@ -905,10 +942,52 @@ export const buildHistoricalReceiptModel = ({
     reason: financialConflict, warnings, model: null
   };
 
-  const canceled = ['cancelled', 'canceled'].includes(status.code);
   const archived = Boolean(sale.deletedAt || sale.deleted_at || sale.archivedAt || sale.archived_at
     || sale.isArchived === true || sale.isDeleted === true || sale.is_deleted === true);
-  if (canceled) addWarning(warnings, 'Venta cancelada. Esta consulta no acredita vigencia y no permite exportar un comprobante de venta vigente.');
+  const cancellation = canceled ? summarizeCancellationDisposition(
+    sale,
+    Array.isArray(sale.inventoryReversalEvidenceRows) ? sale.inventoryReversalEvidenceRows : undefined
+  ) : null;
+  const cancellationFinancials = sale.cancellationFinancials || sale.cancellation_financials || null;
+  const cancellationFinancialEvidence = canceled ? readCancellationFinancialEvidence(sale) : null;
+  const cancellationFinancialEvidenceConflict = Boolean(cancellationFinancials) && !cancellationFinancialEvidence?.complete;
+  const cancellationIdentityAliases = ['cancellationId', 'cancellation_id']
+    .filter((key) => hasValue(sale[key])).map((key) => String(sale[key]).trim());
+  const cancellationIdentityConflict = cancellationIdentityAliases.length > 1
+    && cancellationIdentityAliases.some((value) => value !== cancellationIdentityAliases[0]);
+  const reversalStatuses = {
+    cash: readReversalStatus(sale, ['cashReversalStatus', 'cash_reversal_status']),
+    inventory: readReversalStatus(sale, ['inventoryReversalStatus', 'inventory_reversal_status']),
+    credit: readReversalStatus(sale, ['creditReversalStatus', 'credit_reversal_status'])
+  };
+  const cloudReversalsKnown = isCloud && Object.values(reversalStatuses).every((value) => hasValue(value)
+    && ['applied', 'not_required', 'not_applied', 'none'].includes(String(value).toLowerCase()));
+  if (cancellation?.inventoryStatus === 'applied' && !cancellation.restorationEvidence) {
+    addWarning(warnings, 'Reversión de inventario aplicada en Cloud; detalle de partidas no disponible.');
+  }
+  if (canceled) {
+    addWarning(warnings, 'Venta cancelada. El comprobante conserva la operación original y no acredita una venta vigente.');
+    if (cancellationFinancialEvidence?.complete) {
+      const refunds = Array.isArray(cancellationFinancials.refunds) ? cancellationFinancials.refunds : [];
+      addWarning(warnings, `Reversiones financieras registradas: ${refunds.length
+        ? refunds.map((refund) => `${refund.method || refund.paymentMethod || 'medio no identificado'} ${formatHistoricalMoney(refund.amount, currency)}`).join(', ')
+        : 'sin reembolso registrado'}.`);
+    } else if (cancellationFinancialEvidenceConflict) {
+      addWarning(warnings, `El snapshot financiero de la cancelación está incompleto o contradictorio (${cancellationFinancialEvidence?.reason || 'unknown'}).`);
+    } else if (cloudReversalsKnown) {
+      addWarning(warnings, `Estados de reversión Cloud: efectivo ${reversalStatuses.cash}, inventario ${reversalStatuses.inventory}, crédito ${reversalStatuses.credit}.`);
+    } else {
+      addWarning(warnings, 'La cancelación no incluye un snapshot financiero versionado de sus reversiones.');
+    }
+    if (cancellation?.restored && cancellation.restorationEvidence) {
+      addWarning(warnings, `Reversión de inventario: ${cancellation.inventoryText}.`);
+    } else if (cancellation?.restock.length) {
+      addWarning(warnings, 'La disposición indica restitución, pero no hay evidencia durable de su aplicación.');
+    }
+    if (cancellation?.statusContradiction) {
+      addWarning(warnings, 'El estado autorizado de inventario contradice el plan o la ejecución durable; no se permite exportar este documento.');
+    }
+  }
   if (archived) addWarning(warnings, 'Venta archivada. Esta consulta no acredita vigencia y no permite exportar un comprobante de venta vigente.');
   if (stale) {
     const snapshotLabel = isDurableInstant(snapshotAt)
@@ -946,6 +1025,20 @@ export const buildHistoricalReceiptModel = ({
   const model = {
     state,
     canExport: !stale && !canceled && !archived,
+    canConsult: !archived,
+    canExportCancellation: canceled && !stale && !archived && !financialConflict && !cancellationFinancialEvidenceConflict
+      && !cancellationIdentityConflict && !cancellation?.statusContradiction
+      && Boolean(cancellationFinancialEvidence?.complete || cloudReversalsKnown),
+    cancellation: canceled ? {
+      cancelledAt: sale.cancelledAt || sale.cancelled_at || null,
+      cancelledBy: sale.cancelledBy || sale.cancelled_by || null,
+      reason: sale.cancelReason || sale.cancel_reason || null,
+      cancellationId: sale.cancellationId || sale.cancellation_id || cancellationFinancials?.cancellationId || cancellationFinancials?.cancellation_id || null,
+      financial: cancellationFinancials,
+      financialEvidence: cancellationFinancialEvidence,
+      reversalStatuses,
+      inventory: cancellation
+    } : null,
     title: RECEIPT_TITLES[state],
     sourceMode,
     snapshotAt: stale ? snapshotAt : null,
@@ -1039,11 +1132,38 @@ const getResolvedId = (sale = {}, mode) => getStableId(sale, mode);
 
 const isActorError = (error) => String(error?.code || error?.message || '').startsWith('ACTOR_');
 
+const receiptEvidenceBinding = (sale = {}) => JSON.stringify({
+  id: sale.id || null,
+  localSaleId: sale.localSaleId || sale.local_sale_id || null,
+  cloudSaleId: sale.cloudSaleId || sale.cloud_sale_id || null,
+  status: sale.status || null,
+  updatedAt: sale.updatedAt || sale.updated_at || null,
+  serverVersion: sale.serverVersion || sale.server_version || sale.cloudServerVersion || null,
+  cancellationId: sale.cancellationId || sale.cancellation_id || null,
+  cancelledAt: sale.cancelledAt || sale.cancelled_at || null,
+  cancellationFinancials: sale.cancellationFinancials || null,
+  cancellation_financials: sale.cancellation_financials || null,
+  cancellationDisposition: sale.cancellationDisposition || null,
+  cancellation_disposition: sale.cancellation_disposition || null,
+  inventoryReversalEventIds: sale.inventoryReversalEventIds || null,
+  inventory_reversal_event_ids: sale.inventory_reversal_event_ids || null,
+  inventoryDispositionExecution: sale.inventoryDispositionExecution || null,
+  inventory_disposition_execution: sale.inventory_disposition_execution || null,
+  cashReversalStatus: sale.cashReversalStatus || null,
+  cash_reversal_status: sale.cash_reversal_status || null,
+  inventoryReversalStatus: sale.inventoryReversalStatus || null,
+  inventory_reversal_status: sale.inventory_reversal_status || null,
+  inventoryReversalEvidenceRows: sale.inventoryReversalEvidenceRows || null,
+  creditReversalStatus: sale.creditReversalStatus || null,
+  credit_reversal_status: sale.credit_reversal_status || null
+});
+
 export const createHistoricalReceiptService = ({
   authority = actorRuntimeController,
   getContext = currentReceiptContext,
   localSales = salesRepository,
-  cloudReports = reportsRepository
+  cloudReports = reportsRepository,
+  getInventoryEventsByIds = (ids) => db.table(STORES.INVENTORY_EVENTS).bulkGet(ids)
 } = {}) => ({
   async resolve({ selectedSale, source, contextKey } = {}) {
     let actorHandle;
@@ -1094,7 +1214,15 @@ export const createHistoricalReceiptService = ({
             message: 'La venta ya no está disponible en el almacenamiento local de este dispositivo.', model: null
           }
         };
-        return { sale: matches[0], sourceMode: 'local' };
+        const sale = matches[0];
+        const eventIds = sale.inventoryReversalEventIds || sale.inventory_reversal_event_ids;
+        let inventoryReversalEvidenceRows = [];
+        if (Array.isArray(eventIds) && eventIds.length) {
+          try { inventoryReversalEvidenceRows = await getInventoryEventsByIds(eventIds); }
+          catch { inventoryReversalEvidenceRows = []; }
+        }
+        assertContextCurrent();
+        return { sale: { ...sale, inventoryReversalEvidenceRows }, sourceMode: 'local' };
       }
       if (mode === 'cloud_final' && source?.final === true) {
         if (!['mine', 'license'].includes(capturedContext.scope)) return {
@@ -1158,8 +1286,13 @@ export const createHistoricalReceiptService = ({
       });
       assertContextCurrent();
       const initialRender = result.model?.imageModel ? JSON.stringify(result.model.imageModel) : null;
-      const validateForExport = async () => {
+      const initialEvidenceBinding = receiptEvidenceBinding(resolvedSale);
+      const validateForCurrentSale = async () => {
         assertContextCurrent();
+        // A cached snapshot remains a valid read-only representation. Re-reading
+        // it as if it were a live sale would erase its unverified-state label,
+        // so stale receipts are context-checked only and never become exportable.
+        if (stale) return result;
         const latest = await readAuthorizedSale();
         assertContextCurrent();
         if (latest.denied) {
@@ -1172,15 +1305,32 @@ export const createHistoricalReceiptService = ({
           businessName: capturedContext.businessName,
           businessTimezone: capturedContext.businessTimezone
         });
-        if (!currentResult.model?.canExport) {
+        if ((currentResult.model?.status ?? null) !== (result.model?.status ?? null)) {
           throw Object.assign(new Error('RECEIPT_SALE_STATUS_CHANGED'), { code: 'RECEIPT_SALE_STATUS_CHANGED' });
         }
-        if (JSON.stringify(currentResult.model.imageModel) !== initialRender) {
+        if (receiptEvidenceBinding(latest.sale) !== initialEvidenceBinding) {
           throw Object.assign(new Error('RECEIPT_SALE_CHANGED'), { code: 'RECEIPT_SALE_CHANGED' });
+        }
+        const currentRender = currentResult.model?.imageModel
+          ? JSON.stringify(currentResult.model.imageModel)
+          : null;
+        if (currentRender !== initialRender) {
+          throw Object.assign(new Error('RECEIPT_SALE_CHANGED'), { code: 'RECEIPT_SALE_CHANGED' });
+        }
+        return currentResult;
+      };
+      const assertCurrent = async () => {
+        await validateForCurrentSale();
+        return true;
+      };
+      const assertExportable = async () => {
+        const currentResult = await validateForCurrentSale();
+        if (!currentResult.model || (!currentResult.model.canExport && !currentResult.model.canExportCancellation)) {
+          throw Object.assign(new Error('RECEIPT_SALE_NOT_EXPORTABLE'), { code: 'RECEIPT_SALE_NOT_EXPORTABLE' });
         }
         return true;
       };
-      return { ...result, status: result.state, assertCurrent: validateForExport, contextKey, saleId: String(selectedId) };
+      return { ...result, status: result.state, assertCurrent, assertExportable, contextKey, saleId: String(selectedId) };
     } catch (error) {
       if (isActorError(error) || error?.code === 'RECEIPT_CONTEXT_CHANGED') return {
         status: 'not_authorized', code: error?.code || 'RECEIPT_CONTEXT_CHANGED',

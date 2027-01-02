@@ -8,6 +8,7 @@ import { projectCloudPharmacyCostAuthority } from '../inventory/pharmacyCostAuth
 import { getTableReservationProductQuantities } from '../sales/inventoryFlow';
 import { isRestaurantCloudTableShadow } from '../restaurant/restaurantCloudTableGuards';
 import { cloudSalePaymentSnapshot, normalizeCloudSalePaymentRows } from './salesCloudPaymentSnapshot';
+import { resolveCancellationEffectStatus } from './salesCloudCancellationMapper';
 
 import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_OPERATIONS } from '../sync/syncConstants';
 
@@ -183,9 +184,12 @@ const cloudCancellationToLocalPatch = (cloudSale = {}, response = {}) => ({
   cancellationId: cloudSale.cancellation_id || cloudSale.cancellationId || response.cancellation?.id || null,
   cancellationStatus: cloudSale.cancellation_status || cloudSale.cancellationStatus || response.cancellation?.status || 'completed',
   reversalStatus: cloudSale.reversal_status || cloudSale.reversalStatus || 'applied',
-  cashReversalStatus: cloudSale.cash_reversal_status || cloudSale.cashReversalStatus || response.cancellation?.cash_reversal_status || 'not_required',
-  inventoryReversalStatus: cloudSale.inventory_reversal_status || cloudSale.inventoryReversalStatus || response.cancellation?.inventory_reversal_status || 'not_required',
-  creditReversalStatus: cloudSale.credit_reversal_status || cloudSale.creditReversalStatus || response.cancellation?.credit_reversal_status || 'not_required',
+  cashReversalStatus: resolveCancellationEffectStatus(cloudSale.cash_reversal_status, cloudSale.cashReversalStatus,
+    response.cancellation?.cash_reversal_status, response.cancellation?.cashReversalStatus),
+  inventoryReversalStatus: resolveCancellationEffectStatus(cloudSale.inventory_reversal_status, cloudSale.inventoryReversalStatus,
+    response.cancellation?.inventory_reversal_status, response.cancellation?.inventoryReversalStatus),
+  creditReversalStatus: resolveCancellationEffectStatus(cloudSale.credit_reversal_status, cloudSale.creditReversalStatus,
+    response.cancellation?.credit_reversal_status, response.cancellation?.creditReversalStatus),
   cloudSalesSyncStatus: 'synced',
   cloudSalesLastSyncAt: new Date().toISOString(),
   cloudSalesSyncError: null,
@@ -352,9 +356,12 @@ const buildLocalCloudCommittedSale = ({ localSale = {}, existing = null, cloudSa
   cancellationId: cloudSale.cancellation_id || localSale.cancellationId || null,
   cancellationStatus: cloudSale.cancellation_status || localSale.cancellationStatus || null,
   reversalStatus: cloudSale.reversal_status || localSale.reversalStatus || null,
-  cashReversalStatus: cloudSale.cash_reversal_status || localSale.cashReversalStatus || 'not_required',
-  inventoryReversalStatus: cloudSale.inventory_reversal_status || localSale.inventoryReversalStatus || 'not_required',
-  creditReversalStatus: cloudSale.credit_reversal_status || localSale.creditReversalStatus || 'not_required',
+  cashReversalStatus: resolveCancellationEffectStatus(cloudSale.cash_reversal_status, cloudSale.cashReversalStatus,
+    localSale.cashReversalStatus, localSale.cash_reversal_status),
+  inventoryReversalStatus: resolveCancellationEffectStatus(cloudSale.inventory_reversal_status, cloudSale.inventoryReversalStatus,
+    localSale.inventoryReversalStatus, localSale.inventory_reversal_status),
+  creditReversalStatus: resolveCancellationEffectStatus(cloudSale.credit_reversal_status, cloudSale.creditReversalStatus,
+    localSale.creditReversalStatus, localSale.credit_reversal_status),
 });
 
 export const salesCloudLocalRepository = {

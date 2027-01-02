@@ -13,8 +13,33 @@ import { restoreDeletedSaleCore } from '../../sales/restoreDeletedSaleCore';
 import { summarizeLocalDashboardFinance } from '../../sales/dashboardFinancialSummary';
 import { salesCloudLocalRepository } from '../../salesCloud/salesCloudLocalRepository';
 import { cancelSaleCore } from '../../sales/cancelSaleCore';
+import { processSaleCore } from '../../sales/processSaleCore';
+import { salesRepository } from '../sales';
+import { calculatePricingDetails } from '../../pricingLogic';
+import { salesCloudCashierService } from '../../salesCloud/salesCloudCashierService';
+import { salesCloudShadowService } from '../../salesCloud/salesCloudShadowService';
+import { readCancellationFinancialEvidence, reconcileCancellationCashRefundEvidence } from '../../sales/cancellationEvidence';
 import { OUTBOX_STATUS, POS_SYNC_STORES, SYNC_ENTITY_TYPES, SYNC_OPERATIONS } from '../../sync/syncConstants';
 import { closeTestTenantRuntime, openTestTenantRuntime } from '../../../test/tenantRuntimeTestHarness';
+
+const roundCurrency = (value) => Number(Number(value || 0).toFixed(2));
+const createSaleDependencies = () => ({
+  loadData: (store, id) => db.table(store).get(id),
+  loadMultipleData: (store, ids) => db.table(store).bulkGet(ids),
+  saveData: (store, value) => db.table(store).put(value),
+  STORES,
+  queryBatchesByProductIdAndActive: async (productId, isActive) => (
+    (await db.table(STORES.PRODUCT_BATCHES).where('productId').equals(productId).toArray())
+      .filter((batch) => batch.isActive === isActive)
+  ),
+  queryByIndex: (store, index, value) => db.table(store).where(index).equals(value).toArray(),
+  executeSaleTransactionSafe: (sale, deductions) => salesRepository.executeSaleTransaction(sale, deductions),
+  useStatsStore: { getState: () => ({ updateStatsForNewSale: vi.fn(async () => true) }) },
+  roundCurrency,
+  sendReceiptWhatsApp: vi.fn(async () => ({ status: 'not_requested' })),
+  calculatePricingDetails,
+  Logger: { time: vi.fn(), timeEnd: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() }
+});
 
 describe('customerCreditRepository.processPayment', () => {
   beforeEach(async () => {
@@ -27,6 +52,215 @@ describe('customerCreditRepository.processPayment', () => {
   });
 
   afterEach(() => closeTestTenantRuntime());
+
+  it('reconciles cancellation refunds through Dexie writers for cash and card', async () => {
+    const cancelledAt = '2027-01-01T12:00:00.000Z';
+    const cashSale = {
+      id: 'dexie-cash-sale', status: 'closed', timestamp: '2027-01-01T10:00:00.000Z', total: '40',
+      paymentMethod: 'cash', amountPaid: '40', items: [],
+      payments: [{ id: 'cash-tender-1', method: 'cash', amount: '40' }]
+    };
+    const cardSale = {
+      id: 'dexie-card-sale', status: 'closed', timestamp: '2027-01-01T10:00:00.000Z', total: '20',
+      paymentMethod: 'card', amountPaid: '20', items: [],
+      payments: [{ id: 'card-tender-1', method: 'card', amount: '20' }]
+    };
+    const session = { id: 'cash-refund-session', estado: 'abierta', entradas_efectivo: '0', salidas_efectivo: '0' };
+    await db.table(STORES.CAJAS).put(session);
+    await db.table(STORES.SALES).bulkPut([cashSale, cardSale]);
+
+    let nextLogId = 0;
+    const deps = { db, STORES, assertActorCurrent() {}, generateId: () => `fixture-log-${++nextLogId}`,
+      now: () => cancelledAt, Logger: { error: vi.fn() } };
+    const cashResult = await cancelSaleCore({ saleId: cashSale.id, refunds: [{ method: 'cash', amount: '10' }], cashSession: session }, deps);
+    const cardResult = await cancelSaleCore({ saleId: cardSale.id, refunds: [{ method: 'card', amount: '20' }] }, deps);
+    expect(cashResult.success).toBe(true);
+    expect(cardResult.success).toBe(true);
+
+    const cancelledCash = await db.table(STORES.SALES).get(cashSale.id);
+    const cancelledCard = await db.table(STORES.SALES).get(cardSale.id);
+    const movements = await db.table(STORES.MOVIMIENTOS_CAJA).toArray();
+    expect(movements).toHaveLength(1);
+    expect(movements[0]).toMatchObject({
+      tipo: 'salida', source: 'sale_cancellation', monto: '10', fecha: cancelledAt,
+      cash_session_id: session.id, saleId: cashSale.id, cancellationId: cancelledCash.cancellationId,
+      referenceType: 'sale', referenceId: cashSale.id
+    });
+    expect(cashResult).toMatchObject({ success: true, refunds: [{ method: 'cash', amount: '10' }] });
+    expect(readCancellationFinancialEvidence(cancelledCash).complete).toBe(true);
+    expect(reconcileCancellationCashRefundEvidence(cancelledCash, movements)).toMatchObject({ complete: true });
+    expect(readCancellationFinancialEvidence(cancelledCard).complete).toBe(true);
+    expect(reconcileCancellationCashRefundEvidence(cancelledCard, movements)).toMatchObject({ complete: true, movementIds: [] });
+
+    const report = await reportingService.getDashboardReport({ incluirCanceladas: true, incluirProductos: false });
+    expect(report.cashReversalMovements.map((movement) => movement.id)).toContain(movements[0].id);
+    expect(summarizeLocalDashboardFinance({ ...report, currentDebt: 0 }).collected)
+      .toMatchObject({ value: 30, status: 'complete' });
+  });
+
+  it('does not drop an undated payment from a bounded report without warning', async () => {
+    const payment = { id: 'payment-without-date', type: 'PAYMENT', amount: '-10.00', paymentMethod: 'card' };
+    await db.table(STORES.CUSTOMER_LEDGER).put(payment);
+    const report = await reportingService.getDashboardReport({
+      rangoFechas: { start: '2027-01-01T00:00:00.000Z', end: '2027-01-01T23:59:59.999Z' },
+      incluirCanceladas: true, incluirProductos: false
+    });
+    expect(report.customerLedger.map((row) => row.id)).toContain(payment.id);
+    expect(summarizeLocalDashboardFinance({ ...report, currentDebt: 0, range: report.meta.rangoFechas }).collected)
+      .toMatchObject({ value: null, status: 'incomplete' });
+  });
+
+  it('preserves a ledger row with contradictory type aliases and marks collections incomplete', async () => {
+    const payment = { id: 'payment-type-conflict', type: 'PAYMENT', tipo: 'CHARGE', amount: '-10.00',
+      paymentMethod: 'card', timestamp: '2027-01-01T12:00:00.000Z' };
+    await db.table(STORES.CUSTOMER_LEDGER).put(payment);
+    const report = await reportingService.getDashboardReport({
+      rangoFechas: { start: '2027-01-01T00:00:00.000Z', end: '2027-01-01T23:59:59.999Z' },
+      incluirCanceladas: true, incluirProductos: false
+    });
+    expect(report.customerLedger.map((row) => row.id)).toContain(payment.id);
+    expect(summarizeLocalDashboardFinance({ ...report, currentDebt: 0, range: report.meta.rangoFechas }).collected)
+      .toMatchObject({ value: null, status: 'incomplete' });
+  });
+
+  it('keeps a real later credit payment and its cancellation refund in their respective periods', async () => {
+    const saleAt = new Date(Date.now() - 86_400_000).toISOString();
+    const cancelledAt = new Date(Date.now() + 2_000).toISOString();
+    const customerId = 'credit-period-customer';
+    await db.table(STORES.CUSTOMERS).put({ id: customerId, name: 'Cliente fixture', debt: '0', debtCents: 0 });
+    await db.table(STORES.MENU).put({ id: 'credit-period-product', name: 'Producto de crédito', price: '40', cost: '20',
+      isActive: true, trackStock: false });
+    const cashierDecision = vi.spyOn(salesCloudCashierService, 'shouldUseCloudCashierSale')
+      .mockResolvedValue({ useCloud: false, reason: 'free_local_test' });
+    const cloudShadow = vi.spyOn(salesCloudShadowService, 'syncSaleShadowAfterLocalCommit')
+      .mockResolvedValue({ success: true });
+    let saleResult;
+    try {
+      saleResult = await processSaleCore({
+        order: [{ id: 'credit-period-product', name: 'Producto de crédito', quantity: 1, price: '40' }],
+        paymentData: { customerId, paymentMethod: 'fiado', initialPaymentMethod: 'transfer', amountPaid: '10',
+          saldoPendiente: '30', sendReceipt: false },
+        total: '40', allProducts: await db.table(STORES.MENU).toArray(),
+        features: { hasRecipes: false, hasKDS: false, hasLabFields: false }, companyName: 'QA Credit',
+        tempPrescriptionData: null, saleTimestamp: saleAt
+      }, createSaleDependencies());
+    } finally {
+      cashierDecision.mockRestore();
+      cloudShadow.mockRestore();
+    }
+    expect(saleResult).toMatchObject({ success: true, financialResult: { sourceMode: 'local_committed' } });
+    const saleId = saleResult.saleId;
+    const sale = await db.table(STORES.SALES).get(saleId);
+    expect(sale).toMatchObject({ paymentMethod: 'fiado', total: '40', abono: '10', saldoPendiente: '30' });
+    expect(await db.table(STORES.CUSTOMER_LEDGER).toArray()).toContainEqual(expect.objectContaining({
+      type: 'CHARGE', amount: '30', reference: saleId
+    }));
+
+    const payment = await customerCreditRepository.processPayment(customerId, '30', 'tarjeta', null,
+      'Liquidación posterior', [{ saleId, amountApplied: '30' }]);
+    expect(payment.success).toBe(true);
+    const cancelled = await cancelSaleCore({ saleId, refunds: [
+      { method: 'transfer', amount: '10' }, { method: 'card', amount: '30' }
+    ] }, {
+      db, STORES, assertActorCurrent() {}, generateId: () => 'credit-period-cancel-log', now: () => cancelledAt,
+      Logger: { error: vi.fn() }
+    });
+    expect(cancelled.success).toBe(true);
+    const cancelledSale = await db.table(STORES.SALES).get(saleId);
+    const ledger = await db.table(STORES.CUSTOMER_LEDGER).toArray();
+    expect(cancelledSale.paymentCollections).toEqual([expect.objectContaining({
+      paymentId: payment.ledgerId, method: 'tarjeta', amount: '30'
+    })]);
+    expect(ledger.find((row) => row.type === 'CANCEL_CHARGE')).toBeUndefined();
+
+    const refundPeriod = {
+      start: new Date(new Date(cancelledAt).setHours(0, 0, 0, 0)).toISOString(),
+      end: new Date(new Date(cancelledAt).setHours(23, 59, 59, 999)).toISOString()
+    };
+    const summary = summarizeLocalDashboardFinance({ cancelledSales: [cancelledSale], customerLedger: ledger,
+      currentDebt: 0, range: refundPeriod });
+    // The cancellation-period result is negative by the $10 initial payment
+    // made in the previous period; the full-span result conserves $10 + $30 - $40.
+    expect(summary.collected).toMatchObject({ value: -10, status: 'complete' });
+    const fullSpan = summarizeLocalDashboardFinance({ cancelledSales: [cancelledSale], customerLedger: ledger,
+      currentDebt: 0, range: { start: saleAt, end: cancelledAt } });
+    expect(fullSpan.collected).toMatchObject({ value: 0, status: 'complete' });
+    const report = await reportingService.getDashboardReport({ rangoFechas: refundPeriod, incluirCanceladas: true,
+      incluirProductos: false, incluirClientes: true });
+    expect(report.hasUnresolvedCreditCancellation).toBe(false);
+  });
+
+  it('loads the full Cloud credit ledger and cash refund when the sale and cancellation are outside the payment period', async () => {
+    const saleId = 'cloud-credit-cross-period';
+    const cancellationId = 'cloud-credit-cross-period-cancel';
+    const refundAt = '2026-11-08T11:30:00.000Z';
+    const cancelledAt = '2026-11-12T12:00:00.000Z';
+    const sale = {
+      id: saleId, cloudSaleId: 'cloud-sale-cross-period', sourceMode: 'cloud_committed',
+      status: 'cancelled', timestamp: '2026-11-07T10:00:00.000Z', cancelledAt, cancellationId,
+      total: '40', amountPaid: '10', abono: '10', paymentMethod: 'credit',
+      payments: [{ id: 'cloud-initial-tender', method: 'cash', amount: '10' }],
+      paymentCollections: [{ id: 'cloud-cross-period-payment:cloud-credit-cross-period',
+        paymentId: 'cloud-cross-period-payment', method: 'cash', amount: '30',
+        timestamp: '2026-11-08T10:00:00.000Z', cashSessionId: 'original-session',
+        cashMovementId: 'original-cash-in' }],
+      cancellationFinancials: { version: 1, cancellationId, cancelledAt,
+        refundTotal: '0', cashRefundTotal: '0', refunds: [] }
+    };
+    const charge = { id: 'cloud-cross-period-charge', type: 'CHARGE', amount: '40',
+      referenceType: 'sale', referenceId: saleId, saleId, timestamp: sale.timestamp,
+      metadata: { source: 'pos_create_cloud_sale_credit' } };
+    const initialPayment = { id: 'cloud-cross-period-initial-payment', type: 'PAYMENT', amount: '-10',
+      paymentMethod: 'cash', referenceType: 'sale', referenceId: saleId, saleId, timestamp: sale.timestamp,
+      allocationPayload: [{ saleId, chargeLedgerId: charge.id, amount: '10' }],
+      metadata: { source: 'pos_create_cloud_sale_credit', initial_payment_amount: '10' } };
+    const laterPayment = { id: 'cloud-cross-period-payment', type: 'PAYMENT', amount: '-30',
+      paymentMethod: 'cash', referenceType: 'customer', referenceId: 'customer-cross-period',
+      timestamp: '2026-11-08T10:00:00.000Z',
+      allocation_payload: [{ sale_id: saleId, amount_applied: '30' }],
+      metadata: { source: 'pos_record_customer_payment', sale_allocation_version: 1,
+        sale_allocation_status: 'applied' } };
+    const laterRefund = { id: 'cloud-cross-period-refund', type: 'CANCEL_PAYMENT', amount: '30',
+      paymentMethod: 'cash', referenceType: 'credit_allocation_refund_v1', referenceId: laterPayment.id,
+      saleId, timestamp: refundAt, cashSessionId: 'refund-session', cashMovementId: 'cloud-cross-period-refund-movement',
+      metadata: { reversal: true, original_cash_session_id: 'original-session', original_cash_movement_id: 'original-cash-in' } };
+    const initialReversal = { id: 'cloud-cross-period-initial-reversal', type: 'CANCEL_PAYMENT', amount: '10',
+      paymentMethod: 'cash', referenceType: 'sale_cancellation', referenceId: cancellationId, saleId,
+      timestamp: cancelledAt, allocationPayload: [{ reversal_of: initialPayment.id, amount: '10' }],
+      metadata: { reversal: true, reversal_of: initialPayment.id, sale_cancellation_id: cancellationId,
+        original_sale_id: saleId } };
+    const chargeReversal = { id: 'cloud-cross-period-charge-reversal', type: 'CANCEL_CHARGE', amount: '-40',
+      referenceType: 'sale_cancellation', referenceId: cancellationId, saleId,
+      timestamp: cancelledAt, allocationPayload: [{ reversal_of: charge.id, amount: '-40' }],
+      metadata: { source: 'pos_create_cloud_sale_credit', reversal: true, reversal_of: charge.id,
+        sale_cancellation_id: cancellationId, original_sale_id: saleId } };
+    const cashRefund = { id: laterRefund.cashMovementId, tipo: 'salida', monto: '30', fecha: refundAt,
+      source: 'credit_allocation_refund', referenceType: 'customer_ledger', referenceId: laterRefund.id,
+      customerLedgerId: laterRefund.id, cashSessionId: laterRefund.cashSessionId,
+      metadata: { original_sale_id: saleId } };
+    await db.table(STORES.SALES).put(sale);
+    await db.table(STORES.CUSTOMER_LEDGER).bulkPut([
+      charge, initialPayment, laterPayment, laterRefund, initialReversal, chargeReversal
+    ]);
+    await db.table(STORES.MOVIMIENTOS_CAJA).put(cashRefund);
+
+    const report = await reportingService.getDashboardReport({
+      rangoFechas: { start: '2026-11-08T00:00:00.000Z', end: '2026-11-08T23:59:59.999Z' },
+      incluirCanceladas: true, incluirProductos: false
+    });
+    expect(report.cancelledSales.map(row => row.id)).toContain(saleId);
+    expect(report.customerLedger.map(row => row.id)).toEqual(expect.arrayContaining([
+      charge.id, initialPayment.id, laterPayment.id, laterRefund.id, initialReversal.id, chargeReversal.id
+    ]));
+    expect(report.cashReversalMovements.map(row => row.id)).toContain(cashRefund.id);
+    expect(summarizeLocalDashboardFinance({ ...report, currentDebt: 0, range: report.meta.rangoFechas }).collected)
+      .toMatchObject({ value: 0, status: 'complete' });
+
+    const missingMovementReport = { ...report, cashReversalMovements: [] };
+    expect(summarizeLocalDashboardFinance({ ...missingMovementReport, currentDebt: 0,
+      range: report.meta.rangoFechas }).collected)
+      .toMatchObject({ value: null, status: 'incomplete' });
+  });
 
   it('rechaza abono en efectivo sin cajaId y no modifica deuda ni ledger', async () => {
     await db.table(STORES.CUSTOMERS).put({

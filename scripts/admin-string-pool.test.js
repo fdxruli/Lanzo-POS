@@ -6,7 +6,7 @@ import { adminStringPool } from './admin-string-pool.mjs';
 const transform = (code, name = 'App', sourcemap = false) =>
   adminStringPool().renderChunk.handler.call({ parse: parseAst }, code, { name }, { sourcemap });
 
-it('shares only values, leaving property names, imports and directives intact', () => {
+it('shares values and preserves quoted object keys, imports and directives', () => {
   const literal = '"Texto histórico repetido"';
   const source = 'import f from ' + literal + ';function run(){' + literal +
     ';return {' + literal + ':f(' + literal + ',[' + literal + ',' + literal + '])}}';
@@ -17,13 +17,24 @@ it('shares only values, leaving property names, imports and directives intact', 
   expect(dependency.source.value).toBe('Texto histórico repetido');
   expect(fn.body.body[0].directive).toBe('Texto histórico repetido');
   const property = fn.body.body[1].argument.properties[0];
-  expect(property.key.value).toBe('Texto histórico repetido');
+  expect(property.computed).toBe(true);
+  expect(property.key.name).toBe(pool.declarations[0].id.name);
   expect(property.value.arguments[0].name).toBe(pool.declarations[0].id.name);
+  const buildObject = new Function(code.replace(/^const /, 'const ')
+    .replace(/import f from "Texto histórico repetido";/, 'const f = value => value;')
+    .replace(/function run\(\)/, 'return function run()'));
+  expect(buildObject()()).toEqual({ 'Texto histórico repetido': 'Texto histórico repetido' });
   expect(transform(source, 'index').code).not.toBe(source);
   expect(transform(source, 'useAppStore').code).not.toBe(source);
   expect(transform(source, 'vendor_react')).toBeNull();
   expect(transform(source, 'App', true)).toBeNull();
   expect(transform('let $$Q0;' + source)).toBeNull();
+});
+
+it('does not pool the special object prototype key or method names', () => {
+  const source = 'const values = [{"__proto__": 1, "__proto__": 2}, {"method-key"(){}, "method-key"(){}}];';
+  const result = transform(source);
+  expect(result).toBeNull();
 });
 
 it('does not burn short pool names on unprofitable literals and avoids existing identifiers', () => {

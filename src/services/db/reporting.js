@@ -1,6 +1,15 @@
 import { db, STORES } from './dexie';
 import { handleDexieError } from './utils';
 import { buildLayawayFinancialProjection } from '../layawayFinancialProjection';
+import { resolveInitialPaidAmount } from '../sales/dashboardFinancialSummary';
+import {
+  isCancellationCashMovement,
+  isCancellationLedgerEvent,
+  readCancellationLedgerSaleIds,
+  readCancellationLedgerTimestamp,
+  readCancellationLedgerType,
+  reconcileCancellationCreditLedgerEvidence
+} from '../sales/cancellationEvidence';
 
 const toIsoOrNull = (value) => {
   if (!value) return null;
@@ -82,19 +91,17 @@ const isCancelledSale = (sale = {}) => {
   return status === 'cancelled' || fulfillmentStatus === 'cancelled';
 };
 
-const ledgerSaleReference = (row = {}) => (
-  row.saleId || row.sale_id || row.reference || row.referenceId || row.reference_id || null
-);
+const ledgerType = readCancellationLedgerType;
+const ledgerReferenceType = (row = {}) => String(row.referenceType || row.reference_type || '').trim().toLowerCase();
+const ledgerReference = (row = {}) => row.reference || row.referenceId || row.reference_id || null;
+const ledgerRelatedToSale = (row = {}, saleId) => {
+  return readCancellationLedgerSaleIds(row).has(String(saleId));
+};
 
-const isDashboardPaymentEvent = (row = {}) => (
-  ['PAYMENT', 'CANCEL_PAYMENT', 'PAYMENT_REVERSAL', 'REFUND', 'CANCEL_CHARGE'].includes(
-    String(row.type || '').trim().toUpperCase()
-  )
-);
+const ledgerSaleIds = readCancellationLedgerSaleIds;
+const isDashboardPaymentEvent = isCancellationLedgerEvent;
 
-const getEventTimestamp = (row = {}) => (
-  row.timestamp || row.createdAt || row.created_at || row.fecha || null
-);
+const getEventTimestamp = (row = {}) => readCancellationLedgerTimestamp(row).value;
 
 const isTimestampInRange = (value, range = {}) => {
   if (!range.startIso && !range.endIso) return true;
@@ -104,28 +111,16 @@ const isTimestampInRange = (value, range = {}) => {
     && (!range.endIso || timestamp <= Date.parse(range.endIso));
 };
 
-const isCashReversalMovement = (movement = {}) => [
-  'cancelacion', 'cancelacion_venta', 'cancelacion_abono_inicial',
-  'sale_refund', 'cash_refund', 'refund'
-].includes(String(movement.type || movement.tipo || '').trim().toLowerCase())
-  || ['sale_cancellation_refund', 'sale_refund'].includes(
-    String(movement.source || movement.origen || movement.metadata?.source || '').trim().toLowerCase()
-  );
-
-const hasUnresolvedCreditCancellation = (cancelledSales = [], customerLedger = []) => {
+const hasUnresolvedCreditCancellation = (cancelledSales = [], customerLedger = [], cashMovements = []) => {
   const ledgerRows = Array.isArray(customerLedger) ? customerLedger : [];
 
   return (cancelledSales || []).some((sale) => {
-    const hasCharge = ledgerRows.some((row) => (
-      String(row.type || '').trim().toUpperCase() === 'CHARGE'
-      && String(ledgerSaleReference(row) || '') === String(sale?.id || '')
-    ));
-    if (!hasCharge) return false;
-
-    return !ledgerRows.some((row) => (
-      String(row.type || '').trim().toUpperCase() === 'CANCEL_CHARGE'
-      && String(ledgerSaleReference(row) || '') === String(sale?.id || '')
-    ));
+    const payment = resolveInitialPaidAmount(sale);
+    if (!payment.paymentComplete || !payment.creditComplete) return true;
+    if (!(payment.creditAmount > 0)) return false;
+    return !reconcileCancellationCreditLedgerEvidence(sale, ledgerRows, {
+      creditAmount: payment.creditAmount, cashReversalMovements: cashMovements
+    }).complete;
   });
 };
 
@@ -227,21 +222,40 @@ export const reportingService = {
         if (range.endIso && (!timestamp || Date.parse(timestamp) > Date.parse(range.endIso))) return false;
         return true;
       });
-      const customerLedger = rawCustomerLedger.filter((row) => {
-        if (!isDashboardPaymentEvent(row)) return false;
-        const timestamp = getEventTimestamp(row);
-        return !timestamp || isTimestampInRange(timestamp, range);
-      });
-      const cashReversalMovements = rawCashMovements.filter((movement) => {
-        if (!isCashReversalMovement(movement)) return false;
-        const timestamp = getEventTimestamp(movement);
-        return !timestamp || isTimestampInRange(timestamp, range);
-      });
+      const inPeriodCustomerLedger = rawCustomerLedger.filter((row) => (
+        isDashboardPaymentEvent(row)
+        && (!readCancellationLedgerTimestamp(row).ok || isTimestampInRange(getEventTimestamp(row), range))
+      ));
+      const ledgerLinkedSaleIds = new Set(inPeriodCustomerLedger.flatMap(row => [...ledgerSaleIds(row)]));
       const cancelledSales = allCancelledSales.filter((sale) => (
         !sale.cancelledAt && !sale.cancelled_at
         || isTimestampInRange(sale.timestamp, range)
         || isTimestampInRange(sale.cancelledAt || sale.cancelled_at, range)
+        || ledgerLinkedSaleIds.has(String(sale?.id || ''))
       ));
+      const relevantCancelledSaleIds = new Set(cancelledSales.map(sale => String(sale?.id || '')).filter(Boolean));
+      const customerLedger = rawCustomerLedger.filter((row) => {
+        if (!isDashboardPaymentEvent(row)) return false;
+        // Keep unlocated financial rows in the result so the dashboard can
+        // mark coverage incomplete instead of silently turning them into $0.
+        if (!readCancellationLedgerTimestamp(row).ok) return true;
+        if (isTimestampInRange(getEventTimestamp(row), range)) return true;
+        return [...relevantCancelledSaleIds].some(saleId => ledgerRelatedToSale(row, saleId));
+      });
+      const relatedCreditRefundIds = new Set(customerLedger.filter(row => (
+        ledgerType(row) === 'CANCEL_PAYMENT' && ledgerReferenceType(row) === 'credit_allocation_refund_v1'
+      )).map(row => String(row?.id || '')).filter(Boolean));
+      const cashReversalMovements = rawCashMovements.filter((movement) => {
+        if (!isCancellationCashMovement(movement)) return false;
+        if (!readCancellationLedgerTimestamp(movement).ok) return true;
+        if (isTimestampInRange(getEventTimestamp(movement), range)) return true;
+        const linkedSale = movement.saleId || movement.sale_id || movement.metadata?.original_sale_id
+          || movement.metadata?.originalSaleId;
+        if (linkedSale && relevantCancelledSaleIds.has(String(linkedSale))) return true;
+        const linkedLedgerId = movement.customerLedgerId || movement.customer_ledger_id
+          || (ledgerReferenceType(movement) === 'customer_ledger' ? ledgerReference(movement) : null);
+        return linkedLedgerId && relatedCreditRefundIds.has(String(linkedLedgerId));
+      });
       const layawayFinancial = buildLayawayFinancialProjection({
         layaways,
         sales,
@@ -257,7 +271,9 @@ export const reportingService = {
         customerLedger,
         cancelledSales,
         cashReversalMovements,
-        hasUnresolvedCreditCancellation: hasUnresolvedCreditCancellation(allCancelledSales, rawCustomerLedger),
+        hasUnresolvedCreditCancellation: hasUnresolvedCreditCancellation(
+          allCancelledSales, rawCustomerLedger, rawCashMovements
+        ),
         layawayFinancial,
         meta: {
           rangoFechas: {

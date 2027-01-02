@@ -16,6 +16,13 @@ const getFirstBlockMessage = (reasons = []) => {
   return firstText(first?.message, first?.code);
 };
 
+export const resolveCancellationEffectStatus = (...values) => {
+  const statuses = values.flat().filter((value) => value !== null && value !== undefined
+    && String(value).trim() !== '').map((value) => String(value).trim().toLowerCase());
+  if (!statuses.length) return 'not_required';
+  return statuses.every((status) => status === statuses[0]) ? statuses[0] : 'conflicting_aliases';
+};
+
 export const getCloudSaleId = (sale = {}) => firstText(
   sale.cloudSaleId,
   sale.cloud_sale_id,
@@ -112,9 +119,12 @@ export const mapCancellationResponseToLocalPatch = (response = {}) => {
     cancellationId,
     cancellationStatus: sale.cancellation_status || cancellation.status || 'completed',
     reversalStatus: sale.reversal_status || 'applied',
-    cashReversalStatus: sale.cash_reversal_status || cancellation.cash_reversal_status || 'not_required',
-    inventoryReversalStatus: sale.inventory_reversal_status || cancellation.inventory_reversal_status || 'not_required',
-    creditReversalStatus: sale.credit_reversal_status || cancellation.credit_reversal_status || 'not_required',
+    cashReversalStatus: resolveCancellationEffectStatus(sale.cash_reversal_status, sale.cashReversalStatus,
+      cancellation.cash_reversal_status, cancellation.cashReversalStatus),
+    inventoryReversalStatus: resolveCancellationEffectStatus(sale.inventory_reversal_status, sale.inventoryReversalStatus,
+      cancellation.inventory_reversal_status, cancellation.inventoryReversalStatus),
+    creditReversalStatus: resolveCancellationEffectStatus(sale.credit_reversal_status, sale.creditReversalStatus,
+      cancellation.credit_reversal_status, cancellation.creditReversalStatus),
     cloudSaleId: sale.id || sale.cloud_sale_id || response.sale?.id || null,
     cloudFolio: sale.cloud_folio || sale.folio || undefined,
     sourceMode: sale.source_mode || 'cloud_committed',
@@ -139,5 +149,6 @@ export default {
   buildCancellationIdempotencyKey,
   buildCancellationPreview,
   normalizeCloudCancellationPreview,
-  mapCancellationResponseToLocalPatch
+  mapCancellationResponseToLocalPatch,
+  resolveCancellationEffectStatus
 };

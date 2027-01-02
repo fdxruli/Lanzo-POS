@@ -131,9 +131,9 @@ const buildInfoPlugin = () => ({
   },
 });
 
-// Vite's Terser pass leaves measurable savings when it runs over the already
-// minified static App shell. Keep the offline routes and diagnostics intact;
-// this only gives the existing Terser dependency one ordered compression pass.
+// Terser leaves measurable savings across emitted JavaScript after Vite's
+// initial minification. Keep offline routes and diagnostics intact; these
+// passes only re-compress existing JavaScript assets.
 const adminShellRecompressionPlugin = () => ({
   name: 'lanzo-admin-shell-recompression',
   enforce: 'post',
@@ -141,7 +141,8 @@ const adminShellRecompressionPlugin = () => ({
   renderChunk: {
     order: 'post',
     async handler(code, chunk, outputOptions) {
-      if (chunk.name !== 'App' || !outputOptions.format?.startsWith('es')) return null;
+      if (!chunk.fileName.startsWith('assets/') || !chunk.fileName.endsWith('.js')
+          || !outputOptions.format?.startsWith('es')) return null;
       const { minify } = await import('terser');
       const result = await minify(code, {
         module: true,
@@ -151,7 +152,14 @@ const adminShellRecompressionPlugin = () => ({
         mangle: { toplevel: true },
       });
       if (!result.code) throw new Error('Admin shell Terser recompression produced no code.');
-      return result.code;
+      const compact = await minify(result.code, {
+        module: true,
+        compress: true,
+        mangle: true,
+        format: { comments: false },
+      });
+      if (!compact.code) throw new Error('Admin shell Terser final pass produced no code.');
+      return compact.code;
     },
   },
 });
