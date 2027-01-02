@@ -1,0 +1,105 @@
+{
+  "title": "SUPPLIER-CATALOG-02 R1 clean BASE/CANDIDATE CI differential",
+  "base": {
+    "sha": "7d6f1fe7e4bc52fe10f49740998e639daee6167a",
+    "totalFiles": 2101,
+    "passedFiles": 2066,
+    "failedFiles": 35,
+    "totalTests": 12365,
+    "passedTests": 12271,
+    "failedTests": 41,
+    "pendingTests": 53,
+    "success": false
+  },
+  "candidate": {
+    "sha": "2aaaaccf4dbce9db468b4c0a9065d4f7db8cd1a9",
+    "totalFiles": 2106,
+    "passedFiles": 2070,
+    "failedFiles": 36,
+    "totalTests": 12390,
+    "passedTests": 12280,
+    "failedTests": 41,
+    "pendingTests": 69,
+    "success": false
+  },
+  "delta": {
+    "files": 5,
+    "failedFiles": 1,
+    "passedTests": 9,
+    "failedTests": 0,
+    "pendingTests": 16
+  },
+  "comparison": {
+    "baseFailureOccurrences": 55,
+    "candidateFailureOccurrences": 56,
+    "sharedSignatures": 51,
+    "candidateRawOnly": 5,
+    "resolved": 4,
+    "classificationCounts": {
+      "CANDIDATE_ONLY_TARGET": 1,
+      "STACK_ONLY_CHANGE": 4
+    },
+    "stackOnlyRootCause": "Four useStoreSync failures keep the same TypeError: useOrderStore.getState().linkWithActiveOrders is not a function. Only Vitest/React stack formatting differs.",
+    "candidateOnlyTarget": {
+      "file": "src/architecture/__tests__/adminDeploymentPackage.test.js",
+      "error": "dist does not exist. Run npm run build first.",
+      "cause": "CI test-order/artifact prerequisite: the same 5-suite/6-test artifact-focused command fails with missing dist in both fresh BASE and Candidate after output directories are cleaned; identical POS/Store builds then make all 8 suites/49 tests pass in both.",
+      "sourceRegression": false
+    },
+    "sharedFailureCategories": [
+      {
+        "category": "Vitest discovery/environment mismatch",
+        "occurrences": 12
+      },
+      {
+        "category": "Missing test dependency",
+        "occurrences": 1
+      },
+      {
+        "category": "Existing application/test contract",
+        "occurrences": 28
+      },
+      {
+        "category": "Build artifact/tool prerequisite",
+        "occurrences": 6
+      },
+      {
+        "category": "Browser storage API absent in test environment",
+        "occurrences": 8
+      }
+    ],
+    "initialCandidateRunExcluded": {
+      "reason": "Candidate worktree contained stale dist-store outputs, so it was not a clean comparison; the clean candidate run is the reported one."
+    }
+  },
+  "artifactPrecondition": {
+    "baseClean": {
+      "totalSuites": 6,
+      "failedSuites": 5,
+      "failedTests": 6
+    },
+    "candidateClean": {
+      "totalSuites": 6,
+      "failedSuites": 5,
+      "failedTests": 6
+    },
+    "baseAfterCleanBuild": {
+      "totalSuites": 8,
+      "failedSuites": 0,
+      "failedTests": 0,
+      "success": true
+    },
+    "candidateAfterCleanBuild": {
+      "totalSuites": 8,
+      "failedSuites": 0,
+      "failedTests": 0,
+      "success": true
+    }
+  },
+  "assessment": "The requested b07564b8 report said 23 files/40 failed tests. Those exact totals do not reproduce on the same clean Base/Candidate CI command at HEAD 2aaaacc: 35/41 on BASE and 36/41 on Candidate. The assertion-failure count is equal. The one extra candidate file failure is an independently reproduced build-artifact order dependency and passes after the same prerequisite builds; no Supplier test failure or PR-attributable application failure was found.",
+  "rawReports": {
+    "base": "SUPPLIER-CATALOG-02-R1-BASE-CI.json",
+    "candidate": "SUPPLIER-CATALOG-02-R1-CANDIDATE-CI-CLEAN.json",
+    "comparison": "SUPPLIER-CATALOG-02-R1-GLOBAL-COMPARISON.json"
+  }
+}

@@ -1,0 +1,337 @@
+{
+  "title": "SUPPLIER-CATALOG-02 R1 UI before/after search-input optimization",
+  "sampleCountPerUiMode": 20,
+  "baseline": {
+    "sourceSha": "e19334869c8838d0979f3aac445d88073085ee0d",
+    "report": "SUPPLIER-CATALOG-02-R1-UI-PERFORMANCE-FINAL-PRODUCTION.json.gz"
+  },
+  "candidate": {
+    "sourceSha": "c60b7a75fb8ba44a29da6285978a69ad2f260b46",
+    "report": "SUPPLIER-CATALOG-02-R1-UI-PERFORMANCE-AFTER-INPUT.json.gz"
+  },
+  "measurements": [
+    {
+      "offersPerSupplier": 1967,
+      "cpuThrottleRate": 4,
+      "repositoryP95": {
+        "exact": {
+          "beforeMs": 30.9,
+          "afterMs": 49.9
+        },
+        "comparison": {
+          "beforeMs": 12.6,
+          "afterMs": 39.3
+        },
+        "descriptionContinuation": {
+          "beforeMs": 46.9,
+          "afterMs": 28.8
+        }
+      },
+      "uiP95": {
+        "barcodeSubmitToReactCommit": {
+          "beforeMs": 105.7,
+          "afterMs": 160.5
+        },
+        "descriptionSubmitToReactCommit": {
+          "beforeMs": 146.1,
+          "afterMs": 203.7
+        },
+        "descriptionInputEventToNextFrame": {
+          "beforeMs": 13.5,
+          "afterMs": 13.3
+        },
+        "filterMax": {
+          "beforeMs": 49.9,
+          "afterMs": 31.9
+        },
+        "pagination": {
+          "beforeMs": 237.1,
+          "afterMs": 146.8
+        },
+        "openComparison": {
+          "beforeMs": 128.3,
+          "afterMs": 91.1
+        }
+      },
+      "mainThread": {
+        "maxLongTaskBeforeMs": 144,
+        "maxLongTaskAfterMs": 147,
+        "maxFrameGapBeforeMs": 150,
+        "maxFrameGapAfterMs": 250,
+        "maxReactCommitAfterMs": 130.09999999776483
+      },
+      "idbRequestMaxAfterMs": 35.900000002235174,
+      "gcEventsSupportedAfter": false
+    },
+    {
+      "offersPerSupplier": 1967,
+      "cpuThrottleRate": 6,
+      "repositoryP95": {
+        "exact": {
+          "beforeMs": 45.6,
+          "afterMs": 28.6
+        },
+        "comparison": {
+          "beforeMs": 8.9,
+          "afterMs": 3.4
+        },
+        "descriptionContinuation": {
+          "beforeMs": 75.8,
+          "afterMs": 44.5
+        }
+      },
+      "uiP95": {
+        "barcodeSubmitToReactCommit": {
+          "beforeMs": 208.9,
+          "afterMs": 203.8
+        },
+        "descriptionSubmitToReactCommit": {
+          "beforeMs": 296.8,
+          "afterMs": 264.7
+        },
+        "descriptionInputEventToNextFrame": {
+          "beforeMs": 27.1,
+          "afterMs": 21.5
+        },
+        "filterMax": {
+          "beforeMs": 24.4,
+          "afterMs": 31.3
+        },
+        "pagination": {
+          "beforeMs": 181.8,
+          "afterMs": 208.9
+        },
+        "openComparison": {
+          "beforeMs": 138.5,
+          "afterMs": 181.3
+        }
+      },
+      "mainThread": {
+        "maxLongTaskBeforeMs": 185,
+        "maxLongTaskAfterMs": 147,
+        "maxFrameGapBeforeMs": 266.7,
+        "maxFrameGapAfterMs": 233.3,
+        "maxReactCommitAfterMs": 118.59999999403954
+      },
+      "idbRequestMaxAfterMs": 36.400000002235174,
+      "gcEventsSupportedAfter": false
+    },
+    {
+      "offersPerSupplier": 10000,
+      "cpuThrottleRate": 4,
+      "repositoryP95": {
+        "exact": {
+          "beforeMs": 53.3,
+          "afterMs": 55.5
+        },
+        "comparison": {
+          "beforeMs": 3,
+          "afterMs": 3.6
+        },
+        "descriptionContinuation": {
+          "beforeMs": 81.1,
+          "afterMs": 67.5
+        }
+      },
+      "uiP95": {
+        "barcodeSubmitToReactCommit": {
+          "beforeMs": 111.1,
+          "afterMs": 113.8
+        },
+        "descriptionSubmitToReactCommit": {
+          "beforeMs": 148.7,
+          "afterMs": 168.9
+        },
+        "descriptionInputEventToNextFrame": {
+          "beforeMs": 16.3,
+          "afterMs": 16.5
+        },
+        "filterMax": {
+          "beforeMs": 24.9,
+          "afterMs": 15.8
+        },
+        "pagination": {
+          "beforeMs": 114.6,
+          "afterMs": 200.8
+        },
+        "openComparison": {
+          "beforeMs": 136.5,
+          "afterMs": 129.9
+        }
+      },
+      "mainThread": {
+        "maxLongTaskBeforeMs": 185,
+        "maxLongTaskAfterMs": 147,
+        "maxFrameGapBeforeMs": 199.9,
+        "maxFrameGapAfterMs": 150,
+        "maxReactCommitAfterMs": 89.09999999776483
+      },
+      "idbRequestMaxAfterMs": 46,
+      "gcEventsSupportedAfter": false
+    },
+    {
+      "offersPerSupplier": 10000,
+      "cpuThrottleRate": 6,
+      "repositoryP95": {
+        "exact": {
+          "beforeMs": 52.8,
+          "afterMs": 25.3
+        },
+        "comparison": {
+          "beforeMs": 9.4,
+          "afterMs": 4.3
+        },
+        "descriptionContinuation": {
+          "beforeMs": 68,
+          "afterMs": 37.6
+        }
+      },
+      "uiP95": {
+        "barcodeSubmitToReactCommit": {
+          "beforeMs": 189.2,
+          "afterMs": 137.4
+        },
+        "descriptionSubmitToReactCommit": {
+          "beforeMs": 224.6,
+          "afterMs": 191.4
+        },
+        "descriptionInputEventToNextFrame": {
+          "beforeMs": 23.9,
+          "afterMs": 25.4
+        },
+        "filterMax": {
+          "beforeMs": 25.1,
+          "afterMs": 35.4
+        },
+        "pagination": {
+          "beforeMs": 191.6,
+          "afterMs": 284.3
+        },
+        "openComparison": {
+          "beforeMs": 134.1,
+          "afterMs": 144.5
+        }
+      },
+      "mainThread": {
+        "maxLongTaskBeforeMs": 185,
+        "maxLongTaskAfterMs": 605,
+        "maxFrameGapBeforeMs": 183.2,
+        "maxFrameGapAfterMs": 650,
+        "maxReactCommitAfterMs": 454.6000000052154
+      },
+      "idbRequestMaxAfterMs": 30.600000001490116,
+      "gcEventsSupportedAfter": false
+    },
+    {
+      "offersPerSupplier": 20000,
+      "cpuThrottleRate": 4,
+      "repositoryP95": {
+        "exact": {
+          "beforeMs": 70.4,
+          "afterMs": 69.6
+        },
+        "comparison": {
+          "beforeMs": 7.4,
+          "afterMs": 35
+        },
+        "descriptionContinuation": {
+          "beforeMs": 89.1,
+          "afterMs": 85.4
+        }
+      },
+      "uiP95": {
+        "barcodeSubmitToReactCommit": {
+          "beforeMs": 132.4,
+          "afterMs": 143.2
+        },
+        "descriptionSubmitToReactCommit": {
+          "beforeMs": 171.7,
+          "afterMs": 166.7
+        },
+        "descriptionInputEventToNextFrame": {
+          "beforeMs": 19.8,
+          "afterMs": 20.7
+        },
+        "filterMax": {
+          "beforeMs": 23.4,
+          "afterMs": 17
+        },
+        "pagination": {
+          "beforeMs": 115.8,
+          "afterMs": 142.6
+        },
+        "openComparison": {
+          "beforeMs": 120.1,
+          "afterMs": 151.7
+        }
+      },
+      "mainThread": {
+        "maxLongTaskBeforeMs": 379,
+        "maxLongTaskAfterMs": 160,
+        "maxFrameGapBeforeMs": 416.6,
+        "maxFrameGapAfterMs": 183.4,
+        "maxReactCommitAfterMs": 129.89999999850988
+      },
+      "idbRequestMaxAfterMs": 46.599999997764826,
+      "gcEventsSupportedAfter": false
+    },
+    {
+      "offersPerSupplier": 20000,
+      "cpuThrottleRate": 6,
+      "repositoryP95": {
+        "exact": {
+          "beforeMs": 53.1,
+          "afterMs": 42.7
+        },
+        "comparison": {
+          "beforeMs": 12.3,
+          "afterMs": 10.5
+        },
+        "descriptionContinuation": {
+          "beforeMs": 64.6,
+          "afterMs": 67.3
+        }
+      },
+      "uiP95": {
+        "barcodeSubmitToReactCommit": {
+          "beforeMs": 206.4,
+          "afterMs": 247.9
+        },
+        "descriptionSubmitToReactCommit": {
+          "beforeMs": 268.6,
+          "afterMs": 274.2
+        },
+        "descriptionInputEventToNextFrame": {
+          "beforeMs": 31.3,
+          "afterMs": 45.3
+        },
+        "filterMax": {
+          "beforeMs": 42.9,
+          "afterMs": 38.9
+        },
+        "pagination": {
+          "beforeMs": 285.7,
+          "afterMs": 323.1
+        },
+        "openComparison": {
+          "beforeMs": 195.2,
+          "afterMs": 220.7
+        }
+      },
+      "mainThread": {
+        "maxLongTaskBeforeMs": 219,
+        "maxLongTaskAfterMs": 188,
+        "maxFrameGapBeforeMs": 216.7,
+        "maxFrameGapAfterMs": 233.3,
+        "maxReactCommitAfterMs": 133.70000000298023
+      },
+      "idbRequestMaxAfterMs": 37.5,
+      "gcEventsSupportedAfter": false
+    }
+  ],
+  "acceptance": {
+    "p95Under200": false,
+    "noApplicationLongTasksOver200": false,
+    "decision": "NO-GO; description submission, pagination/comparison, and Worker-concurrent UI remain over threshold in multiple points; a 10k/6x React commit is 454.6 ms and the corresponding long task is 605 ms."
+  }
+}

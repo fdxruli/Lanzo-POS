@@ -1,0 +1,375 @@
+vite v7.3.7 building client environment for production...
+transforming...
+node_modules/zod/v4/core/regexes.js (74:0): A comment
+
+"/** Anchors a pattern source. The interpolation lives here rather than at the call site because
+ * esbuild will not drop a `@__PURE__` call whose own argument interpolates a variable, but it
+ * will drop `anchor(dateSource)`. Keeping it inline pinned `date` into every bundle. */"
+
+in "node_modules/zod/v4/core/regexes.js" contains an annotation that Rollup cannot interpret due to the position of the comment. The comment will be removed to avoid issues.
+node_modules/zod/v4/core/util.js (400:0): A comment
+
+"// Wrapped in a `@__PURE__` IIFE: esbuild never tree-shakes a top-level initializer that contains a member access on `Number`, so the bare object literal survived into every bundle."
+
+in "node_modules/zod/v4/core/util.js" contains an annotation that Rollup cannot interpret due to the position of the comment. The comment will be removed to avoid issues.
+node_modules/zod/v4/core/regexes.js (74:0): A comment
+
+"/** Anchors a pattern source. The interpolation lives here rather than at the call site because
+ * esbuild will not drop a `@__PURE__` call whose own argument interpolates a variable, but it
+ * will drop `anchor(dateSource)`. Keeping it inline pinned `date` into every bundle. */"
+
+in "node_modules/zod/v4/core/regexes.js" contains an annotation that Rollup cannot interpret due to the position of the comment. The comment will be removed to avoid issues.
+node_modules/zod/v4/core/util.js (400:0): A comment
+
+"// Wrapped in a `@__PURE__` IIFE: esbuild never tree-shakes a top-level initializer that contains a member access on `Number`, so the bare object literal survived into every bundle."
+
+in "node_modules/zod/v4/core/util.js" contains an annotation that Rollup cannot interpret due to the position of the comment. The comment will be removed to avoid issues.
+✓ 3805 modules transformed.
+rendering chunks...
+[plugin vite:reporter] 
+(!) /workspace/Lanzo-POS/src/hooks/pos/useActiveOrders.js is dynamically imported by /workspace/Lanzo-POS/src/hooks/pos/useTableManagement.js but also statically imported by /workspace/Lanzo-POS/src/components/common/AssistantBot.jsx, /workspace/Lanzo-POS/src/components/common/NavigationGuard.jsx, /workspace/Lanzo-POS/src/components/common/PaymentModal.jsx, /workspace/Lanzo-POS/src/components/ecommerce/orders/EcommerceOrdersRuntime.jsx, /workspace/Lanzo-POS/src/components/layout/Layout.jsx, /workspace/Lanzo-POS/src/components/pos/EcommercePosConversionPanel.jsx, /workspace/Lanzo-POS/src/components/pos/EcommercePosDraftBanner.jsx, /workspace/Lanzo-POS/src/components/pos/MobilePosCart.jsx, /workspace/Lanzo-POS/src/components/pos/OrderDiscountPanel.jsx, /workspace/Lanzo-POS/src/components/pos/OrderLineDiscountList.jsx, /workspace/Lanzo-POS/src/components/pos/OrderSummary.jsx, /workspace/Lanzo-POS/src/components/pos/PosPageContent.jsx, /workspace/Lanzo-POS/src/components/pos/ProductMenu.jsx, /workspace/Lanzo-POS/src/components/pos/TablesView.jsx, /workspace/Lanzo-POS/src/components/scanner/ScannerModal.jsx, /workspace/Lanzo-POS/src/components/settings/OperationalSettings.jsx, /workspace/Lanzo-POS/src/hooks/pos/useEcommercePosCheckoutGate.js, /workspace/Lanzo-POS/src/hooks/pos/useEcommercePosCheckoutGateRuntime.js, /workspace/Lanzo-POS/src/hooks/pos/useEcommercePosCheckoutSingleFlight.js, /workspace/Lanzo-POS/src/hooks/pos/useLayawayFlow.js, /workspace/Lanzo-POS/src/hooks/pos/useOrderDiscountRuntime.js, /workspace/Lanzo-POS/src/hooks/pos/usePosCheckout.js, /workspace/Lanzo-POS/src/hooks/pos/usePosPage.js, /workspace/Lanzo-POS/src/hooks/pos/useTableManagement.js, /workspace/Lanzo-POS/src/hooks/restaurant/useRestaurantActiveTables.js, /workspace/Lanzo-POS/src/pages/EcommerceOrdersPage.jsx, /workspace/Lanzo-POS/src/services/ecommerce/ecommerceCloudReviewParking.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommerceHistoricalReviewProtection.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosConversionServiceBase.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosConversionState.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosDraftPreparation.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosDraftService.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosInventoryResolution.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosInventoryResolutionBase.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosInventoryResolutionRecipeBase.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosPaymentConfirmationRecovery.js, /workspace/Lanzo-POS/src/services/ecommerce/installEcommercePosActiveOrderGuards.js, /workspace/Lanzo-POS/src/store/useOrderStore.jsx, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /workspace/Lanzo-POS/src/services/salesService.js is dynamically imported by /workspace/Lanzo-POS/src/hooks/pos/usePosCheckout.js but also statically imported by /workspace/Lanzo-POS/src/components/debug/SystemHealthTester.jsx, /workspace/Lanzo-POS/src/hooks/pos/useTableManagement.js, /workspace/Lanzo-POS/src/store/useRecycleBinStore.js, /workspace/Lanzo-POS/src/store/useSalesStore.js, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /workspace/Lanzo-POS/src/services/backup/backupManager.js is dynamically imported by /workspace/Lanzo-POS/src/hooks/useLocalBackupAttention.js but also statically imported by /workspace/Lanzo-POS/src/hooks/useBackupManager.js, /workspace/Lanzo-POS/src/pages/CajaPage.jsx, /workspace/Lanzo-POS/src/services/dataTransfer.js, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /workspace/Lanzo-POS/src/services/products/productIndividualRecoveryService.js is dynamically imported by /workspace/Lanzo-POS/src/services/products/productRepository.js but also statically imported by /workspace/Lanzo-POS/src/components/products/IndividualProductRecoveryDialog.jsx, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /workspace/Lanzo-POS/src/services/customers/customerRepository.js is dynamically imported by /workspace/Lanzo-POS/src/components/common/QuickAddCustomerModal.jsx but also statically imported by /workspace/Lanzo-POS/src/pages/CustomersPage.jsx, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /workspace/Lanzo-POS/src/services/pharmacy/activeIngredientRepository.js is dynamically imported by /workspace/Lanzo-POS/src/services/pharmacy/pharmacyProductSearch.js but also statically imported by /workspace/Lanzo-POS/src/components/products/form-v2/rubros/PharmacyCompositionEditor.jsx, /workspace/Lanzo-POS/src/services/products/productLocalCatalogRecovery.js, /workspace/Lanzo-POS/src/services/products/productLocalRepository.js, /workspace/Lanzo-POS/src/services/products/productRepository.js, /workspace/Lanzo-POS/src/services/products/productSyncHandler.js, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /workspace/Lanzo-POS/src/services/pharmacy/laboratoryRepository.js is dynamically imported by /workspace/Lanzo-POS/src/services/db/productSearch.js but also statically imported by /workspace/Lanzo-POS/src/components/dashboard/PharmacySanitaryRegister.jsx, /workspace/Lanzo-POS/src/components/products/form-v2/rubros/PharmacyLaboratoryManagerModal.jsx, /workspace/Lanzo-POS/src/hooks/usePharmacyLaboratoryCatalog.js, /workspace/Lanzo-POS/src/pages/DashboardPage.jsx, /workspace/Lanzo-POS/src/services/backup/portableDataTransfer.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommerceAdminService.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommerceCatalogSyncServiceBase.js, /workspace/Lanzo-POS/src/services/pharmacy/laboratoryOutboxReconciliation.js, /workspace/Lanzo-POS/src/services/products/productLocalCatalogRecovery.js, /workspace/Lanzo-POS/src/services/products/productLocalRepository.js, /workspace/Lanzo-POS/src/services/products/productRepository.js, /workspace/Lanzo-POS/src/services/products/productSyncHandler.js, /workspace/Lanzo-POS/src/services/sales/processSaleCore.js, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /workspace/Lanzo-POS/src/store/useAppStore.js is dynamically imported by /workspace/Lanzo-POS/src/components/common/PosApplicationBootstrap.jsx, /workspace/Lanzo-POS/src/services/db/products.js, /workspace/Lanzo-POS/src/services/db/sales.js, /workspace/Lanzo-POS/src/services/db/sales.js but also statically imported by /workspace/Lanzo-POS/scripts/qa/supplier-catalog/r12-runtime-harness.jsx, /workspace/Lanzo-POS/src/App.jsx, /workspace/Lanzo-POS/src/components/ai/CommercialAIAgentsPage.jsx, /workspace/Lanzo-POS/src/components/ai/CommercialAIAgentsRoute.jsx, /workspace/Lanzo-POS/src/components/caja/sections/CajaPostDowngradeReconciliationPanel.jsx, /workspace/Lanzo-POS/src/components/caja/sections/FinancialSupportEscalation.jsx, /workspace/Lanzo-POS/src/components/common/AdminEnrollmentModal.jsx, /workspace/Lanzo-POS/src/components/common/AdminLoginModal.jsx, /workspace/Lanzo-POS/src/components/common/AssistantBot.jsx, /workspace/Lanzo-POS/src/components/common/BackupReminder.jsx, /workspace/Lanzo-POS/src/components/common/BackupRuntime.jsx, /workspace/Lanzo-POS/src/components/common/CloudProtocolUpdateNotice.jsx, /workspace/Lanzo-POS/src/components/common/DataSafetyModal.jsx, /workspace/Lanzo-POS/src/components/common/DeviceManager.jsx, /workspace/Lanzo-POS/src/components/common/EcommercePortalRoute.jsx, /workspace/Lanzo-POS/src/components/common/ErrorBoundary.jsx, /workspace/Lanzo-POS/src/components/common/InstallPrompt.jsx, /workspace/Lanzo-POS/src/components/common/LicenseAccessChooser.jsx, /workspace/Lanzo-POS/src/components/common/LicenseChangeRequiredModal.jsx, /workspace/Lanzo-POS/src/components/common/LocalTenantMismatchScreen.jsx, /workspace/Lanzo-POS/src/components/common/Logo.jsx, /workspace/Lanzo-POS/src/components/common/NavigationGuard.jsx, /workspace/Lanzo-POS/src/components/common/NoPermission.jsx, /workspace/Lanzo-POS/src/components/common/PaymentModal.jsx, /workspace/Lanzo-POS/src/components/common/PersistenceWarningBanner.jsx, /workspace/Lanzo-POS/src/components/common/RenewalModal.jsx, /workspace/Lanzo-POS/src/components/common/ServerStatusBanner.jsx, /workspace/Lanzo-POS/src/components/common/SetupModal.jsx, /workspace/Lanzo-POS/src/components/common/StaffLoginModal.jsx, /workspace/Lanzo-POS/src/components/common/UpdateControls.jsx, /workspace/Lanzo-POS/src/components/common/UpdatePrompt.jsx, /workspace/Lanzo-POS/src/components/common/WelcomeModal.jsx, /workspace/Lanzo-POS/src/components/customers/CloudPurchaseHistory.jsx, /workspace/Lanzo-POS/src/components/customers/CustomerList.jsx, /workspace/Lanzo-POS/src/components/customers/HistoricalCreditImport.jsx, /workspace/Lanzo-POS/src/components/customers/LayawayModal.jsx, /workspace/Lanzo-POS/src/components/customers/PurchaseHistoryModal.jsx, /workspace/Lanzo-POS/src/components/dashboard/CreditAllocationRefund.jsx, /workspace/Lanzo-POS/src/components/dashboard/ExpirationAlert.jsx, /workspace/Lanzo-POS/src/components/dashboard/OperationalDiagnostics.jsx, /workspace/Lanzo-POS/src/components/dashboard/PharmacySanitaryRegister.jsx, /workspace/Lanzo-POS/src/components/dashboard/RestockSuggestion.jsx, /workspace/Lanzo-POS/src/components/ecommerce/EcommerceCatalogSyncRuntime.jsx, /workspace/Lanzo-POS/src/components/ecommerce/EcommercePortalSettings.jsx, /workspace/Lanzo-POS/src/components/ecommerce/EcommerceProductPublishModal.jsx, /workspace/Lanzo-POS/src/components/ecommerce/EcommercePublishedStockAlertRuntime.jsx, /workspace/Lanzo-POS/src/components/ecommerce/orders/EcommerceFulfillmentPanel.jsx, /workspace/Lanzo-POS/src/components/ecommerce/orders/EcommerceOrdersRealtimeQa.jsx, /workspace/Lanzo-POS/src/components/ecommerce/orders/EcommerceOrdersRoute.jsx, /workspace/Lanzo-POS/src/components/ecommerce/orders/EcommerceOrdersRuntime.jsx, /workspace/Lanzo-POS/src/components/inventory/LocalInventoryOperationalAlertsRuntime.jsx, /workspace/Lanzo-POS/src/components/layout/Layout.jsx, /workspace/Lanzo-POS/src/components/layout/Navbar.jsx, /workspace/Lanzo-POS/src/components/layout/StaffLogoutAction.jsx, /workspace/Lanzo-POS/src/components/layout/Ticker.jsx, /workspace/Lanzo-POS/src/components/notifications/NotificationBell.jsx, /workspace/Lanzo-POS/src/components/notifications/NotificationCenterDrawer.jsx, /workspace/Lanzo-POS/src/components/notifications/NotificationItem.jsx, /workspace/Lanzo-POS/src/components/pos/EcommercePosConversionPanel.jsx, /workspace/Lanzo-POS/src/components/pos/EcommercePosDraftBanner.jsx, /workspace/Lanzo-POS/src/components/pos/LayawayModal.jsx, /workspace/Lanzo-POS/src/components/pos/OrderDiscountPanel.jsx, /workspace/Lanzo-POS/src/components/pos/OrderLineDiscountList.jsx, /workspace/Lanzo-POS/src/components/pos/PosPageContent.jsx, /workspace/Lanzo-POS/src/components/pos/ProductMenu.jsx, /workspace/Lanzo-POS/src/components/pos/TablesView.jsx, /workspace/Lanzo-POS/src/components/pos/VariantSelectorModal.jsx, /workspace/Lanzo-POS/src/components/products/CategoryList.jsx, /workspace/Lanzo-POS/src/components/products/IndividualProductRecoveryDialog.jsx, /workspace/Lanzo-POS/src/components/products/InventoryEntryModal.jsx, /workspace/Lanzo-POS/src/components/products/ProductForm.jsx, /workspace/Lanzo-POS/src/components/products/ProductList.jsx, /workspace/Lanzo-POS/src/components/products/WasteModal.jsx, /workspace/Lanzo-POS/src/components/products/batch/hooks/useBatchFormController.js, /workspace/Lanzo-POS/src/components/products/batch/hooks/useBatchManagerController.js, /workspace/Lanzo-POS/src/components/settings/BackupSettings.jsx, /workspace/Lanzo-POS/src/components/settings/CustomerMessageAutomationSettings.jsx, /workspace/Lanzo-POS/src/components/settings/CustomerMessageTemplatesSettings.jsx, /workspace/Lanzo-POS/src/components/settings/DevicesSettings.jsx, /workspace/Lanzo-POS/src/components/settings/GeneralSettings.jsx, /workspace/Lanzo-POS/src/components/settings/GoogleDriveSettings.jsx, /workspace/Lanzo-POS/src/components/settings/LicenseSettings.jsx, /workspace/Lanzo-POS/src/components/settings/OperationalSettings.jsx, /workspace/Lanzo-POS/src/components/settings/PreparationStationsSettings.jsx, /workspace/Lanzo-POS/src/components/settings/RecoveryContactSettings.jsx, /workspace/Lanzo-POS/src/hooks/pos/ecommercePaymentCashPreflight.js, /workspace/Lanzo-POS/src/hooks/pos/useActiveOrders.js, /workspace/Lanzo-POS/src/hooks/pos/useEcommercePosCheckoutGateRuntime.js, /workspace/Lanzo-POS/src/hooks/pos/useLayawayFlow.js, /workspace/Lanzo-POS/src/hooks/pos/useOrderDiscountRuntime.js, /workspace/Lanzo-POS/src/hooks/pos/usePosCheckout.js, /workspace/Lanzo-POS/src/hooks/pos/usePosPage.js, /workspace/Lanzo-POS/src/hooks/pos/useTableManagement.js, /workspace/Lanzo-POS/src/hooks/restaurant/useKitchenOrdersCloud.js, /workspace/Lanzo-POS/src/hooks/restaurant/usePreparationStations.js, /workspace/Lanzo-POS/src/hooks/restaurant/useRestaurantActiveTables.js, /workspace/Lanzo-POS/src/hooks/restaurant/useRestaurantOrderCloudStatus.js, /workspace/Lanzo-POS/src/hooks/restaurant/useRestaurantOrders.js, /workspace/Lanzo-POS/src/hooks/restaurant/useRestaurantOrdersHistory.js, /workspace/Lanzo-POS/src/hooks/useCaja.js, /workspace/Lanzo-POS/src/hooks/useEcommercePublishedStockAlerts.js, /workspace/Lanzo-POS/src/hooks/useExpirationAlert.js, /workspace/Lanzo-POS/src/hooks/useExpirationFefoRecommendations.js, /workspace/Lanzo-POS/src/hooks/useExpirationWasteHistory.js, /workspace/Lanzo-POS/src/hooks/useFeatureConfig.js, /workspace/Lanzo-POS/src/hooks/useLocalBackupAttention.js, /workspace/Lanzo-POS/src/hooks/usePostDowngradeCashPending.js, /workspace/Lanzo-POS/src/pages/AboutPage.jsx, /workspace/Lanzo-POS/src/pages/CajaPage.jsx, /workspace/Lanzo-POS/src/pages/CustomersPage.jsx, /workspace/Lanzo-POS/src/pages/DashboardPage.jsx, /workspace/Lanzo-POS/src/pages/EcommerceOrdersPage.jsx, /workspace/Lanzo-POS/src/pages/OrderPage.jsx, /workspace/Lanzo-POS/src/pages/PharmacyLoyaltyPage.jsx, /workspace/Lanzo-POS/src/pages/ProductsPage.jsx, /workspace/Lanzo-POS/src/pages/SettingsPage.jsx, /workspace/Lanzo-POS/src/pages/SupplierCatalogPage.jsx, /workspace/Lanzo-POS/src/services/ai/salesProfitabilityAgentService.js, /workspace/Lanzo-POS/src/services/auth/productInventoryAuthority.js, /workspace/Lanzo-POS/src/services/auth/useActorAccess.js, /workspace/Lanzo-POS/src/services/auth/useSettingsAccess.js, /workspace/Lanzo-POS/src/services/backup/portableDataTransfer.js, /workspace/Lanzo-POS/src/services/cash/cashActor.js, /workspace/Lanzo-POS/src/services/cash/cashPermissions.js, /workspace/Lanzo-POS/src/services/cash/cashSyncHandler.js, /workspace/Lanzo-POS/src/services/customerCredit/customerCreditRepository.js, /workspace/Lanzo-POS/src/services/customerCredit/customerCreditSyncHandler.js, /workspace/Lanzo-POS/src/services/customerCredit/historicalCreditDirectory.js, /workspace/Lanzo-POS/src/services/customerMessaging/cloudRepository.js, /workspace/Lanzo-POS/src/services/customerMessaging/outbox.js, /workspace/Lanzo-POS/src/services/customerMessaging/reminders.js, /workspace/Lanzo-POS/src/services/customerMessaging/templateRepository.js, /workspace/Lanzo-POS/src/services/customers/customerRepository.js, /workspace/Lanzo-POS/src/services/customers/customerSnapshotPage.js, /workspace/Lanzo-POS/src/services/customers/customerSyncHandler.js, /workspace/Lanzo-POS/src/services/db/layaways.js, /workspace/Lanzo-POS/src/services/diagnostics/bootRecoverySafety.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommerceCatalogSyncServiceBase.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommerceHistoricalReviewProtection.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosConversionServiceBase.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosConversionState.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosDraftPreparation.js, /workspace/Lanzo-POS/src/services/ecommerce/ecommercePosDraftShared.js, /workspace/Lanzo-POS/src/services/ecommerce/installEcommercePosActiveOrderGuards.js, /workspace/Lanzo-POS/src/services/googleDriveService.js, /workspace/Lanzo-POS/src/services/inventory/inventoryEntryService.js, /workspace/Lanzo-POS/src/services/licenseService.js, /workspace/Lanzo-POS/src/services/pharmacy/activeIngredientRepository.js, /workspace/Lanzo-POS/src/services/pharmacy/laboratoryRepository.js, /workspace/Lanzo-POS/src/services/pharmacy/pharmacyPrescriptionLookup.js, /workspace/Lanzo-POS/src/services/products/inventoryView.js, /workspace/Lanzo-POS/src/services/products/productConfirmedProjectionReconciliation.js, /workspace/Lanzo-POS/src/services/products/productIndividualRecoveryService.js, /workspace/Lanzo-POS/src/services/products/productLocalRepository.js, /workspace/Lanzo-POS/src/services/products/productMigrationService.js, /workspace/Lanzo-POS/src/services/products/productRepository.js, /workspace/Lanzo-POS/src/services/products/productSyncHandler.js, /workspace/Lanzo-POS/src/services/reports/historicalReceiptService.js, /workspace/Lanzo-POS/src/services/reports/reportsRepository.js, /workspace/Lanzo-POS/src/services/restaurant/localKitchenService.js, /workspace/Lanzo-POS/src/services/restaurant/restaurantOriginCancellation.js, /workspace/Lanzo-POS/src/services/sales/processSaleCore.js, /workspace/Lanzo-POS/src/services/salesCloud/layawaySyncHandler.js, /workspace/Lanzo-POS/src/services/salesCloud/salesCloudCancellationService.js, /workspace/Lanzo-POS/src/services/salesCloud/salesCloudCashierService.js, /workspace/Lanzo-POS/src/services/salesCloud/salesCloudShadowService.js, /workspace/Lanzo-POS/src/services/salesCloud/salesCloudSyncHandler.js, /workspace/Lanzo-POS/src/services/salesService.js, /workspace/Lanzo-POS/src/services/suppliers/supplierCatalogPolicy.js, /workspace/Lanzo-POS/src/services/suppliers/supplierCatalogRepository.js, /workspace/Lanzo-POS/src/services/sync/posSyncBootstrapAutoCoordinator.js, /workspace/Lanzo-POS/src/services/sync/posSyncBootstrapCoordinator.js, /workspace/Lanzo-POS/src/store/installEcommerceOrderStore.js, dynamic import will not move module into another chunk.
+
+computing gzip size...
+dist-r12-qa/build-info.json                                                  0.20 kB │ gzip:   0.14 kB
+dist-r12-qa/manifest.webmanifest                                             0.47 kB
+dist-r12-qa/assets/r18-read.worker-Cmq8VBRo.js                               2.14 kB
+dist-r12-qa/scripts/qa/supplier-catalog/r12-runtime-harness.html             2.77 kB │ gzip:   0.80 kB
+dist-r12-qa/assets/productExpirationDateCorrectionCloudSync-BVPMQ3bd.js      6.63 kB
+dist-r12-qa/index.html                                                       7.35 kB │ gzip:   3.12 kB
+dist-r12-qa/assets/productConfirmedProjectionReconciliation-DJz7EOTE.js     13.03 kB
+dist-r12-qa/assets/bot.worker-BFgw0Q46.js                                   57.40 kB
+dist-r12-qa/assets/stats.worker-ChYLNGjf.js                                103.61 kB
+dist-r12-qa/assets/supplierImport.worker-Cux9zHoQ.js                       377.19 kB
+dist-r12-qa/assets/backup.worker-DxoU5rAY.js                             1,530.08 kB
+dist-r12-qa/assets/CloudPurchaseHistory-Ch8L9h8P.css                         0.50 kB │ gzip:   0.24 kB
+dist-r12-qa/assets/PharmacyWalletSettings-CiIKmjOJ.css                       4.54 kB │ gzip:   1.05 kB
+dist-r12-qa/assets/EcommercePosConversionPanel--SuC8vno.css                  4.81 kB │ gzip:   1.31 kB
+dist-r12-qa/assets/EcommercePosDraftBanner-Dehsbwm7.css                      5.83 kB │ gzip:   1.50 kB
+dist-r12-qa/assets/AssistantBot-BfzX5-vg.css                                 7.93 kB │ gzip:   1.79 kB
+dist-r12-qa/assets/ErrorBoundary-DWbmIn-i.css                                8.26 kB │ gzip:   1.97 kB
+dist-r12-qa/assets/IncidentSupportContactForm-Vwp00whf.css                   8.50 kB │ gzip:   1.67 kB
+dist-r12-qa/assets/LoyaltyExclusionManager-CHEzTHWO.css                      8.53 kB │ gzip:   1.81 kB
+dist-r12-qa/assets/DevConsole-w0_hEoDW.css                                   8.61 kB │ gzip:   2.28 kB
+dist-r12-qa/assets/index-T2aNnHCQ.css                                       10.14 kB │ gzip:   2.78 kB
+dist-r12-qa/assets/CashCloseReceiptDialog-B-vcGfo4.css                      10.27 kB │ gzip:   2.24 kB
+dist-r12-qa/assets/SupplierCatalogPage-DN0rXvaE.css                         22.44 kB │ gzip:   4.12 kB
+dist-r12-qa/assets/EcommerceOrdersPage-fVErbtXt.css                         26.56 kB │ gzip:   4.96 kB
+dist-r12-qa/assets/index-BZN0YF5I.css                                       38.88 kB │ gzip:   6.52 kB
+dist-r12-qa/assets/CommercialAIAgentsPage-Cgz6SkTx.css                      43.94 kB │ gzip:   7.42 kB
+dist-r12-qa/assets/EcommercePortalPage-DrH0bcli.css                         73.20 kB │ gzip:  11.75 kB
+dist-r12-qa/assets/publicStoreRoutes-DtrzIFHN.css                           75.62 kB │ gzip:  12.17 kB
+dist-r12-qa/assets/PublicStorePage-d8K7ZsNI.css                            100.24 kB │ gzip:  13.83 kB
+dist-r12-qa/assets/App-CtmAiW9B.css                                        871.19 kB │ gzip: 131.61 kB
+dist-r12-qa/assets/bootSurface-C9Uo0pdX.js                                   0.16 kB │ gzip:   0.15 kB
+dist-r12-qa/assets/jsx-runtime-Bktc7x4z.js                                   0.44 kB │ gzip:   0.29 kB
+dist-r12-qa/assets/vendor_utils-BpGOcBEt.js                                  0.65 kB │ gzip:   0.40 kB
+dist-r12-qa/assets/telegramContactReference-CrrgsScH.js                      0.65 kB │ gzip:   0.40 kB
+dist-r12-qa/assets/mobileZoomGuard-ChvuixZe.js                               0.67 kB │ gzip:   0.31 kB
+dist-r12-qa/assets/useMessageStore-FcIbmBlP.js                               0.76 kB │ gzip:   0.40 kB
+dist-r12-qa/assets/useActorRuntimeSnapshot-CjorNpgk.js                       0.76 kB │ gzip:   0.42 kB
+dist-r12-qa/assets/preload-helper-C-wYn75p.js                                1.06 kB │ gzip:   0.63 kB
+dist-r12-qa/assets/productStoreRecoveryGuard-CsC4wWP4.js                     1.30 kB │ gzip:   0.69 kB
+dist-r12-qa/assets/productConstants-BmtTmw2G.js                              1.54 kB │ gzip:   0.77 kB
+dist-r12-qa/assets/devConsolePreferences-DIbqNbHw.js                         2.06 kB │ gzip:   1.02 kB
+dist-r12-qa/assets/ecommercePosConversionService-7Kk6KdYc.js                 2.64 kB │ gzip:   1.15 kB
+dist-r12-qa/assets/devConsoleCapture-CDoqrixe.js                             3.17 kB │ gzip:   1.56 kB
+dist-r12-qa/assets/salesCloudPaymentContract-Mz5pQxAZ.js                     3.35 kB │ gzip:   1.22 kB
+dist-r12-qa/assets/settingsAccessPolicy-Dlj8SBKj.js                          3.49 kB │ gzip:   1.37 kB
+dist-r12-qa/assets/loyaltyWalletRepository-C_LuVnP2.js                       3.95 kB │ gzip:   1.65 kB
+dist-r12-qa/assets/telegramContact-CKfT8AN2.js                               4.20 kB │ gzip:   1.90 kB
+dist-r12-qa/assets/LoyaltyWalletTender-Bpx7YY89.js                           4.25 kB │ gzip:   2.00 kB
+dist-r12-qa/assets/sha2-CEyJo2n1.js                                          4.44 kB │ gzip:   2.32 kB
+dist-r12-qa/assets/ecommercePaymentCashPreflight-pHDHNLlQ.js                 4.48 kB │ gzip:   2.08 kB
+dist-r12-qa/assets/financialIntentRecoveryCoordinator-DmSNpsY0.js            4.82 kB │ gzip:   2.19 kB
+dist-r12-qa/assets/DbMigrationTester-Cw_nMVRw.js                             5.53 kB │ gzip:   2.66 kB
+dist-r12-qa/assets/ecommerceCloudReviewParking-Dp2HgvVS.js                   5.91 kB │ gzip:   2.24 kB
+dist-r12-qa/assets/storageManager-PuyGc34d.js                                6.07 kB │ gzip:   1.90 kB
+dist-r12-qa/assets/databaseRuntime-CEPjy25q.js                               6.18 kB │ gzip:   2.67 kB
+dist-r12-qa/assets/PharmacyLoyaltyPage-rLjJRaRa.js                           6.25 kB │ gzip:   2.15 kB
+dist-r12-qa/assets/productDomainPolicy-fH5DyN3J.js                           6.76 kB │ gzip:   2.52 kB
+dist-r12-qa/assets/big-iguAmrCy.js                                           6.83 kB │ gzip:   3.00 kB
+dist-r12-qa/assets/GoogleDriveOAuthSettings-B3HrOuqh.js                      6.88 kB │ gzip:   2.98 kB
+dist-r12-qa/assets/GlobalToaster-_bk8rcWb.js                                 6.95 kB │ gzip:   2.98 kB
+dist-r12-qa/assets/incidentEventCenter-Be6zUYA3.js                           7.33 kB │ gzip:   3.32 kB
+dist-r12-qa/assets/productExpirationDateCorrectionCloudSync-8ttuY0aa.js      7.46 kB │ gzip:   2.62 kB
+dist-r12-qa/assets/reportsCloudRepository-ZUaSZzPl.js                        8.30 kB │ gzip:   2.62 kB
+dist-r12-qa/assets/CajaBusinessCashSummary-BrgMF5sI.js                       8.45 kB │ gzip:   3.22 kB
+dist-r12-qa/assets/SystemHealthTester-B0wxh_3a.js                            8.89 kB │ gzip:   3.83 kB
+dist-r12-qa/assets/useInventoryCatalogStore-dv540MEv.js                      8.96 kB │ gzip:   3.02 kB
+dist-r12-qa/assets/FinancialSupportEscalation-djR8NaVP.js                    9.76 kB │ gzip:   3.37 kB
+dist-r12-qa/assets/EcommercePosDraftBanner-D0CaZeIY.js                       9.93 kB │ gzip:   3.71 kB
+dist-r12-qa/assets/botReadService-BAXEwOJq.js                               10.41 kB │ gzip:   4.14 kB
+dist-r12-qa/assets/customerMigrationService-BbxHph40.js                     10.52 kB │ gzip:   3.57 kB
+dist-r12-qa/assets/EcommerceOrdersRealtimeQa-BRGq1QIe.js                    10.76 kB │ gzip:   4.57 kB
+dist-r12-qa/assets/IncidentSupportContactForm-sAxNAP8g.js                   11.14 kB │ gzip:   4.06 kB
+dist-r12-qa/assets/index-C6lvctsT.js                                        11.90 kB │ gzip:   4.72 kB
+dist-r12-qa/assets/utils-couMWeW9.js                                        12.18 kB │ gzip:   5.37 kB
+dist-r12-qa/assets/loyaltyWalletEligibility-CDAyvkDE.js                     12.26 kB │ gzip:   4.17 kB
+dist-r12-qa/assets/customerSyncHandler-Bmj45D7w.js                          13.51 kB │ gzip:   4.79 kB
+dist-r12-qa/assets/productConfirmedProjectionReconciliation-BYWv6tFd.js     13.86 kB │ gzip:   4.80 kB
+dist-r12-qa/assets/PublicProductConfigurationModal-CsVzzWyy.js              13.92 kB │ gzip:   4.63 kB
+dist-r12-qa/assets/inventoryOperationalAlerts-BVsdnRjN.js                   14.01 kB │ gzip:   4.90 kB
+dist-r12-qa/assets/salesCloudCashierMapper-6CdYsN3s.js                      14.83 kB │ gzip:   4.43 kB
+dist-r12-qa/assets/financialCanonicalV1-SVsOsgLG.js                         15.76 kB │ gzip:   5.01 kB
+dist-r12-qa/assets/CashCloseReceiptDialog-BUwRlm43.js                       16.27 kB │ gzip:   5.12 kB
+dist-r12-qa/assets/DevConsole-Ckq5Lvqw.js                                   18.27 kB │ gzip:   6.74 kB
+dist-r12-qa/assets/ecommerceHistoricalReviewProtection-D-XVRuWR.js          18.34 kB │ gzip:   4.56 kB
+dist-r12-qa/assets/CajaStaffAuditPanel-Bfs0JfwU.js                          18.35 kB │ gzip:   6.31 kB
+dist-r12-qa/assets/r12-runtime-harness-BjdP5dGN.js                          18.43 kB │ gzip:   5.96 kB
+dist-r12-qa/assets/AssistantBot-4w2LPHlX.js                                 18.63 kB │ gzip:   7.30 kB
+dist-r12-qa/assets/ecommercePosDraftPreparation-mAp05PKw.js                 21.01 kB │ gzip:   5.86 kB
+dist-r12-qa/assets/posSyncBootstrapAutoCoordinator-DKjTuVNR.js              21.52 kB │ gzip:   7.36 kB
+dist-r12-qa/assets/CloudPurchaseHistory-WnsbGoQr.js                         23.53 kB │ gzip:   8.26 kB
+dist-r12-qa/assets/ErrorBoundary-C-kiFNRl.js                                25.65 kB │ gzip:   7.58 kB
+dist-r12-qa/assets/pharmacyComposition-BkxZexty.js                          28.24 kB │ gzip:   9.49 kB
+dist-r12-qa/assets/LoyaltyExclusionManager-iPRBxxUi.js                      34.47 kB │ gzip:  10.57 kB
+dist-r12-qa/assets/index-J-ExXlC5.js                                        35.92 kB │ gzip:  12.06 kB
+dist-r12-qa/assets/recoveryContext-DtXtCbKD.js                              38.57 kB │ gzip:  11.24 kB
+dist-r12-qa/assets/PharmacyWalletSettings-CEVdJUK3.js                       38.67 kB │ gzip:  11.57 kB
+dist-r12-qa/assets/EcommercePosConversionPanel-C46MB5Vy.js                  40.09 kB │ gzip:   9.87 kB
+dist-r12-qa/assets/useEcommercePosCheckoutGateRuntime-B7WlBAQk.js           41.32 kB │ gzip:  10.43 kB
+dist-r12-qa/assets/PosApplicationBootstrap-D6fnSzy2.js                      44.19 kB │ gzip:  15.19 kB
+dist-r12-qa/assets/PublicStorePage-C0kowf2C.js                              48.32 kB │ gzip:  15.38 kB
+dist-r12-qa/assets/vendor_icons-DuncjOUq.js                                 50.00 kB │ gzip:  15.14 kB
+dist-r12-qa/assets/supplierOfferComparison-BKiE_ez1.js                      64.31 kB │ gzip:  18.65 kB
+dist-r12-qa/assets/customerCreditSyncHandler-BORxwCqc.js                    71.69 kB │ gzip:  21.21 kB
+dist-r12-qa/assets/EcommerceOrdersPage-CrxKFvfq.js                          72.33 kB │ gzip:  20.54 kB
+dist-r12-qa/assets/SupplierCatalogPage-D23O4Aby.js                          75.42 kB │ gzip:  22.06 kB
+dist-r12-qa/assets/incidentDiagnostics-CyMOz2-4.js                          82.16 kB │ gzip:  26.11 kB
+dist-r12-qa/assets/usePosCatalogStore-BeJQjpYR.js                          129.69 kB │ gzip:  38.32 kB
+dist-r12-qa/assets/actorRuntimeController-B2WEk6Jk.js                      168.34 kB │ gzip:  53.75 kB
+dist-r12-qa/assets/publicStoreRoutes-C6SCx3bR.js                           176.30 kB │ gzip:  49.36 kB
+dist-r12-qa/assets/EcommercePortalPage-BWpdDldi.js                         176.52 kB │ gzip:  49.61 kB
+dist-r12-qa/assets/index-BU4GVZ45.js                                       176.75 kB │ gzip:  56.73 kB
+dist-r12-qa/assets/vendor_supabase-A3MRXmDW.js                             192.01 kB │ gzip:  48.58 kB
+dist-r12-qa/assets/vendor_react-3ZjDIUg7.js                                209.34 kB │ gzip:  67.40 kB
+dist-r12-qa/assets/vendor_charts-BtUOqB6L.js                               312.67 kB │ gzip: 101.23 kB
+dist-r12-qa/assets/CommercialAIAgentsPage-lD_myAN6.js                      417.46 kB │ gzip: 111.02 kB
+dist-r12-qa/assets/useAppStore-CR-2KcjA.js                               1,041.50 kB │ gzip: 302.48 kB
+dist-r12-qa/assets/App-bYdox4oE.js                                       2,893.83 kB │ gzip: 859.67 kB
+
+(!) Some chunks are larger than 1000 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 3m 48s
+
+PWA v1.3.0
+Building src/pwa/sw.js service worker ("es" format)...
+vite v7.3.7 building client environment for production...
+transforming...
+✓ 85 modules transformed.
+rendering chunks...
+computing gzip size...
+dist-r12-qa/sw.mjs  27.93 kB │ gzip: 8.99 kB
+✓ built in 796ms
+
+PWA v1.3.0
+mode      injectManifest
+format:   es
+precache  49 entries (6445.56 KiB)
+files generated
+  dist-r12-qa/sw.js
+warnings
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/customerLocalRepository-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/actorOperationalHandoff-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/actorAccessPolicy-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/useActorAccess-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/financialReceiptClassifier-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/Logger-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/IncidentRecoveryPanel-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/IncidentReportForm-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/IncidentErrorBoundary-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/supportContact-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/buttons-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/contextSnapshotGuard-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/salesCloudShadowService-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/cashSyncHandler-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/devServiceWorkerCleanup-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/useSettingsAccess-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/incidentCapture-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/IncidentReportEntry-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/localTenantGuard-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/workspace/Lanzo-POS/dist-r12-qa",
+  "globPattern": "assets/{PosPage,CajaPage,OrderPage,ProductsPage,CustomersPage,DashboardPage,SettingsPage,AboutPage}-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+

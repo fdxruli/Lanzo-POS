@@ -1,0 +1,452 @@
+
+> lanzo-pos-react@4.0.0 build:store:vercel
+> node scripts/build-store-vercel.mjs
+
+
+> lanzo-pos-react@4.0.0 build:store
+> vite build --config vite.store.config.js
+
+vite v7.3.7 building client environment for production...
+transforming...
+✓ 1873 modules transformed.
+rendering chunks...
+computing gzip size...
+../dist-store/assets/logIcon-Cg6EELVY.svg                           0.34 kB │ gzip:  0.23 kB
+../dist-store/index.html                                            1.20 kB │ gzip:  0.52 kB
+../dist-store/home.html                                             2.24 kB │ gzip:  0.68 kB
+../dist-store/assets/main-store-CvKzXCxd.css                      200.76 kB │ gzip: 29.40 kB
+../dist-store/assets/vendor_icons_public-BWxPNxIE.js               11.95 kB │ gzip:  4.53 kB
+../dist-store/assets/PublicProductConfigurationModal-DBxxUjqO.js   13.48 kB │ gzip:  4.42 kB
+../dist-store/assets/vendor_public-Fxo5NU1s.js                     28.63 kB │ gzip: 10.09 kB
+../dist-store/assets/vendor_store_public-F59GEsxd.js              103.50 kB │ gzip: 35.57 kB
+../dist-store/assets/vendor_supabase_public-DW8qw2Mg.js           172.86 kB │ gzip: 44.74 kB
+../dist-store/assets/main-store-D1nzkUVz.js                       235.59 kB │ gzip: 68.96 kB
+../dist-store/assets/vendor_react_public-C3_jofgp.js              286.22 kB │ gzip: 91.89 kB
+✓ built in 4.90s
+{
+  "generatedAt": "2027-01-02T06:20:37.475Z",
+  "target": {
+    "requested": "dist-store",
+    "directory": "/workspace/Lanzo-POS/dist-store",
+    "standalonePublicBuild": true
+  },
+  "dist": {
+    "files": 11,
+    "bytes": 1056773,
+    "javascriptFiles": 7,
+    "javascriptBytes": 852230,
+    "cssFiles": 1,
+    "cssBytes": 200762,
+    "largestFiles": [
+      {
+        "path": "assets/vendor_react_public-C3_jofgp.js",
+        "bytes": 286222,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/main-store-D1nzkUVz.js",
+        "bytes": 235590,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/main-store-CvKzXCxd.css",
+        "bytes": 200762,
+        "extension": ".css"
+      },
+      {
+        "path": "assets/vendor_supabase_public-DW8qw2Mg.js",
+        "bytes": 172860,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/vendor_store_public-F59GEsxd.js",
+        "bytes": 103502,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/vendor_public-Fxo5NU1s.js",
+        "bytes": 28633,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/PublicProductConfigurationModal-DBxxUjqO.js",
+        "bytes": 13478,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/vendor_icons_public-BWxPNxIE.js",
+        "bytes": 11945,
+        "extension": ".js"
+      },
+      {
+        "path": "home.html",
+        "bytes": 2241,
+        "extension": ".html"
+      },
+      {
+        "path": "index.html",
+        "bytes": 1202,
+        "extension": ".html"
+      },
+      {
+        "path": "assets/logIcon-Cg6EELVY.svg",
+        "bytes": 338,
+        "extension": ".svg"
+      }
+    ]
+  },
+  "htmlEntry": {
+    "moduleEntry": "assets/vendor_react_public-C3_jofgp.js",
+    "moduleEntryBytes": 286222,
+    "modulePreloads": [],
+    "stylesheets": [
+      "assets/main-store-CvKzXCxd.css"
+    ],
+    "manifestLinks": [],
+    "directServiceWorkerRegistrationContent": []
+  },
+  "pwa": {
+    "manifestFiles": [],
+    "serviceWorkerFiles": [],
+    "workboxFiles": [],
+    "registerSwFiles": [],
+    "virtualPwaRegisterContent": []
+  },
+  "administrativeAudit": {
+    "namedChunks": {
+      "app": [],
+      "pos": [],
+      "caja": [],
+      "dashboard": [],
+      "settings": [],
+      "assistantBot": [],
+      "scannerModal": [],
+      "charts": [],
+      "workers": []
+    },
+    "contentContracts": {
+      "createFreeLicense": [],
+      "createFreeTrialLicense": [],
+      "deviceSecurityToken": [],
+      "staffSessionToken": [],
+      "releaseDeviceAnon": [],
+      "lanzoDb": [],
+      "assistantBot": [],
+      "processSale": [],
+      "cashSync": [],
+      "posSync": [],
+      "googleDrive": []
+    }
+  },
+  "primaryPublicDependencies": {
+    "reactRouter": [
+      "assets/vendor_react_public-C3_jofgp.js"
+    ],
+    "supabase": [
+      "assets/vendor_supabase_public-DW8qw2Mg.js"
+    ],
+    "dexieAndBig": [
+      "assets/vendor_store_public-F59GEsxd.js"
+    ],
+    "icons": [
+      "assets/vendor_icons_public-BWxPNxIE.js"
+    ]
+  },
+  "assetAudit": {
+    "localReferences": [
+      "assets/vendor_react_public-C3_jofgp.js",
+      "assets/vendor_icons_public-BWxPNxIE.js",
+      "assets/vendor_public-Fxo5NU1s.js",
+      "assets/vendor_supabase_public-DW8qw2Mg.js",
+      "assets/vendor_store_public-F59GEsxd.js",
+      "assets/main-store-D1nzkUVz.js",
+      "assets/logIcon-Cg6EELVY.svg",
+      "assets/main-store-CvKzXCxd.css"
+    ],
+    "missingLocalAssets": []
+  },
+  "precache": {
+    "declaredEntries": 0,
+    "uniqueUrls": 0,
+    "matchedLocalFiles": 0,
+    "matchedLocalBytes": 0,
+    "javascriptFiles": 0,
+    "javascriptBytes": 0,
+    "cssFiles": 0,
+    "cssBytes": 0
+  },
+  "compliance": {
+    "passed": true,
+    "violations": []
+  }
+}
+{
+  "generatedAt": "2027-01-02T06:20:37.654Z",
+  "target": {
+    "requested": "store/dist",
+    "directory": "/workspace/Lanzo-POS/store/dist",
+    "standalonePublicBuild": true
+  },
+  "dist": {
+    "files": 12,
+    "bytes": 1056799,
+    "javascriptFiles": 7,
+    "javascriptBytes": 852230,
+    "cssFiles": 1,
+    "cssBytes": 200762,
+    "largestFiles": [
+      {
+        "path": "assets/vendor_react_public-C3_jofgp.js",
+        "bytes": 286222,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/main-store-D1nzkUVz.js",
+        "bytes": 235590,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/main-store-CvKzXCxd.css",
+        "bytes": 200762,
+        "extension": ".css"
+      },
+      {
+        "path": "assets/vendor_supabase_public-DW8qw2Mg.js",
+        "bytes": 172860,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/vendor_store_public-F59GEsxd.js",
+        "bytes": 103502,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/vendor_public-Fxo5NU1s.js",
+        "bytes": 28633,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/PublicProductConfigurationModal-DBxxUjqO.js",
+        "bytes": 13478,
+        "extension": ".js"
+      },
+      {
+        "path": "assets/vendor_icons_public-BWxPNxIE.js",
+        "bytes": 11945,
+        "extension": ".js"
+      },
+      {
+        "path": "home.html",
+        "bytes": 2241,
+        "extension": ".html"
+      },
+      {
+        "path": "index.html",
+        "bytes": 1202,
+        "extension": ".html"
+      },
+      {
+        "path": "assets/logIcon-Cg6EELVY.svg",
+        "bytes": 338,
+        "extension": ".svg"
+      },
+      {
+        "path": "robots.txt",
+        "bytes": 26,
+        "extension": ".txt"
+      }
+    ]
+  },
+  "htmlEntry": {
+    "moduleEntry": "assets/vendor_react_public-C3_jofgp.js",
+    "moduleEntryBytes": 286222,
+    "modulePreloads": [],
+    "stylesheets": [
+      "assets/main-store-CvKzXCxd.css"
+    ],
+    "manifestLinks": [],
+    "directServiceWorkerRegistrationContent": []
+  },
+  "pwa": {
+    "manifestFiles": [],
+    "serviceWorkerFiles": [],
+    "workboxFiles": [],
+    "registerSwFiles": [],
+    "virtualPwaRegisterContent": []
+  },
+  "administrativeAudit": {
+    "namedChunks": {
+      "app": [],
+      "pos": [],
+      "caja": [],
+      "dashboard": [],
+      "settings": [],
+      "assistantBot": [],
+      "scannerModal": [],
+      "charts": [],
+      "workers": []
+    },
+    "contentContracts": {
+      "createFreeLicense": [],
+      "createFreeTrialLicense": [],
+      "deviceSecurityToken": [],
+      "staffSessionToken": [],
+      "releaseDeviceAnon": [],
+      "lanzoDb": [],
+      "assistantBot": [],
+      "processSale": [],
+      "cashSync": [],
+      "posSync": [],
+      "googleDrive": []
+    }
+  },
+  "primaryPublicDependencies": {
+    "reactRouter": [
+      "assets/vendor_react_public-C3_jofgp.js"
+    ],
+    "supabase": [
+      "assets/vendor_supabase_public-DW8qw2Mg.js"
+    ],
+    "dexieAndBig": [
+      "assets/vendor_store_public-F59GEsxd.js"
+    ],
+    "icons": [
+      "assets/vendor_icons_public-BWxPNxIE.js"
+    ]
+  },
+  "assetAudit": {
+    "localReferences": [
+      "assets/vendor_react_public-C3_jofgp.js",
+      "assets/vendor_icons_public-BWxPNxIE.js",
+      "assets/vendor_public-Fxo5NU1s.js",
+      "assets/vendor_supabase_public-DW8qw2Mg.js",
+      "assets/vendor_store_public-F59GEsxd.js",
+      "assets/main-store-D1nzkUVz.js",
+      "assets/logIcon-Cg6EELVY.svg",
+      "assets/main-store-CvKzXCxd.css"
+    ],
+    "missingLocalAssets": []
+  },
+  "precache": {
+    "declaredEntries": 0,
+    "uniqueUrls": 0,
+    "matchedLocalFiles": 0,
+    "matchedLocalBytes": 0,
+    "javascriptFiles": 0,
+    "javascriptBytes": 0,
+    "cssFiles": 0,
+    "cssBytes": 0
+  },
+  "compliance": {
+    "passed": true,
+    "violations": []
+  }
+}
+{
+  "phase": "ECOM.PUBLIC.SOCIAL.PREVIEW.1.6",
+  "status": "staged",
+  "deployed": false,
+  "source": {
+    "directory": "dist-store",
+    "files": 11,
+    "bytes": 1056773,
+    "treeSha256": "d4d6c68a8ddf50890e4383bb48246ee9776d822ca5cadf246044e4cb6bed69be"
+  },
+  "staging": {
+    "directory": "store/dist",
+    "files": 12,
+    "bytes": 1056799,
+    "treeSha256": "267d92a5118fdff1cea1e1f6535ba748d4ed26ec3134699d088f524c1fdeeaea",
+    "robotsTxt": true
+  },
+  "copiedFilesByteIdentical": true,
+  "template": {
+    "hashes": {
+      "source": "8b248a0f10cfe5488e3a5eb041f198dd085ddcf78fc334c48d0761d215f6784e",
+      "template": "8b248a0f10cfe5488e3a5eb041f198dd085ddcf78fc334c48d0761d215f6784e",
+      "staged": "8b248a0f10cfe5488e3a5eb041f198dd085ddcf78fc334c48d0761d215f6784e"
+    },
+    "bytes": {
+      "source": 1202,
+      "template": 1202,
+      "staged": 1202
+    },
+    "assets": [
+      "assets/logIcon-Cg6EELVY.svg",
+      "assets/main-store-CvKzXCxd.css",
+      "assets/main-store-D1nzkUVz.js",
+      "assets/vendor_icons_public-BWxPNxIE.js",
+      "assets/vendor_public-Fxo5NU1s.js",
+      "assets/vendor_react_public-C3_jofgp.js",
+      "assets/vendor_store_public-F59GEsxd.js",
+      "assets/vendor_supabase_public-DW8qw2Mg.js"
+    ]
+  },
+  "functions": {
+    "publicFunctions": [
+      "/api/og/product",
+      "/api/og/store",
+      "/api/store-page"
+    ],
+    "dependencyClosure": {
+      "/api/og/product": {
+        "files": [
+          "api/_ogImageRuntime.js",
+          "api/_portalTheme.js",
+          "api/_productOgCard.js",
+          "api/_productShareAlias.js",
+          "api/_productShareCardPlaceholder.js",
+          "api/_productShareCardTheme.js",
+          "api/_productStatusCard.js",
+          "api/_productStatusCors.js",
+          "api/_publicPortal.js",
+          "api/_publicRequestOrigin.js",
+          "api/_safePublicImage.js",
+          "api/_socialMetadata.js",
+          "api/_storeSlug.js",
+          "api/og/product.js"
+        ],
+        "packages": [
+          "@vercel/og",
+          "react",
+          "sharp"
+        ]
+      },
+      "/api/og/store": {
+        "files": [
+          "api/_ogImageRuntime.js",
+          "api/_portalTheme.js",
+          "api/_productShareAlias.js",
+          "api/_publicPortal.js",
+          "api/_safePublicImage.js",
+          "api/_socialMetadata.js",
+          "api/_storeOgCardV2.js",
+          "api/_storeOgCardV2Model.js",
+          "api/_storeOgFallbackCard.js",
+          "api/_storeSlug.js",
+          "api/og/store.js"
+        ],
+        "packages": [
+          "@vercel/og",
+          "react",
+          "sharp"
+        ]
+      },
+      "/api/store-page": {
+        "files": [
+          "api/_portalTheme.js",
+          "api/_productShareAlias.js",
+          "api/_publicPortal.js",
+          "api/_publicRequestOrigin.js",
+          "api/_socialHead.js",
+          "api/_socialMetadata.js",
+          "api/_storeHtmlTemplate.js",
+          "api/_storeSlug.js",
+          "api/store-page.js"
+        ],
+        "packages": []
+      }
+    }
+  },
+  "violations": []
+}

@@ -1,0 +1,185 @@
+
+> lanzo-pos-react@4.0.0 test:ci
+> vitest run --maxWorkers=4 --reporter=json --outputFile=/workspace/Lanzo-POS/docs/reports/SUPPLIER-CATALOG-02-R1-CANDIDATE-CI-CLEAN.json
+
+✔ pins only the PR #720 commit, migration version, filename, and raw SHA-256 (3.805282ms)
+✔ prepares a private overlay with only the pinned candidate and verifies the unchanged remote inventory (58.320026ms)
+✔ classifies an exact fetched candidate as already applied and verified without changing history (3.010325ms)
+✔ accepts the observed eight-byte inter-statement serialization difference without changing the SQL pin (3.889394ms)
+✔ requires exactly one candidate history row, every recorded statement, and a complete catalog (18.919302ms)
+✔ classifies mismatched or inconsistent production history as uncertain without creating a candidate overlay (4.773397ms)
+✔ fails closed for Preview history, changed history before APPLY, changed candidates, and other versions (7.202679ms)
+✔ treats unrecorded catalog effects and malformed catalog probes as uncertain (4.743168ms)
+✔ accepts a dry-run only when its complete SQL migration list is the one pinned filename (0.9595ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 158.039489
+✔ pins the exact migration filename, version, and supplied SHA-256 (1.993797ms)
+✔ adds only the pinned migration to a private fetched overlay and preserves the remote historical SQL (27.616881ms)
+✔ verifies one already-applied row, the ordered SQL, both v2 RPCs, and unchanged v1/enrollment state (10.137523ms)
+✔ accepts only inter-statement whitespace serialization and rejects changed or reordered SQL statements (8.01498ms)
+✔ fails closed for Preview-only history, mismatched inventories, partial catalog, missing dependencies, and enrollment grants (15.108904ms)
+✔ requires only the exact expected version and refuses changed history or catalog before APPLY (25.035671ms)
+✔ accepts a dry-run only for the one pinned filename and writes a minimal proof for a separate APPLY (13.670302ms)
+✔ accepts the observed GitHub Actions DRY_RUN metadata and rejects mismatched run identity (299.42405ms)
+✔ post-apply verification requires exactly the pinned new ledger row and preserves the pre-apply enrollment and v1 fingerprints (8.106691ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 431.683296
+✔ pins one release package, exact version, filename, and candidate bytes (5.343682ms)
+✔ prepares exactly one candidate over fetched Production names without changing historical files (47.217006ms)
+✔ recognizes already-applied only when exact ledger SQL and wallet checkout definition and security are verified; never rewrites it (10.87621ms)
+✔ post-APPLY verification accepts only the exact new ledger row and unchanged security baseline (11.916958ms)
+✔ stops without adding SQL for wrong package, preview history, extra version, unexpected definition or ACL changes (10.097945ms)
+✔ rejects changed ledger, catalog baseline, wrong package, extra version, and stale DRY_RUN proof before APPLY (12.599533ms)
+✔ DRY_RUN approval binds historical SQL names and bytes, canonicalizes order, and rejects changed APPLY history (51.039911ms)
+✔ DRY_RUN proof rejects a snapshot manipulated after approval (13.279278ms)
+✔ fresh remote verifier accepts only the authorized private historical inventory (12.161181ms)
+✔ apply-guarded consumes a fresh controlled remote fetch and never calls db push on mismatch or missing evidence (4701.495204ms)
+✔ catalog probe accepts only valid fingerprints and unambiguous security evidence (0.984111ms)
+✔ DRY_RUN parser rejects additional migrations and workflow pins Supabase target/version/package (85.386709ms)
+✔ post-apply needs only the exact extra version and unchanged security baseline (9.557018ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4997.361539
+✔ pins one release package, exact version, filename, and candidate bytes (6.169579ms)
+✔ prepares exactly one candidate over fetched Production names without changing historical files (36.334908ms)
+✔ recognizes already-applied only when exact ledger SQL and FIN01 definition and security are verified; never rewrites it (5.169414ms)
+✔ post-APPLY verification accepts only the exact new ledger row and unchanged security baseline (8.114386ms)
+✔ stops without adding SQL for wrong package, preview history, extra version, unexpected definition or ACL changes (10.068021ms)
+✔ rejects changed ledger, catalog baseline, wrong package, extra version, and stale DRY_RUN proof before APPLY (19.510948ms)
+✔ DRY_RUN approval binds historical SQL names and bytes, canonicalizes order, and rejects changed APPLY history (53.641123ms)
+✔ DRY_RUN proof rejects a snapshot manipulated after approval (6.303838ms)
+✔ fresh remote verifier accepts only the authorized private historical inventory (12.815273ms)
+✔ apply-guarded consumes a fresh controlled remote fetch and never calls db push on mismatch or missing evidence (4726.896317ms)
+✔ catalog probe accepts only valid fingerprints and unambiguous security evidence (0.57688ms)
+✔ DRY_RUN parser rejects additional migrations and workflow pins Supabase target/version/package (98.291467ms)
+✔ post-apply needs only the exact extra version and unchanged security baseline (7.476648ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5045.800797
+✔ pins current production ledger identity, remote-only SQL and exact LOY candidate (126.783398ms)
+✔ accepts only the pinned remote baseline and one candidate (46.811044ms)
+✔ rejects a remote version added or missing, including same-count substitution (1.476773ms)
+✔ rejects changed names and altered recovered SQL even with stable version numbers (0.582144ms)
+✔ matches CLI v2.79 serialization by removing only the required final semicolon and newline (8.918017ms)
+✔ rejects missing or altered CLI suffixes, extra bytes, and changed original SQL bytes (24.946368ms)
+✔ rejects a modified candidate and any additional local pending migration (0.681046ms)
+✔ rejects local historical exclusions whose Git blob identity changed (0.518875ms)
+✔ rejects duplicate migration versions in either inventory (1.203239ms)
+✔ rejects unexpected files, directories, and symlinked migrations (10.948508ms)
+✔ rejects fetched paths outside the private runner and a symlinked directory (2.738976ms)
+✔ prepares an isolated overlay and detects any snapshot or candidate change before APPLY (40.417276ms)
+✔ requires the CLI dry-run to list exactly the approved migration (1.856234ms)
+✔ preserves the pinned specifications and pending sets of previous overlays (0.704145ms)
+✖ the canonical workflow exposes only the fixed production package controls and cleans its private tree (12.859295ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 14
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 305.862007
+▶ release boundary manifest and path security
+  ✖ validates the single machine-readable manifest
+  ✖ confirms the official baseline hashes
+  ✖ rejects traversal and output outside .oss-release
+  ✖ recognizes the allowlist glob boundaries
+✖ release boundary manifest and path security (0.550431ms)
+▶ prepared source export
+  ✖ copies only tracked source files and creates the boundary records
+  ✖ replaces all four required consumers with neutral placeholders
+  ✖ keeps placeholders deterministic and free of C2PA markers
+  ✖ neutralizes exact visible identity and retains only classified references
+  ✖ fails exact transformations when the expected count changes
+  ✖ rejects an unknown reference in the candidate output
+  ✖ resolves PWA, precache source, favicons and AssistantBot paths
+  ✖ second prepare execution produces the same complete tree
+✖ prepared source export (3.135709ms)
+ℹ tests 12
+ℹ suites 2
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 12
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7865.567634
+✔ pins the live version baseline and compares the complete remote-only set with pos_sync_593 (7.672752ms)
+✔ accepts only the exact expected versions and exact local-only set (46.069466ms)
+✔ rejects a missing remote baseline version or a changed version with the same count (0.369622ms)
+✔ rejects an unexpected remote-only member even when the remote count is unchanged (0.286635ms)
+✔ rejects a changed historical exclusion Git identity (0.251743ms)
+✔ rejects candidate SQL whose bytes differ from the approved hash (0.250959ms)
+✔ rejects changed remote-only names, not just matching version counts (0.341267ms)
+✔ rejects duplicate remote and canonical migration versions (0.284031ms)
+✔ rejects invalid migration filenames and symlinked files (9.146237ms)
+✔ prepares a private overlay with only approved candidates and leaves canonical files unchanged (8.353721ms)
+✔ rejects any overlay mutation after the private snapshot is prepared (4.621619ms)
+✔ parses the real CLI 2.79.0 dry-run format and confirms exactly three migrations (0.919671ms)
+✔ rejects ambiguous, missing, duplicated, extra, or incorrectly ordered dry-run migrations (3.613152ms)
+✔ requires the exact three-version list for production dry-run parsing (0.153941ms)
+✔ confirms the post-apply ledger has only the three new versions and no pending rows (0.940562ms)
+✖ workflow keeps the LOY overlay private and runs dry-run verification in both modes (7.924844ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 15
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 167.336234
+✔ pins remote baseline and exact candidate hashes (4.658752ms)
+✔ pins deliberately excluded file (4.995195ms)
+✔ copies only approved file and detects overlay drift (63.568636ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 116.865214
+✔ pins one release package, exact version, filename, and candidate bytes (4.526211ms)
+✔ prepares exactly one candidate over fetched Production names without changing historical files (12.141354ms)
+✔ recognizes already-applied only when exact ledger SQL and private objects are verified; never rewrites it (12.756935ms)
+✔ post-APPLY verification accepts only the exact new ledger row and unchanged inert baseline (37.979747ms)
+✔ stops without adding SQL for wrong package, preview history, extra version, unexpected objects, or provision effects (10.289871ms)
+✔ rejects changed ledger, catalog baseline, wrong package, extra version, and stale DRY_RUN proof before APPLY (14.752612ms)
+✔ DRY_RUN approval binds historical SQL names and bytes, canonicalizes order, and rejects changed APPLY history (24.360577ms)
+✔ DRY_RUN proof rejects a snapshot manipulated after approval (3.788047ms)
+✔ fresh remote verifier accepts only the authorized private historical inventory (36.240931ms)
+✔ apply-guarded consumes a fresh controlled remote fetch and never calls db push on mismatch or missing evidence (3424.176576ms)
+✔ catalog probe counts accept only canonical safe nonnegative decimal integers (5.85498ms)
+✔ DRY_RUN parser rejects additional migrations and workflow pins Supabase target/version/package (102.256906ms)
+✔ post-apply needs only the exact extra version and unchanged empty-provision baseline (6.266ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3861.565553
+Not implemented: navigation to another Document
+JSON report written to /workspace/Lanzo-POS/docs/reports/SUPPLIER-CATALOG-02-R1-CANDIDATE-CI-CLEAN.json

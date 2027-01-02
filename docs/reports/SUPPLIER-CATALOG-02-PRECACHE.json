@@ -1,215 +1,385 @@
 {
+  "title": "SUPPLIER-CATALOG-02 R1 exact Workbox BASE/Candidate comparison",
+  "buildProfile": {
+    "viteSupabaseUrl": "https://qa.invalid",
+    "viteSupabasePublishableKey": "synthetic-qa",
+    "adminPwaBuildRequired": "1"
+  },
+  "runtime": {
+    "node": "v24.22.3",
+    "npm": "11.19.1",
+    "workboxVersion": "7.4.0"
+  },
   "budgetBytes": 6725000,
-  "totalBytes": 3941507,
-  "marginBytes": 2783493,
-  "uniqueEntryCount": 48,
-  "withinBudget": true,
-  "supplierAssets": [
-    "SupplierCatalogPage-D9BHFsbi.js",
-    "SupplierCatalogPage-DN0rXvaE.css",
-    "supplierImport.worker-s1bhG-1F.js"
-  ],
-  "supplierAssetsInPrecache": [],
-  "startupWorkerAssets": [
-    "assets/bot.worker-BFgw0Q46.js"
-  ],
-  "cashCloseAssets": [
-    "CashCloseReceiptDialog-B-vcGfo4.css",
-    "CashCloseReceiptDialog-zmha90CU.js"
-  ],
-  "cashClosePresent": true,
-  "records": [
+  "base": {
+    "gitSha": "7d6f1fe7e4bc52fe10f49740998e639daee6167a",
+    "manifestEntryCount": 44,
+    "uniqueEntryCount": 44,
+    "totalBytes": 6708600,
+    "marginBytes": 16400,
+    "exactInventory": "SUPPLIER-CATALOG-02-R1-BASE-MANIFEST.json"
+  },
+  "candidate": {
+    "gitSha": "c60b7a75fb8ba44a29da6285978a69ad2f260b46",
+    "sourceBuildSha": "c60b7a75fb8ba44a29da6285978a69ad2f260b46",
+    "manifestEntryCount": 44,
+    "uniqueEntryCount": 44,
+    "totalBytes": 6709148,
+    "marginBytes": 15852,
+    "exactInventory": "SUPPLIER-CATALOG-02-R1-CANDIDATE-MANIFEST-FINAL.json",
+    "withinBudget": true
+  },
+  "baseCandidateDeltaBytes": 548,
+  "logicalResourceChanges": [
     {
-      "url": "assets/App-BjzzwQlv.js",
-      "bytes": 653248
+      "logicalName": "assets/App~hash.js",
+      "baseBytes": 2895646,
+      "candidateBytes": 2896194,
+      "deltaBytes": 548,
+      "digestChanged": true
     },
     {
-      "url": "assets/App-CtmAiW9B.css",
-      "bytes": 871191
+      "logicalName": "assets/AssistantBot~hash.js",
+      "baseBytes": 17480,
+      "candidateBytes": 17480,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/AssistantBot-BfzX5-vg.css",
-      "bytes": 7932
+      "logicalName": "assets/CashCloseReceiptDialog~hash.js",
+      "baseBytes": 15733,
+      "candidateBytes": 15733,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/AssistantBot-Dw6c_L6N.js",
-      "bytes": 17923
+      "logicalName": "assets/ErrorBoundary~hash.js",
+      "baseBytes": 25068,
+      "candidateBytes": 25068,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/CashCloseReceiptDialog-B-vcGfo4.css",
-      "bytes": 10274
+      "logicalName": "assets/GlobalToaster~hash.js",
+      "baseBytes": 6939,
+      "candidateBytes": 6939,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/CashCloseReceiptDialog-zmha90CU.js",
-      "bytes": 15418
+      "logicalName": "assets/PosApplicationBootstrap~hash.js",
+      "baseBytes": 136843,
+      "candidateBytes": 136843,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/ErrorBoundary-DdHMA9Ir.js",
-      "bytes": 926
+      "logicalName": "assets/botReadService~hash.js",
+      "baseBytes": 9222,
+      "candidateBytes": 9222,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/IncidentErrorBoundary-DGd03EKQ.js",
-      "bytes": 25521
+      "logicalName": "assets/customerCreditSyncHandler~hash.js",
+      "baseBytes": 71598,
+      "candidateBytes": 71598,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/IncidentErrorBoundary-DWbmIn-i.css",
-      "bytes": 8264
+      "logicalName": "assets/customerSyncHandler~hash.js",
+      "baseBytes": 12996,
+      "candidateBytes": 12996,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/PosApplicationBootstrap-BOpZxEcq.js",
-      "bytes": 127104
+      "logicalName": "assets/databaseRuntime~hash.js",
+      "baseBytes": 6196,
+      "candidateBytes": 6196,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/aiAgentAuthorization-B778uVqC.js",
-      "bytes": 1308
+      "logicalName": "assets/devConsoleCapture~hash.js",
+      "baseBytes": 3063,
+      "candidateBytes": 3063,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/big-iguAmrCy.js",
-      "bytes": 6832
+      "logicalName": "assets/devConsolePreferences~hash.js",
+      "baseBytes": 1960,
+      "candidateBytes": 1960,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/bot.worker-BFgw0Q46.js",
-      "bytes": 57400
+      "logicalName": "assets/financialIntentRecoveryCoordinator~hash.js",
+      "baseBytes": 4561,
+      "candidateBytes": 4561,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/botReadService-BoRaogJS.js",
-      "bytes": 8942
+      "logicalName": "assets/incidentEventCenter~hash.js",
+      "baseBytes": 7277,
+      "candidateBytes": 7277,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/customerCreditSyncHandler-CURs_5pR.js",
-      "bytes": 70652
+      "logicalName": "assets/index~hash.js",
+      "baseBytes": 13441,
+      "candidateBytes": 417479,
+      "deltaBytes": 404038,
+      "digestChanged": true
     },
     {
-      "url": "assets/databaseRuntime-Ex7Ann95.js",
-      "bytes": 6196
+      "logicalName": "assets/pharmacyComposition~hash.js",
+      "baseBytes": 35017,
+      "candidateBytes": 35017,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/devConsoleCapture-CQR4wnPj.js",
-      "bytes": 4182
+      "logicalName": "assets/posSyncBootstrapAutoCoordinator~hash.js",
+      "baseBytes": 21264,
+      "candidateBytes": 21264,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/devConsolePreferences-B75wwYll.js",
-      "bytes": 1956
+      "logicalName": "assets/productStoreRecoveryGuard~hash.js",
+      "baseBytes": 1128,
+      "candidateBytes": 1128,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/ecommerceWholesalePricing-Ds7Vxsm3.js",
-      "bytes": 6478
+      "logicalName": "assets/settingsAccessPolicy~hash.js",
+      "baseBytes": 3387,
+      "candidateBytes": 3387,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/financialCanonicalV1-SVsOsgLG.js",
-      "bytes": 15761
+      "logicalName": "assets/storageManager~hash.js",
+      "baseBytes": 6084,
+      "candidateBytes": 6084,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/incidentCapture-BFsWWAZZ.js",
-      "bytes": 5710
+      "logicalName": "assets/useAppStore~hash.js",
+      "baseBytes": 1043997,
+      "candidateBytes": 1043997,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/index-CF-LHqyo.js",
-      "bytes": 416801
+      "logicalName": "assets/useInventoryCatalogStore~hash.js",
+      "baseBytes": 8947,
+      "candidateBytes": 8947,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/index-DtEIdSFY.js",
-      "bytes": 13412
+      "logicalName": "assets/useMessageStore~hash.js",
+      "baseBytes": 774,
+      "candidateBytes": 774,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/index-Dv8Muz2p.css",
-      "bytes": 49021
+      "logicalName": "assets/usePosCatalogStore~hash.js",
+      "baseBytes": 141226,
+      "candidateBytes": 141226,
+      "deltaBytes": 0,
+      "digestChanged": true
     },
     {
-      "url": "assets/inventoryAnalysis-CTzmCdfj.js",
-      "bytes": 7540
-    },
-    {
-      "url": "assets/mobileZoomGuard-ChvuixZe.js",
-      "bytes": 665
-    },
-    {
-      "url": "assets/pharmacyComposition-iOPBF-NX.js",
-      "bytes": 32587
-    },
-    {
-      "url": "assets/posSyncBootstrapAutoCoordinator-C6i7AkTH.js",
-      "bytes": 36614
-    },
-    {
-      "url": "assets/productRepository-DECgA8FL.js",
-      "bytes": 36324
-    },
-    {
-      "url": "assets/productStoreRecoveryGuard-4uB_E927.js",
-      "bytes": 1128
-    },
-    {
-      "url": "assets/settingsAccessPolicy-CaVlHZgQ.js",
-      "bytes": 3388
-    },
-    {
-      "url": "assets/storageManager-CJ0whqKl.js",
-      "bytes": 6084
-    },
-    {
-      "url": "assets/telegramContactReference-H1zRaQV_.js",
-      "bytes": 584
-    },
-    {
-      "url": "assets/useActorAccess-CQA56KU8.js",
-      "bytes": 541
-    },
-    {
-      "url": "assets/useAppStore-CJes8ljp.js",
-      "bytes": 1006709
-    },
-    {
-      "url": "assets/useInventoryCatalogStore-CjuiDmzh.js",
-      "bytes": 8941
-    },
-    {
-      "url": "assets/useMessageStore-R-WVpPyM.js",
-      "bytes": 774
-    },
-    {
-      "url": "assets/usePosCatalogStore-gqmfJflw.js",
-      "bytes": 138613
-    },
-    {
-      "url": "assets/useSettingsAccess-Wv57EGPJ.js",
-      "bytes": 1173
-    },
-    {
-      "url": "assets/vendor_charts-iTedUfsE.js",
-      "bytes": 36
-    },
-    {
-      "url": "assets/vendor_icons-BD-khwR0.js",
-      "bytes": 39323
-    },
-    {
-      "url": "assets/vendor_react-D_ZFxYqT.js",
-      "bytes": 208767
-    },
-    {
-      "url": "assets/vendor_supabase-l0sNRNKZ.js",
-      "bytes": 1
-    },
-    {
-      "url": "assets/vendor_utils-Cpuu0IPp.js",
-      "bytes": 647
-    },
-    {
-      "url": "boticon.svg",
-      "bytes": 1026
-    },
-    {
-      "url": "index.html",
-      "bytes": 6785
-    },
-    {
-      "url": "logIcon.svg",
-      "bytes": 338
-    },
-    {
-      "url": "manifest.webmanifest",
-      "bytes": 467
+      "logicalName": "index.html",
+      "baseBytes": 6785,
+      "candidateBytes": 6785,
+      "deltaBytes": 0,
+      "digestChanged": true
     }
-  ]
+  ],
+  "sameSizeDigestChangedResourceCount": 23,
+  "requiredOfflineResources": {
+    "cashCloseAssets": [
+      {
+        "name": "CashCloseReceiptDialog-B-vcGfo4.css",
+        "bytes": 10274
+      },
+      {
+        "name": "CashCloseReceiptDialog-BFGse5f7.js",
+        "bytes": 15733
+      }
+    ],
+    "cashClosePresent": true,
+    "precachedWorkers": [
+      {
+        "url": "assets/bot.worker-BFgw0Q46.js",
+        "revision": null,
+        "bytes": 57400,
+        "sha256": "7ee50584c8100d80ba02ef07742343190da96e080cbf5a785d366f8828ee80f4"
+      }
+    ],
+    "onlyBotWorkerPrecached": true,
+    "supplierAssets": [
+      "SupplierCatalogPage-D0idGCsx.js",
+      "SupplierCatalogPage-DN0rXvaE.css",
+      "supplierImport.worker-Cux9zHoQ.js"
+    ],
+    "supplierAssetsInPrecache": []
+  },
+  "noEnvironmentProfile": {
+    "buildProfile": {
+      "viteSupabaseUrl": null,
+      "viteSupabasePublishableKey": null,
+      "adminPwaBuildRequired": null
+    },
+    "entryCount": 48,
+    "totalBytes": 3941507,
+    "deltaFromCandidateBytes": -2767641,
+    "exactUrlEntriesMissingFromNoEnvironment": 32,
+    "exactUrlEntriesOnlyInNoEnvironment": 36,
+    "logicalResourcesWithDifferentSize": [
+      {
+        "logicalName": "assets/App~hash.js",
+        "syntheticBytes": 2896194,
+        "noEnvironmentBytes": 653248
+      },
+      {
+        "logicalName": "assets/AssistantBot~hash.js",
+        "syntheticBytes": 17480,
+        "noEnvironmentBytes": 17923
+      },
+      {
+        "logicalName": "assets/CashCloseReceiptDialog~hash.js",
+        "syntheticBytes": 15733,
+        "noEnvironmentBytes": 15418
+      },
+      {
+        "logicalName": "assets/ErrorBoundary~hash.css",
+        "syntheticBytes": 8264,
+        "noEnvironmentBytes": null
+      },
+      {
+        "logicalName": "assets/ErrorBoundary~hash.js",
+        "syntheticBytes": 25068,
+        "noEnvironmentBytes": 926
+      },
+      {
+        "logicalName": "assets/GlobalToaster~hash.js",
+        "syntheticBytes": 6939,
+        "noEnvironmentBytes": null
+      },
+      {
+        "logicalName": "assets/PosApplicationBootstrap~hash.js",
+        "syntheticBytes": 136843,
+        "noEnvironmentBytes": 127104
+      },
+      {
+        "logicalName": "assets/botReadService~hash.js",
+        "syntheticBytes": 9222,
+        "noEnvironmentBytes": 8942
+      },
+      {
+        "logicalName": "assets/customerCreditSyncHandler~hash.js",
+        "syntheticBytes": 71598,
+        "noEnvironmentBytes": 70652
+      },
+      {
+        "logicalName": "assets/customerSyncHandler~hash.js",
+        "syntheticBytes": 12996,
+        "noEnvironmentBytes": null
+      },
+      {
+        "logicalName": "assets/devConsoleCapture~hash.js",
+        "syntheticBytes": 3063,
+        "noEnvironmentBytes": 4182
+      },
+      {
+        "logicalName": "assets/devConsolePreferences~hash.js",
+        "syntheticBytes": 1960,
+        "noEnvironmentBytes": 1956
+      },
+      {
+        "logicalName": "assets/financialIntentRecoveryCoordinator~hash.js",
+        "syntheticBytes": 4561,
+        "noEnvironmentBytes": null
+      },
+      {
+        "logicalName": "assets/incidentEventCenter~hash.js",
+        "syntheticBytes": 7277,
+        "noEnvironmentBytes": null
+      },
+      {
+        "logicalName": "assets/index~hash.js",
+        "syntheticBytes": 417479,
+        "noEnvironmentBytes": 13412
+      },
+      {
+        "logicalName": "assets/pharmacyComposition~hash.js",
+        "syntheticBytes": 35017,
+        "noEnvironmentBytes": 32587
+      },
+      {
+        "logicalName": "assets/posSyncBootstrapAutoCoordinator~hash.js",
+        "syntheticBytes": 21264,
+        "noEnvironmentBytes": 36614
+      },
+      {
+        "logicalName": "assets/settingsAccessPolicy~hash.js",
+        "syntheticBytes": 3387,
+        "noEnvironmentBytes": 3388
+      },
+      {
+        "logicalName": "assets/telegramContactReference~hash.js",
+        "syntheticBytes": 649,
+        "noEnvironmentBytes": 584
+      },
+      {
+        "logicalName": "assets/useAppStore~hash.js",
+        "syntheticBytes": 1043997,
+        "noEnvironmentBytes": 1006709
+      },
+      {
+        "logicalName": "assets/useInventoryCatalogStore~hash.js",
+        "syntheticBytes": 8947,
+        "noEnvironmentBytes": 8941
+      },
+      {
+        "logicalName": "assets/usePosCatalogStore~hash.js",
+        "syntheticBytes": 141226,
+        "noEnvironmentBytes": 138613
+      },
+      {
+        "logicalName": "assets/vendor_charts~hash.js",
+        "syntheticBytes": 312668,
+        "noEnvironmentBytes": 36
+      },
+      {
+        "logicalName": "assets/vendor_icons~hash.js",
+        "syntheticBytes": 49998,
+        "noEnvironmentBytes": 39323
+      },
+      {
+        "logicalName": "assets/vendor_react~hash.js",
+        "syntheticBytes": 209343,
+        "noEnvironmentBytes": 208767
+      },
+      {
+        "logicalName": "assets/vendor_supabase~hash.js",
+        "syntheticBytes": 192013,
+        "noEnvironmentBytes": 1
+      }
+    ],
+    "comparableAsOptimization": false,
+    "explanation": "This build omitted the synthetic Supabase profile and emitted a different Workbox/module graph; its 3.94 MB total is not comparable to the required CI profile."
+  }
 }
