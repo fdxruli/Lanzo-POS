@@ -131,9 +131,9 @@ const buildInfoPlugin = () => ({
   },
 });
 
-// Vite's Terser pass leaves measurable savings on the largest precached shell
-// chunks when run once more after initial minification. Keep the offline routes
-// and diagnostics intact; this only re-compresses existing JavaScript assets.
+// A second Terser pass leaves measurable savings across the emitted JavaScript
+// after initial minification. Keep the offline routes and diagnostics intact;
+// this only re-compresses existing JavaScript assets.
 const adminShellRecompressionPlugin = () => ({
   name: 'lanzo-admin-shell-recompression',
   enforce: 'post',
@@ -141,10 +141,8 @@ const adminShellRecompressionPlugin = () => ({
   renderChunk: {
     order: 'post',
     async handler(code, chunk, outputOptions) {
-      const measuredShellChunks = new Set([
-        'App', 'index', 'useAppStore', 'vendor_charts', 'PosApplicationBootstrap', 'usePosCatalogStore', 'vendor_icons'
-      ]);
-      if (!measuredShellChunks.has(chunk.name) || !outputOptions.format?.startsWith('es')) return null;
+      if (!chunk.fileName.startsWith('assets/') || !chunk.fileName.endsWith('.js')
+          || !outputOptions.format?.startsWith('es')) return null;
       const { minify } = await import('terser');
       const result = await minify(code, {
         module: true,
