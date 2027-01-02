@@ -1,0 +1,199 @@
+{
+  "budgetBytes": 6725000,
+  "totalBytes": 6708600,
+  "marginBytes": 16400,
+  "uniqueEntryCount": 44,
+  "withinBudget": true,
+  "supplierAssets": [
+    "SupplierCatalogPage-BrXdasau.css",
+    "SupplierCatalogPage-xgeL7dn1.js",
+    "supplierImport.worker-DD4KQzDb.js"
+  ],
+  "supplierAssetsInPrecache": [],
+  "startupWorkerAssets": [
+    "assets/bot.worker-BFgw0Q46.js"
+  ],
+  "cashCloseAssets": [
+    "CashCloseReceiptDialog-B-vcGfo4.css",
+    "CashCloseReceiptDialog-DvOq1_yI.js"
+  ],
+  "cashClosePresent": true,
+  "records": [
+    {
+      "url": "assets/App-BR0kSU0D.js",
+      "bytes": 2895646
+    },
+    {
+      "url": "assets/App-CtmAiW9B.css",
+      "bytes": 871191
+    },
+    {
+      "url": "assets/AssistantBot-BAMdyuxI.js",
+      "bytes": 17480
+    },
+    {
+      "url": "assets/AssistantBot-BfzX5-vg.css",
+      "bytes": 7932
+    },
+    {
+      "url": "assets/CashCloseReceiptDialog-B-vcGfo4.css",
+      "bytes": 10274
+    },
+    {
+      "url": "assets/CashCloseReceiptDialog-DvOq1_yI.js",
+      "bytes": 15733
+    },
+    {
+      "url": "assets/ErrorBoundary-CEWd4rDz.js",
+      "bytes": 25068
+    },
+    {
+      "url": "assets/ErrorBoundary-DWbmIn-i.css",
+      "bytes": 8264
+    },
+    {
+      "url": "assets/GlobalToaster-DQRojEZG.js",
+      "bytes": 6939
+    },
+    {
+      "url": "assets/PosApplicationBootstrap-CVyxvpYX.js",
+      "bytes": 136843
+    },
+    {
+      "url": "assets/big-iguAmrCy.js",
+      "bytes": 6832
+    },
+    {
+      "url": "assets/bot.worker-BFgw0Q46.js",
+      "bytes": 57400
+    },
+    {
+      "url": "assets/botReadService-YfwBIkWr.js",
+      "bytes": 9222
+    },
+    {
+      "url": "assets/customerCreditSyncHandler-C6QEi5aA.js",
+      "bytes": 71598
+    },
+    {
+      "url": "assets/customerSyncHandler-Ily-CPA1.js",
+      "bytes": 12996
+    },
+    {
+      "url": "assets/databaseRuntime-B-jvRWGJ.js",
+      "bytes": 6196
+    },
+    {
+      "url": "assets/devConsoleCapture-C38gVVLA.js",
+      "bytes": 3063
+    },
+    {
+      "url": "assets/devConsolePreferences-EMga1UpE.js",
+      "bytes": 1960
+    },
+    {
+      "url": "assets/financialCanonicalV1-SVsOsgLG.js",
+      "bytes": 15761
+    },
+    {
+      "url": "assets/financialIntentRecoveryCoordinator-DbxxW99N.js",
+      "bytes": 4561
+    },
+    {
+      "url": "assets/incidentEventCenter-DmzU98E4.js",
+      "bytes": 7277
+    },
+    {
+      "url": "assets/index-C_aImylX.js",
+      "bytes": 13441
+    },
+    {
+      "url": "assets/index-DbJRXL9L.js",
+      "bytes": 417479
+    },
+    {
+      "url": "assets/index-Dv8Muz2p.css",
+      "bytes": 49021
+    },
+    {
+      "url": "assets/mobileZoomGuard-ChvuixZe.js",
+      "bytes": 665
+    },
+    {
+      "url": "assets/pharmacyComposition-BOGRvmPt.js",
+      "bytes": 35017
+    },
+    {
+      "url": "assets/posSyncBootstrapAutoCoordinator-BitiCTAT.js",
+      "bytes": 21264
+    },
+    {
+      "url": "assets/productStoreRecoveryGuard-DrK88K_z.js",
+      "bytes": 1128
+    },
+    {
+      "url": "assets/settingsAccessPolicy-s5-8Dsie.js",
+      "bytes": 3387
+    },
+    {
+      "url": "assets/storageManager-vONkvE9f.js",
+      "bytes": 6084
+    },
+    {
+      "url": "assets/telegramContactReference-CrrgsScH.js",
+      "bytes": 649
+    },
+    {
+      "url": "assets/useAppStore-zxx6TY--.js",
+      "bytes": 1043997
+    },
+    {
+      "url": "assets/useInventoryCatalogStore-C1jYVy6p.js",
+      "bytes": 8947
+    },
+    {
+      "url": "assets/useMessageStore-DTCcsSER.js",
+      "bytes": 774
+    },
+    {
+      "url": "assets/usePosCatalogStore-CpM07_MI.js",
+      "bytes": 141226
+    },
+    {
+      "url": "assets/vendor_charts-GG964oX-.js",
+      "bytes": 312668
+    },
+    {
+      "url": "assets/vendor_icons-iK32yOd3.js",
+      "bytes": 49998
+    },
+    {
+      "url": "assets/vendor_react-BkMQnt2z.js",
+      "bytes": 209343
+    },
+    {
+      "url": "assets/vendor_supabase-gsKc_RTX.js",
+      "bytes": 192013
+    },
+    {
+      "url": "assets/vendor_utils-FND0EFgs.js",
+      "bytes": 647
+    },
+    {
+      "url": "boticon.svg",
+      "bytes": 1026
+    },
+    {
+      "url": "index.html",
+      "bytes": 6785
+    },
+    {
+      "url": "logIcon.svg",
+      "bytes": 338
+    },
+    {
+      "url": "manifest.webmanifest",
+      "bytes": 467
+    }
+  ]
+}

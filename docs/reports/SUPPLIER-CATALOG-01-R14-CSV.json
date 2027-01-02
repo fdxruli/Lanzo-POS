@@ -1,0 +1,2252 @@
+{
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+  "authority": {
+    "actorType": "admin",
+    "actorKey": "admin:supplier-r12-admin",
+    "tenantDatabaseName": "LanzoDB_t_t_3d1894a676f2485384daf47798141079"
+  },
+  "negativeAuthorization": {
+    "freeDenied": true,
+    "staffDenied": true
+  },
+  "viewportChecks": [
+    {
+      "width": 320,
+      "documentWidth": 320,
+      "bodyWidth": 320,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 320,
+      "documentWidth": 320,
+      "bodyWidth": 320,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 360,
+      "documentWidth": 360,
+      "bodyWidth": 360,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 360,
+      "documentWidth": 360,
+      "bodyWidth": 360,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 390,
+      "documentWidth": 390,
+      "bodyWidth": 390,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 390,
+      "documentWidth": 390,
+      "bodyWidth": 390,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1024,
+      "documentWidth": 1024,
+      "bodyWidth": 1024,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1024,
+      "documentWidth": 1024,
+      "bodyWidth": 1024,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1280,
+      "documentWidth": 1280,
+      "bodyWidth": 1280,
+      "focusOutlineWidth": "3px",
+      "theme": "light",
+      "noPageOverflow": true
+    },
+    {
+      "width": 1280,
+      "documentWidth": 1280,
+      "bodyWidth": 1280,
+      "focusOutlineWidth": "3px",
+      "theme": "dark",
+      "noPageOverflow": true
+    }
+  ],
+  "keyboardFocus": {
+    "tag": "BUTTON",
+    "label": "Preparar / verificar uso offline",
+    "outlineWidth": "3px",
+    "outlineStyle": "solid"
+  },
+  "observerReady": true,
+  "cancelMs": 140,
+  "scenarios": [
+    {
+      "cpuRate": 4,
+      "rowCount": 1967,
+      "preparationThreadMs": 4384.071,
+      "counters": {
+        "insertTransactions": 10,
+        "waitForReads": 57
+      },
+      "timingsMs": {
+        "slowFrameRender": 274.7000000104308,
+        "fileRead": 54.600000001490116,
+        "index-DIXy_25M.js": 470.3999999910593,
+        "postMessage": 105.29999999701977,
+        "ANALYZE": 64.60000000149012,
+        "PREVIEW": 83.5,
+        "supplierCatalogPolicy-DgCxjBNo.js": 40,
+        "storageManager-BmM9GX3E.js": 18.19999999552965,
+        "actorRuntimeController-CFuTQrrP.js": 468.29999999701977,
+        "BATCH": 539.6000000014901,
+        "addTransaction": 2015.800000011921,
+        "HASH_EVIDENCE_BATCH": 590.099999986589,
+        "FrameRequestCallback": 18.600000001490116
+      },
+      "heapAfterBytes": 25249242,
+      "format": "csv",
+      "fileBytes": 163362,
+      "analysisMs": 859,
+      "stagingAndReviewMs": 4858,
+      "publicationMs": 2113,
+      "publicationProfileTop": [],
+      "hotQueryP95Ms": {
+        "barcode": 59.79999999701977,
+        "normalizedName": 48.600000001490116
+      },
+      "longTaskCount": 18,
+      "longTaskMaxMs": 216,
+      "longTasks": [
+        {
+          "duration": 216,
+          "startTime": 5400.10000000149,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 124,
+          "startTime": 13264.10000000149,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 120,
+          "startTime": 11443,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 103,
+          "startTime": 17361.60000000149,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 98,
+          "startTime": 11217.29999999702,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 91,
+          "startTime": 7138.70000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 89,
+          "startTime": 5071,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 77,
+          "startTime": 6727.70000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 77,
+          "startTime": 10406.79999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 76,
+          "startTime": 12379,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 69,
+          "startTime": 5319.70000000298,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 67,
+          "startTime": 10601.79999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 65,
+          "startTime": 6158.60000000149,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 63,
+          "startTime": 10536.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 60,
+          "startTime": 8178.10000000149,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 57,
+          "startTime": 7316,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 54,
+          "startTime": 7393,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 51,
+          "startTime": 7972.29999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        }
+      ],
+      "phaseMarkers": [
+        {
+          "phase": "analysis",
+          "at": 4868.5
+        },
+        {
+          "phase": "staging-review",
+          "at": 5996.10000000149
+        },
+        {
+          "phase": "publication",
+          "at": 10925.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 13047.79999999702
+        }
+      ],
+      "frameGapCountOver100Ms": 7,
+      "frameGapMaxMs": 300.09999999999945
+    },
+    {
+      "cpuRate": 4,
+      "rowCount": 10000,
+      "preparationThreadMs": 15432.475999999999,
+      "counters": {
+        "insertTransactions": 50,
+        "waitForReads": 244
+      },
+      "timingsMs": {
+        "fileRead": 99.19999999552965,
+        "slowFrameRender": 439.6000000163913,
+        "postMessage": 1080.1000000238419,
+        "ANALYZE": 161.70000000298023,
+        "PREVIEW": 88.89999999850988,
+        "supplierCatalogPolicy-DgCxjBNo.js": 255.1999999806285,
+        "index-DIXy_25M.js": 144.89999998360872,
+        "BATCH": 1689.5999999940395,
+        "addTransaction": 8394.29999998957,
+        "actorRuntimeController-CFuTQrrP.js": 2563.599999971688,
+        "FrameRequestCallback": 69.60000000149012,
+        "HASH_EVIDENCE_BATCH": 6429.199999973178
+      },
+      "heapAfterBytes": 15897549,
+      "format": "csv",
+      "fileBytes": 840101,
+      "analysisMs": 665,
+      "stagingAndReviewMs": 18241,
+      "publicationMs": 6677,
+      "publicationProfileTop": [],
+      "hotQueryP95Ms": {
+        "barcode": 160.39999999850988,
+        "normalizedName": 71.5
+      },
+      "longTaskCount": 38,
+      "longTaskMaxMs": 213,
+      "longTasks": [
+        {
+          "duration": 213,
+          "startTime": 48879.70000000298,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 191,
+          "startTime": 39987.10000000149,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 175,
+          "startTime": 55265.89999999851,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 138,
+          "startTime": 50954.20000000298,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 132,
+          "startTime": 31655,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 110,
+          "startTime": 40684.70000000298,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 103,
+          "startTime": 47361.39999999851,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 82,
+          "startTime": 33224.10000000149,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 80,
+          "startTime": 39377.5,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 76,
+          "startTime": 26114.5,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 76,
+          "startTime": 49093.5,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 74,
+          "startTime": 39186.70000000298,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 74,
+          "startTime": 42086.70000000298,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 71,
+          "startTime": 36246.5,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 62,
+          "startTime": 33525.60000000149,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 61,
+          "startTime": 30440.39999999851,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 60,
+          "startTime": 30086.60000000149,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 60,
+          "startTime": 38252.70000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 59,
+          "startTime": 27362.5,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 58,
+          "startTime": 24101,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        }
+      ],
+      "phaseMarkers": [
+        {
+          "phase": "analysis",
+          "at": 4868.5
+        },
+        {
+          "phase": "staging-review",
+          "at": 5996.10000000149
+        },
+        {
+          "phase": "publication",
+          "at": 10925.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 13047.79999999702
+        },
+        {
+          "phase": "analysis",
+          "at": 19616.29999999702
+        },
+        {
+          "phase": "staging-review",
+          "at": 20538.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 38828.70000000298
+        },
+        {
+          "phase": "hot-query",
+          "at": 45511.20000000298
+        }
+      ],
+      "frameGapCountOver100Ms": 9,
+      "frameGapMaxMs": 449.8999999999942
+    },
+    {
+      "cpuRate": 4,
+      "rowCount": 20000,
+      "preparationThreadMs": 37673.501,
+      "counters": {
+        "insertTransactions": 100,
+        "waitForReads": 337
+      },
+      "timingsMs": {
+        "slowFrameRender": 1272.4000000357628,
+        "index-DIXy_25M.js": 475.80000001192093,
+        "fileRead": 49.399999998509884,
+        "postMessage": 1564.2999999001622,
+        "ANALYZE": 403.79999999701977,
+        "PREVIEW": 148.20000000298023,
+        "supplierCatalogPolicy-DgCxjBNo.js": 1159.800000011921,
+        "actorRuntimeController-CFuTQrrP.js": 9453.799999937415,
+        "BATCH": 5730.899999976158,
+        "addTransaction": 31230.700000032783,
+        "FrameRequestCallback": 152.5,
+        "PerformanceObserverCallback": 21.30000001192093,
+        "HASH_EVIDENCE_BATCH": 9430.099999979138,
+        "Worker.onmessage": 5.299999997019768
+      },
+      "heapAfterBytes": 21239782,
+      "format": "csv",
+      "fileBytes": 1680101,
+      "analysisMs": 1153,
+      "stagingAndReviewMs": 49157,
+      "publicationMs": 9656,
+      "publicationProfileTop": [],
+      "hotQueryP95Ms": {
+        "barcode": 184.20000000298023,
+        "normalizedName": 176.30000000447035
+      },
+      "longTaskCount": 117,
+      "longTaskMaxMs": 322,
+      "longTasks": [
+        {
+          "duration": 322,
+          "startTime": 130116.39999999851,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 305,
+          "startTime": 93798.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 253,
+          "startTime": 79886.60000000149,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 222,
+          "startTime": 111810.20000000298,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 206,
+          "startTime": 79178.29999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 199,
+          "startTime": 124635.89999999851,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 190,
+          "startTime": 131000.10000000149,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 188,
+          "startTime": 107618.5,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 182,
+          "startTime": 118149.29999999702,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 169,
+          "startTime": 64623.89999999851,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 163,
+          "startTime": 109742,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 142,
+          "startTime": 65956.70000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 137,
+          "startTime": 105476.70000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 135,
+          "startTime": 67754.10000000149,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 133,
+          "startTime": 84482.60000000149,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 127,
+          "startTime": 79658.70000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 125,
+          "startTime": 114705.70000000298,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 121,
+          "startTime": 67019.39999999851,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 121,
+          "startTime": 73440.70000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 121,
+          "startTime": 94591.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        }
+      ],
+      "phaseMarkers": [
+        {
+          "phase": "analysis",
+          "at": 4868.5
+        },
+        {
+          "phase": "staging-review",
+          "at": 5996.10000000149
+        },
+        {
+          "phase": "publication",
+          "at": 10925.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 13047.79999999702
+        },
+        {
+          "phase": "analysis",
+          "at": 19616.29999999702
+        },
+        {
+          "phase": "staging-review",
+          "at": 20538.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 38828.70000000298
+        },
+        {
+          "phase": "hot-query",
+          "at": 45511.20000000298
+        },
+        {
+          "phase": "analysis",
+          "at": 56535.20000000298
+        },
+        {
+          "phase": "staging-review",
+          "at": 57870.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 107154.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 116822.89999999851
+        }
+      ],
+      "frameGapCountOver100Ms": 53,
+      "frameGapMaxMs": 383.3999999999942
+    },
+    {
+      "cpuRate": 6,
+      "rowCount": 1967,
+      "preparationThreadMs": 8812.645,
+      "counters": {
+        "insertTransactions": 10,
+        "waitForReads": 39
+      },
+      "timingsMs": {
+        "slowFrameRender": 697.7999999895692,
+        "fileRead": 89.29999999701977,
+        "index-DIXy_25M.js": 640.4999999925494,
+        "postMessage": 151.69999998807907,
+        "ANALYZE": 51.399999998509884,
+        "PREVIEW": 8.200000002980232,
+        "FrameRequestCallback": 78.30000000447035,
+        "storageManager-BmM9GX3E.js": 17.80000000447035,
+        "actorRuntimeController-CFuTQrrP.js": 1983.4999999850988,
+        "BATCH": 778.5999999940395,
+        "addTransaction": 4379.79999999702,
+        "supplierCatalogPolicy-DgCxjBNo.js": 296.6000000089407,
+        "HASH_EVIDENCE_BATCH": 1365.599999986589,
+        "PerformanceObserverCallback": 25.400000005960464
+      },
+      "heapAfterBytes": 15552576,
+      "format": "csv",
+      "fileBytes": 163362,
+      "analysisMs": 911,
+      "stagingAndReviewMs": 10081,
+      "publicationMs": 3934,
+      "publicationProfileTop": [],
+      "hotQueryP95Ms": {
+        "barcode": 179.90000000596046,
+        "normalizedName": 171.29999999701977
+      },
+      "longTaskCount": 37,
+      "longTaskMaxMs": 346,
+      "longTasks": [
+        {
+          "duration": 346,
+          "startTime": 143353.8999999985,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 285,
+          "startTime": 137211.6000000015,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 164,
+          "startTime": 151873,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 142,
+          "startTime": 134259.79999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 135,
+          "startTime": 139340.3999999985,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 127,
+          "startTime": 144600.1000000015,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 119,
+          "startTime": 162067.6000000015,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 112,
+          "startTime": 145175,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 105,
+          "startTime": 140345,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 104,
+          "startTime": 147530.70000000298,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 103,
+          "startTime": 132987.79999999702,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 101,
+          "startTime": 136353,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 101,
+          "startTime": 143252.29999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 101,
+          "startTime": 147635.20000000298,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 90,
+          "startTime": 135649.5,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 88,
+          "startTime": 144212,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 84,
+          "startTime": 152707.20000000298,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 74,
+          "startTime": 140529.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 67,
+          "startTime": 133702.20000000298,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 65,
+          "startTime": 148509,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        }
+      ],
+      "phaseMarkers": [
+        {
+          "phase": "analysis",
+          "at": 4868.5
+        },
+        {
+          "phase": "staging-review",
+          "at": 5996.10000000149
+        },
+        {
+          "phase": "publication",
+          "at": 10925.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 13047.79999999702
+        },
+        {
+          "phase": "analysis",
+          "at": 19616.29999999702
+        },
+        {
+          "phase": "staging-review",
+          "at": 20538.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 38828.70000000298
+        },
+        {
+          "phase": "hot-query",
+          "at": 45511.20000000298
+        },
+        {
+          "phase": "analysis",
+          "at": 56535.20000000298
+        },
+        {
+          "phase": "staging-review",
+          "at": 57870.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 107154.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 116822.89999999851
+        },
+        {
+          "phase": "analysis",
+          "at": 132358.70000000298
+        },
+        {
+          "phase": "staging-review",
+          "at": 133810.1000000015
+        },
+        {
+          "phase": "publication",
+          "at": 144068.3999999985
+        },
+        {
+          "phase": "hot-query",
+          "at": 148031.8999999985
+        }
+      ],
+      "frameGapCountOver100Ms": 34,
+      "frameGapMaxMs": 433.3999999999942
+    },
+    {
+      "cpuRate": 6,
+      "rowCount": 10000,
+      "preparationThreadMs": 30386.364,
+      "counters": {
+        "insertTransactions": 50,
+        "waitForReads": 157
+      },
+      "timingsMs": {
+        "slowFrameRender": 1230,
+        "index-DIXy_25M.js": 661.5999999940395,
+        "fileRead": 94.20000000298023,
+        "postMessage": 1276.7000000700355,
+        "ANALYZE": 251.89999999850988,
+        "PREVIEW": 169.69999999552965,
+        "supplierCatalogPolicy-DgCxjBNo.js": 761.7999999970198,
+        "actorRuntimeController-CFuTQrrP.js": 8144.100000023842,
+        "BATCH": 3424.7999999970198,
+        "addTransaction": 18513.5,
+        "FrameRequestCallback": 243.59999998658895,
+        "IDBTransaction.oncomplete": 20.80000000447035,
+        "HASH_EVIDENCE_BATCH": 10549.500000014901,
+        "PerformanceObserverCallback": 28.600000008940697,
+        "Worker.onmessage": 5.800000004470348
+      },
+      "heapAfterBytes": 24253181,
+      "format": "csv",
+      "fileBytes": 840101,
+      "analysisMs": 1286,
+      "stagingAndReviewMs": 35849,
+      "publicationMs": 10802,
+      "publicationProfileTop": [],
+      "hotQueryP95Ms": {
+        "barcode": 267.09999999403954,
+        "normalizedName": 196.39999999850988
+      },
+      "longTaskCount": 111,
+      "longTaskMaxMs": 228,
+      "longTasks": [
+        {
+          "duration": 228,
+          "startTime": 215411.1000000015,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 216,
+          "startTime": 193862.79999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 180,
+          "startTime": 225721,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 169,
+          "startTime": 204464.1000000015,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 165,
+          "startTime": 169359.79999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 164,
+          "startTime": 206100.8999999985,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 163,
+          "startTime": 195904.79999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 153,
+          "startTime": 179306.20000000298,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 153,
+          "startTime": 205578.8999999985,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 134,
+          "startTime": 191802.1000000015,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 133,
+          "startTime": 197534.79999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 133,
+          "startTime": 202174.6000000015,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 131,
+          "startTime": 181392.6000000015,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 130,
+          "startTime": 227847.70000000298,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 122,
+          "startTime": 189765.3999999985,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 119,
+          "startTime": 167792.70000000298,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 117,
+          "startTime": 223680.1000000015,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 113,
+          "startTime": 181876.3999999985,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 112,
+          "startTime": 187998.3999999985,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 110,
+          "startTime": 205110.20000000298,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        }
+      ],
+      "phaseMarkers": [
+        {
+          "phase": "analysis",
+          "at": 4868.5
+        },
+        {
+          "phase": "staging-review",
+          "at": 5996.10000000149
+        },
+        {
+          "phase": "publication",
+          "at": 10925.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 13047.79999999702
+        },
+        {
+          "phase": "analysis",
+          "at": 19616.29999999702
+        },
+        {
+          "phase": "staging-review",
+          "at": 20538.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 38828.70000000298
+        },
+        {
+          "phase": "hot-query",
+          "at": 45511.20000000298
+        },
+        {
+          "phase": "analysis",
+          "at": 56535.20000000298
+        },
+        {
+          "phase": "staging-review",
+          "at": 57870.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 107154.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 116822.89999999851
+        },
+        {
+          "phase": "analysis",
+          "at": 132358.70000000298
+        },
+        {
+          "phase": "staging-review",
+          "at": 133810.1000000015
+        },
+        {
+          "phase": "publication",
+          "at": 144068.3999999985
+        },
+        {
+          "phase": "hot-query",
+          "at": 148031.8999999985
+        },
+        {
+          "phase": "analysis",
+          "at": 166913.5
+        },
+        {
+          "phase": "staging-review",
+          "at": 168949.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 204986.29999999702
+        },
+        {
+          "phase": "hot-query",
+          "at": 215839.79999999702
+        }
+      ],
+      "frameGapCountOver100Ms": 74,
+      "frameGapMaxMs": 416.6000000000058
+    },
+    {
+      "cpuRate": 6,
+      "rowCount": 20000,
+      "preparationThreadMs": 57526.081,
+      "counters": {
+        "insertTransactions": 100,
+        "waitForReads": 334
+      },
+      "timingsMs": {
+        "slowFrameRender": 2266.7000000029802,
+        "index-DIXy_25M.js": 897.3999999985099,
+        "fileRead": 175.70000000298023,
+        "postMessage": 2980.0999999195337,
+        "ANALYZE": 501.70000000298023,
+        "PREVIEW": 290.8999999985099,
+        "FrameRequestCallback": 605.200000025332,
+        "actorRuntimeController-CFuTQrrP.js": 18011.999999955297,
+        "BATCH": 7494,
+        "addTransaction": 40845.10000000149,
+        "supplierCatalogPolicy-DgCxjBNo.js": 1924.2000000029802,
+        "IDBTransaction.oncomplete": 16.5,
+        "PerformanceObserverCallback": 35.3999999910593,
+        "Worker.onmessage": 55.79999998956919,
+        "HASH_EVIDENCE_BATCH": 18706.9999999851,
+        "SupplierCatalogPage-BK6SQEMt.js": 19.900000005960464
+      },
+      "heapAfterBytes": 14419946,
+      "format": "csv",
+      "fileBytes": 1680101,
+      "analysisMs": 1665,
+      "stagingAndReviewMs": 71574,
+      "publicationMs": 17913,
+      "publicationProfileTop": [],
+      "hotQueryP95Ms": {
+        "barcode": 221.19999999552965,
+        "normalizedName": 143.69999999552965
+      },
+      "longTaskCount": 204,
+      "longTaskMaxMs": 574,
+      "longTasks": [
+        {
+          "duration": 574,
+          "startTime": 304504.1000000015,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 364,
+          "startTime": 297693.6000000015,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 351,
+          "startTime": 327119.6000000015,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 312,
+          "startTime": 295521.8999999985,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 266,
+          "startTime": 342487.8999999985,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 248,
+          "startTime": 340188.299999997,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 219,
+          "startTime": 287250.299999997,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 211,
+          "startTime": 252743.6000000015,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 186,
+          "startTime": 313226.700000003,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 182,
+          "startTime": 331270.6000000015,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 181,
+          "startTime": 285763,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 180,
+          "startTime": 237360.1000000015,
+          "phase": "analysis",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 180,
+          "startTime": 337454.799999997,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 178,
+          "startTime": 278622.200000003,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 177,
+          "startTime": 272516.200000003,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 174,
+          "startTime": 344911,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 166,
+          "startTime": 271640.799999997,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 164,
+          "startTime": 327470.8999999985,
+          "phase": "publication",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 157,
+          "startTime": 245240.79999999702,
+          "phase": "staging-review",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        },
+        {
+          "duration": 155,
+          "startTime": 341915,
+          "phase": "hot-query",
+          "attribution": [
+            {
+              "name": "unknown",
+              "containerName": "",
+              "containerType": "window",
+              "containerSrc": ""
+            }
+          ]
+        }
+      ],
+      "phaseMarkers": [
+        {
+          "phase": "analysis",
+          "at": 4868.5
+        },
+        {
+          "phase": "staging-review",
+          "at": 5996.10000000149
+        },
+        {
+          "phase": "publication",
+          "at": 10925.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 13047.79999999702
+        },
+        {
+          "phase": "analysis",
+          "at": 19616.29999999702
+        },
+        {
+          "phase": "staging-review",
+          "at": 20538.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 38828.70000000298
+        },
+        {
+          "phase": "hot-query",
+          "at": 45511.20000000298
+        },
+        {
+          "phase": "analysis",
+          "at": 56535.20000000298
+        },
+        {
+          "phase": "staging-review",
+          "at": 57870.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 107154.39999999851
+        },
+        {
+          "phase": "hot-query",
+          "at": 116822.89999999851
+        },
+        {
+          "phase": "analysis",
+          "at": 132358.70000000298
+        },
+        {
+          "phase": "staging-review",
+          "at": 133810.1000000015
+        },
+        {
+          "phase": "publication",
+          "at": 144068.3999999985
+        },
+        {
+          "phase": "hot-query",
+          "at": 148031.8999999985
+        },
+        {
+          "phase": "analysis",
+          "at": 166913.5
+        },
+        {
+          "phase": "staging-review",
+          "at": 168949.29999999702
+        },
+        {
+          "phase": "publication",
+          "at": 204986.29999999702
+        },
+        {
+          "phase": "hot-query",
+          "at": 215839.79999999702
+        },
+        {
+          "phase": "analysis",
+          "at": 236031.8999999985
+        },
+        {
+          "phase": "staging-review",
+          "at": 238213.79999999702
+        },
+        {
+          "phase": "publication",
+          "at": 309890.1000000015
+        },
+        {
+          "phase": "hot-query",
+          "at": 327840.5
+        }
+      ],
+      "frameGapCountOver100Ms": 123,
+      "frameGapMaxMs": 583.2999999999884
+    }
+  ],
+  "screenshots": [
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-320-light.png",
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-320-dark.png",
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-360-light.png",
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-360-dark.png",
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-390-light.png",
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-390-dark.png",
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-1024-light.png",
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-1024-dark.png",
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-1280-light.png",
+    "docs/reports/SUPPLIER-CATALOG-01-R14-SCREENSHOTS/CSV/supplier-catalog-r12-1280-dark.png"
+  ],
+  "externalRequests": [],
+  "pageErrors": []
+}

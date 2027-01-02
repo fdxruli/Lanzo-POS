@@ -26,7 +26,11 @@ describe('backupScope', () => {
         table('sync_conflicts'),
         table('financial_intents'),
         table('transaction_log'),
-        table('global_stats')
+        table('global_stats'),
+        table('suppliers'),
+        table('supplier_price_lists'),
+        table('supplier_price_offers'),
+        table('supplier_import_jobs')
       ]
     };
 
@@ -39,7 +43,8 @@ describe('backupScope', () => {
     expect(scope.excludedTableNames).toEqual([
       'company',
       'theme', 'sync_cache', 'sync_outbox', 'sync_conflicts',
-      'financial_intents', 'transaction_log', 'global_stats'
+      'financial_intents', 'transaction_log', 'global_stats', 'suppliers',
+      'supplier_price_lists', 'supplier_price_offers', 'supplier_import_jobs'
     ]);
   });
 
@@ -79,7 +84,11 @@ describe('backupScope', () => {
       sync_outbox: 'id',
       sync_conflicts: 'id',
       financial_intents: 'id',
-      transaction_log: 'id'
+      transaction_log: 'id',
+      suppliers: 'id',
+      supplier_price_lists: 'id',
+      supplier_price_offers: 'id',
+      supplier_import_jobs: 'id'
     });
 
     try {
@@ -111,7 +120,11 @@ describe('backupScope', () => {
           },
           { id: 'ambiguous-abort', status: 'ABORTED' }
         ]),
-        database.table('transaction_log').add({ id: 'tx-1', status: 'committed' })
+        database.table('transaction_log').add({ id: 'tx-1', status: 'committed' }),
+        database.table('suppliers').add({ id: 'supplier-private', name: 'Private supplier' }),
+        database.table('supplier_price_lists').add({ id: 'supplier-list-private', filename: 'costs.csv' }),
+        database.table('supplier_price_offers').add({ id: 'supplier-offer-private', finalPrice: { amount: '999.99' } }),
+        database.table('supplier_import_jobs').add({ id: 'supplier-job-private', status: 'completed' })
       ]);
 
       const snapshot = await exportWhitelistedDatabase(database, {
@@ -128,6 +141,11 @@ describe('backupScope', () => {
       expect(serialized).not.toContain('license_tokens');
       expect(serialized).not.toContain('LOCAL_SECRETO');
       expect(serialized).not.toContain('TOKEN_SECRETO');
+      expect(serialized).not.toContain('supplier-private');
+      expect(serialized).not.toContain('Private supplier');
+      expect(serialized).not.toContain('supplier-list-private');
+      expect(serialized).not.toContain('supplier-offer-private');
+      expect(serialized).not.toContain('supplier-job-private');
       expect(serialized).not.toContain('OUTBOX_SECRETO');
       expect(serialized).not.toContain('RAW_DEVICE_ID_SECRET');
       expect(serialized).not.toContain('RAW_FINGERPRINT_SECRET');

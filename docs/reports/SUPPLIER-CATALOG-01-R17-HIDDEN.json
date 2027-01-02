@@ -1,0 +1,995 @@
+[
+  {
+    "size": 1967,
+    "barcode": 76.5,
+    "name": 81.3999999910593,
+    "reads": [
+      [
+        "status",
+        null
+      ],
+      [
+        "[listId+barcode]",
+        [
+          "published",
+          "0007"
+        ]
+      ],
+      [
+        "status",
+        null
+      ],
+      [
+        "[listId+normalizedName]",
+        [
+          "published",
+          "control"
+        ]
+      ]
+    ],
+    "samples": [
+      {
+        "barcodeMs": 72,
+        "nameMs": 32,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 44.1000000089407,
+        "nameMs": 45.79999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 25.5,
+        "nameMs": 36.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 33.8999999910593,
+        "nameMs": 21.299999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 28.700000002980232,
+        "nameMs": 18.19999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 43.29999999701977,
+        "nameMs": 41.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 14.5,
+        "nameMs": 43.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 31.400000005960464,
+        "nameMs": 25.099999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 32.6000000089407,
+        "nameMs": 44,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 32.70000000298023,
+        "nameMs": 46,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 26.599999994039536,
+        "nameMs": 11.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 50.5,
+        "nameMs": 67.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 46.29999999701977,
+        "nameMs": 47,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 43.099999994039536,
+        "nameMs": 48.79999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 31.600000008940697,
+        "nameMs": 69.79999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 56.79999999701977,
+        "nameMs": 35,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 70.09999999403954,
+        "nameMs": 83.1000000089407,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 48.79999999701977,
+        "nameMs": 43.30000001192093,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 43,
+        "nameMs": 49.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 30.599999994039536,
+        "nameMs": 32.20000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.200000002980232,
+        "nameMs": 30.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 31.900000005960464,
+        "nameMs": 27,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 18.900000005960464,
+        "nameMs": 20.099999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 29.700000002980232,
+        "nameMs": 81.3999999910593,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 47.900000005960464,
+        "nameMs": 83.29999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 50.70000000298023,
+        "nameMs": 29.299999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 25.399999991059303,
+        "nameMs": 37.70000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.30000001192093,
+        "nameMs": 33.19999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 38.5,
+        "nameMs": 50.20000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 30.700000002980232,
+        "nameMs": 29.200000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 29.400000005960464,
+        "nameMs": 53.3999999910593,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 37.099999994039536,
+        "nameMs": 44.80000001192093,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 41.400000005960464,
+        "nameMs": 28.799999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 44.900000005960464,
+        "nameMs": 64.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 34.5,
+        "nameMs": 13.899999991059303,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 7.5999999940395355,
+        "nameMs": 19.700000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 22.5,
+        "nameMs": 32,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 29.200000002980232,
+        "nameMs": 36.79999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 39.29999999701977,
+        "nameMs": 33.8999999910593,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 79.70000000298023,
+        "nameMs": 32.79999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 43.5,
+        "nameMs": 23.899999991059303,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 76.5,
+        "nameMs": 23.69999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 38.3999999910593,
+        "nameMs": 49.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 53.29999999701977,
+        "nameMs": 43.6000000089407,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 42.80000001192093,
+        "nameMs": 55.20000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 80.69999998807907,
+        "nameMs": 68.20000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 42.400000005960464,
+        "nameMs": 30.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.69999998807907,
+        "nameMs": 28.700000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 18.599999994039536,
+        "nameMs": 40.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 29.399999991059303,
+        "nameMs": 21.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      }
+    ]
+  },
+  {
+    "size": 10000,
+    "barcode": 58.79999999701977,
+    "name": 66.20000000298023,
+    "reads": [
+      [
+        "status",
+        null
+      ],
+      [
+        "[listId+barcode]",
+        [
+          "published",
+          "0007"
+        ]
+      ],
+      [
+        "status",
+        null
+      ],
+      [
+        "[listId+normalizedName]",
+        [
+          "published",
+          "control"
+        ]
+      ]
+    ],
+    "samples": [
+      {
+        "barcodeMs": 21.399999991059303,
+        "nameMs": 17.700000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 16.099999994039536,
+        "nameMs": 18.400000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 19.100000008940697,
+        "nameMs": 27,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 21.30000001192093,
+        "nameMs": 18.399999991059303,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 17.700000002980232,
+        "nameMs": 14.599999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 15.800000011920929,
+        "nameMs": 19,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 21.600000008940697,
+        "nameMs": 21.299999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 22,
+        "nameMs": 18,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 32.8999999910593,
+        "nameMs": 30.400000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 26.799999997019768,
+        "nameMs": 66.20000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 21.799999997019768,
+        "nameMs": 34.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 20.400000005960464,
+        "nameMs": 32.79999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 18.400000005960464,
+        "nameMs": 29.799999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 15.299999997019768,
+        "nameMs": 17.30000001192093,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.599999994039536,
+        "nameMs": 19.600000008940697,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 31.299999997019768,
+        "nameMs": 21.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 54.400000005960464,
+        "nameMs": 72.59999999403954,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 58.79999999701977,
+        "nameMs": 48.3999999910593,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 73.20000000298023,
+        "nameMs": 40,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 64.40000000596046,
+        "nameMs": 26.799999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 21.400000005960464,
+        "nameMs": 22.599999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 27.299999997019768,
+        "nameMs": 24.399999991059303,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 38.79999999701977,
+        "nameMs": 25.299999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.5,
+        "nameMs": 20.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 15.600000008940697,
+        "nameMs": 26.69999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 26.799999997019768,
+        "nameMs": 24.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 20.900000005960464,
+        "nameMs": 25.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.19999998807907,
+        "nameMs": 21,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 26.599999994039536,
+        "nameMs": 84.6000000089407,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 18.200000002980232,
+        "nameMs": 21.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 21.700000002980232,
+        "nameMs": 21.799999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 16.299999997019768,
+        "nameMs": 15.700000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 18.599999994039536,
+        "nameMs": 25.400000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 34.099999994039536,
+        "nameMs": 24.700000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 23.599999994039536,
+        "nameMs": 33.20000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 18,
+        "nameMs": 17,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 21.900000005960464,
+        "nameMs": 36.599999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 51,
+        "nameMs": 17.299999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.5,
+        "nameMs": 20.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 14.100000008940697,
+        "nameMs": 19.19999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 26,
+        "nameMs": 25.799999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 23.900000005960464,
+        "nameMs": 16.299999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 51.79999999701977,
+        "nameMs": 19.30000001192093,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 14.899999991059303,
+        "nameMs": 30.200000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 23.799999997019768,
+        "nameMs": 32.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 27.80000001192093,
+        "nameMs": 58.3999999910593,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 31.599999994039536,
+        "nameMs": 29.200000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.599999994039536,
+        "nameMs": 26.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 32.29999999701977,
+        "nameMs": 47.20000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 47.79999999701977,
+        "nameMs": 34.8999999910593,
+        "exactCount": 0,
+        "nameCount": 0
+      }
+    ]
+  },
+  {
+    "size": 20000,
+    "barcode": 43.400000005960464,
+    "name": 57.400000005960464,
+    "reads": [
+      [
+        "status",
+        null
+      ],
+      [
+        "[listId+barcode]",
+        [
+          "published",
+          "0007"
+        ]
+      ],
+      [
+        "status",
+        null
+      ],
+      [
+        "[listId+normalizedName]",
+        [
+          "published",
+          "control"
+        ]
+      ]
+    ],
+    "samples": [
+      {
+        "barcodeMs": 10.900000005960464,
+        "nameMs": 19.799999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.19999998807907,
+        "nameMs": 21.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 29.100000008940697,
+        "nameMs": 22.899999991059303,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 30.899999991059303,
+        "nameMs": 15.400000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 31.400000005960464,
+        "nameMs": 29.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 42.6000000089407,
+        "nameMs": 39.70000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 19.5,
+        "nameMs": 35,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 26.799999997019768,
+        "nameMs": 22.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 16.099999994039536,
+        "nameMs": 36,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 25.299999997019768,
+        "nameMs": 26.599999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 37,
+        "nameMs": 20.19999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 25.599999994039536,
+        "nameMs": 20.200000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 25.400000005960464,
+        "nameMs": 41.29999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 14,
+        "nameMs": 28.799999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 25.700000002980232,
+        "nameMs": 30.799999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 17.700000002980232,
+        "nameMs": 10.200000002980232,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 11.300000011920929,
+        "nameMs": 10.699999988079071,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 13.899999991059303,
+        "nameMs": 25.80000001192093,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 24.100000008940697,
+        "nameMs": 70.19999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 28.399999991059303,
+        "nameMs": 41.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 53.29999999701977,
+        "nameMs": 36.3999999910593,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 30.600000008940697,
+        "nameMs": 48.599999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 17.700000002980232,
+        "nameMs": 33.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 29.400000005960464,
+        "nameMs": 23,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 32.099999994039536,
+        "nameMs": 17.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 35,
+        "nameMs": 39.20000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 37.69999998807907,
+        "nameMs": 56.6000000089407,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 38.900000005960464,
+        "nameMs": 52.099999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 36.70000000298023,
+        "nameMs": 59.79999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 42.19999998807907,
+        "nameMs": 30.400000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 18.599999994039536,
+        "nameMs": 15.400000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 21.200000002980232,
+        "nameMs": 22.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 27.099999994039536,
+        "nameMs": 56.20000000298023,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 35.900000005960464,
+        "nameMs": 51.19999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 19,
+        "nameMs": 17.600000008940697,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 16,
+        "nameMs": 14.099999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 19.5,
+        "nameMs": 17.599999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 27.299999997019768,
+        "nameMs": 19.899999991059303,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 21.299999997019768,
+        "nameMs": 27.900000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 17.700000002980232,
+        "nameMs": 15.599999994039536,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 20.400000005960464,
+        "nameMs": 17.19999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 43.400000005960464,
+        "nameMs": 15,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 27.599999994039536,
+        "nameMs": 25,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 18.299999997019768,
+        "nameMs": 20.5,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 35.20000000298023,
+        "nameMs": 40.29999999701977,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 45.6000000089407,
+        "nameMs": 34.3999999910593,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 14.399999991059303,
+        "nameMs": 57.400000005960464,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 31.399999991059303,
+        "nameMs": 20.799999997019768,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 20.600000008940697,
+        "nameMs": 16.19999998807907,
+        "exactCount": 0,
+        "nameCount": 0
+      },
+      {
+        "barcodeMs": 33.8999999910593,
+        "nameMs": 28.600000008940697,
+        "exactCount": 0,
+        "nameCount": 0
+      }
+    ]
+  }
+]

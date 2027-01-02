@@ -1,0 +1,1188 @@
+[
+  {
+    "timingsMs": {
+      "slowFrameRender": 2487.0000003278255,
+      "r12-runtime-harness-AKp2150z.js": 503.50000001490116,
+      "authority": 3912.0999996215105,
+      "reactRender": 491.69999991357327,
+      "fileRead": 231.70000000298023,
+      "postMessage": 3297.8000000864267,
+      "ANALYZE": 2168.0999999940395,
+      "PREVIEW": 815.8999999910593,
+      "supplierCatalogPolicy-BnIzcMcF.js": 1693.9999999254942,
+      "index-68vjzV_y.js": 1099.2000000178814,
+      "FrameRequestCallback": 386.2999999523163,
+      "actorRuntimeController-BNkkrcfs.js": 25374.800000026822,
+      "storageManager-CQU8h7Gs.js": 61,
+      "BATCH": 8374.40000000596,
+      "addDispatch": 16510.799999639392,
+      "addTransaction": 57545.49999991059,
+      "PerformanceObserverCallback": 235.90000000596046,
+      "Worker.onmessage": 35.00000001490116,
+      "incidentDiagnostics-tJ9wLPvC.js": 9.299999997019768,
+      "indexReadWall": 41258.899999663234,
+      "indexResultAccess": 4743.799999862909,
+      "HASH_EVIDENCE_BATCH": 19385.99999985099,
+      "workerSerialization": 977.0000000447035,
+      "workerHash": 251.7999999821186,
+      "dexieWaitWall": 459.8000000268221,
+      "IDBRequest.onsuccess": 2604.2999999970198,
+      "SupplierCatalogPage-DD3kZ-m1.js": 30.799999997019768
+    },
+    "counters": {
+      "insertTransactions": 100,
+      "waitForReads": 45
+    },
+    "callbacks": [
+      {
+        "phase": "hot-query",
+        "at": 131392.19999998808,
+        "ms": 266.40000000596046,
+        "invoker": "IDBTransaction.oncomplete",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 12668,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 992,
+          "column": 13,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 100517.69999998808,
+        "ms": 226.5,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 60688.5,
+        "ms": 224.69999998807907,
+        "invoker": "Worker.onmessage",
+        "source": "supplierCatalogPolicy-BnIzcMcF.js",
+        "fn": "R",
+        "position": 4122,
+        "location": {
+          "source": "src/services/suppliers/supplierImportWorkerClient.js",
+          "line": 84,
+          "column": 20,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 41862.69999998808,
+        "ms": 198.20000000298023,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 88685.19999998808,
+        "ms": 197.20000000298023,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "analysis",
+        "at": 15583.29999999702,
+        "ms": 188,
+        "invoker": "MessagePort.onmessage",
+        "source": "index-68vjzV_y.js",
+        "fn": "H",
+        "position": 2054,
+        "location": {
+          "source": "node_modules/scheduler/cjs/scheduler.production.js",
+          "line": 121,
+          "column": 9,
+          "name": "performWorkUntilDeadline"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 76121.59999999404,
+        "ms": 182.29999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 85716.09999999404,
+        "ms": 176.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 33676.5,
+        "ms": 170.8999999910593,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 53664.59999999404,
+        "ms": 165.70000000298023,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 49865,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3626,
+          "column": 38,
+          "name": null
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 119734.29999999702,
+        "ms": 153.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 72965.79999999702,
+        "ms": 139.5,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 69598.89999999106,
+        "ms": 136.90000000596046,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 39791.59999999404,
+        "ms": 134.70000000298023,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 71956.69999998808,
+        "ms": 134,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 36366.39999999106,
+        "ms": 130.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 49865,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3626,
+          "column": 38,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 77597.09999999404,
+        "ms": 124.20000000298023,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "hot-query",
+        "at": 135594,
+        "ms": 123.8999999910593,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 45240,
+        "ms": 123.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 109901.59999999404,
+        "ms": 123.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "",
+        "fn": "",
+        "position": -1,
+        "location": null
+      },
+      {
+        "phase": "staging-review",
+        "at": 31639.89999999106,
+        "ms": 121.29999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 45003.39999999106,
+        "ms": 120,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 49865,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3626,
+          "column": 38,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 36505,
+        "ms": 114.19999998807907,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "analysis",
+        "at": 12985.29999999702,
+        "ms": 112.29999999701977,
+        "invoker": "DIV#supplier-qa-root.onchange",
+        "source": "r12-runtime-harness-AKp2150z.js",
+        "fn": "oS",
+        "position": 186904,
+        "location": {
+          "source": "node_modules/react-dom/cjs/react-dom-profiling.profiling.js",
+          "line": 17117,
+          "column": 9,
+          "name": "dispatchDiscreteEvent"
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 117711.5,
+        "ms": 111.59999999403954,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 21784.89999999106,
+        "ms": 106.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 53078,
+        "ms": 104.69999998807907,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 35426.39999999106,
+        "ms": 104.6000000089407,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 121860.19999998808,
+        "ms": 101.30000001192093,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 36824.89999999106,
+        "ms": 100.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 39963.29999999702,
+        "ms": 99.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 94116.79999999702,
+        "ms": 99.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "",
+        "fn": "",
+        "position": -1,
+        "location": null
+      },
+      {
+        "phase": "staging-review",
+        "at": 40414.29999999702,
+        "ms": 99.3999999910593,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 66463.39999999106,
+        "ms": 99,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 63346.39999999106,
+        "ms": 96.40000000596046,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 93824.89999999106,
+        "ms": 92.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "",
+        "fn": "",
+        "position": -1,
+        "location": null
+      },
+      {
+        "phase": "publication",
+        "at": 110962.5,
+        "ms": 92.69999998807907,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "",
+        "fn": "",
+        "position": -1,
+        "location": null
+      },
+      {
+        "phase": "staging-review",
+        "at": 19882.59999999404,
+        "ms": 88,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 127319.39999999106,
+        "ms": 87.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 48857.59999999404,
+        "ms": 87.40000000596046,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 63596.39999999106,
+        "ms": 87.40000000596046,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 94616.19999998808,
+        "ms": 87.30000001192093,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 29538.89999999106,
+        "ms": 86.40000000596046,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 48396.09999999404,
+        "ms": 83.90000000596046,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 49865,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3626,
+          "column": 38,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 85462.69999998808,
+        "ms": 83.90000000596046,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 53936.89999999106,
+        "ms": 83.6000000089407,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 76670.59999999404,
+        "ms": 83,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 91427.19999998808,
+        "ms": 82.6000000089407,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "hot-query",
+        "at": 129950.69999998808,
+        "ms": 82.5,
+        "invoker": "MessagePort.onmessage",
+        "source": "index-68vjzV_y.js",
+        "fn": "H",
+        "position": 2054,
+        "location": {
+          "source": "node_modules/scheduler/cjs/scheduler.production.js",
+          "line": 121,
+          "column": 9,
+          "name": "performWorkUntilDeadline"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 62710.79999999702,
+        "ms": 79.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 118092.89999999106,
+        "ms": 77.5,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 18355.69999998808,
+        "ms": 75.80000001192093,
+        "invoker": "DIV#supplier-qa-root.onclick",
+        "source": "r12-runtime-harness-AKp2150z.js",
+        "fn": "oS",
+        "position": 186904,
+        "location": {
+          "source": "node_modules/react-dom/cjs/react-dom-profiling.profiling.js",
+          "line": 17117,
+          "column": 9,
+          "name": "dispatchDiscreteEvent"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 61592.69999998808,
+        "ms": 74.70000000298023,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "hot-query",
+        "at": 133511,
+        "ms": 74.19999998807907,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "",
+        "fn": "",
+        "position": -1,
+        "location": null
+      },
+      {
+        "phase": "analysis",
+        "at": 16553.39999999106,
+        "ms": 73.6000000089407,
+        "invoker": "MessagePort.onmessage",
+        "source": "index-68vjzV_y.js",
+        "fn": "H",
+        "position": 2054,
+        "location": {
+          "source": "node_modules/scheduler/cjs/scheduler.production.js",
+          "line": 121,
+          "column": 9,
+          "name": "performWorkUntilDeadline"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 84715.69999998808,
+        "ms": 73.1000000089407,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 32178.89999999106,
+        "ms": 71.1000000089407,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 106656.5,
+        "ms": 69.69999998807907,
+        "invoker": "IDBTransaction.oncomplete",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 12668,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 992,
+          "column": 13,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 83590.29999999702,
+        "ms": 69.29999999701977,
+        "invoker": "MessagePort.onmessage",
+        "source": "index-68vjzV_y.js",
+        "fn": "H",
+        "position": 2054,
+        "location": {
+          "source": "node_modules/scheduler/cjs/scheduler.production.js",
+          "line": 121,
+          "column": 9,
+          "name": "performWorkUntilDeadline"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 55633.19999998808,
+        "ms": 67.20000000298023,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 49865,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3626,
+          "column": 38,
+          "name": null
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 111056.69999998808,
+        "ms": 65.90000000596046,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 129248,
+        "ms": 63.79999999701977,
+        "invoker": "DIV#supplier-qa-root.onmouseover",
+        "source": "r12-runtime-harness-AKp2150z.js",
+        "fn": "gS",
+        "position": 186997,
+        "location": {
+          "source": "node_modules/react-dom/cjs/react-dom-profiling.profiling.js",
+          "line": 17134,
+          "column": 9,
+          "name": "dispatchContinuousEvent"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 80375.29999999702,
+        "ms": 61.20000000298023,
+        "invoker": "IDBTransaction.oncomplete",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 12668,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 992,
+          "column": 13,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 18621.79999999702,
+        "ms": 61,
+        "invoker": "StorageManager.estimate.then",
+        "source": "storageManager-CQU8h7Gs.js",
+        "fn": "",
+        "position": 3296,
+        "location": {
+          "source": "src/services/storageManager.js",
+          "line": 183,
+          "column": 45,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 24262.29999999702,
+        "ms": 60.5,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 124383.79999999702,
+        "ms": 60.5,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "hot-query",
+        "at": 137938.29999999702,
+        "ms": 58.70000000298023,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "",
+        "fn": "",
+        "position": -1,
+        "location": null
+      },
+      {
+        "phase": "staging-review",
+        "at": 59053.79999999702,
+        "ms": 58.599999994039536,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 121230.09999999404,
+        "ms": 57.29999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 22011.39999999106,
+        "ms": 57.20000000298023,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 26658.79999999702,
+        "ms": 57.099999994039536,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "tr",
+        "position": 49172,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3416,
+          "column": 22,
+          "name": "done"
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 104646.29999999702,
+        "ms": 55.29999999701977,
+        "invoker": "PerformanceObserverCallback",
+        "source": "",
+        "fn": "",
+        "position": -1,
+        "location": null
+      },
+      {
+        "phase": "publication",
+        "at": 119998.79999999702,
+        "ms": 52.5,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "hot-query",
+        "at": 144294.79999999702,
+        "ms": 52.3999999910593,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "supplierCatalogPolicy-BnIzcMcF.js",
+        "fn": "",
+        "position": 46147,
+        "location": {
+          "line": null,
+          "column": null,
+          "name": null
+        }
+      },
+      {
+        "phase": "staging-review",
+        "at": 51197.39999999106,
+        "ms": 52,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 49865,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3626,
+          "column": 38,
+          "name": null
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 120096.79999999702,
+        "ms": 51.79999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "i",
+        "position": 46318,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3107,
+          "column": 24,
+          "name": "spin"
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 118736.89999999106,
+        "ms": 51.29999999701977,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "",
+        "position": 50287,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3552,
+          "column": 42,
+          "name": null
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 107475.5,
+        "ms": 51,
+        "invoker": "DIV#supplier-qa-root.onclick",
+        "source": "r12-runtime-harness-AKp2150z.js",
+        "fn": "oS",
+        "position": 186904,
+        "location": {
+          "source": "node_modules/react-dom/cjs/react-dom-profiling.profiling.js",
+          "line": 17117,
+          "column": 9,
+          "name": "dispatchDiscreteEvent"
+        }
+      },
+      {
+        "phase": "publication",
+        "at": 122125.79999999702,
+        "ms": 50,
+        "invoker": "IDBRequest.onsuccess",
+        "source": "actorRuntimeController-BNkkrcfs.js",
+        "fn": "i",
+        "position": 46318,
+        "location": {
+          "source": "node_modules/dexie/dist/dexie.js",
+          "line": 3107,
+          "column": 24,
+          "name": "spin"
+        }
+      }
+    ]
+  }
+]

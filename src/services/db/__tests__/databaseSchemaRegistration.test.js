@@ -5,7 +5,9 @@ import {
   LOCAL_TENANT_BINDING_DEXIE_VERSION,
   FINANCIAL_INTENT_DEXIE_VERSION,
   PHARMACY_CATALOG_DEXIE_VERSION,
-  PHARMACY_LABORATORY_DEXIE_VERSION,
+  SUPPLIER_IMPORT_LEASE_DEXIE_VERSION,
+  SUPPLIER_SEARCH_DEXIE_VERSION,
+  SUPPLIER_CATALOG_DEXIE_VERSION,
   POS_SYNC_DEXIE_VERSION,
   PRIMARY_KEY_RECOVERY_DEXIE_VERSION,
   RECOVERY_STORES,
@@ -22,7 +24,12 @@ const stores = {
   SALES: 'sales',
   DELETED_SALES: 'deleted_sales',
   FINANCIAL_INTENTS: 'financial_intents',
-  ACTIVE_INGREDIENTS: 'active_ingredients'
+  ACTIVE_INGREDIENTS: 'active_ingredients',
+  LABORATORIES: 'laboratories',
+  SUPPLIERS: 'suppliers',
+  SUPPLIER_PRICE_LISTS: 'supplier_price_lists',
+  SUPPLIER_PRICE_OFFERS: 'supplier_price_offers',
+  SUPPLIER_IMPORT_JOBS: 'supplier_import_jobs'
 };
 
 const baseSchema = {
@@ -41,6 +48,25 @@ afterEach(async () => {
 });
 
 describe('canonical Dexie registration', () => {
+  it('indexes existing v37 offers without rewriting their evidence', async () => {
+    const name = 'supplier-v37-' + crypto.randomUUID();
+    names.push(name);
+    const legacy = new Dexie(name);
+    legacy.version(SUPPLIER_IMPORT_LEASE_DEXIE_VERSION).stores({
+      supplier_price_offers: 'id, listId, barcode, normalizedName, quality, rowNumber, [listId+rowNumber], [listId+barcode], [listId+quality]'
+    });
+    const row = { id: 'a:1', listId: 'a', normalizedName: 'cafe', barcode: '0001', finalPrice: { amount: '10.10' } };
+    await legacy.table('supplier_price_offers').add(row);
+    legacy.close();
+    const upgraded = createCanonicalLanzoDatabase(name);
+    await upgraded.open();
+    try {
+      expect(upgraded.verno).toBe(SUPPLIER_SEARCH_DEXIE_VERSION);
+      expect(await upgraded.table('supplier_price_offers').where('[listId+normalizedName]')
+        .equals(['a', 'cafe']).toArray()).toEqual([row]);
+    } finally { upgraded.close(); }
+  });
+
   it('reuses the production declarations for an explicitly named canonical database', async () => {
     const productionStyleName = `lanzo-production-style-${crypto.randomUUID()}`;
     const destinationName = `lanzo-destination-style-${crypto.randomUUID()}`;
@@ -95,6 +121,8 @@ describe('canonical Dexie registration', () => {
     expect(firstDescription.versions).toContain(LOCAL_TENANT_BINDING_DEXIE_VERSION);
     expect(firstDescription.versions).toContain(FINANCIAL_INTENT_DEXIE_VERSION);
     expect(firstDescription.versions).toContain(PHARMACY_CATALOG_DEXIE_VERSION);
+    expect(firstDescription.versions).toContain(SUPPLIER_CATALOG_DEXIE_VERSION);
+    expect(firstDescription.versions).toContain(SUPPLIER_IMPORT_LEASE_DEXIE_VERSION);
     expect(firstDescription.tables).toEqual(expect.arrayContaining([
       'sales',
       'deleted_sales',
@@ -106,7 +134,12 @@ describe('canonical Dexie registration', () => {
       RECOVERY_STORES.META,
       'local_tenant_binding',
       'financial_intents',
-      'active_ingredients'
+      'active_ingredients',
+      'laboratories',
+      'suppliers',
+      'supplier_price_lists',
+      'supplier_price_offers',
+      'supplier_import_jobs'
     ]));
     expect(first.table('sales').schema.primKey.keyPath).toBe('id');
     expect(second.table('sales').schema.primKey.keyPath).toBe('id');
@@ -194,7 +227,17 @@ describe('canonical Dexie registration', () => {
     const upgraded = createCanonicalLanzoDatabase(name);
     await upgraded.open();
 
-    expect(upgraded.verno).toBe(PHARMACY_LABORATORY_DEXIE_VERSION);
+    expect(upgraded.verno).toBe(SUPPLIER_SEARCH_DEXIE_VERSION);
+    expect(upgraded.table('suppliers').schema.idxByName.nameKey).toBeTruthy();
+    expect(upgraded.table('supplier_price_offers').schema.idxByName.barcode).toBeTruthy();
+    expect(upgraded.table('supplier_price_offers').schema.idxByName.normalizedName).toBeTruthy();
+    expect(upgraded.table('supplier_price_lists').schema.idxByName['[supplierId+importedAt]']).toBeTruthy();
+    expect(upgraded.table('supplier_import_jobs').schema.idxByName[
+      '[tenantOpaqueId+tenantDatabaseName+status+leaseExpiresAt]'
+    ]).toBeTruthy();
+    expect(upgraded.table('supplier_import_jobs').schema.idxByName[
+      '[tenantOpaqueId+tenantDatabaseName+updatedAt]'
+    ]).toBeTruthy();
     expect(upgraded.table('laboratories').schema.idxByName['[businessKey+nameKey]'].unique).toBe(true);
     expect(upgraded.table('active_ingredients').schema.idxByName['[businessKey+nameKey]'].unique).toBe(true);
     await upgraded.table('active_ingredients').put({ id: 'ai-a', businessKey: 'business-a', nameKey: 'paracetamol' });

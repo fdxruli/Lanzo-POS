@@ -1,0 +1,92 @@
+[
+  {
+    "phase": "staging",
+    "stopMs": 762.7999999970198,
+    "jobs": [
+      {
+        "job": "cancelled",
+        "list": null,
+        "rows": 0,
+        "id": "slist-2c9a6fb4-2a53-45a0-a410-56efbc697cc8"
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1,
+        "id": "slist-129dfdc1-71ea-4bda-a7e8-1dc012ac51ed"
+      }
+    ],
+    "prior": {
+      "barcodeMs": 58.8999999910593,
+      "nameMs": 36.29999999701977,
+      "exactCount": 1,
+      "nameCount": 1
+    },
+    "partial": {
+      "barcodeMs": 30.099999994039536,
+      "nameMs": 40.3999999910593,
+      "exactCount": 0,
+      "nameCount": 0
+    }
+  },
+  {
+    "phase": "review",
+    "stopMs": 1606.2999999970198,
+    "jobs": [
+      {
+        "job": "cancelled",
+        "list": null,
+        "rows": 0,
+        "id": "slist-ac53129e-773e-4372-b892-4359472cc4cb"
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1,
+        "id": "slist-2541a991-21fb-4340-9b51-2ea3a6179943"
+      }
+    ],
+    "prior": {
+      "barcodeMs": 51.79999999701977,
+      "nameMs": 37.79999999701977,
+      "exactCount": 1,
+      "nameCount": 1
+    },
+    "partial": {
+      "barcodeMs": 56.5,
+      "nameMs": 57.5,
+      "exactCount": 0,
+      "nameCount": 0
+    }
+  },
+  {
+    "phase": "publication",
+    "stopMs": 202.5,
+    "jobs": [
+      {
+        "job": "ready",
+        "list": "staging",
+        "rows": 1967,
+        "id": "slist-4dbf6e58-4021-4558-a843-ad6e2dc469e9"
+      },
+      {
+        "job": "completed",
+        "list": "published",
+        "rows": 1,
+        "id": "slist-ab38f9f3-b9c9-47aa-a8ae-cc22156265f5"
+      }
+    ],
+    "prior": {
+      "barcodeMs": 43.8999999910593,
+      "nameMs": 24.30000001192093,
+      "exactCount": 1,
+      "nameCount": 1
+    },
+    "partial": {
+      "barcodeMs": 31.700000002980232,
+      "nameMs": 38.400000005960464,
+      "exactCount": 0,
+      "nameCount": 0
+    }
+  }
+]

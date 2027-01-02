@@ -12,6 +12,7 @@ export const ADMIN_ROUTE_PATHS = Object.freeze({
   layawaysAlias: 'apartados',
   aiAgents: 'agentes-ia',
   onlinePortal: 'portal-online',
+  supplierCatalog: 'proveedores',
   settings: 'configuracion',
   about: 'acerca-de',
 });
