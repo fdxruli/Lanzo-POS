@@ -3,10 +3,29 @@ import { BOT_RUBROS } from '../config/botContextByRubro';
 import { INTENT_PATTERNS } from './IntentPatterns';
 import { normalizeText, extractTimeframe } from './nlpEngine';
 
+const resolveCashIntent = (normalized = '') => {
+  const isCashQuery = /\b(?:caja|cajas|corte|cortes|turno|turnos|movimiento|movimientos|entrada|entradas|salida|salidas|retiro|retiros|ingreso|ingresos)\b/.test(normalized);
+  if (!isCashQuery) return null;
+
+  const deniesWrite = /\b(?:no|sin)\b[^.?!]{0,32}\b(?:registr\w*|anot\w*|captur\w*|ingres\w*|retir\w*|hac\w*|realiz\w*|confirm\w*)\b/.test(normalized);
+  const asksToRead = /\b(?:consult\w*|revis\w*|ver|veo|ves|mostr\w*|busc\w*|localiz\w*|encontr\w*|audit\w*|historial|anteriores|anterior|previos|previo|pasados|pasado|registrad\w*|realizad\w*)\b/.test(normalized);
+  if (deniesWrite || asksToRead) return 'cash_history';
+
+  const asksToClose = /\b(?:corte|cortes|cierre|cerrar|cierra|cerrar|turno|turnos)\b/.test(normalized)
+    && /\b(?:hacer|realizar|registrar|confirmar|cerrar|cierra|solicito|necesito|quiero)\b/.test(normalized);
+  if (asksToClose) return 'cash_close';
+
+  const asksForMovement = /\b(?:registrar|registre|anotar|anote|capturar|capture|ingresar|ingrese|retirar|retire|retiro|ingreso|gasto|hacer|realizar|confirmar|necesito|quiero)\b/.test(normalized);
+  if (asksForMovement) return 'cash_movements';
+  return null;
+};
+
 export const detectIntent = (text) => {
   const normalized = normalizeText(text);
   const exact = BOT_GUIDES.find(guide => normalizeText(guide.question) === normalized);
   if (exact) return exact.id;
+  const cashIntent = resolveCashIntent(normalized);
+  if (cashIntent) return cashIntent;
   if (!/^(?:como|donde|pasos|ayuda para)/.test(normalized)) {
     for (const [intent, patterns] of Object.entries(INTENT_PATTERNS)) {
       if (patterns.some(pattern => pattern.test(normalized))) return intent;
