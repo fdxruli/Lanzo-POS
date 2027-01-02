@@ -9,13 +9,13 @@
   },
   "delta": {
     "entries": 0,
-    "totalBytes": 8396,
+    "totalBytes": 15828,
     "scriptEntries": 0,
-    "scriptBytes": 8396
+    "scriptBytes": 15828
   },
   "margins": {
-    "candidateTotalBytes": 8004,
-    "candidateLargestScriptBytes": 240843
+    "candidateTotalBytes": 572,
+    "candidateLargestScriptBytes": 233412
   },
   "logicalChanges": [],
   "base": {
@@ -208,28 +208,28 @@
   },
   "candidate": {
     "entries": 44,
-    "totalBytes": 6716996,
+    "totalBytes": 6724428,
     "scripts": 35,
-    "scriptBytes": 5761698,
+    "scriptBytes": 5769130,
     "largestScript": {
-      "url": "assets/App-DNvUYjQb.js",
-      "bytes": 2904885
+      "url": "assets/App-Cr7NPnMe.js",
+      "bytes": 2912316
     },
     "files": [
       {
-        "url": "assets/App-CtmAiW9B.css",
-        "bytes": 871191
+        "url": "assets/App-Cr7NPnMe.js",
+        "bytes": 2912316
       },
       {
-        "url": "assets/App-DNvUYjQb.js",
-        "bytes": 2904885
+        "url": "assets/App-CtmAiW9B.css",
+        "bytes": 871191
       },
       {
         "url": "assets/AssistantBot-BfzX5-vg.css",
         "bytes": 7932
       },
       {
-        "url": "assets/AssistantBot-Ci9JOoe1.js",
+        "url": "assets/AssistantBot-CYS8_-np.js",
         "bytes": 17326
       },
       {
@@ -241,7 +241,7 @@
         "bytes": 57400
       },
       {
-        "url": "assets/botReadService-Cg1RsJQ_.js",
+        "url": "assets/botReadService-DsGSZSOR.js",
         "bytes": 9222
       },
       {
@@ -249,31 +249,31 @@
         "bytes": 10274
       },
       {
-        "url": "assets/CashCloseReceiptDialog-BbDnzCy_.js",
+        "url": "assets/CashCloseReceiptDialog-DCBmWdqI.js",
         "bytes": 15604
       },
       {
-        "url": "assets/customerCreditSyncHandler-C1NbebDL.js",
+        "url": "assets/customerCreditSyncHandler-IrIC2Th4.js",
         "bytes": 71598
       },
       {
-        "url": "assets/customerSyncHandler-sKue29vi.js",
+        "url": "assets/customerSyncHandler-Cc8VBDCm.js",
         "bytes": 12996
       },
       {
-        "url": "assets/databaseRuntime-Mn6C9M70.js",
+        "url": "assets/databaseRuntime-C6PZVAxG.js",
         "bytes": 6196
       },
       {
-        "url": "assets/devConsoleCapture-BTRbVTds.js",
+        "url": "assets/devConsoleCapture-BaRrxZW7.js",
         "bytes": 3063
       },
       {
-        "url": "assets/devConsolePreferences-BpptZqH_.js",
+        "url": "assets/devConsolePreferences-CXXcRz14.js",
         "bytes": 1960
       },
       {
-        "url": "assets/ErrorBoundary-1o-YmYh5.js",
+        "url": "assets/ErrorBoundary-C3yMrkkw.js",
         "bytes": 24902
       },
       {
@@ -285,23 +285,23 @@
         "bytes": 15761
       },
       {
-        "url": "assets/financialIntentRecoveryCoordinator-BI885ewA.js",
+        "url": "assets/financialIntentRecoveryCoordinator-CGPAYyVP.js",
         "bytes": 4561
       },
       {
-        "url": "assets/GlobalToaster-CIxc2J1Y.js",
+        "url": "assets/GlobalToaster-CxbaOk_4.js",
         "bytes": 6939
       },
       {
-        "url": "assets/incidentEventCenter-BK85QYr2.js",
+        "url": "assets/incidentEventCenter-NWbIhv0f.js",
         "bytes": 7273
       },
       {
-        "url": "assets/index-BtajcS6Q.js",
+        "url": "assets/index-CtJnx7t1.js",
         "bytes": 417327
       },
       {
-        "url": "assets/index-BX__mIeS.js",
+        "url": "assets/index-DBOVUpwe.js",
         "bytes": 13441
       },
       {
@@ -313,27 +313,27 @@
         "bytes": 665
       },
       {
-        "url": "assets/pharmacyComposition-ICEWab-L.js",
+        "url": "assets/pharmacyComposition-DVHnkp1K.js",
         "bytes": 35005
       },
       {
-        "url": "assets/PosApplicationBootstrap-DAYuNVUk.js",
+        "url": "assets/PosApplicationBootstrap-BNGVd1KI.js",
         "bytes": 136666
       },
       {
-        "url": "assets/posSyncBootstrapAutoCoordinator-KPU8Vw02.js",
+        "url": "assets/posSyncBootstrapAutoCoordinator-BVn0xS1T.js",
         "bytes": 21264
       },
       {
-        "url": "assets/productStoreRecoveryGuard-r9wKMXPp.js",
+        "url": "assets/productStoreRecoveryGuard-orsI1Cty.js",
         "bytes": 1128
       },
       {
-        "url": "assets/settingsAccessPolicy-h0-4wWZy.js",
+        "url": "assets/settingsAccessPolicy-CLVvSXgI.js",
         "bytes": 3387
       },
       {
-        "url": "assets/storageManager-CJ9iJuK3.js",
+        "url": "assets/storageManager-D5OLj07Z.js",
         "bytes": 6084
       },
       {
@@ -341,19 +341,19 @@
         "bytes": 649
       },
       {
-        "url": "assets/useAppStore-BQHougLp.js",
-        "bytes": 1043975
+        "url": "assets/useAppStore-vMDIAb4_.js",
+        "bytes": 1043976
       },
       {
-        "url": "assets/useInventoryCatalogStore-CLtgkBNF.js",
+        "url": "assets/useInventoryCatalogStore-uYsq0aLR.js",
         "bytes": 8947
       },
       {
-        "url": "assets/useMessageStore-DdVbNI4-.js",
+        "url": "assets/useMessageStore-uxf7EcyX.js",
         "bytes": 774
       },
       {
-        "url": "assets/usePosCatalogStore-VnNSSkrT.js",
+        "url": "assets/usePosCatalogStore-Dta3tIS5.js",
         "bytes": 141199
       },
       {
@@ -394,5 +394,6 @@
       }
     ]
   },
-  "candidateSourceBase": "5f30ffcf43fbb8f6967d705c822e940c8dd5fa39 + Cloud credit follow-up in this commit (measured pre-commit)"
+  "candidateSourceBase": "6ac91b34be4a7440fed5e01639645fc0654a6aab",
+  "testedHead": "6ac91b34be4a7440fed5e01639645fc0654a6aab"
 }
