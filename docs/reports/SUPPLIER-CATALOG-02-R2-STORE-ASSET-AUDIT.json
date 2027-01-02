@@ -1,0 +1,19 @@
+{
+  "title": "SUPPLIER-CATALOG-02 R2 clean Store output audit",
+  "sourceWorktreeBase": "109052f9da12e4f06eb2c61848d4e31840982fd7",
+  "buildProfile": {
+    "viteSupabaseUrl": "https://qa.invalid",
+    "viteSupabasePublishableKey": "synthetic-qa"
+  },
+  "builds": [
+    {
+      "root": "dist-store",
+      "fileCount": 11,
+      "totalBytes": 1056773,
+      "supplierFiles": [],
+      "supplierReferences": [],
+      "passed": true
+    }
+  ],
+  "passed": true
+}

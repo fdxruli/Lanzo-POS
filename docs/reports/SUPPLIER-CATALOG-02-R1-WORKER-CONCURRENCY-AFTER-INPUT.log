@@ -1,0 +1,12 @@
+Run: node scripts/qa/supplier-catalog/pr2-r1-worker-concurrency.mjs
+HEAD: c60b7a75fb8ba44a29da6285978a69ad2f260b46
+Fixtures: 3 suppliers × n published offers; real fourth supplier CSV import with concurrent UI queries during analysis, staging, and publication.
+CPU: 4x and 6x; 5 UI samples per phase; no external requests or page errors.
+
+columns: scenario exact-search-p95 comparison-process-p95 description-continuation-p95 analysis-ui-p95 staging-ui-p95 publication-ui-p95 max-long-task max-frame-gap heap-before-bytes heap-after-bytes idb-transactions idb-requests
+cpu4-1967	41.3	10.5	45.7	234.30000000074506	206.70000000298023	512.6000000014901	206	233.3	54990503	60398317	54	2744
+cpu6-1967	74.3	10	97.2	279.5	314.80000000074506	519.5999999977648	315	316.7	72660997	104648138	55	2868
+cpu4-10000	71.7	5.8	131.2	423.5999999977648	266.5999999977648	323.5	188	183.4	73805136	120497261	135	11515
+cpu6-10000	40.8	5.9	82.5	539.8999999985099	386.19999999925494	596.5	189	200	53688937	88635860	134	11568
+cpu4-20000	95.6	39.7	161.7	317.19999999925494	620.8000000007451	604.5	188	200	79266054	68345685	235	22455
+cpu6-20000	84.9	4.8	45.6	569	447.6000000014901	701.8999999985099	277	316.7	84600508	66841055	234	22450

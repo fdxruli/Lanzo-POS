@@ -5,7 +5,7 @@ import { readSupplierCatalogAccess, captureSupplierCatalogHandle } from '../serv
 import { createSupplierImportWorkerClient, getSupplierImportWorkerUrl, prepareSupplierImportWorker } from '../services/suppliers/supplierImportWorkerClient';
 import {
   archiveSupplierList, cancelSupplierImport, cleanupStagedSupplierImport, createSupplier, getSupplierById,
-  finishSupplierImportStaging, getSupplierImportJobs, getSupplierListPage, getSupplierOfferPage,
+  finishSupplierImportStaging, getSupplierImportJobs, getSupplierListPage, getSupplierOfferPage, getSupplierHistoricalOfferPage, getSupplierPublishedListSummary,
   getSupplierPublicationReview, getSupplierReadyImport, getStagedSupplierOfferPage, correctStagedSupplierBarcode,
   listSuppliers, publishSupplierList, recoverStaleSupplierImports, renewSupplierImportLease, setSupplierStatus,
   stageSupplierImportBatch, startSupplierImport, subscribeSupplierCatalogChanges
@@ -18,6 +18,7 @@ import { SUPPLIER_MAPPING_FIELDS as MAPPING_FIELDS, suggestSupplierMapping as su
 import { addBusinessCalendarDays, getBusinessDateKey, isValidTimeZone } from '../utils/businessTime';
 import { protectedSurface } from '../pwa/bootSurface';
 import { collectSupplierModuleAssets, inspectSupplierOfflineResources } from '../pwa/supplierOfflineResources';
+import SupplierOfferExplorer from '../components/suppliers/SupplierOfferExplorer';
 import './SupplierCatalogPage.css';
 
 export const SUPPLIER_CATALOG_MODULE_URL = import.meta.url;
@@ -119,7 +120,9 @@ function SupplierListHistory({ lists, timeZone, today, onOpen, onArchive, suppli
             <td>{list.validFrom || list.validTo ? `${list.validFrom || '—'} a ${list.validTo || '—'}` : 'No confirmada'}</td>
             <td>{new Date(list.importedAt).toLocaleString('es-MX')}</td>
             <td className="supplier-catalog-row-actions">
-              {list.status === 'published' && supplierActive && <button type="button" className="btn btn-secondary" onClick={() => onOpen(list)}>Consultar</button>}
+              {['published', 'archived'].includes(list.status) && <button type="button" className="btn btn-secondary" onClick={() => onOpen(list)}>
+                {list.status === 'archived' || !supplierActive ? 'Consultar historial' : 'Consultar'}
+              </button>}
               {list.status === 'published' && <button type="button" className="btn btn-ghost" onClick={() => onArchive(list)}>Archivar</button>}
             </td>
           </tr>;
@@ -172,6 +175,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   }, [businessTimeZone]);
 
   const [suppliers, setSuppliers] = useState([]);
+  const [supplierDataAccessKey, setSupplierDataAccessKey] = useState('');
+  const [publishedListsSummary, setPublishedListsSummary] = useState([]);
   const [activeSupplierPage, setActiveSupplierPage] = useState(0);
   const [activeSupplierHasMore, setActiveSupplierHasMore] = useState(false);
   const [supplierPageLoading, setSupplierPageLoading] = useState(false);
@@ -314,26 +319,31 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
   const refresh = useCallback(async (supplierId = '', { skipReadyJobId = null } = {}) => {
     if (!access.allowed) return;
     const token = ++readGeneration.current;
+    const authorizedKeyAtStart = selectedAccessKeyRef.current;
     const selectedIdAtStart = selectedSupplierIdRef.current;
     const selectionAtStart = selectionGeneration.current;
     const pageAtStart = activeSupplierPageRef.current;
     const isCurrent = () => token === readGeneration.current
       && selectionAtStart === selectionGeneration.current
       && selectedIdAtStart === selectedSupplierIdRef.current
-      && pageAtStart === activeSupplierPageRef.current;
+      && pageAtStart === activeSupplierPageRef.current
+      && authorizedKeyAtStart === selectedAccessKeyRef.current;
     setLoading(true);
     try {
       const handle = captureSupplierCatalogHandle();
       await recoverStaleSupplierImports(handle);
       handle.assertCurrent();
       if (!isCurrent()) return;
-      const [supplierPageRows, nextJobs, selectedRecord] = await Promise.all([
+      const [supplierPageRows, nextJobs, selectedRecord, publishedSummary] = await Promise.all([
         listSuppliers(handle, { status: 'active', offset: pageAtStart * 30, limit: 31 }),
         getSupplierImportJobs(handle),
-        supplierId ? getSupplierById(handle, supplierId) : Promise.resolve(null)
+        supplierId ? getSupplierById(handle, supplierId) : Promise.resolve(null),
+        getSupplierPublishedListSummary(handle)
       ]);
       handle.assertCurrent();
       if (!isCurrent()) return;
+      setPublishedListsSummary(publishedSummary);
+      setSupplierDataAccessKey(authorizedKeyAtStart);
       if (!supplierPageRows.length && pageAtStart > 0) {
         setSuppliers([]);
         setActiveSupplierHasMore(false);
@@ -425,6 +435,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     let active = true;
     setSupplierPageLoading(true);
     setSuppliers([]);
+    setPublishedListsSummary([]);
     setHistorySuppliers([]);
     setActiveSupplierHasMore(false);
     setHistorySupplierHasMore(false);
@@ -446,6 +457,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
           return;
         }
         setSuppliers(activeRows.slice(0, 30));
+        setSupplierDataAccessKey(accessKey);
         setActiveSupplierHasMore(activeRows.length > 30);
         setHistorySuppliers(historyRows.slice(0, 30));
         setHistorySupplierHasMore(historyRows.length > 30);
@@ -484,6 +496,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     workerRef.current?.cancel();
     workerRef.current = null;
     setSuppliers([]);
+    setSupplierDataAccessKey('');
+    setPublishedListsSummary([]);
     setHistorySuppliers([]);
     setJobs([]);
     setLists([]);
@@ -889,10 +903,10 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     } catch (caught) { setError(mapError(caught)); }
   });
 
-  const runOfferPageQuery = useCallback(async (listId, supplierId, page, { keepList = false } = {}) => {
+  const runOfferPageQuery = useCallback(async (listId, supplierId, page, { keepList = false, history = false } = {}) => {
     const token = ++offerRequestGeneration.current;
     const authorizedKey = selectedAccessKeyRef.current;
-    const request = { token, listId, supplierId, page, authorizedKey };
+    const request = { token, listId, supplierId, page, authorizedKey, history };
     offerRequestRef.current = request;
     if (!keepList) {
       queryListRef.current = null;
@@ -911,11 +925,12 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
       && selectedAccessKeyRef.current === authorizedKey;
     try {
       const handle = captureSupplierCatalogHandle();
-      const result = await getSupplierOfferPage(handle, listId, { supplierId, page, pageSize: 10 });
+      const readPage = history ? getSupplierHistoricalOfferPage : getSupplierOfferPage;
+      const result = await readPage(handle, listId, { supplierId, page, pageSize: 10 });
       handle.assertCurrent();
       if (!current()) return;
       if (!result.list || result.list.id !== listId || result.list.supplierId !== supplierId
-        || result.list.status !== 'published') {
+        || (result.list.status !== 'published' && !(history && result.list.status === 'archived'))) {
         closeOfferQuery();
         setOfferError('La lista dejó de estar publicada o ya no pertenece al proveedor seleccionado.');
         return;
@@ -944,14 +959,15 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
       return;
     }
     setError('');
-    void runOfferPageQuery(list.id, supplierId, 0);
+    const history = list.status === 'archived' || selectedSupplierRecordRef.current?.status === 'archived';
+    void runOfferPageQuery(list.id, supplierId, 0, { history });
   };
 
   const changeOfferPage = (page) => {
     const current = queryListRef.current;
     if (!current || page < 0 || current.supplierId !== selectedSupplierIdRef.current) return;
     if (page > offerPageRef.current && !offerHasMore) return;
-    void runOfferPageQuery(current.id, current.supplierId, page, { keepList: true });
+    void runOfferPageQuery(current.id, current.supplierId, page, { keepList: true, history: offerRequestRef.current?.history === true });
   };
 
   const revalidateOpenOfferQuery = useCallback(() => {
@@ -962,7 +978,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
       return;
     }
     closeOfferQuery();
-    void runOfferPageQuery(request.listId, request.supplierId, request.page, { keepList: true });
+    void runOfferPageQuery(request.listId, request.supplierId, request.page, { keepList: true, history: request.history });
   }, [closeOfferQuery, runOfferPageQuery]);
   revalidateOfferQueryRef.current = revalidateOpenOfferQuery;
   const visibleQueryList = queryList && queryAccessKey === accessKey
@@ -978,14 +994,15 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     try { handle = captureSupplierCatalogHandle(); } catch { return undefined; }
     return subscribeSupplierCatalogChanges(handle, (change) => {
       const supplierId = selectedSupplierIdRef.current;
-      if (!supplierId || change.supplierId !== supplierId) return;
-      const offerRequest = offerRequestRef.current;
-      const affectsOpenQuery = offerRequest?.supplierId === supplierId
-        && (change.changeType === 'supplier-status'
-          || (change.changeType === 'list-archived' && change.listId === offerRequest.listId)
-          || (change.changeType === 'list-published'
-            && (change.listId === offerRequest.listId || change.replacedListId === offerRequest.listId)));
-      if (affectsOpenQuery) revalidateOfferQueryRef.current?.();
+      if (supplierId && change.supplierId === supplierId) {
+        const offerRequest = offerRequestRef.current;
+        const affectsOpenQuery = offerRequest?.supplierId === supplierId
+          && (change.changeType === 'supplier-status'
+            || (change.changeType === 'list-archived' && change.listId === offerRequest.listId)
+            || (change.changeType === 'list-published'
+              && (change.listId === offerRequest.listId || change.replacedListId === offerRequest.listId)));
+        if (affectsOpenQuery) revalidateOfferQueryRef.current?.();
+      }
       void refresh(supplierId);
     });
   }, [access.allowed, accessKey, refresh]);
@@ -1079,6 +1096,11 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     </table>
   ), [analysis, preview]);
 
+  const openSupplierManagement = useCallback(() => {
+    const section = document.getElementById('supplier-management');
+    if (section) { section.open = true; section.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  }, []);
+
   if (!access.allowed) return <AccessBlocked message={access.message} />;
 
   return (
@@ -1094,6 +1116,13 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
 
       {(error || message) && <div className={`supplier-catalog-message ${error ? 'supplier-catalog-message--error' : ''}`} role={error ? 'alert' : 'status'}>{error || message}</div>}
 
+      <SupplierOfferExplorer access={access} accessKey={accessKey} today={today} timeZone={businessTimeZone}
+        suppliers={supplierDataAccessKey === accessKey ? suppliers : []}
+        publishedLists={supplierDataAccessKey === accessKey ? publishedListsSummary : []}
+        onManage={openSupplierManagement} />
+
+      <details id="supplier-management" className="supplier-catalog-management">
+        <summary><span><strong>Administrar proveedores e importaciones</strong><small>Importar listas, revisar versiones, archivar y recuperar cargas</small></span><span className="supplier-catalog-management-chevron" aria-hidden="true">⌄</span></summary>
       <section className="ui-card supplier-catalog-import" aria-labelledby="supplier-import-title">
         <div className="supplier-catalog-section-heading"><div><h2 id="supplier-import-title">Importar lista</h2><p>El archivo se analiza en un worker local. No se sube ni se guarda el binario original.</p></div></div>
         <div className="supplier-catalog-form-grid">
@@ -1282,7 +1311,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         <button type="button" className="btn btn-ghost" onClick={closeOfferQuery}>Cerrar consulta</button></div>}
       {visibleQueryList && <section className="ui-card supplier-catalog-offers" aria-labelledby="supplier-offers-title">
         <div className="supplier-catalog-section-heading"><div><h2 id="supplier-offers-title">{selectedSupplier?.name} · Versión {visibleQueryList.version}</h2>
-          <p>{safeFilename(visibleQueryList.filename)} · {queryValidityLabel} · {visibleQueryList.validFrom || visibleQueryList.validTo
+          <p>{selectedSupplier?.status === 'archived' || visibleQueryList.status === 'archived' ? 'Vista histórica · no participa en la comparación actual · ' : ''}
+            {safeFilename(visibleQueryList.filename)} · {queryValidityLabel} · {visibleQueryList.validFrom || visibleQueryList.validTo
             ? `${visibleQueryList.validFrom || '—'} a ${visibleQueryList.validTo || '—'}` : 'Vigencia no confirmada'} · proveedor y versión locales.</p></div>
           <button type="button" className="btn btn-ghost" onClick={closeOfferQuery}>Cerrar</button></div>
         {offerLoading && <p role="status">Cargando página {offerPage + 1}…</p>}
@@ -1293,6 +1323,8 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
         <div className="supplier-catalog-pager"><button type="button" className="btn btn-secondary" aria-label="Página anterior de ofertas" disabled={offerPage === 0} onClick={() => void changeOfferPage(offerPage - 1)}>Anterior</button>
           <span>Página {offerPage + 1}</span><button type="button" className="btn btn-secondary" aria-label="Página siguiente de ofertas" disabled={!offerHasMore} onClick={() => void changeOfferPage(offerPage + 1)}>Siguiente</button></div>
       </section>}
+
+      </details>
 
       <p className="supplier-catalog-device-notice">Las listas se almacenan únicamente en este dispositivo. No se sincronizan con otros equipos. Si eliminas los datos locales, tendrás que importar nuevamente tus archivos.</p>
     </main>

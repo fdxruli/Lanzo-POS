@@ -1,0 +1,155 @@
+{
+  "result": "RED_REPRODUCED",
+  "code": "3acfdb358dc4ef272ebaca2b216617ef9e162a2d",
+  "barrier": "R1 read-only offer evidence inspection completed, mutation applied before metadata-only commit",
+  "secondConnection": "Dexie offers-only transaction",
+  "races": [
+    {
+      "phase": "ready",
+      "mutation": "price",
+      "boundary": {
+        "mode": "r",
+        "stores": [
+          "supplier_price_lists",
+          "supplier_import_jobs",
+          "supplier_price_offers",
+          "suppliers"
+        ],
+        "insideTransaction": false
+      },
+      "writerWasBlockedBeforeCommit": false,
+      "beforeMutation": {
+        "jobStatus": "ready",
+        "listStatus": "staging",
+        "previousStatus": "published",
+        "priceAmount": "10.00"
+      },
+      "mutationApplied": true,
+      "publishAfterReady": {
+        "status": "rejected",
+        "error": "SUPPLIER_PUBLICATION_EVIDENCE_CHANGED"
+      },
+      "committed": {
+        "id": "slist-406546e4-e5db-488d-8c30-eb565ab0b961",
+        "status": "staging",
+        "jobStatus": "ready"
+      },
+      "final": {
+        "jobStatus": "ready",
+        "listStatus": "staging",
+        "previousStatus": "published",
+        "count": 2,
+        "priceAmount": "0.01"
+      }
+    },
+    {
+      "phase": "ready",
+      "mutation": "compensated-delete-insert",
+      "boundary": {
+        "mode": "r",
+        "stores": [
+          "supplier_price_lists",
+          "supplier_import_jobs",
+          "supplier_price_offers",
+          "suppliers"
+        ],
+        "insideTransaction": false
+      },
+      "writerWasBlockedBeforeCommit": false,
+      "beforeMutation": {
+        "jobStatus": "ready",
+        "listStatus": "staging",
+        "previousStatus": "published",
+        "priceAmount": "10.00"
+      },
+      "mutationApplied": true,
+      "publishAfterReady": {
+        "status": "rejected",
+        "error": "SUPPLIER_IMPORT_COUNTS_INVALID"
+      },
+      "committed": {
+        "id": "slist-20e924a0-1a21-422a-aadd-110af64aab06",
+        "status": "staging",
+        "jobStatus": "ready"
+      },
+      "final": {
+        "jobStatus": "ready",
+        "listStatus": "staging",
+        "previousStatus": "published",
+        "count": 2,
+        "priceAmount": "0.01"
+      }
+    },
+    {
+      "phase": "publish",
+      "mutation": "price",
+      "boundary": {
+        "mode": "r",
+        "stores": [
+          "supplier_price_lists",
+          "supplier_import_jobs",
+          "supplier_price_offers",
+          "suppliers"
+        ],
+        "insideTransaction": false
+      },
+      "writerWasBlockedBeforeCommit": false,
+      "beforeMutation": {
+        "jobStatus": "completed",
+        "listStatus": "published",
+        "previousStatus": "archived",
+        "priceAmount": "9.00"
+      },
+      "mutationApplied": true,
+      "publishAfterReady": null,
+      "committed": {
+        "id": "slist-74f95812-f4c4-4073-957f-ebdec4b7961e",
+        "status": "published",
+        "jobStatus": null
+      },
+      "final": {
+        "jobStatus": "completed",
+        "listStatus": "published",
+        "previousStatus": "archived",
+        "count": 2,
+        "priceAmount": "0.01"
+      }
+    },
+    {
+      "phase": "publish",
+      "mutation": "compensated-delete-insert",
+      "boundary": {
+        "mode": "r",
+        "stores": [
+          "supplier_price_lists",
+          "supplier_import_jobs",
+          "supplier_price_offers",
+          "suppliers"
+        ],
+        "insideTransaction": false
+      },
+      "writerWasBlockedBeforeCommit": false,
+      "beforeMutation": {
+        "jobStatus": "completed",
+        "listStatus": "published",
+        "previousStatus": "archived",
+        "priceAmount": "9.00"
+      },
+      "mutationApplied": true,
+      "publishAfterReady": null,
+      "committed": {
+        "id": "slist-10cfdca7-a0c3-4ea0-ba13-41f4d64e456f",
+        "status": "published",
+        "jobStatus": null
+      },
+      "final": {
+        "jobStatus": "completed",
+        "listStatus": "published",
+        "previousStatus": "archived",
+        "count": 2,
+        "priceAmount": "0.01"
+      }
+    }
+  ],
+  "pageErrors": []
+}

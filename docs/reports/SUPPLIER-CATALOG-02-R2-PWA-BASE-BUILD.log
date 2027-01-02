@@ -1,0 +1,384 @@
+
+> lanzo-pos-react@4.0.0 build
+> vite build
+
+vite v7.3.7 building client environment for production...
+transforming...
+../../workspace/Lanzo-POS/node_modules/zod/v4/core/regexes.js (74:0): A comment
+
+"/** Anchors a pattern source. The interpolation lives here rather than at the call site because
+ * esbuild will not drop a `@__PURE__` call whose own argument interpolates a variable, but it
+ * will drop `anchor(dateSource)`. Keeping it inline pinned `date` into every bundle. */"
+
+in "../../workspace/Lanzo-POS/node_modules/zod/v4/core/regexes.js" contains an annotation that Rollup cannot interpret due to the position of the comment. The comment will be removed to avoid issues.
+../../workspace/Lanzo-POS/node_modules/zod/v4/core/util.js (400:0): A comment
+
+"// Wrapped in a `@__PURE__` IIFE: esbuild never tree-shakes a top-level initializer that contains a member access on `Number`, so the bare object literal survived into every bundle."
+
+in "../../workspace/Lanzo-POS/node_modules/zod/v4/core/util.js" contains an annotation that Rollup cannot interpret due to the position of the comment. The comment will be removed to avoid issues.
+../../workspace/Lanzo-POS/node_modules/zod/v4/core/regexes.js (74:0): A comment
+
+"/** Anchors a pattern source. The interpolation lives here rather than at the call site because
+ * esbuild will not drop a `@__PURE__` call whose own argument interpolates a variable, but it
+ * will drop `anchor(dateSource)`. Keeping it inline pinned `date` into every bundle. */"
+
+in "../../workspace/Lanzo-POS/node_modules/zod/v4/core/regexes.js" contains an annotation that Rollup cannot interpret due to the position of the comment. The comment will be removed to avoid issues.
+../../workspace/Lanzo-POS/node_modules/zod/v4/core/util.js (400:0): A comment
+
+"// Wrapped in a `@__PURE__` IIFE: esbuild never tree-shakes a top-level initializer that contains a member access on `Number`, so the bare object literal survived into every bundle."
+
+in "../../workspace/Lanzo-POS/node_modules/zod/v4/core/util.js" contains an annotation that Rollup cannot interpret due to the position of the comment. The comment will be removed to avoid issues.
+✓ 3799 modules transformed.
+rendering chunks...
+[plugin vite:reporter] 
+(!) /tmp/supplier-catalog-r2-base/src/hooks/pos/useActiveOrders.js is dynamically imported by /tmp/supplier-catalog-r2-base/src/hooks/pos/useTableManagement.js but also statically imported by /tmp/supplier-catalog-r2-base/src/components/common/AssistantBot.jsx, /tmp/supplier-catalog-r2-base/src/components/common/NavigationGuard.jsx, /tmp/supplier-catalog-r2-base/src/components/common/PaymentModal.jsx, /tmp/supplier-catalog-r2-base/src/components/ecommerce/orders/EcommerceOrdersRuntime.jsx, /tmp/supplier-catalog-r2-base/src/components/layout/Layout.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/EcommercePosConversionPanel.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/EcommercePosDraftBanner.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/MobilePosCart.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/OrderDiscountPanel.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/OrderLineDiscountList.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/OrderSummary.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/PosPageContent.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/ProductMenu.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/TablesView.jsx, /tmp/supplier-catalog-r2-base/src/components/scanner/ScannerModal.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/OperationalSettings.jsx, /tmp/supplier-catalog-r2-base/src/hooks/pos/useEcommercePosCheckoutGate.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useEcommercePosCheckoutGateRuntime.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useEcommercePosCheckoutSingleFlight.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useLayawayFlow.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useOrderDiscountRuntime.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/usePosCheckout.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/usePosPage.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useTableManagement.js, /tmp/supplier-catalog-r2-base/src/hooks/restaurant/useRestaurantActiveTables.js, /tmp/supplier-catalog-r2-base/src/pages/EcommerceOrdersPage.jsx, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommerceCloudReviewParking.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommerceHistoricalReviewProtection.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosConversionServiceBase.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosConversionState.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosDraftPreparation.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosDraftService.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosInventoryResolution.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosInventoryResolutionBase.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosInventoryResolutionRecipeBase.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosPaymentConfirmationRecovery.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/installEcommercePosActiveOrderGuards.js, /tmp/supplier-catalog-r2-base/src/store/useOrderStore.jsx, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /tmp/supplier-catalog-r2-base/src/services/salesService.js is dynamically imported by /tmp/supplier-catalog-r2-base/src/hooks/pos/usePosCheckout.js but also statically imported by /tmp/supplier-catalog-r2-base/src/components/debug/SystemHealthTester.jsx, /tmp/supplier-catalog-r2-base/src/hooks/pos/useTableManagement.js, /tmp/supplier-catalog-r2-base/src/store/useRecycleBinStore.js, /tmp/supplier-catalog-r2-base/src/store/useSalesStore.js, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /tmp/supplier-catalog-r2-base/src/services/backup/backupManager.js is dynamically imported by /tmp/supplier-catalog-r2-base/src/hooks/useLocalBackupAttention.js but also statically imported by /tmp/supplier-catalog-r2-base/src/hooks/useBackupManager.js, /tmp/supplier-catalog-r2-base/src/pages/CajaPage.jsx, /tmp/supplier-catalog-r2-base/src/services/dataTransfer.js, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /tmp/supplier-catalog-r2-base/src/services/products/productIndividualRecoveryService.js is dynamically imported by /tmp/supplier-catalog-r2-base/src/services/products/productRepository.js but also statically imported by /tmp/supplier-catalog-r2-base/src/components/products/IndividualProductRecoveryDialog.jsx, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /tmp/supplier-catalog-r2-base/src/services/customers/customerRepository.js is dynamically imported by /tmp/supplier-catalog-r2-base/src/components/common/QuickAddCustomerModal.jsx but also statically imported by /tmp/supplier-catalog-r2-base/src/pages/CustomersPage.jsx, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /tmp/supplier-catalog-r2-base/src/services/pharmacy/activeIngredientRepository.js is dynamically imported by /tmp/supplier-catalog-r2-base/src/services/pharmacy/pharmacyProductSearch.js but also statically imported by /tmp/supplier-catalog-r2-base/src/components/products/form-v2/rubros/PharmacyCompositionEditor.jsx, /tmp/supplier-catalog-r2-base/src/services/products/productLocalCatalogRecovery.js, /tmp/supplier-catalog-r2-base/src/services/products/productLocalRepository.js, /tmp/supplier-catalog-r2-base/src/services/products/productRepository.js, /tmp/supplier-catalog-r2-base/src/services/products/productSyncHandler.js, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /tmp/supplier-catalog-r2-base/src/services/pharmacy/laboratoryRepository.js is dynamically imported by /tmp/supplier-catalog-r2-base/src/services/db/productSearch.js but also statically imported by /tmp/supplier-catalog-r2-base/src/components/dashboard/PharmacySanitaryRegister.jsx, /tmp/supplier-catalog-r2-base/src/components/products/form-v2/rubros/PharmacyLaboratoryManagerModal.jsx, /tmp/supplier-catalog-r2-base/src/hooks/usePharmacyLaboratoryCatalog.js, /tmp/supplier-catalog-r2-base/src/pages/DashboardPage.jsx, /tmp/supplier-catalog-r2-base/src/services/backup/portableDataTransfer.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommerceAdminService.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommerceCatalogSyncServiceBase.js, /tmp/supplier-catalog-r2-base/src/services/pharmacy/laboratoryOutboxReconciliation.js, /tmp/supplier-catalog-r2-base/src/services/products/productLocalCatalogRecovery.js, /tmp/supplier-catalog-r2-base/src/services/products/productLocalRepository.js, /tmp/supplier-catalog-r2-base/src/services/products/productRepository.js, /tmp/supplier-catalog-r2-base/src/services/products/productSyncHandler.js, /tmp/supplier-catalog-r2-base/src/services/sales/processSaleCore.js, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) /tmp/supplier-catalog-r2-base/src/store/useAppStore.js is dynamically imported by /tmp/supplier-catalog-r2-base/src/components/common/PosApplicationBootstrap.jsx, /tmp/supplier-catalog-r2-base/src/services/db/products.js, /tmp/supplier-catalog-r2-base/src/services/db/sales.js, /tmp/supplier-catalog-r2-base/src/services/db/sales.js but also statically imported by /tmp/supplier-catalog-r2-base/src/App.jsx, /tmp/supplier-catalog-r2-base/src/components/ai/CommercialAIAgentsPage.jsx, /tmp/supplier-catalog-r2-base/src/components/ai/CommercialAIAgentsRoute.jsx, /tmp/supplier-catalog-r2-base/src/components/caja/sections/CajaPostDowngradeReconciliationPanel.jsx, /tmp/supplier-catalog-r2-base/src/components/caja/sections/FinancialSupportEscalation.jsx, /tmp/supplier-catalog-r2-base/src/components/common/AdminEnrollmentModal.jsx, /tmp/supplier-catalog-r2-base/src/components/common/AdminLoginModal.jsx, /tmp/supplier-catalog-r2-base/src/components/common/AssistantBot.jsx, /tmp/supplier-catalog-r2-base/src/components/common/BackupReminder.jsx, /tmp/supplier-catalog-r2-base/src/components/common/BackupRuntime.jsx, /tmp/supplier-catalog-r2-base/src/components/common/CloudProtocolUpdateNotice.jsx, /tmp/supplier-catalog-r2-base/src/components/common/DataSafetyModal.jsx, /tmp/supplier-catalog-r2-base/src/components/common/DeviceManager.jsx, /tmp/supplier-catalog-r2-base/src/components/common/EcommercePortalRoute.jsx, /tmp/supplier-catalog-r2-base/src/components/common/ErrorBoundary.jsx, /tmp/supplier-catalog-r2-base/src/components/common/InstallPrompt.jsx, /tmp/supplier-catalog-r2-base/src/components/common/LicenseAccessChooser.jsx, /tmp/supplier-catalog-r2-base/src/components/common/LicenseChangeRequiredModal.jsx, /tmp/supplier-catalog-r2-base/src/components/common/LocalTenantMismatchScreen.jsx, /tmp/supplier-catalog-r2-base/src/components/common/Logo.jsx, /tmp/supplier-catalog-r2-base/src/components/common/NavigationGuard.jsx, /tmp/supplier-catalog-r2-base/src/components/common/NoPermission.jsx, /tmp/supplier-catalog-r2-base/src/components/common/PaymentModal.jsx, /tmp/supplier-catalog-r2-base/src/components/common/PersistenceWarningBanner.jsx, /tmp/supplier-catalog-r2-base/src/components/common/RenewalModal.jsx, /tmp/supplier-catalog-r2-base/src/components/common/ServerStatusBanner.jsx, /tmp/supplier-catalog-r2-base/src/components/common/SetupModal.jsx, /tmp/supplier-catalog-r2-base/src/components/common/StaffLoginModal.jsx, /tmp/supplier-catalog-r2-base/src/components/common/UpdateControls.jsx, /tmp/supplier-catalog-r2-base/src/components/common/UpdatePrompt.jsx, /tmp/supplier-catalog-r2-base/src/components/common/WelcomeModal.jsx, /tmp/supplier-catalog-r2-base/src/components/customers/CloudPurchaseHistory.jsx, /tmp/supplier-catalog-r2-base/src/components/customers/CustomerList.jsx, /tmp/supplier-catalog-r2-base/src/components/customers/HistoricalCreditImport.jsx, /tmp/supplier-catalog-r2-base/src/components/customers/LayawayModal.jsx, /tmp/supplier-catalog-r2-base/src/components/customers/PurchaseHistoryModal.jsx, /tmp/supplier-catalog-r2-base/src/components/dashboard/CreditAllocationRefund.jsx, /tmp/supplier-catalog-r2-base/src/components/dashboard/ExpirationAlert.jsx, /tmp/supplier-catalog-r2-base/src/components/dashboard/OperationalDiagnostics.jsx, /tmp/supplier-catalog-r2-base/src/components/dashboard/PharmacySanitaryRegister.jsx, /tmp/supplier-catalog-r2-base/src/components/dashboard/RestockSuggestion.jsx, /tmp/supplier-catalog-r2-base/src/components/ecommerce/EcommerceCatalogSyncRuntime.jsx, /tmp/supplier-catalog-r2-base/src/components/ecommerce/EcommercePortalSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/ecommerce/EcommerceProductPublishModal.jsx, /tmp/supplier-catalog-r2-base/src/components/ecommerce/EcommercePublishedStockAlertRuntime.jsx, /tmp/supplier-catalog-r2-base/src/components/ecommerce/orders/EcommerceFulfillmentPanel.jsx, /tmp/supplier-catalog-r2-base/src/components/ecommerce/orders/EcommerceOrdersRealtimeQa.jsx, /tmp/supplier-catalog-r2-base/src/components/ecommerce/orders/EcommerceOrdersRoute.jsx, /tmp/supplier-catalog-r2-base/src/components/ecommerce/orders/EcommerceOrdersRuntime.jsx, /tmp/supplier-catalog-r2-base/src/components/inventory/LocalInventoryOperationalAlertsRuntime.jsx, /tmp/supplier-catalog-r2-base/src/components/layout/Layout.jsx, /tmp/supplier-catalog-r2-base/src/components/layout/Navbar.jsx, /tmp/supplier-catalog-r2-base/src/components/layout/StaffLogoutAction.jsx, /tmp/supplier-catalog-r2-base/src/components/layout/Ticker.jsx, /tmp/supplier-catalog-r2-base/src/components/notifications/NotificationBell.jsx, /tmp/supplier-catalog-r2-base/src/components/notifications/NotificationCenterDrawer.jsx, /tmp/supplier-catalog-r2-base/src/components/notifications/NotificationItem.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/EcommercePosConversionPanel.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/EcommercePosDraftBanner.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/LayawayModal.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/OrderDiscountPanel.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/OrderLineDiscountList.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/PosPageContent.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/ProductMenu.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/TablesView.jsx, /tmp/supplier-catalog-r2-base/src/components/pos/VariantSelectorModal.jsx, /tmp/supplier-catalog-r2-base/src/components/products/CategoryList.jsx, /tmp/supplier-catalog-r2-base/src/components/products/IndividualProductRecoveryDialog.jsx, /tmp/supplier-catalog-r2-base/src/components/products/InventoryEntryModal.jsx, /tmp/supplier-catalog-r2-base/src/components/products/ProductForm.jsx, /tmp/supplier-catalog-r2-base/src/components/products/ProductList.jsx, /tmp/supplier-catalog-r2-base/src/components/products/WasteModal.jsx, /tmp/supplier-catalog-r2-base/src/components/products/batch/hooks/useBatchFormController.js, /tmp/supplier-catalog-r2-base/src/components/products/batch/hooks/useBatchManagerController.js, /tmp/supplier-catalog-r2-base/src/components/settings/BackupSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/CustomerMessageAutomationSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/CustomerMessageTemplatesSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/DevicesSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/GeneralSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/GoogleDriveSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/LicenseSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/OperationalSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/PreparationStationsSettings.jsx, /tmp/supplier-catalog-r2-base/src/components/settings/RecoveryContactSettings.jsx, /tmp/supplier-catalog-r2-base/src/hooks/pos/ecommercePaymentCashPreflight.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useActiveOrders.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useEcommercePosCheckoutGateRuntime.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useLayawayFlow.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useOrderDiscountRuntime.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/usePosCheckout.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/usePosPage.js, /tmp/supplier-catalog-r2-base/src/hooks/pos/useTableManagement.js, /tmp/supplier-catalog-r2-base/src/hooks/restaurant/useKitchenOrdersCloud.js, /tmp/supplier-catalog-r2-base/src/hooks/restaurant/usePreparationStations.js, /tmp/supplier-catalog-r2-base/src/hooks/restaurant/useRestaurantActiveTables.js, /tmp/supplier-catalog-r2-base/src/hooks/restaurant/useRestaurantOrderCloudStatus.js, /tmp/supplier-catalog-r2-base/src/hooks/restaurant/useRestaurantOrders.js, /tmp/supplier-catalog-r2-base/src/hooks/restaurant/useRestaurantOrdersHistory.js, /tmp/supplier-catalog-r2-base/src/hooks/useCaja.js, /tmp/supplier-catalog-r2-base/src/hooks/useEcommercePublishedStockAlerts.js, /tmp/supplier-catalog-r2-base/src/hooks/useExpirationAlert.js, /tmp/supplier-catalog-r2-base/src/hooks/useExpirationFefoRecommendations.js, /tmp/supplier-catalog-r2-base/src/hooks/useExpirationWasteHistory.js, /tmp/supplier-catalog-r2-base/src/hooks/useFeatureConfig.js, /tmp/supplier-catalog-r2-base/src/hooks/useLocalBackupAttention.js, /tmp/supplier-catalog-r2-base/src/hooks/usePostDowngradeCashPending.js, /tmp/supplier-catalog-r2-base/src/pages/AboutPage.jsx, /tmp/supplier-catalog-r2-base/src/pages/CajaPage.jsx, /tmp/supplier-catalog-r2-base/src/pages/CustomersPage.jsx, /tmp/supplier-catalog-r2-base/src/pages/DashboardPage.jsx, /tmp/supplier-catalog-r2-base/src/pages/EcommerceOrdersPage.jsx, /tmp/supplier-catalog-r2-base/src/pages/OrderPage.jsx, /tmp/supplier-catalog-r2-base/src/pages/PharmacyLoyaltyPage.jsx, /tmp/supplier-catalog-r2-base/src/pages/ProductsPage.jsx, /tmp/supplier-catalog-r2-base/src/pages/SettingsPage.jsx, /tmp/supplier-catalog-r2-base/src/pages/SupplierCatalogPage.jsx, /tmp/supplier-catalog-r2-base/src/services/ai/salesProfitabilityAgentService.js, /tmp/supplier-catalog-r2-base/src/services/auth/productInventoryAuthority.js, /tmp/supplier-catalog-r2-base/src/services/auth/useActorAccess.js, /tmp/supplier-catalog-r2-base/src/services/auth/useSettingsAccess.js, /tmp/supplier-catalog-r2-base/src/services/backup/portableDataTransfer.js, /tmp/supplier-catalog-r2-base/src/services/cash/cashActor.js, /tmp/supplier-catalog-r2-base/src/services/cash/cashPermissions.js, /tmp/supplier-catalog-r2-base/src/services/cash/cashSyncHandler.js, /tmp/supplier-catalog-r2-base/src/services/customerCredit/customerCreditRepository.js, /tmp/supplier-catalog-r2-base/src/services/customerCredit/customerCreditSyncHandler.js, /tmp/supplier-catalog-r2-base/src/services/customerCredit/historicalCreditDirectory.js, /tmp/supplier-catalog-r2-base/src/services/customerMessaging/cloudRepository.js, /tmp/supplier-catalog-r2-base/src/services/customerMessaging/outbox.js, /tmp/supplier-catalog-r2-base/src/services/customerMessaging/reminders.js, /tmp/supplier-catalog-r2-base/src/services/customerMessaging/templateRepository.js, /tmp/supplier-catalog-r2-base/src/services/customers/customerRepository.js, /tmp/supplier-catalog-r2-base/src/services/customers/customerSnapshotPage.js, /tmp/supplier-catalog-r2-base/src/services/customers/customerSyncHandler.js, /tmp/supplier-catalog-r2-base/src/services/db/layaways.js, /tmp/supplier-catalog-r2-base/src/services/diagnostics/bootRecoverySafety.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommerceCatalogSyncServiceBase.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommerceHistoricalReviewProtection.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosConversionServiceBase.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosConversionState.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosDraftPreparation.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/ecommercePosDraftShared.js, /tmp/supplier-catalog-r2-base/src/services/ecommerce/installEcommercePosActiveOrderGuards.js, /tmp/supplier-catalog-r2-base/src/services/googleDriveService.js, /tmp/supplier-catalog-r2-base/src/services/inventory/inventoryEntryService.js, /tmp/supplier-catalog-r2-base/src/services/licenseService.js, /tmp/supplier-catalog-r2-base/src/services/pharmacy/activeIngredientRepository.js, /tmp/supplier-catalog-r2-base/src/services/pharmacy/laboratoryRepository.js, /tmp/supplier-catalog-r2-base/src/services/pharmacy/pharmacyPrescriptionLookup.js, /tmp/supplier-catalog-r2-base/src/services/products/inventoryView.js, /tmp/supplier-catalog-r2-base/src/services/products/productConfirmedProjectionReconciliation.js, /tmp/supplier-catalog-r2-base/src/services/products/productIndividualRecoveryService.js, /tmp/supplier-catalog-r2-base/src/services/products/productLocalRepository.js, /tmp/supplier-catalog-r2-base/src/services/products/productMigrationService.js, /tmp/supplier-catalog-r2-base/src/services/products/productRepository.js, /tmp/supplier-catalog-r2-base/src/services/products/productSyncHandler.js, /tmp/supplier-catalog-r2-base/src/services/reports/historicalReceiptService.js, /tmp/supplier-catalog-r2-base/src/services/reports/reportsRepository.js, /tmp/supplier-catalog-r2-base/src/services/restaurant/localKitchenService.js, /tmp/supplier-catalog-r2-base/src/services/restaurant/restaurantOriginCancellation.js, /tmp/supplier-catalog-r2-base/src/services/sales/processSaleCore.js, /tmp/supplier-catalog-r2-base/src/services/salesCloud/layawaySyncHandler.js, /tmp/supplier-catalog-r2-base/src/services/salesCloud/salesCloudCancellationService.js, /tmp/supplier-catalog-r2-base/src/services/salesCloud/salesCloudCashierService.js, /tmp/supplier-catalog-r2-base/src/services/salesCloud/salesCloudShadowService.js, /tmp/supplier-catalog-r2-base/src/services/salesCloud/salesCloudSyncHandler.js, /tmp/supplier-catalog-r2-base/src/services/salesService.js, /tmp/supplier-catalog-r2-base/src/services/suppliers/supplierCatalogPolicy.js, /tmp/supplier-catalog-r2-base/src/services/suppliers/supplierCatalogRepository.js, /tmp/supplier-catalog-r2-base/src/services/sync/posSyncBootstrapAutoCoordinator.js, /tmp/supplier-catalog-r2-base/src/services/sync/posSyncBootstrapCoordinator.js, /tmp/supplier-catalog-r2-base/src/store/installEcommerceOrderStore.js, dynamic import will not move module into another chunk.
+
+computing gzip size...
+dist/build-info.json                                                  0.20 kB │ gzip:   0.14 kB
+dist/manifest.webmanifest                                             0.47 kB
+dist/assets/productExpirationDateCorrectionCloudSync-eFQZuPsx.js      6.63 kB
+dist/index.html                                                       6.79 kB │ gzip:   2.99 kB
+dist/assets/productConfirmedProjectionReconciliation-XP3VCHbV.js     13.03 kB
+dist/assets/bot.worker-BFgw0Q46.js                                   57.40 kB
+dist/assets/stats.worker-ChYLNGjf.js                                103.61 kB
+dist/assets/supplierImport.worker-s1bhG-1F.js                       377.19 kB
+dist/assets/backup.worker-Dnbo9nBJ.js                             1,530.07 kB
+dist/assets/CloudPurchaseHistory-Ch8L9h8P.css                         0.50 kB │ gzip:   0.24 kB
+dist/assets/PharmacyWalletSettings-CiIKmjOJ.css                       4.54 kB │ gzip:   1.05 kB
+dist/assets/EcommercePosConversionPanel--SuC8vno.css                  4.81 kB │ gzip:   1.31 kB
+dist/assets/EcommercePosDraftBanner-Dehsbwm7.css                      5.83 kB │ gzip:   1.50 kB
+dist/assets/SupplierCatalogPage-BXGZZL1o.css                          7.65 kB │ gzip:   1.79 kB
+dist/assets/AssistantBot-BfzX5-vg.css                                 7.93 kB │ gzip:   1.79 kB
+dist/assets/ErrorBoundary-DWbmIn-i.css                                8.26 kB │ gzip:   1.97 kB
+dist/assets/IncidentSupportContactForm-Vwp00whf.css                   8.50 kB │ gzip:   1.67 kB
+dist/assets/LoyaltyExclusionManager-CHEzTHWO.css                      8.53 kB │ gzip:   1.81 kB
+dist/assets/DevConsole-w0_hEoDW.css                                   8.61 kB │ gzip:   2.28 kB
+dist/assets/CashCloseReceiptDialog-B-vcGfo4.css                      10.27 kB │ gzip:   2.24 kB
+dist/assets/EcommerceOrdersPage-fVErbtXt.css                         26.56 kB │ gzip:   4.96 kB
+dist/assets/CommercialAIAgentsPage-Cgz6SkTx.css                      43.94 kB │ gzip:   7.42 kB
+dist/assets/index-Dv8Muz2p.css                                       49.02 kB │ gzip:   8.59 kB
+dist/assets/EcommercePortalPage-DrH0bcli.css                         73.20 kB │ gzip:  11.75 kB
+dist/assets/publicStoreRoutes-DtrzIFHN.css                           75.62 kB │ gzip:  12.17 kB
+dist/assets/PublicStorePage-d8K7ZsNI.css                            100.24 kB │ gzip:  13.83 kB
+dist/assets/App-CtmAiW9B.css                                        871.19 kB │ gzip: 131.61 kB
+dist/assets/vendor_utils-FND0EFgs.js                                  0.65 kB │ gzip:   0.40 kB
+dist/assets/telegramContactReference-CrrgsScH.js                      0.65 kB │ gzip:   0.40 kB
+dist/assets/mobileZoomGuard-ChvuixZe.js                               0.67 kB │ gzip:   0.31 kB
+dist/assets/useMessageStore-CB-Yy181.js                               0.77 kB │ gzip:   0.40 kB
+dist/assets/productStoreRecoveryGuard-DH4yhZxZ.js                     1.13 kB │ gzip:   0.61 kB
+dist/assets/devConsolePreferences-CVGPWFHT.js                         1.96 kB │ gzip:   0.98 kB
+dist/assets/ecommercePosConversionService-BGBqZ7zH.js                 2.10 kB │ gzip:   0.92 kB
+dist/assets/devConsoleCapture-ZC961ZJ8.js                             3.06 kB │ gzip:   1.51 kB
+dist/assets/settingsAccessPolicy-DqBcAt7Q.js                          3.39 kB │ gzip:   1.32 kB
+dist/assets/loyaltyWalletRepository-BTCR9cxf.js                       3.69 kB │ gzip:   1.54 kB
+dist/assets/LoyaltyWalletTender-DMw5LFwx.js                           3.90 kB │ gzip:   1.84 kB
+dist/assets/ecommercePaymentCashPreflight-Bz0Bn2Fq.js                 3.94 kB │ gzip:   1.86 kB
+dist/assets/telegramContact-CKfT8AN2.js                               4.20 kB │ gzip:   1.90 kB
+dist/assets/financialIntentRecoveryCoordinator-DeN_gw6v.js            4.56 kB │ gzip:   2.07 kB
+dist/assets/PharmacyLoyaltyPage-sS3VQavp.js                           5.10 kB │ gzip:   1.81 kB
+dist/assets/DbMigrationTester-DDvsd-hJ.js                             5.24 kB │ gzip:   2.52 kB
+dist/assets/ecommerceCloudReviewParking-Dv99IW8b.js                   5.37 kB │ gzip:   2.02 kB
+dist/assets/storageManager-DYBv0RAl.js                                6.08 kB │ gzip:   1.90 kB
+dist/assets/databaseRuntime-CRk3yQvI.js                               6.20 kB │ gzip:   2.67 kB
+dist/assets/GoogleDriveOAuthSettings-PcKMmCS0.js                      6.34 kB │ gzip:   2.75 kB
+dist/assets/big-iguAmrCy.js                                           6.83 kB │ gzip:   3.00 kB
+dist/assets/GlobalToaster-NVRshGsS.js                                 6.94 kB │ gzip:   2.97 kB
+dist/assets/productExpirationDateCorrectionCloudSync-BYm9CRba.js      7.20 kB │ gzip:   2.49 kB
+dist/assets/incidentEventCenter-4ZuGbSWb.js                           7.28 kB │ gzip:   3.29 kB
+dist/assets/CajaBusinessCashSummary-CgZAE57d.js                       7.91 kB │ gzip:   2.98 kB
+dist/assets/reportsCloudRepository-Cc2qXTn8.js                        8.04 kB │ gzip:   2.50 kB
+dist/assets/SystemHealthTester-CUuG2yye.js                            8.35 kB │ gzip:   3.61 kB
+dist/assets/useInventoryCatalogStore-Dnws41rb.js                      8.95 kB │ gzip:   3.02 kB
+dist/assets/FinancialSupportEscalation-DQpKti9d.js                    9.21 kB │ gzip:   3.15 kB
+dist/assets/botReadService-B_Dk133A.js                                9.22 kB │ gzip:   3.78 kB
+dist/assets/EcommercePosDraftBanner-BYM6mp8d.js                       9.39 kB │ gzip:   3.48 kB
+dist/assets/customerMigrationService-BEfIiyHf.js                     10.26 kB │ gzip:   3.45 kB
+dist/assets/EcommerceOrdersRealtimeQa-DNjvSa22.js                    10.45 kB │ gzip:   4.42 kB
+dist/assets/IncidentSupportContactForm-BsIBQ4H-.js                   10.74 kB │ gzip:   3.91 kB
+dist/assets/loyaltyWalletEligibility-Bu0S48ZM.js                     11.73 kB │ gzip:   3.94 kB
+dist/assets/customerSyncHandler-DZgUD7pq.js                          13.00 kB │ gzip:   4.62 kB
+dist/assets/index-ApDuslsL.js                                        13.44 kB │ gzip:   5.44 kB
+dist/assets/PublicProductConfigurationModal-MWcgm2Nf.js              13.62 kB │ gzip:   4.48 kB
+dist/assets/productConfirmedProjectionReconciliation-nohGK54N.js     13.62 kB │ gzip:   4.69 kB
+dist/assets/salesCloudCashierMapper-B9VS3-mz.js                      15.35 kB │ gzip:   4.70 kB
+dist/assets/CashCloseReceiptDialog-B6PRAoST.js                       15.73 kB │ gzip:   4.88 kB
+dist/assets/financialCanonicalV1-SVsOsgLG.js                         15.76 kB │ gzip:   5.01 kB
+dist/assets/AssistantBot-D6GwgnHJ.js                                 17.48 kB │ gzip:   6.94 kB
+dist/assets/ecommerceHistoricalReviewProtection-DXKYjMpo.js          17.81 kB │ gzip:   4.33 kB
+dist/assets/CajaStaffAuditPanel-CLkqHJmy.js                          17.81 kB │ gzip:   6.08 kB
+dist/assets/DevConsole-B1eYdTB_.js                                   17.91 kB │ gzip:   6.58 kB
+dist/assets/ecommercePosDraftPreparation-DipL2XoG.js                 20.47 kB │ gzip:   5.63 kB
+dist/assets/posSyncBootstrapAutoCoordinator-DMT29u9h.js              21.26 kB │ gzip:   7.25 kB
+dist/assets/CloudPurchaseHistory-BTqesEUz.js                         22.99 kB │ gzip:   8.02 kB
+dist/assets/ErrorBoundary--W4dKSx8.js                                25.07 kB │ gzip:   7.38 kB
+dist/assets/LoyaltyExclusionManager-Co5RgqU_.js                      33.93 kB │ gzip:  10.32 kB
+dist/assets/pharmacyComposition-R5eQ5VIf.js                          35.02 kB │ gzip:  11.54 kB
+dist/assets/PharmacyWalletSettings-BkMif8w3.js                       37.94 kB │ gzip:  11.26 kB
+dist/assets/EcommercePosConversionPanel-MesiRPCn.js                  38.77 kB │ gzip:   9.53 kB
+dist/assets/useEcommercePosCheckoutGateRuntime-CVEdS6wy.js           40.18 kB │ gzip:  10.13 kB
+dist/assets/PublicStorePage-C0lOjoy3.js                              47.92 kB │ gzip:  15.17 kB
+dist/assets/vendor_icons-iK32yOd3.js                                 50.00 kB │ gzip:  15.14 kB
+dist/assets/EcommerceOrdersPage--PmBre9X.js                          71.52 kB │ gzip:  20.22 kB
+dist/assets/customerCreditSyncHandler-PLePXs2l.js                    71.60 kB │ gzip:  21.18 kB
+dist/assets/SupplierCatalogPage-CkvAAxdj.js                         100.05 kB │ gzip:  29.56 kB
+dist/assets/PosApplicationBootstrap-7F68z73-.js                     136.84 kB │ gzip:  46.03 kB
+dist/assets/usePosCatalogStore-Dew14X0N.js                          141.23 kB │ gzip:  43.26 kB
+dist/assets/EcommercePortalPage-DP1kaIJi.js                         175.97 kB │ gzip:  49.37 kB
+dist/assets/publicStoreRoutes-VXT6iL-4.js                           176.21 kB │ gzip:  49.28 kB
+dist/assets/vendor_supabase-gsKc_RTX.js                             192.01 kB │ gzip:  48.58 kB
+dist/assets/vendor_react-BkMQnt2z.js                                209.34 kB │ gzip:  67.40 kB
+dist/assets/vendor_charts-GG964oX-.js                               312.67 kB │ gzip: 101.22 kB
+dist/assets/CommercialAIAgentsPage-Beay7cwr.js                      416.91 kB │ gzip: 110.78 kB
+dist/assets/index-BXE6xbZa.js                                       417.48 kB │ gzip: 134.13 kB
+dist/assets/useAppStore-BjWnFWwT.js                               1,044.00 kB │ gzip: 303.14 kB
+dist/assets/App-C822f3E8.js                                       2,895.65 kB │ gzip: 860.41 kB
+
+(!) Some chunks are larger than 1000 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 4m 10s
+
+PWA v1.3.0
+Building src/pwa/sw.js service worker ("es" format)...
+vite v7.3.7 building client environment for production...
+transforming...
+✓ 85 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/sw.mjs  27.93 kB │ gzip: 8.99 kB
+✓ built in 896ms
+
+PWA v1.3.0
+mode      injectManifest
+format:   es
+precache  44 entries (6551.37 KiB)
+files generated
+  dist/sw.js
+warnings
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/customerLocalRepository-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/actorOperationalHandoff-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/actorRuntimeController-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/actorAccessPolicy-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/useActorAccess-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/financialReceiptClassifier-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/Logger-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/IncidentRecoveryPanel-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/IncidentReportForm-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/IncidentErrorBoundary-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/supportContact-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/buttons-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/contextSnapshotGuard-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/recoveryContext-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/salesCloudShadowService-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/cashSyncHandler-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/devServiceWorkerCleanup-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/useSettingsAccess-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/incidentCapture-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/IncidentReportEntry-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/localTenantGuard-*.js",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+  One of the glob patterns doesn't match any files. Please remove or fix the following: {
+  "globDirectory": "/tmp/supplier-catalog-r2-base/dist",
+  "globPattern": "assets/{PosPage,CajaPage,OrderPage,ProductsPage,CustomersPage,DashboardPage,SettingsPage,AboutPage}-*.{js,css}",
+  "globIgnores": [
+    "**/node_modules/**/*",
+    "sw.js",
+    "sw.js"
+  ]
+}
+
+
+> lanzo-pos-react@4.0.0 postbuild
+> node scripts/admin-startup-precache-audit.mjs && node scripts/audit-bot-precache.mjs
+
+[lanzo-admin-startup-precache-audit] Verified 32 startup assets and 0 core Local route assets.
+[lanzo-bot-precache] Verified 4 bot assets and 30 static dependencies for offline use.

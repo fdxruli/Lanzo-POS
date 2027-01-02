@@ -1,0 +1,100 @@
+{
+  "offlineSurfaces": {
+    "/caja": true,
+    "/": true
+  },
+  "cachedEvidence": {
+    "controller": true,
+    "results": [
+      {
+        "url": "/assets/r12-runtime-harness-BjdP5dGN.js",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/SupplierCatalogPage-D23O4Aby.js",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/SupplierCatalogPage-DN0rXvaE.css",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/supplierImport.worker-Cux9zHoQ.js",
+        "cache": "lanzo-admin-static-v1",
+        "cached": true
+      },
+      {
+        "url": "/assets/index-T2aNnHCQ.css",
+        "cache": "any-required-runtime-cache",
+        "cached": true
+      }
+    ],
+    "ready": true
+  },
+  "online": {
+    "validCount": 2,
+    "query": {
+      "barcodeMs": 5.199999999254942,
+      "nameMs": 3.100000001490116,
+      "exactCount": 1,
+      "nameCount": 1
+    }
+  },
+  "offline": {
+    "validCount": 2,
+    "query": {
+      "barcodeMs": 3.699999999254942,
+      "nameMs": 4.700000002980232,
+      "exactCount": 1,
+      "nameCount": 1
+    }
+  },
+  "retainedAfterRestart": {
+    "barcodeMs": 23.300000000745058,
+    "nameMs": 14.100000001490116,
+    "exactCount": 1,
+    "nameCount": 1
+  },
+  "cleanProfileOffline": {
+    "beforeOffline": {
+      "controller": true,
+      "supplierAssetsCached": false,
+      "requiredCacheNames": [
+        "workbox-precache-v2-http://127.0.0.1:4181/",
+        "lanzo-admin-upgrade-bridge-v1",
+        "lanzo-admin-static-v1"
+      ]
+    },
+    "result": {
+      "pathname": "/proveedores",
+      "title": "Lanzo POS",
+      "bodyText": "LANZOxTU NEGOCIO\n1\nCaja\nProductos\nPunto V\nVentas\nMenú\n¡Potencia tu negocio con Lanzo POS!\nGestiona tu inventario de forma fácil y rápida.\n¡Sigue creciendo tu negocio con nosotros!\nProveedores no preparado\n\nEste módulo no está disponible en la caché offline de este dispositivo. Conéctate para preparar sus recursos opcionales; las listas locales siguen intactas.\n\nConéctate para preparar el módulo",
+      "offlineLicenseExplanation": false,
+      "supplierUnavailableGate": true,
+      "pageWidth": 390,
+      "viewportWidth": 390
+    },
+    "pageErrors": [],
+    "requestFailures": [
+      "requestfailed:http://127.0.0.1:4181/assets/stats.worker-ChYLNGjf.js:net::ERR_ABORTED",
+      "requestfailed:http://127.0.0.1:4181/assets/SupplierCatalogPage-DN0rXvaE.css:net::ERR_FAILED",
+      "requestfailed:http://127.0.0.1:4181/assets/SupplierCatalogPage-D23O4Aby.js:net::ERR_FAILED"
+    ]
+  },
+  "externalRequests": [],
+  "pageErrors": [
+    "requestfailed:http://127.0.0.1:4181/rest/v1/rpc/get_business_profile_anon:net::ERR_INTERNET_DISCONNECTED",
+    "requestfailed:http://127.0.0.1:4181/assets/stats.worker-ChYLNGjf.js:net::ERR_ABORTED",
+    "requestfailed:http://127.0.0.1:4181/assets/stats.worker-ChYLNGjf.js:net::ERR_ABORTED"
+  ],
+  "sourceBuildSha": "c60b7a75fb8ba44a29da6285978a69ad2f260b46",
+  "sourceBuildProfile": {
+    "viteSupabaseUrl": "http://127.0.0.1:4181",
+    "viteSupabasePublishableKey": "synthetic-qa",
+    "adminPwaBuildRequired": "1"
+  },
+  "interpretation": "Request failures in clean-profile offline mode are expected: the uncached supplier module and statistics worker cannot load, and synthetic same-origin profile RPC is offline. No external requests occurred; supplier access showed the explicit not-prepared gate."
+}

@@ -1,0 +1,68 @@
+{
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+  "fixture": {
+    "barcode": "0001234567890",
+    "today": "2027-01-02",
+    "offers": [
+      {
+        "name": "Farmalive",
+        "amount": "17.84",
+        "validTo": "2026-12-31"
+      },
+      {
+        "name": "Distribuidor Centro",
+        "amount": "19.00",
+        "validTo": "2027-01-06"
+      },
+      {
+        "name": "Mayoreo Norte",
+        "amount": "20.00",
+        "validTo": "2027-01-15"
+      }
+    ]
+  },
+  "firstPass": {
+    "offerCards": 3,
+    "recommendation": "Mejor precio vigente acreditado",
+    "viewport": 390,
+    "documentWidth": 390,
+    "bodyWidth": 390,
+    "cards": [
+      [
+        "Distribuidor Centro",
+        "Mejor precio vigente",
+        "$19.00",
+        ""
+      ],
+      [
+        "Farmalive",
+        "$17.84",
+        "",
+        "Paracetamol 500 mg · Caja con 20 tabletas"
+      ],
+      [
+        "Mayoreo Norte",
+        "$20.00",
+        "",
+        "Paracetamol 500 mg · Caja con 20 tabletas"
+      ]
+    ]
+  },
+  "focusAndNarrow": {
+    "viewport": 320,
+    "documentWidth": 320,
+    "bodyWidth": 320,
+    "activeLabel": "Código de barras o descripción",
+    "fieldBorder": "rgb(54, 66, 82)",
+    "searchTargetHeight": 44,
+    "filterTargetHeight": 44
+  },
+  "screenshots": [
+    "docs/reports/SUPPLIER-CATALOG-02-SCREENSHOTS/supplier-catalog-pr2-mobile-light.png",
+    "docs/reports/SUPPLIER-CATALOG-02-SCREENSHOTS/supplier-catalog-pr2-desktop-light.png",
+    "docs/reports/SUPPLIER-CATALOG-02-SCREENSHOTS/supplier-catalog-pr2-mobile-dark.png",
+    "docs/reports/SUPPLIER-CATALOG-02-SCREENSHOTS/supplier-catalog-pr2-desktop-dark.png"
+  ],
+  "externalRequests": [],
+  "pageErrors": []
+}

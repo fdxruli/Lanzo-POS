@@ -327,7 +327,7 @@ const inspectStagedOffers = async (offers, { id: jobId, listId, headerRow, total
       assertCurrent();
       const page = await offers.where('[listId+rowNumber]')
         .between(lower, [listId, Dexie.maxKey], includeLower, true)
-        .limit(50).toArray();
+        .limit(evidenceBatchSize).toArray();
       // Yield on real reads but preserve the original 100-row digest boundaries.
       if (pending && (!page.length || pending.done || records.length + page.length >= evidenceBatchSize
         || rowsSeen + page.length >= expectedRows)) {
@@ -674,6 +674,24 @@ export const getSupplierListPage = async (handle, supplierId, { cursor = null, l
   return { lists: projected, hasMore, nextCursor: hasMore ? nextPositions : null };
 };
 
+/** Small metadata-only snapshot for local expiry reminders. Offers are never read. */
+export const getSupplierPublishedListSummary = async (handle) => {
+  const context = handle.assertCurrent();
+  return withTransaction(handle, 'r', ['suppliers', 'lists'], async ({ suppliers, lists }) => {
+    const activeSuppliers = await suppliers.where('status').equals('active').toArray();
+    const activeById = new Map(activeSuppliers.map((supplier) => [supplier.id, supplier]));
+    const published = await lists.where('status').equals('published').toArray();
+    handle.assertCurrent();
+    return published.flatMap((list) => {
+      const supplier = activeById.get(list.supplierId);
+      if (!supplier
+        || (list.tenantOpaqueId && list.tenantOpaqueId !== context.tenant.opaqueId)
+        || (list.tenantDatabaseName && list.tenantDatabaseName !== context.tenant.databaseName)) return [];
+      return [{ ...list, supplierName: supplier.name }];
+    });
+  });
+};
+
 export const getSupplierReadyImport = async (handle, jobId) => {
   const context = handle.assertCurrent();
   const ready = await withTransaction(handle, 'r', ['lists', 'jobs'], async ({ lists, jobs }) => {
@@ -957,8 +975,8 @@ export const getSupplierPublicationReview = async (handle, listId) => {
   if (!preflightList || preflightList.status !== 'staging' || preflightJob?.status !== 'ready'
     || !jobMatchesCurrentContext(preflightJob, context)
     || Number(preflightJob.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_LIST_NOT_STAGED');
-  return withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
-    let list = await lists.get(listId);
+  const inspectedSnapshot = await withTransaction(handle, 'r', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
+    const list = await lists.get(listId);
     const job = list ? await jobs.where('listId').equals(listId).first() : null;
     if (!list || list.status !== 'staging' || job?.status !== 'ready' || !jobMatchesCurrentContext(job, context)
       || Number(job.leaseExpiresAt) <= Date.now()
@@ -974,6 +992,32 @@ export const getSupplierPublicationReview = async (handle, listId) => {
     if (Number(job.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
     if (list.supplierId !== job.supplierId || list.createdByActorKey !== job.actorKey
       || Number(job.processedRows) !== inspected.rowsSeen
+      || !sameCounts(job.counts, inspected.counts) || !sameCounts(list.counts, inspected.counts)
+      || Number(list.offerCount) !== inspected.rowsSeen || Number(list.rowCount) !== inspected.rowsSeen) {
+      throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
+    }
+    if (!job.preparedEvidenceDigest || job.preparedEvidenceDigest !== inspected.evidenceDigest
+      || list.preparedEvidenceDigest !== inspected.evidenceDigest
+      || Number(list.evidenceRevision) !== Number(job.evidenceRevision)) {
+      throw supplierError('SUPPLIER_PUBLICATION_EVIDENCE_CHANGED');
+    }
+    return { inspected };
+  });
+  return withTransaction(handle, 'rw', ['lists', 'jobs', 'suppliers'], async ({ lists, jobs, suppliers }) => {
+    let list = await lists.get(listId);
+    const job = list ? await jobs.where('listId').equals(listId).first() : null;
+    if (!list || list.status !== 'staging' || job?.status !== 'ready' || !jobMatchesCurrentContext(job, context)
+      || Number(job.leaseExpiresAt) <= Date.now()
+      || job.listId !== list.id || list.supplierId !== job.supplierId
+      || list.createdByActorKey !== job.actorKey || list.sourceRowCount !== job.totalRows
+      || list.sourceStartRow !== Number(job.headerRow) + 1 || Number(job.nextOffset) !== Number(job.totalRows)
+      || Number(job.processedRows) !== Number(job.totalRows) - Number(job.headerRow)) {
+      throw supplierError('SUPPLIER_LIST_NOT_STAGED');
+    }
+    const supplier = await suppliers.get(list.supplierId);
+    if (supplier?.status !== 'active') throw supplierError('SUPPLIER_NOT_AVAILABLE');
+    const { inspected } = inspectedSnapshot;
+    if (Number(job.processedRows) !== inspected.rowsSeen
       || !sameCounts(job.counts, inspected.counts) || !sameCounts(list.counts, inspected.counts)
       || Number(list.offerCount) !== inspected.rowsSeen || Number(list.rowCount) !== inspected.rowsSeen) {
       throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
@@ -1193,16 +1237,18 @@ export const cleanupStagedSupplierImport = async (handle, jobId) => {
   });
 };
 
-export const getSupplierOfferPage = async (handle, listId, { supplierId = null, page = 0, pageSize = 50 } = {}) => {
+const readSupplierOfferPage = async (handle, listId, { supplierId = null, page = 0, pageSize = 50 } = {}, history = false) => {
   const context = handle.assertCurrent();
   const size = Math.min(100, Math.max(1, pageSize));
   return withTransaction(handle, 'r', ['suppliers', 'lists', 'offers'], async ({ suppliers, lists, offers }) => {
     const list = await lists.get(listId);
-    if (!list || list.status !== 'published' || (supplierId && list.supplierId !== supplierId)) {
+    const allowedListStatuses = history ? ['published', 'archived'] : ['published'];
+    if (!list || !allowedListStatuses.includes(list.status) || (supplierId && list.supplierId !== supplierId)) {
       return { list: null, rows: [], hasMore: false, page, pageSize: size };
     }
     const supplier = await suppliers.get(list.supplierId);
-    if (!supplier || supplier.status !== 'active'
+    const allowedSupplierStatuses = history ? ['active', 'archived'] : ['active'];
+    if (!supplier || !allowedSupplierStatuses.includes(supplier.status)
       || (supplierId && supplier.id !== supplierId)
       || list.tenantOpaqueId && list.tenantOpaqueId !== context.tenant.opaqueId
       || list.tenantDatabaseName && list.tenantDatabaseName !== context.tenant.databaseName) {
@@ -1214,6 +1260,36 @@ export const getSupplierOfferPage = async (handle, listId, { supplierId = null, 
     handle.assertCurrent();
     return { list: await projectSupplierList(handle, list), rows: loadedRows.slice(0, size),
       hasMore: loadedRows.length > size, page, pageSize: size };
+  });
+};
+
+export const getSupplierOfferPage = (handle, listId, options) => readSupplierOfferPage(handle, listId, options);
+
+/** Read-only detail pages for versions kept in supplier history. These rows
+ * are intentionally not part of the current published-offer search indexes. */
+export const getSupplierHistoricalOfferPage = (handle, listId, options) => readSupplierOfferPage(handle, listId, options, true);
+
+/** Read only the newest archived versions of one exact, verified barcode.
+ * History is fetched on demand from the existing compound indexes and never
+ * enters the live search or price recommendation path. */
+export const getSupplierHistoricalBarcodeOffers = async (handle, supplierId, barcode, { limit = 8 } = {}) => {
+  if (typeof barcode !== 'string' || !/^\d+$/.test(barcode) || typeof supplierId !== 'string' || !supplierId) return [];
+  const context = handle.assertCurrent();
+  const take = Math.min(20, Math.max(1, Math.trunc(limit) || 8));
+  return withTransaction(handle, 'r', ['suppliers', 'lists', 'offers'], async ({ suppliers, lists, offers }) => {
+    const supplier = await suppliers.get(supplierId);
+    if (!supplier || !['active', 'archived'].includes(supplier.status)) return [];
+    const archivedLists = await lists.where('[supplierId+status+importedAt]')
+      .between([supplierId, 'archived', Dexie.minKey], [supplierId, 'archived', Dexie.maxKey], true, true)
+      .reverse().limit(take).toArray();
+    const history = await Dexie.Promise.all(archivedLists.map(async (list) => {
+      if ((list.tenantOpaqueId && list.tenantOpaqueId !== context.tenant.opaqueId)
+        || (list.tenantDatabaseName && list.tenantDatabaseName !== context.tenant.databaseName)) return null;
+      const rows = await offers.where('[listId+barcode]').equals([list.id, barcode]).limit(2).toArray();
+      return rows.length ? { supplier, list, rows, ambiguous: rows.length > 1 } : null;
+    }));
+    handle.assertCurrent();
+    return history.filter(Boolean);
   });
 };
 
@@ -1348,6 +1424,7 @@ const listRange = (store, listId, index, query, after, limit) => {
 };
 
 const queryPublishedOfferPage = (handle, index, query, { page = 0, pageSize = 50, after = null } = {}) => {
+  const context = handle.assertCurrent();
   const size = Math.min(100, Math.max(1, Math.trunc(pageSize) || 1));
   const number = Math.max(0, Math.trunc(page) || 0);
   const exact = index === 'barcode';
@@ -1356,17 +1433,19 @@ const queryPublishedOfferPage = (handle, index, query, { page = 0, pageSize = 50
     handle.assertCurrent();
     return Promise.resolve(empty);
   }
-  return withTransaction(handle, 'r', ['offers', 'lists'], async ({ lists }) => {
+  return withTransaction(handle, 'r', ['offers', 'lists', 'suppliers'], async ({ lists, suppliers }) => {
     const store = Dexie.currentTransaction.idbtrans.objectStore(TABLES.offers);
     let resume = after?.index === index && after.query === query && typeof after.id === 'string'
       && typeof after.key === 'string' && (exact ? after.key === query
         : after.key >= query && after.key <= query + '\uffff') ? after : null;
-    // Avoid a separate parent lookup for a small history. Larger catalogs
-    // retain only keys and the parent records needed for this page.
-    const first = await lists.where('status').equals('published').limit(33).toArray();
-    const parents = new Map(first.map(list => [list.id, list]));
-    const published = first.length < 33 ? [...parents.keys()]
-      : await lists.where('status').equals('published').primaryKeys();
+    // Provider status is part of offer authority. An archived provider may
+    // retain published history, but those rows must not enter a live search.
+    const activeSupplierIds = await suppliers.where('status').equals('active').primaryKeys();
+    const publishedBySupplier = await Dexie.Promise.all(activeSupplierIds.map((supplierId) => (
+      lists.where('[supplierId+status]').equals([supplierId, 'published']).primaryKeys()
+    )));
+    const activeSupplierSet = new Set(activeSupplierIds);
+    const published = publishedBySupplier.flat();
     handle.assertCurrent();
     const compare = (a, b) => compareKey(a[index], b[index]) || compareKey(a.id, b.id);
     const cursorFor = offer => ({ index, query, key: offer[index], id: offer.id });
@@ -1393,13 +1472,25 @@ const queryPublishedOfferPage = (handle, index, query, { page = 0, pageSize = 50
     if (hasNextPage) rows.pop();
     if (!rows.length) return empty;
     const ids = [...new Set(rows.map(row => row.offer.listId))];
-    const missing = ids.filter(id => !parents.has(id));
-    if (missing.length) for (const list of await lists.bulkGet(missing)) parents.set(list.id, list);
+    const pageLists = await lists.bulkGet(ids);
+    const resultSupplierIds = [...new Set(pageLists.filter(Boolean).map((list) => list.supplierId))];
+    const pageSuppliers = await suppliers.bulkGet(resultSupplierIds);
+    const parents = new Map(pageLists.filter((list) => list?.status === 'published'
+      && activeSupplierSet.has(list.supplierId)
+      && (!list.tenantOpaqueId || list.tenantOpaqueId === context.tenant.opaqueId)
+      && (!list.tenantDatabaseName || list.tenantDatabaseName === context.tenant.databaseName)).map((list) => [list.id, list]));
+    const activeSuppliers = new Map(pageSuppliers.filter((supplier) => supplier?.status === 'active')
+      .map((supplier) => [supplier.id, supplier]));
     handle.assertCurrent();
-    for (const row of rows) row.list = parents.get(row.offer.listId);
-    await projectPageLists(handle, rows);
-    return { rows, page: number, pageSize: size, hasNextPage,
-      nextCursor: hasNextPage ? cursorFor(rows.at(-1).offer) : null };
+    for (const row of rows) {
+      row.list = parents.get(row.offer.listId);
+      row.supplier = activeSuppliers.get(row.list?.supplierId) || null;
+    }
+    const authorizedRows = rows.filter((row) => row.list && row.supplier);
+    if (!authorizedRows.length) return empty;
+    await projectPageLists(handle, authorizedRows);
+    return { rows: authorizedRows, page: number, pageSize: size, hasNextPage,
+      nextCursor: hasNextPage ? cursorFor(authorizedRows.at(-1).offer) : null };
   });
 };
 

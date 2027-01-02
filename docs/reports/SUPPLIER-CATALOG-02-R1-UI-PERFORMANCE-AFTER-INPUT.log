@@ -1,0 +1,13 @@
+Run: node scripts/qa/supplier-catalog/pr2-r1-ui-performance.mjs
+HEAD: c60b7a75fb8ba44a29da6285978a69ad2f260b46
+Fixtures: 3 suppliers × 1,967 / 10,000 / 20,000 offers
+CPU: 4x and 6x; 20 UI samples/mode, 10 repository samples/point
+No external requests; 0 page errors.
+
+columns: offers-per-supplier cpu exact-p95 comparison-p95 description-continuation-p95 barcode-ui-p95 description-submit-ui-p95 typing-event-to-frame-p95 filter-max-p95 pagination-p95 open-comparison-p95 max-long-task max-frame-gap
+1967	4	49.9	39.3	28.8	160.5	203.7	13.3	31.9	146.8	91.1	147	250
+1967	6	28.6	3.4	44.5	203.8	264.7	21.5	31.3	208.9	181.3	147	233.3
+10000	4	55.5	3.6	67.5	113.8	168.9	16.5	15.8	200.8	129.9	147	150
+10000	6	25.3	4.3	37.6	137.4	191.4	25.4	35.4	284.3	144.5	605	650
+20000	4	69.6	35	85.4	143.2	166.7	20.7	17	142.6	151.7	160	183.4
+20000	6	42.7	10.5	67.3	247.9	274.2	45.3	38.9	323.1	220.7	188	233.3

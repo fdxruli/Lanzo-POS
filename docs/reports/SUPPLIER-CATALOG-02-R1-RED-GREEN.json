@@ -1,0 +1,70 @@
+{
+  "title": "SUPPLIER-CATALOG-02 R1 focal RED/GREEN",
+  "base": {
+    "sha": "2aaaaccf4dbce9db468b4c0a9065d4f7db8cd1a9",
+    "testFile": "src/services/suppliers/__tests__/supplierCatalogRepository.test.js",
+    "testsPassed": 65,
+    "testsFailed": 3,
+    "failedContracts": [
+      "publication evidence is read-only and atomic activation excludes offers",
+      "completed staging inspection is read-only and READY metadata commit excludes offers",
+      "publication review inspection is read-only and lease renewal excludes offers"
+    ],
+    "cause": "The BASE implementation inspected and hashed staged offer rows inside readwrite transactions spanning supplier_price_offers."
+  },
+  "candidate": {
+    "focalCommand": "npm exec vitest -- run src/services/suppliers/__tests__/*.test.js src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx src/pwa/__tests__/supplierOfflineResources.test.js src/architecture/__tests__/adminPwaArchitecture.test.js --reporter=dot",
+    "testFilesPassed": 11,
+    "testsPassed": 157,
+    "testsFailed": 0,
+    "result": "PASS"
+  },
+  "commercialComparisonAudit": {
+    "comparisonLogicChanged": false,
+    "casesReviewed": [
+      "exact verified barcode with leading zeroes",
+      "presentation and currency partitioning",
+      "all exact-match pages before recommendation; incomplete results suppress winner",
+      "expired and future list/promotion dates",
+      "unknown discounts and absent final prices",
+      "incompatible currencies and incomplete commercial evidence",
+      "tie handling and savings only within comparable current offers",
+      "A-to-B-to-A search, filters, stale results, publication invalidation",
+      "tenant/actor/session scoped favorites and recent searches",
+      "local expiry notice deduplication, inclusive end date and list replacement",
+      "Pro/admin route and navigation authorization with lazy module loading"
+    ],
+    "result": "No commercial logic defect found; comparison implementation left unchanged."
+  },
+  "regressions": [
+    {
+      "name": "page exact-code offers across presentation/currency groups",
+      "red": {
+        "testsPassed": 13,
+        "testsFailed": 1,
+        "observed": "40 exact offers split into two groups rendered all 40 on page 1 despite the 30-row pager; the tail was not reachable under the advertised global pages."
+      },
+      "green": {
+        "testsPassed": 14,
+        "testsFailed": 0,
+        "observed": "one 30-row page window is sliced across all comparison groups; page 2 contains the remaining 10 offers."
+      },
+      "commercialRuleChanged": false
+    },
+    {
+      "name": "keep description entry available on mobile while switching to numeric barcode input",
+      "baselineSha": "05a8fecc",
+      "red": {
+        "testsPassed": 14,
+        "testsFailed": 1,
+        "observed": "The empty query field exposed inputmode=numeric, preventing a user from starting a description search with the mobile keyboard."
+      },
+      "green": {
+        "testsPassed": 15,
+        "testsFailed": 0,
+        "observed": "Empty/text queries expose inputmode=search; a numeric barcode switches to numeric and leading zeroes remain intact."
+      },
+      "commercialRuleChanged": false
+    }
+  ]
+}

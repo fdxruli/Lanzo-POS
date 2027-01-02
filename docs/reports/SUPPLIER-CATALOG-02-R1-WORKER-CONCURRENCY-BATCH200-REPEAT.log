@@ -1,0 +1,277 @@
+{
+  "outputPath": "/workspace/Lanzo-POS/docs/reports/SUPPLIER-CATALOG-02-R1-WORKER-CONCURRENCY-FINAL.json",
+  "summary": [
+    {
+      "scenario": "cpu4-1967",
+      "repository": {
+        "exactSearch": {
+          "count": 5,
+          "medianMs": 24.6,
+          "p95Ms": 49.3,
+          "maxMs": 49.3
+        },
+        "comparisonProcessing": {
+          "count": 5,
+          "medianMs": 2.9,
+          "p95Ms": 10,
+          "maxMs": 10
+        },
+        "descriptionContinuation": {
+          "count": 5,
+          "medianMs": 44.3,
+          "p95Ms": 59.2,
+          "maxMs": 59.2
+        }
+      },
+      "concurrentUiQueries": {
+        "duringFileAnalysis": {
+          "count": 5,
+          "medianMs": 57.2,
+          "p95Ms": 158,
+          "maxMs": 158
+        },
+        "duringStaging": {
+          "count": 5,
+          "medianMs": 192.8,
+          "p95Ms": 408.1,
+          "maxMs": 408.1
+        },
+        "duringPublication": {
+          "count": 5,
+          "medianMs": 73.4,
+          "p95Ms": 435.3,
+          "maxMs": 435.3
+        }
+      },
+      "longTaskMaxMs": 142,
+      "frameGapMaxMs": 183.4
+    },
+    {
+      "scenario": "cpu6-1967",
+      "repository": {
+        "exactSearch": {
+          "count": 5,
+          "medianMs": 35,
+          "p95Ms": 54.6,
+          "maxMs": 54.6
+        },
+        "comparisonProcessing": {
+          "count": 5,
+          "medianMs": 2.7,
+          "p95Ms": 6,
+          "maxMs": 6
+        },
+        "descriptionContinuation": {
+          "count": 5,
+          "medianMs": 52.9,
+          "p95Ms": 72.5,
+          "maxMs": 72.5
+        }
+      },
+      "concurrentUiQueries": {
+        "duringFileAnalysis": {
+          "count": 5,
+          "medianMs": 113.7,
+          "p95Ms": 457.9,
+          "maxMs": 457.9
+        },
+        "duringStaging": {
+          "count": 5,
+          "medianMs": 375.1,
+          "p95Ms": 481,
+          "maxMs": 481
+        },
+        "duringPublication": {
+          "count": 5,
+          "medianMs": 105.6,
+          "p95Ms": 268,
+          "maxMs": 268
+        }
+      },
+      "longTaskMaxMs": 81,
+      "frameGapMaxMs": 150
+    },
+    {
+      "scenario": "cpu4-10000",
+      "repository": {
+        "exactSearch": {
+          "count": 5,
+          "medianMs": 62.4,
+          "p95Ms": 96.8,
+          "maxMs": 96.8
+        },
+        "comparisonProcessing": {
+          "count": 5,
+          "medianMs": 4.3,
+          "p95Ms": 34.7,
+          "maxMs": 34.7
+        },
+        "descriptionContinuation": {
+          "count": 5,
+          "medianMs": 47.6,
+          "p95Ms": 95.6,
+          "maxMs": 95.6
+        }
+      },
+      "concurrentUiQueries": {
+        "duringFileAnalysis": {
+          "count": 5,
+          "medianMs": 122.1,
+          "p95Ms": 181.8,
+          "maxMs": 181.8
+        },
+        "duringStaging": {
+          "count": 5,
+          "medianMs": 255.6,
+          "p95Ms": 442.8,
+          "maxMs": 442.8
+        },
+        "duringPublication": {
+          "count": 5,
+          "medianMs": 134.4,
+          "p95Ms": 194.7,
+          "maxMs": 194.7
+        }
+      },
+      "longTaskMaxMs": 97,
+      "frameGapMaxMs": 0
+    },
+    {
+      "scenario": "cpu6-10000",
+      "repository": {
+        "exactSearch": {
+          "count": 5,
+          "medianMs": 32.3,
+          "p95Ms": 50.1,
+          "maxMs": 50.1
+        },
+        "comparisonProcessing": {
+          "count": 5,
+          "medianMs": 3.5,
+          "p95Ms": 5,
+          "maxMs": 5
+        },
+        "descriptionContinuation": {
+          "count": 5,
+          "medianMs": 36.9,
+          "p95Ms": 75.1,
+          "maxMs": 75.1
+        }
+      },
+      "concurrentUiQueries": {
+        "duringFileAnalysis": {
+          "count": 5,
+          "medianMs": 119.3,
+          "p95Ms": 367.9,
+          "maxMs": 367.9
+        },
+        "duringStaging": {
+          "count": 5,
+          "medianMs": 404.3,
+          "p95Ms": 504.8,
+          "maxMs": 504.8
+        },
+        "duringPublication": {
+          "count": 5,
+          "medianMs": 269.8,
+          "p95Ms": 430.6,
+          "maxMs": 430.6
+        }
+      },
+      "longTaskMaxMs": 145,
+      "frameGapMaxMs": 150
+    },
+    {
+      "scenario": "cpu4-20000",
+      "repository": {
+        "exactSearch": {
+          "count": 5,
+          "medianMs": 70.3,
+          "p95Ms": 100.7,
+          "maxMs": 100.7
+        },
+        "comparisonProcessing": {
+          "count": 5,
+          "medianMs": 2.3,
+          "p95Ms": 7.1,
+          "maxMs": 7.1
+        },
+        "descriptionContinuation": {
+          "count": 5,
+          "medianMs": 111.1,
+          "p95Ms": 162.7,
+          "maxMs": 162.7
+        }
+      },
+      "concurrentUiQueries": {
+        "duringFileAnalysis": {
+          "count": 5,
+          "medianMs": 76.9,
+          "p95Ms": 175.6,
+          "maxMs": 175.6
+        },
+        "duringStaging": {
+          "count": 5,
+          "medianMs": 223.5,
+          "p95Ms": 391.7,
+          "maxMs": 391.7
+        },
+        "duringPublication": {
+          "count": 5,
+          "medianMs": 143.1,
+          "p95Ms": 320.7,
+          "maxMs": 320.7
+        }
+      },
+      "longTaskMaxMs": 98,
+      "frameGapMaxMs": 150
+    },
+    {
+      "scenario": "cpu6-20000",
+      "repository": {
+        "exactSearch": {
+          "count": 5,
+          "medianMs": 43.6,
+          "p95Ms": 54.9,
+          "maxMs": 54.9
+        },
+        "comparisonProcessing": {
+          "count": 5,
+          "medianMs": 3.7,
+          "p95Ms": 4.7,
+          "maxMs": 4.7
+        },
+        "descriptionContinuation": {
+          "count": 5,
+          "medianMs": 44.8,
+          "p95Ms": 134.6,
+          "maxMs": 134.6
+        }
+      },
+      "concurrentUiQueries": {
+        "duringFileAnalysis": {
+          "count": 5,
+          "medianMs": 182.5,
+          "p95Ms": 399.4,
+          "maxMs": 399.4
+        },
+        "duringStaging": {
+          "count": 5,
+          "medianMs": 737.1,
+          "p95Ms": 1020.3,
+          "maxMs": 1020.3
+        },
+        "duringPublication": {
+          "count": 5,
+          "medianMs": 398.1,
+          "p95Ms": 444.5,
+          "maxMs": 444.5
+        }
+      },
+      "longTaskMaxMs": 231,
+      "frameGapMaxMs": 216.7
+    }
+  ],
+  "externalRequests": [],
+  "pageErrors": []
+}

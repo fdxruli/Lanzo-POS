@@ -1,0 +1,994 @@
+
+ RUN  v4.1.12 /tmp/supplier-catalog-r2-red
+
+ ❯ src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx (21 tests | 7 failed) 32846ms
+     × renders description search in bounded pages and continues from its cursor 365ms
+     × keeps description pagination available when a page has no rows for the active supplier filter 247ms
+     × keeps the current description page mounted while a continuation is pending 79ms
+     × does not render comparison group headings with no offers on the current page 111ms
+     × does not rerender search results when an administrative parent state changes 68ms
+     × invalidates and restarts a pending first search after a cross-tab catalog change 15020ms
+     × invalidates a pending name continuation and restarts from page one after publication 15007ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 7 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx > SupplierOfferExplorer > renders description search in bounded pages and continues from its cursor
+AssertionError: expected last "vi.fn()" call to have been called with [ Anything, 'medicamento', …(1) ]
+
+- Expected
++ Received
+
+@@ -2,13 +2,10 @@
+    {
+      "assertCurrent": [Function assertCurrent],
+    },
+    "medicamento",
+    {
+-     "after": {
+-       "id": "cursor-next",
+-       "key": "medicamento",
+-     },
++     "after": null,
+      "page": 1,
+      "pageSize": 10,
+    },
+  ]
+
+ ❯ src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx:277:26
+    275|     fireEvent.click(screen.getByRole('button', { name: 'Anterior' }));
+    276|     await waitFor(() => expect(screen.getByText('Página 2 · hay más'))…
+    277|     expect(fx.nameQuery).toHaveBeenLastCalledWith(expect.anything(), '…
+       |                          ^
+    278|       expect.objectContaining({ page: 1, pageSize: 10, after: nextCurs…
+    279|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/7]⎯
+
+ FAIL  src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx > SupplierOfferExplorer > keeps description pagination available when a page has no rows for the active supplier filter
+TestingLibraryElementError: Unable to find an accessible element with the role "button" and name "Siguiente"
+
+Here are the accessible roles:
+
+  region:
+
+  Name "Encuentra y compara ofertas":
+  [36m<section[39m
+    [33maria-labelledby[39m=[32m"supplier-explorer-title"[39m
+    [33mclass[39m=[32m"supplier-offer-explorer"[39m
+  [36m/>[39m
+
+  Name "Avisos locales de vigencia":
+  [36m<section[39m
+    [33maria-label[39m=[32m"Avisos locales de vigencia"[39m
+    [33mclass[39m=[32m"supplier-expiry-panel"[39m
+  [36m/>[39m
+
+  --------------------------------------------------
+  paragraph:
+
+  Name "":
+  [36m<p[39m
+    [33mclass[39m=[32m"supplier-offer-explorer__eyebrow"[39m
+  [36m/>[39m
+
+  Name "":
+  [36m<p />[39m
+
+  --------------------------------------------------
+  heading:
+
+  Name "Encuentra y compara ofertas":
+  [36m<h2[39m
+    [33mid[39m=[32m"supplier-explorer-title"[39m
+  [36m/>[39m
+
+  --------------------------------------------------
+  search:
+
+  Name "":
+  [36m<form[39m
+    [33mclass[39m=[32m"supplier-offer-search"[39m
+    [33mrole[39m=[32m"search"[39m
+  [36m/>[39m
+
+  --------------------------------------------------
+  textbox:
+
+  Name "Código de barras o descripción":
+  [36m<input[39m
+    [33maria-describedby[39m=[32m"supplier-offer-search-hint"[39m
+    [33mautocapitalize[39m=[32m"off"[39m
+    [33mautocomplete[39m=[32m"off"[39m
+    [33mid[39m=[32m"supplier-offer-query"[39m
+    [33minputmode[39m=[32m"search"[39m
+    [33mplaceholder[39m=[32m"Escanea o escribe un producto"[39m
+    [33mspellcheck[39m=[32m"false"[39m
+    [33mvalue[39m=[32m""[39m
+  [36m/>[39m
+
+  --------------------------------------------------
+  button:
+
+  Name "Limpiar búsqueda":
+  [36m<button[39m
+    [33maria-label[39m=[32m"Limpiar búsqueda"[39m
+    [33mclass[39m=[32m"supplier-offer-search__clear"[39m
+    [33mtype[39m=[32m"button"[39m
+  [36m/>[39m
+
+  Name "Buscar":
+  [36m<button[39m
+    [33mclass[39m=[32m"supplier-offer-search__submit"[39m
+    [33mtype[39m=[32m"submit"[39m
+  [36m/>[39m
+
+  Name "medicamento":
+  [36m<button[39m
+    [33mtype[39m=[32m"button"[39m
+  [36m/>[39m
+
+  Name "Administrar proveedores e importaciones":
+  [36m<button[39m
+    [33mclass[39m=[32m"supplier-offer-link"[39m
+    [33mtype[39m=[32m"button"[39m
+  [36m/>[39m
+
+  --------------------------------------------------
+  combobox:
+
+  Name "Proveedor":
+  [36m<select />[39m
+
+  Name "Vigencia de lista":
+  [36m<select />[39m
+
+  Name "Información comercial":
+  [36m<select />[39m
+
+  --------------------------------------------------
+  option:
+
+  Name "Todos":
+  [36m<option[39m
+    [33mvalue[39m=[32m"all"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-0":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-0"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-1":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-1"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-2":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-2"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-3":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-3"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-4":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-4"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-5":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-5"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-6":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-6"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-7":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-7"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-8":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-8"[39m
+  [36m/>[39m
+
+  Name "Distribuidor other-9":
+  [36m<option[39m
+    [33mvalue[39m=[32m"other-9"[39m
+  [36m/>[39m
+
+  Name "Distribuidor target":
+  [36m<option[39m
+    [33mvalue[39m=[32m"target"[39m
+  [36m/>[39m
+
+  Name "Todas":
+  [36m<option[39m
+    [33mvalue[39m=[32m"all"[39m
+  [36m/>[39m
+
+  Name "Vigentes":
+  [36m<option[39m
+    [33mvalue[39m=[32m"current"[39m
+  [36m/>[39m
+
+  Name "Vencidas":
+  [36m<option[39m
+    [33mvalue[39m=[32m"expired"[39m
+  [36m/>[39m
+
+  Name "Futuras":
+  [36m<option[39m
+    [33mvalue[39m=[32m"future"[39m
+  [36m/>[39m
+
+  Name "Sin confirmar":
+  [36m<option[39m
+    [33mvalue[39m=[32m"unconfirmed"[39m
+  [36m/>[39m
+
+  Name "Incompletas":
+  [36m<option[39m
+    [33mvalue[39m=[32m"incomplete"[39m
+  [36m/>[39m
+
+  Name "Toda":
+  [36m<option[39m
+    [33mvalue[39m=[32m"all"[39m
+  [36m/>[39m
+
+  Name "Completa":
+  [36m<option[39m
+    [33mvalue[39m=[32m"complete"[39m
+  [36m/>[39m
+
+  Name "Incompleta":
+  [36m<option[39m
+    [33mvalue[39m=[32m"incomplete"[39m
+  [36m/>[39m
+
+  --------------------------------------------------
+  status:
+
+  Name "":
+  [36m<p[39m
+    [33mclass[39m=[32m"supplier-offer-empty"[39m
+    [33mrole[39m=[32m"status"[39m
+  [36m/>[39m
+
+  --------------------------------------------------
+  strong:
+
+  Name "":
+  [36m<strong />[39m
+
+  --------------------------------------------------
+
+Ignored nodes: comments, script, style
+[36m<body>[39m
+  [36m<div>[39m
+    [36m<section[39m
+      [33maria-labelledby[39m=[32m"supplier-explorer-title"[39m
+      [33mclass[39m=[32m"supplier-offer-explorer"[39m
+    [36m>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"supplier-offer-explorer__heading"[39m
+      [36m>[39m
+        [36m<div>[39m
+          [36m<p[39m
+            [33mclass[39m=[32m"supplier-offer-explorer__eyebrow"[39m
+          [36m>[39m
+            [0mConsulta de compra[0m
+          [36m</p>[39m
+          [36m<h2[39m
+            [33mid[39m=[32m"supplier-explorer-title"[39m
+          [36m>[39m
+            [0mEncuentra y compara ofertas[0m
+          [36m</h2>[39m
+          [36m<p>[39m
+            [0mBusca por código o descripción. Los precios y las listas se consultan localmente.[0m
+          [36m</p>[39m
+        [36m</div>[39m
+      [36m</div>[39m
+      [36m<form[39m
+        [33mclass[39m=[32m"supplier-offer-search"[39m
+        [33mrole[39m=[32m"search"[39m
+      [36m>[39m
+        [36m<label[39m
+          [33mfor[39m=[32m"supplier-offer-query"[39m
+        [36m>[39m
+          [0mCódigo de barras o descripción[0m
+        [36m</label>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"supplier-offer-search__field"[39m
+        [36m>[39m
+          [36m<svg[39m
+            [33maria-hidden[39m=[32m"true"[39m
+            [33mclass[39m=[32m"lucide lucide-search"[39m
+            [33mfill[39m=[32m"none"[39m
+            [33mheight[39m=[32m"21"[39m
+            [33mstroke[39m=[32m"currentColor"[39m
+            [33mstroke-linecap[39m=[32m"round"[39m
+            [33mstroke-linejoin[39m=[32m"round"[39m
+            [33mstroke-width[39m=[32m"2"[39m
+            [33mviewBox[39m=[32m"0 0 24 24"[39m
+            [33mwidth[39m=[32m"21"[39m
+            [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+          [36m>[39m
+            [36m<path[39m
+              [33md[39m=[32m"m21 21-4.34-4.34"[39m
+            [36m/>[39m
+            [36m<circle[39m
+              [33mcx[39m=[32m"11"[39m
+              [33mcy[39m=[32m"11"[39m
+              [33mr[39m=[32m"8"[39m
+            [36m/>[39m
+          [36m</svg>[39m
+          [36m<input[39m
+            [33maria-describedby[39m=[32m"supplier-offer-search-hint"[39m
+            [33mautocapitalize[39m=[32m"off"[39m
+            [33mautocomplete[39m=[32m"off"[39m
+            [33mid[39m=[32m"supplier-offer-query"[39m
+            [33minputmode[39m=[32m"search"[39m
+            [33mplaceholder[39m=[32m"Escanea o escribe un producto"[39m
+            [33mspellcheck[39m=[32m"false"[39m
+            [33mvalue[39m=[32m""[39m
+          [36m/>[39m
+          [36m<button[39m
+            [33maria-label[39m=[32m"Limpiar búsqueda"[39m
+            [33mclass[39m=[32m"supplier-offer-search__clear"[39m
+            [33mtype[39m=[32m"button"[39m
+          [36m>[39m
+            [36m<svg[39m
+              [33maria-hidden[39m=[32m"true"[39m
+              [33mclass[39m=[32m"lucide lucide-x"[39m
+              [33mfill[39m=[32m"none"[39m
+              [33mheight[39m=[32m"18"[39m
+              [33mstroke[39m=[32m"currentColor"[39m
+              [33mstroke-linecap[39m=[32m"round"[39m
+              [33mstroke-linejoin[39m=[32m"round"[39m
+              [33mstroke-width[39m=[32m"2"[39m
+              [33mviewBox[39m=[32m"0 0 24 24"[39m
+              [33mwidth[39m=[32m"18"[39m
+              [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+            [36m>[39m
+              [36m<path[39m
+                [33md[39m=[32m"M18 6 6 18"[39m
+              [36m/>[39m
+              [36m<path[39m
+                [33md[39m=[32m"m6 6 12 12"[39m
+              [36m/>[39m
+            [36m</svg>[39m
+          [36m</button>[39m
+          [36m<button[39m
+            [33mclass[39m=[32m"supplier-offer-search__submit"[39m
+            [33mtype[39m=[32m"submit"[39m
+          [36m>[39m
+            [0mBuscar[0m
+          [36m</button>[39m
+        [36m</div>[39m
+        [36m<small[39m
+          [33mid[39m=[32m"supplier-offer-search-hint"[39m
+        [36m>[39m
+          [0mCódigo exacto o inicio de la descripción. Un lector que escribe y confirma con Enter funciona en este campo.[0m
+        [36m</small>[39m
+      [36m</form>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"supplier-offer-shortcuts"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"supplier-offer-shortcuts__group"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0mRecientes[0m
+          [36m</span>[39m
+          [36m<button[39m
+            [33mtype[39m=[32m"button"[39m
+          [36m>[39m
+            [0mmedicamento[0m
+          [36m</button>[39m
+        [36m</div>[39m
+      [36m</div>[39m
+      [36m<div[39m
+        [33maria-label[39m=[32m"Filtros de consulta"[39m
+        [33mclass[39m=[32m"supplier-offer-filters"[39m
+      [36m>[39m
+        [36m<label>[39m
+          [0mProveedor[0m
+          [36m<select>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"all"[39m
+            [36m>[39m
+              [0mTodos[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-0"[39m
+            [36m>[39m
+              [0mDistribuidor other-0[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-1"[39m
+            [36m>[39m
+              [0mDistribuidor other-1[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-2"[39m
+            [36m>[39m
+              [0mDistribuidor other-2[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-3"[39m
+            [36m>[39m
+              [0mDistribuidor other-3[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-4"[39m
+            [36m>[39m
+              [0mDistribuidor other-4[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-5"[39m
+            [36m>[39m
+              [0mDistribuidor other-5[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-6"[39m
+            [36m>[39m
+              [0mDistribuidor other-6[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-7"[39m
+            [36m>[39m
+              [0mDistribuidor other-7[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-8"[39m
+            [36m>[39m
+              [0mDistribuidor other-8[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"other-9"[39m
+            [36m>[39m
+              [0mDistribuidor other-9[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"target"[39m
+            [36m>[39m
+              [0mDistribuidor target[0m
+            [36m</option>[39m
+          [36m</select>[39m
+        [36m</label>[39m
+        [36m<label>[39m
+          [0mVigencia de lista[0m
+          [36m<select>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"all"[39m
+            [36m>[39m
+              [0mTodas[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"current"[39m
+            [36m>[39m
+              [0mVigentes[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"expired"[39m
+            [36m>[39m
+              [0mVencidas[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"future"[39m
+            [36m>[39m
+              [0mFuturas[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"unconfirmed"[39m
+            [36m>[39m
+              [0mSin confirmar[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"incomplete"[39m
+            [36m>[39m
+              [0mIncompletas[0m
+            [36m</option>[39m
+          [36m</select>[39m
+        [36m</label>[39m
+        [36m<label>[39m
+          [0mInformación comercial[0m
+          [36m<select>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"all"[39m
+            [36m>[39m
+              [0mToda[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"complete"[39m
+            [36m>[39m
+              [0mCompleta[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"incomplete"[39m
+            [36m>[39m
+              [0mIncompleta[0m
+            [36m</option>[39m
+          [36m</select>[39m
+        [36m</label>[39m
+      [36m</div>[39m
+      [36m<p[39m
+        [33mclass[39m=[32m"supplier-offer-empty"[39m
+        [33mrole[39m=[32m"status"[39m
+      [36m>[39m
+        [0mNo hay ofertas en esta página que coincidan con los filtros.[0m
+      [36m</p>[39m
+      [36m<section[39m
+        [33maria-label[39m=[32m"Avisos locales de vigencia"[39m
+        [33mclass[39m=[32m"supplier-expiry-panel"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"supplier-expiry-panel__summary"[39m
+        [36m>[39m
+          [36m<svg[39m
+            [33maria-hidden[39m=[32m"true"[39m
+            [33mclass[39m=[32m"lucide lucide-clock3 lucide-clock-3"[39m
+            [33mfill[39m=[32m"none"[39m
+            [33mheight[39m=[32m"20"[39m
+            [33mstroke[39m=[32m"currentColor"[39m
+            [33mstroke-linecap[39m=[32m"round"[39m
+            [33mstroke-linejoin[39m=[32m"round"[39m
+            [33mstroke-width[39m=[32m"2"[39m
+            [33mviewBox[39m=[32m"0 0 24 24"[39m
+            [33mwidth[39m=[32m"20"[39m
+            [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+          [36m>[39m
+            [36m<path[39m
+              [33md[39m=[32m"M12 6v6h4"[39m
+            [36m/>[39m
+            [36m<circle[39m
+              [33mcx[39m=[32m"12"[39m
+              [33mcy[39m=[32m"12"[39m
+              [33mr[39m=[32m"10"[39m
+            [36m/>[39m
+          [36m</svg>[39m
+          [36m<div>[39m
+            [36m<strong>[39m
+              [0mVigencias de listas[0m
+            [36m</strong>[39m
+            [36m<span>[39m
+              [0mNo hay vencimientos próximos ni listas vencidas.[0m
+            [36m</span>[39m
+          [36m</div>[39m
+        [36m</div>[39m
+      [36m</section>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"supplier-offer-explorer__admin"[39m
+      [36m>[39m
+        [36m<span>[39m
+          [0m¿Necesitas actualizar una lista o consultar versiones anteriores?[0m
+        [36m</span>[39m
+        [36m<button[39m
+          [33mclass[39m=[32m"supplier-offer-link"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [0mAdministrar proveedores e importaciones [0m
+          [36m<svg[39m
+            [33maria-hidden[39m=[32m"true"[39m
+            [33mclass[39m=[32m"lucide lucide-arrow-right"[39m
+            [33mfill[39m=[32m"none"[39m
+            [33mheight[39m=[32m"16"[39m
+            [33mstroke[39m=[32m"currentColor"[39m
+            [33mstroke-linecap[39m=[32m"round"[39m
+            [33mstroke-linejoin[39m=[32m"round"[39m
+            [33mstroke-width[39m=[32m"2"[39m
+            [33mviewBox[39m=[32m"0 0 24 24"[39m
+            [33mwidth[39m=[32m"16"[39m
+            [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+          [36m>[39m
+            [36m<path[39m
+              [33md[39m=[32m"M5 12h14"[39m
+            [36m/>[39m
+            [36m<path[39m
+              [33md[39m=[32m"m12 5 7 7-7 7"[39m
+            [36m/>[39m
+          [36m</svg>[39m
+        [36m</button>[39m
+      [36m</div>[39m
+      [36m<span[39m
+        [33maria-live[39m=[32m"polite"[39m
+        [33mclass[39m=[32m"supplier-offer-explorer__sr-only"[39m
+      [36m>[39m
+        [0m10 proveedor(es) en la consulta.[0m
+      [36m</span>[39m
+    [36m</section>[39m
+  [36m</div>[39m
+[36m</body>[39m
+ ❯ Object.getElementError ../../workspace/Lanzo-POS/node_modules/@testing-library/dom/dist/config.js:37:19
+ ❯ ../../workspace/Lanzo-POS/node_modules/@testing-library/dom/dist/query-helpers.js:76:38
+ ❯ ../../workspace/Lanzo-POS/node_modules/@testing-library/dom/dist/query-helpers.js:52:17
+ ❯ ../../workspace/Lanzo-POS/node_modules/@testing-library/dom/dist/query-helpers.js:95:19
+ ❯ src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx:293:19
+    291|     fireEvent.change(screen.getByLabelText('Proveedor'), { target: { v…
+    292|     expect(screen.getByText('No hay ofertas en esta página que coincid…
+    293|     expect(screen.getByRole('button', { name: 'Siguiente' })).toBeEnab…
+       |                   ^
+    294|
+    295|     fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/7]⎯
+
+ FAIL  src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx > SupplierOfferExplorer > keeps the current description page mounted while a continuation is pending
+TestingLibraryElementError: Unable to find an element with the text: Página 1 · hay más. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+
+Ignored nodes: comments, script, style
+[36m<body>[39m
+  [36m<div>[39m
+    [36m<section[39m
+      [33maria-labelledby[39m=[32m"supplier-explorer-title"[39m
+      [33mclass[39m=[32m"supplier-offer-explorer"[39m
+    [36m>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"supplier-offer-explorer__heading"[39m
+      [36m>[39m
+        [36m<div>[39m
+          [36m<p[39m
+            [33mclass[39m=[32m"supplier-offer-explorer__eyebrow"[39m
+          [36m>[39m
+            [0mConsulta de compra[0m
+          [36m</p>[39m
+          [36m<h2[39m
+            [33mid[39m=[32m"supplier-explorer-title"[39m
+          [36m>[39m
+            [0mEncuentra y compara ofertas[0m
+          [36m</h2>[39m
+          [36m<p>[39m
+            [0mBusca por código o descripción. Los precios y las listas se consultan localmente.[0m
+          [36m</p>[39m
+        [36m</div>[39m
+      [36m</div>[39m
+      [36m<form[39m
+        [33mclass[39m=[32m"supplier-offer-search"[39m
+        [33mrole[39m=[32m"search"[39m
+      [36m>[39m
+        [36m<label[39m
+          [33mfor[39m=[32m"supplier-offer-query"[39m
+        [36m>[39m
+          [0mCódigo de barras o descripción[0m
+        [36m</label>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"supplier-offer-search__field"[39m
+        [36m>[39m
+          [36m<svg[39m
+            [33maria-hidden[39m=[32m"true"[39m
+            [33mclass[39m=[32m"lucide lucide-search"[39m
+            [33mfill[39m=[32m"none"[39m
+            [33mheight[39m=[32m"21"[39m
+            [33mstroke[39m=[32m"currentColor"[39m
+            [33mstroke-linecap[39m=[32m"round"[39m
+            [33mstroke-linejoin[39m=[32m"round"[39m
+            [33mstroke-width[39m=[32m"2"[39m
+            [33mviewBox[39m=[32m"0 0 24 24"[39m
+            [33mwidth[39m=[32m"21"[39m
+            [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+          [36m>[39m
+            [36m<path[39m
+              [33md[39m=[32m"m21 21-4.34-4.34"[39m
+            [36m/>[39m
+            [36m<circle[39m
+              [33mcx[39m=[32m"11"[39m
+              [33mcy[39m=[32m"11"[39m
+              [33mr[39m=[32m"8"[39m
+            [36m/>[39m
+          [36m</svg>[39m
+          [36m<input[39m
+            [33maria-describedby[39m=[32m"supplier-offer-search-hint"[39m
+            [33mautocapitalize[39m=[32m"off"[39m
+            [33mautocomplete[39m=[32m"off"[39m
+            [33mid[39m=[32m"supplier-offer-query"[39m
+            [33minputmode[39m=[32m"search"[39m
+            [33mplaceholder[39m=[32m"Escanea o escribe un producto"[39m
+            [33mspellcheck[39m=[32m"false"[39m
+            [33mvalue[39m=[32m""[39m
+          [36m/>[39m
+          [36m<button[39m
+            [33maria-label[39m=[32m"Limpiar búsqueda"[39m
+            [33mclass[39m=[32m"supplier-offer-search__clear"[39m
+            [33mtype[39m=[32m"button"[39m
+          [36m>[39m
+            [36m<svg[39m
+              [33maria-hidden[39m=[32m"true"[39m
+              [33mclass[39m=[32m"lucide lucide-x"[39m
+              [33mfill[39m=[32m"none"[39m
+              [33mheight[39m=[32m"18"[39m
+              [33mstroke[39m=[32m"currentColor"[39m
+              [33mstroke-linecap[39m=[32m"round"[39m
+              [33mstroke-linejoin[39m=[32m"round"[39m
+              [33mstroke-width[39m=[32m"2"[39m
+              [33mviewBox[39m=[32m"0 0 24 24"[39m
+              [33mwidth[39m=[32m"18"[39m
+              [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+            [36m>[39m
+              [36m<path[39m
+                [33md[39m=[32m"M18 6 6 18"[39m
+              [36m/>[39m
+              [36m<path[39m
+                [33md[39m=[32m"m6 6 12 12"[39m
+              [36m/>[39m
+            [36m</svg>[39m
+          [36m</button>[39m
+          [36m<button[39m
+            [33mclass[39m=[32m"supplier-offer-search__submit"[39m
+            [33mdisabled[39m=[32m""[39m
+            [33mtype[39m=[32m"submit"[39m
+          [36m>[39m
+            [0mBuscando…[0m
+          [36m</button>[39m
+        [36m</div>[39m
+        [36m<small[39m
+          [33mid[39m=[32m"supplier-offer-search-hint"[39m
+        [36m>[39m
+          [0mCódigo exacto o inicio de la descripción. Un lector que escribe y confirma con Enter funciona en este campo.[0m
+        [36m</small>[39m
+      [36m</form>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"supplier-offer-shortcuts"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"supplier-offer-shortcuts__group"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0mRecientes[0m
+          [36m</span>[39m
+          [36m<button[39m
+            [33mtype[39m=[32m"button"[39m
+          [36m>[39m
+            [0mmedicamento[0m
+          [36m</button>[39m
+        [36m</div>[39m
+      [36m</div>[39m
+      [36m<div[39m
+        [33maria-label[39m=[32m"Filtros de consulta"[39m
+        [33mclass[39m=[32m"supplier-offer-filters"[39m
+      [36m>[39m
+        [36m<label>[39m
+          [0mProveedor[0m
+          [36m<select>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"all"[39m
+            [36m>[39m
+              [0mTodos[0m
+            [36m</option>[39m
+          [36m</select>[39m
+        [36m</label>[39m
+        [36m<label>[39m
+          [0mVigencia de lista[0m
+          [36m<select>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"all"[39m
+            [36m>[39m
+              [0mTodas[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"current"[39m
+            [36m>[39m
+              [0mVigentes[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"expired"[39m
+            [36m>[39m
+              [0mVencidas[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"future"[39m
+            [36m>[39m
+              [0mFuturas[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"unconfirmed"[39m
+            [36m>[39m
+              [0mSin confirmar[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"incomplete"[39m
+            [36m>[39m
+              [0mIncompletas[0m
+            [36m</option>[39m
+          [36m</select>[39m
+        [36m</label>[39m
+        [36m<label>[39m
+          [0mInformación comercial[0m
+          [36m<select>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"all"[39m
+            [36m>[39m
+              [0mToda[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"complete"[39m
+            [36m>[39m
+              [0mCompleta[0m
+            [36m</option>[39m
+            [36m<option[39m
+              [33mvalue[39m=[32m"incomplete"[39m
+            [36m>[39m
+              [0mIncompleta[0m
+            [36m</option>[39m
+          [36m</select>[39m
+        [36m</label>[39m
+      [36m</div>[39m
+      [36m<p[39m
+        [33maria-live[39m=[32m"polite"[39m
+        [33mclass[39m=[32m"supplier-offer-status"[39m
+        [33mrole[39m=[32m"status"[39m
+      [36m>[39m
+        [0mConsultando listas publicadas en este dispositivo…[0m
+      [36m</p>[39m
+      [36m<section[39m
+        [33maria-label[39m=[32m"Avisos locales de vigencia"[39m
+        [33mclass[39m=[32m"supplier-expiry-panel"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"supplier-expiry-panel__summary"[39m
+        [36m>[39m
+          [36m<svg[39m
+            [33maria-hidden[39m=[32m"true"[39m
+            [33mclass[39m=[32m"lucide lucide-clock3 lucide-clock-3"[39m
+            [33mfill[39m=[32m"none"[39m
+            [33mheight[39m=[32m"20"[39m
+            [33mstroke[39m=[32m"currentColor"[39m
+            [33mstroke-linecap[39m=[32m"round"[39m
+            [33mstroke-linejoin[39m=[32m"round"[39m
+            [33mstroke-width[39m=[32m"2"[39m
+            [33mviewBox[39m=[32m"0 0 24 24"[39m
+            [33mwidth[39m=[32m"20"[39m
+            [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+          [36m>[39m
+            [36m<path[39m
+              [33md[39m=[32m"M12 6v6h4"[39m
+            [36m/>[39m
+            [36m<circle[39m
+              [33mcx[39m=[32m"12"[39m
+              [33mcy[39m=[32m"12"[39m
+              [33mr[39m=[32m"10"[39m
+            [36m/>[39m
+          [36m</svg>[39m
+          [36m<div>[39m
+            [36m<strong>[39m
+              [0mVigencias de listas[0m
+            [36m</strong>[39m
+            [36m<span>[39m
+              [0mNo hay vencimientos próximos ni listas vencidas.[0m
+            [36m</span>[39m
+          [36m</div>[39m
+        [36m</div>[39m
+      [36m</section>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"supplier-offer-explorer__admin"[39m
+      [36m>[39m
+        [36m<span>[39m
+          [0m¿Necesitas actualizar una lista o consultar versiones anteriores?[0m
+        [36m</span>[39m
+        [36m<button[39m
+          [33mclass[39m=[32m"supplier-offer-link"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [0mAdministrar proveedores e importaciones [0m
+          [36m<svg[39m
+            [33maria-hidden[39m=[32m"true"[39m
+            [33mclass[39m=[32m"lucide lucide-arrow-right"[39m
+            [33mfill[39m=[32m"none"[39m
+            [33mheight[39m=[32m"16"[39m
+            [33mstroke[39m=[32m"currentColor"[39m
+            [33mstroke-linecap[39m=[32m"round"[39m
+            [33mstroke-linejoin[39m=[32m"round"[39m
+            [33mstroke-width[39m=[32m"2"[39m
+            [33mviewBox[39m=[32m"0 0 24 24"[39m
+            [33mwidth[39m=[32m"16"[39m
+            [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+          [36m>[39m
+            [36m<path[39m
+              [33md[39m=[32m"M5 12h14"[39m
+            [36m/>[39m
+            [36m<path[39m
+              [33md[39m=[32m"m12 5 7 7-7 7"[39m
+            [36m/>[39m
+          [36m</svg>[39m
+        [36m</button>[39m
+      [36m</div>[39m
+      [36m<span[39m
+        [33maria-live[39m=[32m"polite"[39m
+        [33mclass[39m=[32m"supplier-offer-explorer__sr-only"[39m
+      [36m/>[39m
+    [36m</section>[39m
+  [36m</div>[39m
+[36m</body>[39m
+ ❯ Object.getElementError ../../workspace/Lanzo-POS/node_modules/@testing-library/dom/dist/config.js:37:19
+ ❯ ../../workspace/Lanzo-POS/node_modules/@testing-library/dom/dist/query-helpers.js:76:38
+ ❯ ../../workspace/Lanzo-POS/node_modules/@testing-library/dom/dist/query-helpers.js:52:17
+ ❯ ../../workspace/Lanzo-POS/node_modules/@testing-library/dom/dist/query-helpers.js:95:19
+ ❯ src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx:313:19
+    311|     fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+    312|     await waitFor(() => expect(fx.nameQuery).toHaveBeenCalledTimes(2));
+    313|     expect(screen.getByText('Página 1 · hay más')).toBeInTheDocument();
+       |                   ^
+    314|     expect(document.querySelector('.supplier-name-result')?.textConten…
+    315|     expect(document.querySelector('.supplier-name-results')).toHaveAtt…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/7]⎯
+
+ FAIL  src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx > SupplierOfferExplorer > does not render comparison group headings with no offers on the current page
+AssertionError: expected [ 'Caja con 10 tabletas', …(1) ] to deeply equal [ 'Caja con 20 tabletas' ]
+
+- Expected
++ Received
+
+  [
++   "Caja con 10 tabletas",
+    "Caja con 20 tabletas",
+  ]
+
+ ❯ src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx:334:34
+    332|     await waitFor(() => expect(screen.getByText('Ofertas 31–31 de 31')…
+    333|     const visibleGroupHeadings = [...document.querySelectorAll('.suppl…
+    334|     expect(visibleGroupHeadings).toEqual(['Caja con 20 tabletas']);
+       |                                  ^
+    335|   });
+    336|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/7]⎯
+
+ FAIL  src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx > SupplierOfferExplorer > does not rerender search results when an administrative parent state changes
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx:357:81
+    355|     expect(screen.getByText('busy')).toBeInTheDocument();
+    356|     const administrativeRenderDurations = onExplorerCommit.mock.calls.…
+    357|     expect(administrativeRenderDurations.every((duration) => duration …
+       |                                                                                 ^
+    358|   });
+    359|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/7]⎯
+
+ FAIL  src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx > SupplierOfferExplorer > invalidates and restarts a pending first search after a cross-tab catalog change
+Error: Test timed out in 15000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx:380:3
+    378|   });
+    379|
+    380|   it('invalidates and restarts a pending first search after a cross-ta…
+       |   ^
+    381|     const stale = deferred();
+    382|     fx.nameQuery.mockImplementationOnce(() => stale.promise)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/7]⎯
+
+ FAIL  src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx > SupplierOfferExplorer > invalidates a pending name continuation and restarts from page one after publication
+Error: Test timed out in 15000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx:399:3
+    397|   });
+    398|
+    399|   it('invalidates a pending name continuation and restarts from page o…
+       |   ^
+    400|     const staleContinuation = deferred();
+    401|     const cursor = { key: 'medicamento', id: 'continuation' };
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/7]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  7 failed | 14 passed (21)
+   Start at  13:14:11
+   Duration  35.52s (transform 403ms, setup 218ms, import 758ms, tests 32.85s, environment 1.43s)
+

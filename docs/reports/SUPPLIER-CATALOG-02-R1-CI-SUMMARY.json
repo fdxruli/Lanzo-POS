@@ -1,0 +1,140 @@
+{
+  "title": "SUPPLIER-CATALOG-02 R1 global CI differential and final HEAD run",
+  "base": {
+    "sha": "7d6f1fe7e4bc52fe10f49740998e639daee6167a",
+    "testFiles": 954,
+    "passedTestFiles": 930,
+    "failedTestFiles": 24,
+    "totalTests": 12365,
+    "passedTests": 12271,
+    "failedTests": 41,
+    "skippedTests": 53,
+    "success": false
+  },
+  "candidate": {
+    "sha": "2aaaaccf4dbce9db468b4c0a9065d4f7db8cd1a9",
+    "testFiles": 956,
+    "passedTestFiles": 931,
+    "failedTestFiles": 25,
+    "totalTests": 12390,
+    "passedTests": 12280,
+    "failedTests": 41,
+    "skippedTests": 69,
+    "success": false
+  },
+  "delta": {
+    "testFiles": 2,
+    "failedTestFiles": 1,
+    "passedTestFiles": 1,
+    "totalTests": 25,
+    "failedTests": 0,
+    "skippedTests": 16
+  },
+  "comparison": {
+    "baseFailureOccurrences": 55,
+    "candidateFailureOccurrences": 56,
+    "sharedSignatures": 51,
+    "candidateRawOnly": 5,
+    "resolved": 4,
+    "classificationCounts": {
+      "CANDIDATE_ONLY_TARGET": 1,
+      "STACK_ONLY_CHANGE": 4
+    },
+    "stackOnlyRootCause": "Four useStoreSync failures keep the same TypeError: useOrderStore.getState().linkWithActiveOrders is not a function. Only Vitest/React stack formatting differs.",
+    "candidateOnlyTarget": {
+      "file": "src/architecture/__tests__/adminDeploymentPackage.test.js",
+      "error": "dist does not exist. Run npm run build first.",
+      "cause": "Artifact prerequisite: the same missing-dist architecture test also fails on BASE when both output directories are clean. Identical POS/Store builds make all 8 relevant suites/49 tests pass on both.",
+      "sourceRegression": false
+    },
+    "sharedFailureCategories": [
+      {
+        "category": "Vitest discovery/environment mismatch",
+        "occurrences": 12
+      },
+      {
+        "category": "Missing test dependency",
+        "occurrences": 1
+      },
+      {
+        "category": "Existing application/test contract",
+        "occurrences": 28
+      },
+      {
+        "category": "Build artifact/tool prerequisite",
+        "occurrences": 6
+      },
+      {
+        "category": "Browser storage API absent in test environment",
+        "occurrences": 8
+      }
+    ],
+    "initialCandidateRunExcluded": {
+      "reason": "Candidate worktree contained stale dist-store outputs, so it was not a clean comparison; the clean candidate run is the reported one."
+    },
+    "metricNote": "File counts are derived from testResults entries (954 BASE, 956 CANDIDATE). The reporter numTotalTestSuites fields (2101/2106) are suite counters and do not equal file entries; do not label them as file totals."
+  },
+  "artifactPrecondition": {
+    "baseClean": {
+      "totalSuites": 6,
+      "failedSuites": 5,
+      "failedTests": 6
+    },
+    "candidateClean": {
+      "totalSuites": 6,
+      "failedSuites": 5,
+      "failedTests": 6
+    },
+    "baseAfterCleanBuild": {
+      "totalSuites": 8,
+      "failedSuites": 0,
+      "failedTests": 0,
+      "success": true
+    },
+    "candidateAfterCleanBuild": {
+      "totalSuites": 8,
+      "failedSuites": 0,
+      "failedTests": 0,
+      "success": true
+    }
+  },
+  "assessment": "The reported b07564b8 result (23 failing files/40 tests) is not an exact match for the controlled clean BASE/CANDIDATE reports (24/41 BASE and 25/41 CANDIDATE at the per-file/test level). The exact final HEAD run after POS/Store builds reported 23 files and 36 failed tests. Its 35 application assertion failures are the same pre-existing failures seen in both clean BASE and CANDIDATE runs; one additional failure is a wall-clock boundary in an unchanged sales test after America/Mexico_City advanced from 2027-01-01 to 2027-01-02. No supplier test failed. The one additional candidate file is an independently reproduced build-artifact prerequisite and passes after the same builds on both BASE and CANDIDATE.",
+  "rawReports": {
+    "base": "SUPPLIER-CATALOG-02-R1-BASE-CI.json.gz",
+    "candidate": "SUPPLIER-CATALOG-02-R1-CANDIDATE-CI-CLEAN.json.gz",
+    "comparison": "SUPPLIER-CATALOG-02-R1-CI-SUMMARY.json"
+  },
+  "referenceHeadRun": {
+    "sha": "5885ddede30bb549d7ac9a937d6d22acd6acdaf4",
+    "command": "npm run test:ci",
+    "testFiles": 956,
+    "passedTestFiles": 929,
+    "failedTestFiles": 23,
+    "skippedTestFiles": 4,
+    "totalTests": 12397,
+    "passedTests": 12309,
+    "failedTests": 36,
+    "skippedTests": 52,
+    "durationSeconds": 1287.73,
+    "supplierFailures": 0,
+    "failureComposition": {
+      "previouslySharedAssertionFailures": 35,
+      "newObservedUnmodifiedSalesTest": 1,
+      "environmentOrToolSuiteFailures": 14
+    },
+    "newObservedUnmodifiedSalesTest": {
+      "file": "src/services/sales/__tests__/inventoryFlow.commercialVariants.test.js",
+      "result": "fails at current business date 2027-01-02; passed in prior BASE/CANDIDATE clean runs at 2027-01-01 America/Mexico_City.",
+      "cause": "The test freezes now for loadRelevantBatches but omits now for buildProcessedItemsAndDeductions. After the business-local date advances, the 2027-01-01 FEFO lot is correctly expired. Neither the test nor inventoryFlow.js is changed in PR2.",
+      "classification": "pre-existing wall-clock boundary in an unchanged sales test; not attributable to PR2"
+    },
+    "environmentOrToolFailures": [
+      "Node test files discovered by Vitest without a Vitest suite",
+      "@testing-library/react-hooks missing",
+      "Deno global absent",
+      "describe global absent in a legacy test",
+      "vercel executable absent for public deployment architecture"
+    ],
+    "note": "This run is on the code-identical pre-report-correction SHA. Re-run full CI on the final evidence commit and report its exact SHA in PR metadata."
+  }
+}

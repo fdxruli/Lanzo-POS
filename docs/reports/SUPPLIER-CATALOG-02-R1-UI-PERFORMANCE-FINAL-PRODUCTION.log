@@ -1,0 +1,2059 @@
+[supplier-r1] seed begin rows=1967
+[supplier-r1] seed done rows=1967 total=5901
+[supplier-r1] point begin rows=1967 cpu=4x
+[supplier-r1] repo rows=1967 cpu=4x sample=5
+[supplier-r1] repo rows=1967 cpu=4x sample=10
+[supplier-r1] repo done rows=1967 cpu=4x
+[supplier-r1] ui rows=1967 cpu=4x sample=1/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=1/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=2/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=2/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=3/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=3/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=4/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=4/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=5/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=5/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=6/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=6/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=7/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=7/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=8/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=8/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=9/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=9/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=10/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=10/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=11/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=11/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=12/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=12/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=13/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=13/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=14/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=14/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=15/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=15/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=16/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=16/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=17/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=17/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=18/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=18/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=19/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=19/20 description
+[supplier-r1] ui rows=1967 cpu=4x sample=20/20 barcode
+[supplier-r1] ui rows=1967 cpu=4x sample=20/20 description
+[supplier-r1] filters rows=1967 cpu=4x sample=1
+[supplier-r1] filters rows=1967 cpu=4x sample=2
+[supplier-r1] filters rows=1967 cpu=4x sample=3
+[supplier-r1] filters rows=1967 cpu=4x sample=4
+[supplier-r1] filters rows=1967 cpu=4x sample=5
+[supplier-r1] filters rows=1967 cpu=4x sample=6
+[supplier-r1] filters rows=1967 cpu=4x sample=7
+[supplier-r1] filters rows=1967 cpu=4x sample=8
+[supplier-r1] filters rows=1967 cpu=4x sample=9
+[supplier-r1] filters rows=1967 cpu=4x sample=10
+[supplier-r1] filters rows=1967 cpu=4x sample=11
+[supplier-r1] filters rows=1967 cpu=4x sample=12
+[supplier-r1] filters rows=1967 cpu=4x sample=13
+[supplier-r1] filters rows=1967 cpu=4x sample=14
+[supplier-r1] filters rows=1967 cpu=4x sample=15
+[supplier-r1] filters rows=1967 cpu=4x sample=16
+[supplier-r1] filters rows=1967 cpu=4x sample=17
+[supplier-r1] filters rows=1967 cpu=4x sample=18
+[supplier-r1] filters rows=1967 cpu=4x sample=19
+[supplier-r1] filters rows=1967 cpu=4x sample=20
+[supplier-r1] pagination rows=1967 cpu=4x sample=1
+[supplier-r1] pagination rows=1967 cpu=4x sample=2
+[supplier-r1] pagination rows=1967 cpu=4x sample=3
+[supplier-r1] pagination rows=1967 cpu=4x sample=4
+[supplier-r1] pagination rows=1967 cpu=4x sample=5
+[supplier-r1] pagination rows=1967 cpu=4x sample=6
+[supplier-r1] pagination rows=1967 cpu=4x sample=7
+[supplier-r1] pagination rows=1967 cpu=4x sample=8
+[supplier-r1] pagination rows=1967 cpu=4x sample=9
+[supplier-r1] pagination rows=1967 cpu=4x sample=10
+[supplier-r1] pagination rows=1967 cpu=4x sample=11
+[supplier-r1] pagination rows=1967 cpu=4x sample=12
+[supplier-r1] pagination rows=1967 cpu=4x sample=13
+[supplier-r1] pagination rows=1967 cpu=4x sample=14
+[supplier-r1] pagination rows=1967 cpu=4x sample=15
+[supplier-r1] pagination rows=1967 cpu=4x sample=16
+[supplier-r1] pagination rows=1967 cpu=4x sample=17
+[supplier-r1] pagination rows=1967 cpu=4x sample=18
+[supplier-r1] pagination rows=1967 cpu=4x sample=19
+[supplier-r1] pagination rows=1967 cpu=4x sample=20
+[supplier-r1] comparison rows=1967 cpu=4x sample=1
+[supplier-r1] comparison rows=1967 cpu=4x sample=2
+[supplier-r1] comparison rows=1967 cpu=4x sample=3
+[supplier-r1] comparison rows=1967 cpu=4x sample=4
+[supplier-r1] comparison rows=1967 cpu=4x sample=5
+[supplier-r1] comparison rows=1967 cpu=4x sample=6
+[supplier-r1] comparison rows=1967 cpu=4x sample=7
+[supplier-r1] comparison rows=1967 cpu=4x sample=8
+[supplier-r1] comparison rows=1967 cpu=4x sample=9
+[supplier-r1] comparison rows=1967 cpu=4x sample=10
+[supplier-r1] comparison rows=1967 cpu=4x sample=11
+[supplier-r1] comparison rows=1967 cpu=4x sample=12
+[supplier-r1] comparison rows=1967 cpu=4x sample=13
+[supplier-r1] comparison rows=1967 cpu=4x sample=14
+[supplier-r1] comparison rows=1967 cpu=4x sample=15
+[supplier-r1] comparison rows=1967 cpu=4x sample=16
+[supplier-r1] comparison rows=1967 cpu=4x sample=17
+[supplier-r1] comparison rows=1967 cpu=4x sample=18
+[supplier-r1] comparison rows=1967 cpu=4x sample=19
+[supplier-r1] comparison rows=1967 cpu=4x sample=20
+[supplier-r1] point done rows=1967 cpu=4x
+[supplier-r1] point begin rows=1967 cpu=6x
+[supplier-r1] repo rows=1967 cpu=6x sample=5
+[supplier-r1] repo rows=1967 cpu=6x sample=10
+[supplier-r1] repo done rows=1967 cpu=6x
+[supplier-r1] ui rows=1967 cpu=6x sample=1/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=1/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=2/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=2/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=3/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=3/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=4/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=4/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=5/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=5/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=6/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=6/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=7/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=7/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=8/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=8/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=9/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=9/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=10/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=10/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=11/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=11/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=12/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=12/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=13/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=13/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=14/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=14/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=15/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=15/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=16/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=16/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=17/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=17/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=18/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=18/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=19/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=19/20 description
+[supplier-r1] ui rows=1967 cpu=6x sample=20/20 barcode
+[supplier-r1] ui rows=1967 cpu=6x sample=20/20 description
+[supplier-r1] filters rows=1967 cpu=6x sample=1
+[supplier-r1] filters rows=1967 cpu=6x sample=2
+[supplier-r1] filters rows=1967 cpu=6x sample=3
+[supplier-r1] filters rows=1967 cpu=6x sample=4
+[supplier-r1] filters rows=1967 cpu=6x sample=5
+[supplier-r1] filters rows=1967 cpu=6x sample=6
+[supplier-r1] filters rows=1967 cpu=6x sample=7
+[supplier-r1] filters rows=1967 cpu=6x sample=8
+[supplier-r1] filters rows=1967 cpu=6x sample=9
+[supplier-r1] filters rows=1967 cpu=6x sample=10
+[supplier-r1] filters rows=1967 cpu=6x sample=11
+[supplier-r1] filters rows=1967 cpu=6x sample=12
+[supplier-r1] filters rows=1967 cpu=6x sample=13
+[supplier-r1] filters rows=1967 cpu=6x sample=14
+[supplier-r1] filters rows=1967 cpu=6x sample=15
+[supplier-r1] filters rows=1967 cpu=6x sample=16
+[supplier-r1] filters rows=1967 cpu=6x sample=17
+[supplier-r1] filters rows=1967 cpu=6x sample=18
+[supplier-r1] filters rows=1967 cpu=6x sample=19
+[supplier-r1] filters rows=1967 cpu=6x sample=20
+[supplier-r1] pagination rows=1967 cpu=6x sample=1
+[supplier-r1] pagination rows=1967 cpu=6x sample=2
+[supplier-r1] pagination rows=1967 cpu=6x sample=3
+[supplier-r1] pagination rows=1967 cpu=6x sample=4
+[supplier-r1] pagination rows=1967 cpu=6x sample=5
+[supplier-r1] pagination rows=1967 cpu=6x sample=6
+[supplier-r1] pagination rows=1967 cpu=6x sample=7
+[supplier-r1] pagination rows=1967 cpu=6x sample=8
+[supplier-r1] pagination rows=1967 cpu=6x sample=9
+[supplier-r1] pagination rows=1967 cpu=6x sample=10
+[supplier-r1] pagination rows=1967 cpu=6x sample=11
+[supplier-r1] pagination rows=1967 cpu=6x sample=12
+[supplier-r1] pagination rows=1967 cpu=6x sample=13
+[supplier-r1] pagination rows=1967 cpu=6x sample=14
+[supplier-r1] pagination rows=1967 cpu=6x sample=15
+[supplier-r1] pagination rows=1967 cpu=6x sample=16
+[supplier-r1] pagination rows=1967 cpu=6x sample=17
+[supplier-r1] pagination rows=1967 cpu=6x sample=18
+[supplier-r1] pagination rows=1967 cpu=6x sample=19
+[supplier-r1] pagination rows=1967 cpu=6x sample=20
+[supplier-r1] comparison rows=1967 cpu=6x sample=1
+[supplier-r1] comparison rows=1967 cpu=6x sample=2
+[supplier-r1] comparison rows=1967 cpu=6x sample=3
+[supplier-r1] comparison rows=1967 cpu=6x sample=4
+[supplier-r1] comparison rows=1967 cpu=6x sample=5
+[supplier-r1] comparison rows=1967 cpu=6x sample=6
+[supplier-r1] comparison rows=1967 cpu=6x sample=7
+[supplier-r1] comparison rows=1967 cpu=6x sample=8
+[supplier-r1] comparison rows=1967 cpu=6x sample=9
+[supplier-r1] comparison rows=1967 cpu=6x sample=10
+[supplier-r1] comparison rows=1967 cpu=6x sample=11
+[supplier-r1] comparison rows=1967 cpu=6x sample=12
+[supplier-r1] comparison rows=1967 cpu=6x sample=13
+[supplier-r1] comparison rows=1967 cpu=6x sample=14
+[supplier-r1] comparison rows=1967 cpu=6x sample=15
+[supplier-r1] comparison rows=1967 cpu=6x sample=16
+[supplier-r1] comparison rows=1967 cpu=6x sample=17
+[supplier-r1] comparison rows=1967 cpu=6x sample=18
+[supplier-r1] comparison rows=1967 cpu=6x sample=19
+[supplier-r1] comparison rows=1967 cpu=6x sample=20
+[supplier-r1] point done rows=1967 cpu=6x
+[supplier-r1] seed begin rows=10000
+[supplier-r1] seed done rows=10000 total=30000
+[supplier-r1] point begin rows=10000 cpu=4x
+[supplier-r1] repo rows=10000 cpu=4x sample=5
+[supplier-r1] repo rows=10000 cpu=4x sample=10
+[supplier-r1] repo done rows=10000 cpu=4x
+[supplier-r1] ui rows=10000 cpu=4x sample=1/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=1/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=2/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=2/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=3/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=3/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=4/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=4/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=5/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=5/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=6/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=6/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=7/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=7/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=8/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=8/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=9/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=9/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=10/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=10/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=11/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=11/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=12/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=12/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=13/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=13/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=14/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=14/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=15/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=15/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=16/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=16/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=17/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=17/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=18/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=18/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=19/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=19/20 description
+[supplier-r1] ui rows=10000 cpu=4x sample=20/20 barcode
+[supplier-r1] ui rows=10000 cpu=4x sample=20/20 description
+[supplier-r1] filters rows=10000 cpu=4x sample=1
+[supplier-r1] filters rows=10000 cpu=4x sample=2
+[supplier-r1] filters rows=10000 cpu=4x sample=3
+[supplier-r1] filters rows=10000 cpu=4x sample=4
+[supplier-r1] filters rows=10000 cpu=4x sample=5
+[supplier-r1] filters rows=10000 cpu=4x sample=6
+[supplier-r1] filters rows=10000 cpu=4x sample=7
+[supplier-r1] filters rows=10000 cpu=4x sample=8
+[supplier-r1] filters rows=10000 cpu=4x sample=9
+[supplier-r1] filters rows=10000 cpu=4x sample=10
+[supplier-r1] filters rows=10000 cpu=4x sample=11
+[supplier-r1] filters rows=10000 cpu=4x sample=12
+[supplier-r1] filters rows=10000 cpu=4x sample=13
+[supplier-r1] filters rows=10000 cpu=4x sample=14
+[supplier-r1] filters rows=10000 cpu=4x sample=15
+[supplier-r1] filters rows=10000 cpu=4x sample=16
+[supplier-r1] filters rows=10000 cpu=4x sample=17
+[supplier-r1] filters rows=10000 cpu=4x sample=18
+[supplier-r1] filters rows=10000 cpu=4x sample=19
+[supplier-r1] filters rows=10000 cpu=4x sample=20
+[supplier-r1] pagination rows=10000 cpu=4x sample=1
+[supplier-r1] pagination rows=10000 cpu=4x sample=2
+[supplier-r1] pagination rows=10000 cpu=4x sample=3
+[supplier-r1] pagination rows=10000 cpu=4x sample=4
+[supplier-r1] pagination rows=10000 cpu=4x sample=5
+[supplier-r1] pagination rows=10000 cpu=4x sample=6
+[supplier-r1] pagination rows=10000 cpu=4x sample=7
+[supplier-r1] pagination rows=10000 cpu=4x sample=8
+[supplier-r1] pagination rows=10000 cpu=4x sample=9
+[supplier-r1] pagination rows=10000 cpu=4x sample=10
+[supplier-r1] pagination rows=10000 cpu=4x sample=11
+[supplier-r1] pagination rows=10000 cpu=4x sample=12
+[supplier-r1] pagination rows=10000 cpu=4x sample=13
+[supplier-r1] pagination rows=10000 cpu=4x sample=14
+[supplier-r1] pagination rows=10000 cpu=4x sample=15
+[supplier-r1] pagination rows=10000 cpu=4x sample=16
+[supplier-r1] pagination rows=10000 cpu=4x sample=17
+[supplier-r1] pagination rows=10000 cpu=4x sample=18
+[supplier-r1] pagination rows=10000 cpu=4x sample=19
+[supplier-r1] pagination rows=10000 cpu=4x sample=20
+[supplier-r1] comparison rows=10000 cpu=4x sample=1
+[supplier-r1] comparison rows=10000 cpu=4x sample=2
+[supplier-r1] comparison rows=10000 cpu=4x sample=3
+[supplier-r1] comparison rows=10000 cpu=4x sample=4
+[supplier-r1] comparison rows=10000 cpu=4x sample=5
+[supplier-r1] comparison rows=10000 cpu=4x sample=6
+[supplier-r1] comparison rows=10000 cpu=4x sample=7
+[supplier-r1] comparison rows=10000 cpu=4x sample=8
+[supplier-r1] comparison rows=10000 cpu=4x sample=9
+[supplier-r1] comparison rows=10000 cpu=4x sample=10
+[supplier-r1] comparison rows=10000 cpu=4x sample=11
+[supplier-r1] comparison rows=10000 cpu=4x sample=12
+[supplier-r1] comparison rows=10000 cpu=4x sample=13
+[supplier-r1] comparison rows=10000 cpu=4x sample=14
+[supplier-r1] comparison rows=10000 cpu=4x sample=15
+[supplier-r1] comparison rows=10000 cpu=4x sample=16
+[supplier-r1] comparison rows=10000 cpu=4x sample=17
+[supplier-r1] comparison rows=10000 cpu=4x sample=18
+[supplier-r1] comparison rows=10000 cpu=4x sample=19
+[supplier-r1] comparison rows=10000 cpu=4x sample=20
+[supplier-r1] point done rows=10000 cpu=4x
+[supplier-r1] point begin rows=10000 cpu=6x
+[supplier-r1] repo rows=10000 cpu=6x sample=5
+[supplier-r1] repo rows=10000 cpu=6x sample=10
+[supplier-r1] repo done rows=10000 cpu=6x
+[supplier-r1] ui rows=10000 cpu=6x sample=1/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=1/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=2/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=2/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=3/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=3/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=4/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=4/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=5/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=5/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=6/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=6/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=7/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=7/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=8/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=8/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=9/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=9/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=10/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=10/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=11/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=11/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=12/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=12/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=13/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=13/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=14/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=14/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=15/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=15/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=16/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=16/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=17/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=17/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=18/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=18/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=19/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=19/20 description
+[supplier-r1] ui rows=10000 cpu=6x sample=20/20 barcode
+[supplier-r1] ui rows=10000 cpu=6x sample=20/20 description
+[supplier-r1] filters rows=10000 cpu=6x sample=1
+[supplier-r1] filters rows=10000 cpu=6x sample=2
+[supplier-r1] filters rows=10000 cpu=6x sample=3
+[supplier-r1] filters rows=10000 cpu=6x sample=4
+[supplier-r1] filters rows=10000 cpu=6x sample=5
+[supplier-r1] filters rows=10000 cpu=6x sample=6
+[supplier-r1] filters rows=10000 cpu=6x sample=7
+[supplier-r1] filters rows=10000 cpu=6x sample=8
+[supplier-r1] filters rows=10000 cpu=6x sample=9
+[supplier-r1] filters rows=10000 cpu=6x sample=10
+[supplier-r1] filters rows=10000 cpu=6x sample=11
+[supplier-r1] filters rows=10000 cpu=6x sample=12
+[supplier-r1] filters rows=10000 cpu=6x sample=13
+[supplier-r1] filters rows=10000 cpu=6x sample=14
+[supplier-r1] filters rows=10000 cpu=6x sample=15
+[supplier-r1] filters rows=10000 cpu=6x sample=16
+[supplier-r1] filters rows=10000 cpu=6x sample=17
+[supplier-r1] filters rows=10000 cpu=6x sample=18
+[supplier-r1] filters rows=10000 cpu=6x sample=19
+[supplier-r1] filters rows=10000 cpu=6x sample=20
+[supplier-r1] pagination rows=10000 cpu=6x sample=1
+[supplier-r1] pagination rows=10000 cpu=6x sample=2
+[supplier-r1] pagination rows=10000 cpu=6x sample=3
+[supplier-r1] pagination rows=10000 cpu=6x sample=4
+[supplier-r1] pagination rows=10000 cpu=6x sample=5
+[supplier-r1] pagination rows=10000 cpu=6x sample=6
+[supplier-r1] pagination rows=10000 cpu=6x sample=7
+[supplier-r1] pagination rows=10000 cpu=6x sample=8
+[supplier-r1] pagination rows=10000 cpu=6x sample=9
+[supplier-r1] pagination rows=10000 cpu=6x sample=10
+[supplier-r1] pagination rows=10000 cpu=6x sample=11
+[supplier-r1] pagination rows=10000 cpu=6x sample=12
+[supplier-r1] pagination rows=10000 cpu=6x sample=13
+[supplier-r1] pagination rows=10000 cpu=6x sample=14
+[supplier-r1] pagination rows=10000 cpu=6x sample=15
+[supplier-r1] pagination rows=10000 cpu=6x sample=16
+[supplier-r1] pagination rows=10000 cpu=6x sample=17
+[supplier-r1] pagination rows=10000 cpu=6x sample=18
+[supplier-r1] pagination rows=10000 cpu=6x sample=19
+[supplier-r1] pagination rows=10000 cpu=6x sample=20
+[supplier-r1] comparison rows=10000 cpu=6x sample=1
+[supplier-r1] comparison rows=10000 cpu=6x sample=2
+[supplier-r1] comparison rows=10000 cpu=6x sample=3
+[supplier-r1] comparison rows=10000 cpu=6x sample=4
+[supplier-r1] comparison rows=10000 cpu=6x sample=5
+[supplier-r1] comparison rows=10000 cpu=6x sample=6
+[supplier-r1] comparison rows=10000 cpu=6x sample=7
+[supplier-r1] comparison rows=10000 cpu=6x sample=8
+[supplier-r1] comparison rows=10000 cpu=6x sample=9
+[supplier-r1] comparison rows=10000 cpu=6x sample=10
+[supplier-r1] comparison rows=10000 cpu=6x sample=11
+[supplier-r1] comparison rows=10000 cpu=6x sample=12
+[supplier-r1] comparison rows=10000 cpu=6x sample=13
+[supplier-r1] comparison rows=10000 cpu=6x sample=14
+[supplier-r1] comparison rows=10000 cpu=6x sample=15
+[supplier-r1] comparison rows=10000 cpu=6x sample=16
+[supplier-r1] comparison rows=10000 cpu=6x sample=17
+[supplier-r1] comparison rows=10000 cpu=6x sample=18
+[supplier-r1] comparison rows=10000 cpu=6x sample=19
+[supplier-r1] comparison rows=10000 cpu=6x sample=20
+[supplier-r1] point done rows=10000 cpu=6x
+[supplier-r1] seed begin rows=20000
+[supplier-r1] seed done rows=20000 total=60000
+[supplier-r1] point begin rows=20000 cpu=4x
+[supplier-r1] repo rows=20000 cpu=4x sample=5
+[supplier-r1] repo rows=20000 cpu=4x sample=10
+[supplier-r1] repo done rows=20000 cpu=4x
+[supplier-r1] ui rows=20000 cpu=4x sample=1/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=1/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=2/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=2/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=3/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=3/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=4/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=4/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=5/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=5/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=6/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=6/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=7/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=7/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=8/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=8/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=9/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=9/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=10/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=10/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=11/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=11/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=12/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=12/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=13/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=13/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=14/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=14/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=15/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=15/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=16/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=16/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=17/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=17/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=18/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=18/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=19/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=19/20 description
+[supplier-r1] ui rows=20000 cpu=4x sample=20/20 barcode
+[supplier-r1] ui rows=20000 cpu=4x sample=20/20 description
+[supplier-r1] filters rows=20000 cpu=4x sample=1
+[supplier-r1] filters rows=20000 cpu=4x sample=2
+[supplier-r1] filters rows=20000 cpu=4x sample=3
+[supplier-r1] filters rows=20000 cpu=4x sample=4
+[supplier-r1] filters rows=20000 cpu=4x sample=5
+[supplier-r1] filters rows=20000 cpu=4x sample=6
+[supplier-r1] filters rows=20000 cpu=4x sample=7
+[supplier-r1] filters rows=20000 cpu=4x sample=8
+[supplier-r1] filters rows=20000 cpu=4x sample=9
+[supplier-r1] filters rows=20000 cpu=4x sample=10
+[supplier-r1] filters rows=20000 cpu=4x sample=11
+[supplier-r1] filters rows=20000 cpu=4x sample=12
+[supplier-r1] filters rows=20000 cpu=4x sample=13
+[supplier-r1] filters rows=20000 cpu=4x sample=14
+[supplier-r1] filters rows=20000 cpu=4x sample=15
+[supplier-r1] filters rows=20000 cpu=4x sample=16
+[supplier-r1] filters rows=20000 cpu=4x sample=17
+[supplier-r1] filters rows=20000 cpu=4x sample=18
+[supplier-r1] filters rows=20000 cpu=4x sample=19
+[supplier-r1] filters rows=20000 cpu=4x sample=20
+[supplier-r1] pagination rows=20000 cpu=4x sample=1
+[supplier-r1] pagination rows=20000 cpu=4x sample=2
+[supplier-r1] pagination rows=20000 cpu=4x sample=3
+[supplier-r1] pagination rows=20000 cpu=4x sample=4
+[supplier-r1] pagination rows=20000 cpu=4x sample=5
+[supplier-r1] pagination rows=20000 cpu=4x sample=6
+[supplier-r1] pagination rows=20000 cpu=4x sample=7
+[supplier-r1] pagination rows=20000 cpu=4x sample=8
+[supplier-r1] pagination rows=20000 cpu=4x sample=9
+[supplier-r1] pagination rows=20000 cpu=4x sample=10
+[supplier-r1] pagination rows=20000 cpu=4x sample=11
+[supplier-r1] pagination rows=20000 cpu=4x sample=12
+[supplier-r1] pagination rows=20000 cpu=4x sample=13
+[supplier-r1] pagination rows=20000 cpu=4x sample=14
+[supplier-r1] pagination rows=20000 cpu=4x sample=15
+[supplier-r1] pagination rows=20000 cpu=4x sample=16
+[supplier-r1] pagination rows=20000 cpu=4x sample=17
+[supplier-r1] pagination rows=20000 cpu=4x sample=18
+[supplier-r1] pagination rows=20000 cpu=4x sample=19
+[supplier-r1] pagination rows=20000 cpu=4x sample=20
+[supplier-r1] comparison rows=20000 cpu=4x sample=1
+[supplier-r1] comparison rows=20000 cpu=4x sample=2
+[supplier-r1] comparison rows=20000 cpu=4x sample=3
+[supplier-r1] comparison rows=20000 cpu=4x sample=4
+[supplier-r1] comparison rows=20000 cpu=4x sample=5
+[supplier-r1] comparison rows=20000 cpu=4x sample=6
+[supplier-r1] comparison rows=20000 cpu=4x sample=7
+[supplier-r1] comparison rows=20000 cpu=4x sample=8
+[supplier-r1] comparison rows=20000 cpu=4x sample=9
+[supplier-r1] comparison rows=20000 cpu=4x sample=10
+[supplier-r1] comparison rows=20000 cpu=4x sample=11
+[supplier-r1] comparison rows=20000 cpu=4x sample=12
+[supplier-r1] comparison rows=20000 cpu=4x sample=13
+[supplier-r1] comparison rows=20000 cpu=4x sample=14
+[supplier-r1] comparison rows=20000 cpu=4x sample=15
+[supplier-r1] comparison rows=20000 cpu=4x sample=16
+[supplier-r1] comparison rows=20000 cpu=4x sample=17
+[supplier-r1] comparison rows=20000 cpu=4x sample=18
+[supplier-r1] comparison rows=20000 cpu=4x sample=19
+[supplier-r1] comparison rows=20000 cpu=4x sample=20
+[supplier-r1] point done rows=20000 cpu=4x
+[supplier-r1] point begin rows=20000 cpu=6x
+[supplier-r1] repo rows=20000 cpu=6x sample=5
+[supplier-r1] repo rows=20000 cpu=6x sample=10
+[supplier-r1] repo done rows=20000 cpu=6x
+[supplier-r1] ui rows=20000 cpu=6x sample=1/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=1/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=2/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=2/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=3/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=3/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=4/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=4/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=5/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=5/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=6/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=6/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=7/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=7/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=8/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=8/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=9/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=9/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=10/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=10/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=11/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=11/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=12/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=12/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=13/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=13/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=14/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=14/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=15/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=15/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=16/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=16/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=17/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=17/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=18/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=18/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=19/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=19/20 description
+[supplier-r1] ui rows=20000 cpu=6x sample=20/20 barcode
+[supplier-r1] ui rows=20000 cpu=6x sample=20/20 description
+[supplier-r1] filters rows=20000 cpu=6x sample=1
+[supplier-r1] filters rows=20000 cpu=6x sample=2
+[supplier-r1] filters rows=20000 cpu=6x sample=3
+[supplier-r1] filters rows=20000 cpu=6x sample=4
+[supplier-r1] filters rows=20000 cpu=6x sample=5
+[supplier-r1] filters rows=20000 cpu=6x sample=6
+[supplier-r1] filters rows=20000 cpu=6x sample=7
+[supplier-r1] filters rows=20000 cpu=6x sample=8
+[supplier-r1] filters rows=20000 cpu=6x sample=9
+[supplier-r1] filters rows=20000 cpu=6x sample=10
+[supplier-r1] filters rows=20000 cpu=6x sample=11
+[supplier-r1] filters rows=20000 cpu=6x sample=12
+[supplier-r1] filters rows=20000 cpu=6x sample=13
+[supplier-r1] filters rows=20000 cpu=6x sample=14
+[supplier-r1] filters rows=20000 cpu=6x sample=15
+[supplier-r1] filters rows=20000 cpu=6x sample=16
+[supplier-r1] filters rows=20000 cpu=6x sample=17
+[supplier-r1] filters rows=20000 cpu=6x sample=18
+[supplier-r1] filters rows=20000 cpu=6x sample=19
+[supplier-r1] filters rows=20000 cpu=6x sample=20
+[supplier-r1] pagination rows=20000 cpu=6x sample=1
+[supplier-r1] pagination rows=20000 cpu=6x sample=2
+[supplier-r1] pagination rows=20000 cpu=6x sample=3
+[supplier-r1] pagination rows=20000 cpu=6x sample=4
+[supplier-r1] pagination rows=20000 cpu=6x sample=5
+[supplier-r1] pagination rows=20000 cpu=6x sample=6
+[supplier-r1] pagination rows=20000 cpu=6x sample=7
+[supplier-r1] pagination rows=20000 cpu=6x sample=8
+[supplier-r1] pagination rows=20000 cpu=6x sample=9
+[supplier-r1] pagination rows=20000 cpu=6x sample=10
+[supplier-r1] pagination rows=20000 cpu=6x sample=11
+[supplier-r1] pagination rows=20000 cpu=6x sample=12
+[supplier-r1] pagination rows=20000 cpu=6x sample=13
+[supplier-r1] pagination rows=20000 cpu=6x sample=14
+[supplier-r1] pagination rows=20000 cpu=6x sample=15
+[supplier-r1] pagination rows=20000 cpu=6x sample=16
+[supplier-r1] pagination rows=20000 cpu=6x sample=17
+[supplier-r1] pagination rows=20000 cpu=6x sample=18
+[supplier-r1] pagination rows=20000 cpu=6x sample=19
+[supplier-r1] pagination rows=20000 cpu=6x sample=20
+[supplier-r1] comparison rows=20000 cpu=6x sample=1
+[supplier-r1] comparison rows=20000 cpu=6x sample=2
+[supplier-r1] comparison rows=20000 cpu=6x sample=3
+[supplier-r1] comparison rows=20000 cpu=6x sample=4
+[supplier-r1] comparison rows=20000 cpu=6x sample=5
+[supplier-r1] comparison rows=20000 cpu=6x sample=6
+[supplier-r1] comparison rows=20000 cpu=6x sample=7
+[supplier-r1] comparison rows=20000 cpu=6x sample=8
+[supplier-r1] comparison rows=20000 cpu=6x sample=9
+[supplier-r1] comparison rows=20000 cpu=6x sample=10
+[supplier-r1] comparison rows=20000 cpu=6x sample=11
+[supplier-r1] comparison rows=20000 cpu=6x sample=12
+[supplier-r1] comparison rows=20000 cpu=6x sample=13
+[supplier-r1] comparison rows=20000 cpu=6x sample=14
+[supplier-r1] comparison rows=20000 cpu=6x sample=15
+[supplier-r1] comparison rows=20000 cpu=6x sample=16
+[supplier-r1] comparison rows=20000 cpu=6x sample=17
+[supplier-r1] comparison rows=20000 cpu=6x sample=18
+[supplier-r1] comparison rows=20000 cpu=6x sample=19
+[supplier-r1] comparison rows=20000 cpu=6x sample=20
+[supplier-r1] point done rows=20000 cpu=6x
+{
+  "outputPath": "/workspace/Lanzo-POS/docs/reports/SUPPLIER-CATALOG-02-R1-UI-PERFORMANCE-FINAL-PRODUCTION.json",
+  "summary": [
+    {
+      "rowCountPerSupplier": 1967,
+      "cpuThrottleRate": 4,
+      "repository": {
+        "exactSearch": {
+          "count": 10,
+          "medianMs": 15.5,
+          "p95Ms": 30.9,
+          "maxMs": 30.9
+        },
+        "comparison": {
+          "count": 10,
+          "medianMs": 2,
+          "p95Ms": 12.6,
+          "maxMs": 12.6
+        },
+        "descriptionFirstPage": {
+          "count": 10,
+          "medianMs": 15.5,
+          "p95Ms": 31.9,
+          "maxMs": 31.9
+        },
+        "descriptionAssessment": {
+          "count": 10,
+          "medianMs": 7.9,
+          "p95Ms": 12.7,
+          "maxMs": 12.7
+        },
+        "descriptionContinuation": {
+          "count": 10,
+          "medianMs": 22.3,
+          "p95Ms": 46.9,
+          "maxMs": 46.9
+        },
+        "rawSamples": [
+          {
+            "exactMs": 30.899999998509884,
+            "comparisonMs": 12.600000001490116,
+            "nameFirstMs": 26.400000002235174,
+            "assessmentMs": 9,
+            "nameNextMs": 46.900000002235174,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 12,
+            "comparisonMs": 2.800000000745058,
+            "nameFirstMs": 23.199999999254942,
+            "assessmentMs": 12,
+            "nameNextMs": 28.799999997019768,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 19.199999999254942,
+            "comparisonMs": 2.5,
+            "nameFirstMs": 13.900000002235174,
+            "assessmentMs": 7.900000002235174,
+            "nameNextMs": 20.300000000745058,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 15.400000002235174,
+            "comparisonMs": 2.099999997764826,
+            "nameFirstMs": 15.5,
+            "assessmentMs": 8.100000001490116,
+            "nameNextMs": 22.300000000745058,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 15.5,
+            "comparisonMs": 2,
+            "nameFirstMs": 17.600000001490116,
+            "assessmentMs": 6.5,
+            "nameNextMs": 24.199999999254942,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 17.600000001490116,
+            "comparisonMs": 1.699999999254942,
+            "nameFirstMs": 12.900000002235174,
+            "assessmentMs": 5.699999999254942,
+            "nameNextMs": 21.300000000745058,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 17.399999998509884,
+            "comparisonMs": 1.699999999254942,
+            "nameFirstMs": 13.800000000745058,
+            "assessmentMs": 12.699999999254942,
+            "nameNextMs": 17.699999999254942,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 11.299999997019768,
+            "comparisonMs": 1.5,
+            "nameFirstMs": 11.600000001490116,
+            "assessmentMs": 5.899999998509884,
+            "nameNextMs": 19.100000001490116,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 9.699999999254942,
+            "comparisonMs": 0.3999999985098839,
+            "nameFirstMs": 31.900000002235174,
+            "assessmentMs": 4.899999998509884,
+            "nameNextMs": 18.899999998509884,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 10.900000002235174,
+            "comparisonMs": 1.699999999254942,
+            "nameFirstMs": 11.100000001490116,
+            "assessmentMs": 5.199999999254942,
+            "nameNextMs": 24.199999999254942,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          }
+        ],
+        "descriptionAssessmentCounts": [
+          10
+        ],
+        "exactCounts": [
+          3
+        ],
+        "currentCounts": [
+          2
+        ],
+        "bestSuppliers": [
+          "Distribuidor Centro"
+        ]
+      },
+      "ui": {
+        "barcodeToReactCommit": {
+          "count": 20,
+          "medianMs": 75,
+          "p95Ms": 105.7,
+          "maxMs": 112.4
+        },
+        "barcodeSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 75,
+          "p95Ms": 105.7,
+          "maxMs": 112.4
+        },
+        "barcodeReactActualDuration": {
+          "count": 20,
+          "medianMs": 25.9,
+          "p95Ms": 41.7,
+          "maxMs": 51.1
+        },
+        "descriptionToReactCommit": {
+          "count": 20,
+          "medianMs": 458.8,
+          "p95Ms": 515.3,
+          "maxMs": 523
+        },
+        "descriptionSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 108.7,
+          "p95Ms": 146.1,
+          "maxMs": 149.8
+        },
+        "descriptionTypingDuration": {
+          "count": 20,
+          "medianMs": 346.3,
+          "p95Ms": 373.2,
+          "maxMs": 385.7
+        },
+        "descriptionReactActualDuration": {
+          "count": 20,
+          "medianMs": 58.6,
+          "p95Ms": 82.5,
+          "maxMs": 83.4
+        }
+      },
+      "longTaskMaxMs": 144,
+      "frameGapMaxMs": 150
+    },
+    {
+      "rowCountPerSupplier": 1967,
+      "cpuThrottleRate": 6,
+      "repository": {
+        "exactSearch": {
+          "count": 10,
+          "medianMs": 28.8,
+          "p95Ms": 45.6,
+          "maxMs": 45.6
+        },
+        "comparison": {
+          "count": 10,
+          "medianMs": 4,
+          "p95Ms": 8.9,
+          "maxMs": 8.9
+        },
+        "descriptionFirstPage": {
+          "count": 10,
+          "medianMs": 28.8,
+          "p95Ms": 49.5,
+          "maxMs": 49.5
+        },
+        "descriptionAssessment": {
+          "count": 10,
+          "medianMs": 20.4,
+          "p95Ms": 35.9,
+          "maxMs": 35.9
+        },
+        "descriptionContinuation": {
+          "count": 10,
+          "medianMs": 57.8,
+          "p95Ms": 75.8,
+          "maxMs": 75.8
+        },
+        "rawSamples": [
+          {
+            "exactMs": 45.600000001490116,
+            "comparisonMs": 4.099999997764826,
+            "nameFirstMs": 32.30000000074506,
+            "assessmentMs": 17.5,
+            "nameNextMs": 33,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 28.799999997019768,
+            "comparisonMs": 8.899999998509884,
+            "nameFirstMs": 28.800000000745058,
+            "assessmentMs": 20.400000002235174,
+            "nameNextMs": 57.79999999701977,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 33.600000001490116,
+            "comparisonMs": 4.899999998509884,
+            "nameFirstMs": 25.300000000745058,
+            "assessmentMs": 16.299999997019768,
+            "nameNextMs": 58.20000000298023,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 28.199999999254942,
+            "comparisonMs": 2.900000002235174,
+            "nameFirstMs": 27.199999999254942,
+            "assessmentMs": 20.399999998509884,
+            "nameNextMs": 44.5,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 26.5,
+            "comparisonMs": 2.600000001490116,
+            "nameFirstMs": 32.19999999925494,
+            "assessmentMs": 12.399999998509884,
+            "nameNextMs": 66,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 29.800000000745058,
+            "comparisonMs": 2.199999999254942,
+            "nameFirstMs": 49.5,
+            "assessmentMs": 18.800000000745058,
+            "nameNextMs": 75.79999999701977,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 23,
+            "comparisonMs": 5.400000002235174,
+            "nameFirstMs": 28.5,
+            "assessmentMs": 19.199999999254942,
+            "nameNextMs": 48.599999997764826,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 38.399999998509884,
+            "comparisonMs": 2.400000002235174,
+            "nameFirstMs": 24.899999998509884,
+            "assessmentMs": 20.399999998509884,
+            "nameNextMs": 48.80000000074506,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 22.899999998509884,
+            "comparisonMs": 2.300000000745058,
+            "nameFirstMs": 36.099999997764826,
+            "assessmentMs": 35.900000002235174,
+            "nameNextMs": 61.399999998509884,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 16.699999999254942,
+            "comparisonMs": 4,
+            "nameFirstMs": 18.900000002235174,
+            "assessmentMs": 22.599999997764826,
+            "nameNextMs": 42.100000001490116,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          }
+        ],
+        "descriptionAssessmentCounts": [
+          10
+        ],
+        "exactCounts": [
+          3
+        ],
+        "currentCounts": [
+          2
+        ],
+        "bestSuppliers": [
+          "Distribuidor Centro"
+        ]
+      },
+      "ui": {
+        "barcodeToReactCommit": {
+          "count": 20,
+          "medianMs": 165.7,
+          "p95Ms": 208.9,
+          "maxMs": 240.4
+        },
+        "barcodeSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 165.7,
+          "p95Ms": 208.9,
+          "maxMs": 240.4
+        },
+        "barcodeReactActualDuration": {
+          "count": 20,
+          "medianMs": 45.3,
+          "p95Ms": 65.1,
+          "maxMs": 72
+        },
+        "descriptionToReactCommit": {
+          "count": 20,
+          "medianMs": 820.1,
+          "p95Ms": 925.9,
+          "maxMs": 1007.5
+        },
+        "descriptionSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 237.4,
+          "p95Ms": 296.8,
+          "maxMs": 381.2
+        },
+        "descriptionTypingDuration": {
+          "count": 20,
+          "medianMs": 571.7,
+          "p95Ms": 635.6,
+          "maxMs": 678.5
+        },
+        "descriptionReactActualDuration": {
+          "count": 20,
+          "medianMs": 102.4,
+          "p95Ms": 130.3,
+          "maxMs": 164.8
+        }
+      },
+      "longTaskMaxMs": 185,
+      "frameGapMaxMs": 266.7
+    },
+    {
+      "rowCountPerSupplier": 10000,
+      "cpuThrottleRate": 4,
+      "repository": {
+        "exactSearch": {
+          "count": 10,
+          "medianMs": 19.8,
+          "p95Ms": 53.3,
+          "maxMs": 53.3
+        },
+        "comparison": {
+          "count": 10,
+          "medianMs": 1.6,
+          "p95Ms": 3,
+          "maxMs": 3
+        },
+        "descriptionFirstPage": {
+          "count": 10,
+          "medianMs": 29.1,
+          "p95Ms": 62.6,
+          "maxMs": 62.6
+        },
+        "descriptionAssessment": {
+          "count": 10,
+          "medianMs": 7.3,
+          "p95Ms": 10.5,
+          "maxMs": 10.5
+        },
+        "descriptionContinuation": {
+          "count": 10,
+          "medianMs": 39.2,
+          "p95Ms": 81.1,
+          "maxMs": 81.1
+        },
+        "rawSamples": [
+          {
+            "exactMs": 40,
+            "comparisonMs": 2.599999997764826,
+            "nameFirstMs": 30.800000000745058,
+            "assessmentMs": 2,
+            "nameNextMs": 69.30000000074506,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 29,
+            "comparisonMs": 3,
+            "nameFirstMs": 54,
+            "assessmentMs": 10.5,
+            "nameNextMs": 36.899999998509884,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 53.29999999701977,
+            "comparisonMs": 0.4000000022351742,
+            "nameFirstMs": 31.800000000745058,
+            "assessmentMs": 6.299999997019768,
+            "nameNextMs": 71.20000000298023,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 19,
+            "comparisonMs": 0.5999999977648258,
+            "nameFirstMs": 62.600000001490116,
+            "assessmentMs": 10,
+            "nameNextMs": 39.19999999925494,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 30.399999998509884,
+            "comparisonMs": 2.5,
+            "nameFirstMs": 21.600000001490116,
+            "assessmentMs": 7.300000000745058,
+            "nameNextMs": 49,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 19.800000000745058,
+            "comparisonMs": 2.199999999254942,
+            "nameFirstMs": 15.200000002980232,
+            "assessmentMs": 7.299999997019768,
+            "nameNextMs": 21.600000001490116,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 14.699999999254942,
+            "comparisonMs": 1.2000000029802322,
+            "nameFirstMs": 15.099999997764826,
+            "assessmentMs": 7.300000000745058,
+            "nameNextMs": 18.100000001490116,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 11.300000000745058,
+            "comparisonMs": 1.199999999254942,
+            "nameFirstMs": 29.099999997764826,
+            "assessmentMs": 7.5,
+            "nameNextMs": 21.700000002980232,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 16.299999997019768,
+            "comparisonMs": 1.6000000014901161,
+            "nameFirstMs": 15.300000000745058,
+            "assessmentMs": 6,
+            "nameNextMs": 31.200000002980232,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 11.900000002235174,
+            "comparisonMs": 1.300000000745058,
+            "nameFirstMs": 16.099999997764826,
+            "assessmentMs": 6,
+            "nameNextMs": 81.10000000149012,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          }
+        ],
+        "descriptionAssessmentCounts": [
+          10
+        ],
+        "exactCounts": [
+          3
+        ],
+        "currentCounts": [
+          2
+        ],
+        "bestSuppliers": [
+          "Distribuidor Centro"
+        ]
+      },
+      "ui": {
+        "barcodeToReactCommit": {
+          "count": 20,
+          "medianMs": 75.6,
+          "p95Ms": 111.1,
+          "maxMs": 111.3
+        },
+        "barcodeSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 75.6,
+          "p95Ms": 111.1,
+          "maxMs": 111.3
+        },
+        "barcodeReactActualDuration": {
+          "count": 20,
+          "medianMs": 18.3,
+          "p95Ms": 28.9,
+          "maxMs": 49.6
+        },
+        "descriptionToReactCommit": {
+          "count": 20,
+          "medianMs": 424.8,
+          "p95Ms": 591,
+          "maxMs": 674.7
+        },
+        "descriptionSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 95.3,
+          "p95Ms": 148.7,
+          "maxMs": 164.4
+        },
+        "descriptionTypingDuration": {
+          "count": 20,
+          "medianMs": 332.3,
+          "p95Ms": 460,
+          "maxMs": 538.4
+        },
+        "descriptionReactActualDuration": {
+          "count": 20,
+          "medianMs": 42.1,
+          "p95Ms": 66.9,
+          "maxMs": 68.4
+        }
+      },
+      "longTaskMaxMs": 185,
+      "frameGapMaxMs": 199.9
+    },
+    {
+      "rowCountPerSupplier": 10000,
+      "cpuThrottleRate": 6,
+      "repository": {
+        "exactSearch": {
+          "count": 10,
+          "medianMs": 29.5,
+          "p95Ms": 52.8,
+          "maxMs": 52.8
+        },
+        "comparison": {
+          "count": 10,
+          "medianMs": 4,
+          "p95Ms": 9.4,
+          "maxMs": 9.4
+        },
+        "descriptionFirstPage": {
+          "count": 10,
+          "medianMs": 30.2,
+          "p95Ms": 39.8,
+          "maxMs": 39.8
+        },
+        "descriptionAssessment": {
+          "count": 10,
+          "medianMs": 22,
+          "p95Ms": 26.7,
+          "maxMs": 26.7
+        },
+        "descriptionContinuation": {
+          "count": 10,
+          "medianMs": 47.6,
+          "p95Ms": 68,
+          "maxMs": 68
+        },
+        "rawSamples": [
+          {
+            "exactMs": 52.79999999701977,
+            "comparisonMs": 4.900000002235174,
+            "nameFirstMs": 29.899999998509884,
+            "assessmentMs": 16.699999999254942,
+            "nameNextMs": 39.20000000298023,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 29.200000002980232,
+            "comparisonMs": 4,
+            "nameFirstMs": 29.100000001490116,
+            "assessmentMs": 26.700000002980232,
+            "nameNextMs": 48,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 30.699999999254942,
+            "comparisonMs": 5.300000000745058,
+            "nameFirstMs": 27.099999997764826,
+            "assessmentMs": 12.100000001490116,
+            "nameNextMs": 39.80000000074506,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 24.200000002980232,
+            "comparisonMs": 4.399999998509884,
+            "nameFirstMs": 16.899999998509884,
+            "assessmentMs": 22.100000001490116,
+            "nameNextMs": 42.399999998509884,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 19.300000000745058,
+            "comparisonMs": 2.400000002235174,
+            "nameFirstMs": 27.899999998509884,
+            "assessmentMs": 22,
+            "nameNextMs": 38.400000002235174,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 44,
+            "comparisonMs": 4,
+            "nameFirstMs": 39.80000000074506,
+            "assessmentMs": 16,
+            "nameNextMs": 68,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 29.5,
+            "comparisonMs": 3.100000001490116,
+            "nameFirstMs": 39.19999999925494,
+            "assessmentMs": 14.899999998509884,
+            "nameNextMs": 47.600000001490116,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 33.5,
+            "comparisonMs": 3.5,
+            "nameFirstMs": 30.200000002980232,
+            "assessmentMs": 14.899999998509884,
+            "nameNextMs": 38.30000000074506,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 24.300000000745058,
+            "comparisonMs": 2.399999998509884,
+            "nameFirstMs": 30.400000002235174,
+            "assessmentMs": 22.599999997764826,
+            "nameNextMs": 64.19999999925494,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 21.400000002235174,
+            "comparisonMs": 9.399999998509884,
+            "nameFirstMs": 31.5,
+            "assessmentMs": 26.699999999254942,
+            "nameNextMs": 48.70000000298023,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          }
+        ],
+        "descriptionAssessmentCounts": [
+          10
+        ],
+        "exactCounts": [
+          3
+        ],
+        "currentCounts": [
+          2
+        ],
+        "bestSuppliers": [
+          "Distribuidor Centro"
+        ]
+      },
+      "ui": {
+        "barcodeToReactCommit": {
+          "count": 20,
+          "medianMs": 114.5,
+          "p95Ms": 189.2,
+          "maxMs": 195.8
+        },
+        "barcodeSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 114.5,
+          "p95Ms": 189.2,
+          "maxMs": 195.8
+        },
+        "barcodeReactActualDuration": {
+          "count": 20,
+          "medianMs": 28.5,
+          "p95Ms": 50.1,
+          "maxMs": 66.2
+        },
+        "descriptionToReactCommit": {
+          "count": 20,
+          "medianMs": 572,
+          "p95Ms": 815.4,
+          "maxMs": 879.3
+        },
+        "descriptionSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 155.9,
+          "p95Ms": 224.6,
+          "maxMs": 250.9
+        },
+        "descriptionTypingDuration": {
+          "count": 20,
+          "medianMs": 418,
+          "p95Ms": 614.9,
+          "maxMs": 628.4
+        },
+        "descriptionReactActualDuration": {
+          "count": 20,
+          "medianMs": 63.8,
+          "p95Ms": 85.8,
+          "maxMs": 91.1
+        }
+      },
+      "longTaskMaxMs": 185,
+      "frameGapMaxMs": 183.2
+    },
+    {
+      "rowCountPerSupplier": 20000,
+      "cpuThrottleRate": 4,
+      "repository": {
+        "exactSearch": {
+          "count": 10,
+          "medianMs": 41,
+          "p95Ms": 70.4,
+          "maxMs": 70.4
+        },
+        "comparison": {
+          "count": 10,
+          "medianMs": 3.5,
+          "p95Ms": 7.4,
+          "maxMs": 7.4
+        },
+        "descriptionFirstPage": {
+          "count": 10,
+          "medianMs": 60.1,
+          "p95Ms": 68.3,
+          "maxMs": 68.3
+        },
+        "descriptionAssessment": {
+          "count": 10,
+          "medianMs": 13.5,
+          "p95Ms": 50.8,
+          "maxMs": 50.8
+        },
+        "descriptionContinuation": {
+          "count": 10,
+          "medianMs": 52.3,
+          "p95Ms": 89.1,
+          "maxMs": 89.1
+        },
+        "rawSamples": [
+          {
+            "exactMs": 41,
+            "comparisonMs": 3.099999997764826,
+            "nameFirstMs": 67.69999999925494,
+            "assessmentMs": 15.400000002235174,
+            "nameNextMs": 74,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 41.19999999925494,
+            "comparisonMs": 3.2000000029802322,
+            "nameFirstMs": 68.30000000074506,
+            "assessmentMs": 13.199999999254942,
+            "nameNextMs": 75,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 26.800000000745058,
+            "comparisonMs": 3.699999999254942,
+            "nameFirstMs": 60.30000000074506,
+            "assessmentMs": 11.300000000745058,
+            "nameNextMs": 41.29999999701977,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 27.5,
+            "comparisonMs": 5.799999997019768,
+            "nameFirstMs": 67.20000000298023,
+            "assessmentMs": 13.5,
+            "nameNextMs": 89.09999999776483,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 21.700000002980232,
+            "comparisonMs": 3.5,
+            "nameFirstMs": 59.899999998509884,
+            "assessmentMs": 22.899999998509884,
+            "nameNextMs": 37.80000000074506,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 38.79999999701977,
+            "comparisonMs": 1.9000000022351742,
+            "nameFirstMs": 56.899999998509884,
+            "assessmentMs": 9.699999999254942,
+            "nameNextMs": 50,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 37.29999999701977,
+            "comparisonMs": 0.4000000022351742,
+            "nameFirstMs": 60.099999997764826,
+            "assessmentMs": 6.5,
+            "nameNextMs": 48,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 55.5,
+            "comparisonMs": 6.200000002980232,
+            "nameFirstMs": 25.299999997019768,
+            "assessmentMs": 50.80000000074506,
+            "nameNextMs": 52.30000000074506,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 51.80000000074506,
+            "comparisonMs": 2,
+            "nameFirstMs": 29.800000000745058,
+            "assessmentMs": 16.699999999254942,
+            "nameNextMs": 73,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 70.40000000223517,
+            "comparisonMs": 7.399999998509884,
+            "nameFirstMs": 25.5,
+            "assessmentMs": 9.600000001490116,
+            "nameNextMs": 49.399999998509884,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          }
+        ],
+        "descriptionAssessmentCounts": [
+          10
+        ],
+        "exactCounts": [
+          3
+        ],
+        "currentCounts": [
+          2
+        ],
+        "bestSuppliers": [
+          "Distribuidor Centro"
+        ]
+      },
+      "ui": {
+        "barcodeToReactCommit": {
+          "count": 20,
+          "medianMs": 95.9,
+          "p95Ms": 132.4,
+          "maxMs": 165.2
+        },
+        "barcodeSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 95.9,
+          "p95Ms": 132.4,
+          "maxMs": 165.2
+        },
+        "barcodeReactActualDuration": {
+          "count": 20,
+          "medianMs": 20.5,
+          "p95Ms": 33.4,
+          "maxMs": 34.1
+        },
+        "descriptionToReactCommit": {
+          "count": 20,
+          "medianMs": 504.6,
+          "p95Ms": 676,
+          "maxMs": 756.9
+        },
+        "descriptionSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 111.9,
+          "p95Ms": 171.7,
+          "maxMs": 342.3
+        },
+        "descriptionTypingDuration": {
+          "count": 20,
+          "medianMs": 402.5,
+          "p95Ms": 469.4,
+          "maxMs": 516
+        },
+        "descriptionReactActualDuration": {
+          "count": 20,
+          "medianMs": 42.8,
+          "p95Ms": 72.7,
+          "maxMs": 77.6
+        }
+      },
+      "longTaskMaxMs": 379,
+      "frameGapMaxMs": 416.6
+    },
+    {
+      "rowCountPerSupplier": 20000,
+      "cpuThrottleRate": 6,
+      "repository": {
+        "exactSearch": {
+          "count": 10,
+          "medianMs": 38.3,
+          "p95Ms": 53.1,
+          "maxMs": 53.1
+        },
+        "comparison": {
+          "count": 10,
+          "medianMs": 2.8,
+          "p95Ms": 12.3,
+          "maxMs": 12.3
+        },
+        "descriptionFirstPage": {
+          "count": 10,
+          "medianMs": 38.7,
+          "p95Ms": 57,
+          "maxMs": 57
+        },
+        "descriptionAssessment": {
+          "count": 10,
+          "medianMs": 23,
+          "p95Ms": 30,
+          "maxMs": 30
+        },
+        "descriptionContinuation": {
+          "count": 10,
+          "medianMs": 54.7,
+          "p95Ms": 64.6,
+          "maxMs": 64.6
+        },
+        "rawSamples": [
+          {
+            "exactMs": 45.30000000074506,
+            "comparisonMs": 10,
+            "nameFirstMs": 39.399999998509884,
+            "assessmentMs": 19.5,
+            "nameNextMs": 45.70000000298023,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 38.5,
+            "comparisonMs": 2,
+            "nameFirstMs": 23.899999998509884,
+            "assessmentMs": 24.699999999254942,
+            "nameNextMs": 64.60000000149012,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 27.5,
+            "comparisonMs": 3.699999999254942,
+            "nameFirstMs": 57,
+            "assessmentMs": 14.300000000745058,
+            "nameNextMs": 41.899999998509884,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 19.899999998509884,
+            "comparisonMs": 2.5,
+            "nameFirstMs": 33.30000000074506,
+            "assessmentMs": 18.399999998509884,
+            "nameNextMs": 57.5,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 41.600000001490116,
+            "comparisonMs": 4.800000000745058,
+            "nameFirstMs": 28.899999998509884,
+            "assessmentMs": 18,
+            "nameNextMs": 38.099999997764826,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 38.29999999701977,
+            "comparisonMs": 2.400000002235174,
+            "nameFirstMs": 40.80000000074506,
+            "assessmentMs": 16.299999997019768,
+            "nameNextMs": 57.400000002235174,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 32.19999999925494,
+            "comparisonMs": 12.300000000745058,
+            "nameFirstMs": 33.30000000074506,
+            "assessmentMs": 23.600000001490116,
+            "nameNextMs": 61.399999998509884,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 21.5,
+            "comparisonMs": 2.699999999254942,
+            "nameFirstMs": 38.69999999925494,
+            "assessmentMs": 26.300000000745058,
+            "nameNextMs": 54.69999999925494,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 53.099999997764826,
+            "comparisonMs": 2.7999999970197678,
+            "nameFirstMs": 44.30000000074506,
+            "assessmentMs": 23,
+            "nameNextMs": 46.5,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          },
+          {
+            "exactMs": 32.400000002235174,
+            "comparisonMs": 2.599999997764826,
+            "nameFirstMs": 33.5,
+            "assessmentMs": 30,
+            "nameNextMs": 39.69999999925494,
+            "exactCount": 3,
+            "currentCount": 2,
+            "bestSupplier": "Distribuidor Centro",
+            "nameFirstCount": 10,
+            "assessedNameCount": 10,
+            "nameHasNextPage": true,
+            "nameNextCount": 10
+          }
+        ],
+        "descriptionAssessmentCounts": [
+          10
+        ],
+        "exactCounts": [
+          3
+        ],
+        "currentCounts": [
+          2
+        ],
+        "bestSuppliers": [
+          "Distribuidor Centro"
+        ]
+      },
+      "ui": {
+        "barcodeToReactCommit": {
+          "count": 20,
+          "medianMs": 134.2,
+          "p95Ms": 206.4,
+          "maxMs": 266.4
+        },
+        "barcodeSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 134.2,
+          "p95Ms": 206.4,
+          "maxMs": 266.4
+        },
+        "barcodeReactActualDuration": {
+          "count": 20,
+          "medianMs": 30.6,
+          "p95Ms": 62,
+          "maxMs": 63.8
+        },
+        "descriptionToReactCommit": {
+          "count": 20,
+          "medianMs": 626.1,
+          "p95Ms": 890.2,
+          "maxMs": 958.9
+        },
+        "descriptionSubmitToReactCommit": {
+          "count": 20,
+          "medianMs": 161.4,
+          "p95Ms": 268.6,
+          "maxMs": 320.6
+        },
+        "descriptionTypingDuration": {
+          "count": 20,
+          "medianMs": 444.8,
+          "p95Ms": 638.3,
+          "maxMs": 679.8
+        },
+        "descriptionReactActualDuration": {
+          "count": 20,
+          "medianMs": 63.5,
+          "p95Ms": 116.5,
+          "maxMs": 130.4
+        }
+      },
+      "longTaskMaxMs": 219,
+      "frameGapMaxMs": 216.7
+    }
+  ],
+  "externalRequests": [],
+  "pageErrors": []
+}

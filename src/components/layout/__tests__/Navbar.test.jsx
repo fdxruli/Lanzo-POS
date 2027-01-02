@@ -145,6 +145,23 @@ const boundAdminActor = {
   tenant: { opaqueId: 'tenant-1', databaseName: 'LanzoDB_t_tenant-1', generation: 1 }
 };
 
+const activeProLicense = {
+  valid: true,
+  license_key: 'test-pro-license',
+  plan_code: 'pro_monthly',
+  status: 'active',
+  expires_at: '2035-12-31T23:59:59.000Z'
+};
+
+const setProAdminState = () => {
+  state.app = createAppState({
+    appStatus: 'ready',
+    licenseStatus: 'active',
+    licenseDetails: activeProLicense
+  });
+  state.actorRuntime = grantTestActor({ actorType: 'admin', actorId: 'admin-1' });
+};
+
 function CurrentPath() {
   return <span data-testid="current-path">{useLocation().pathname}</span>;
 }
@@ -421,6 +438,64 @@ describe('Navbar Settings shell access', () => {
     );
 
     expect(document.querySelector('.desktop-sidebar a[href="/configuracion"]')).toHaveAttribute('hidden');
+  });
+});
+
+describe('Navbar supplier catalog navigation', () => {
+  it('shows Proveedores in desktop and mobile drawer for an authorized Pro admin', () => {
+    setProAdminState();
+    renderNavbar('/', false, true);
+    const desktopLink = document.querySelector('.desktop-sidebar a[href="/proveedores"]');
+    expect(desktopLink).not.toHaveAttribute('hidden');
+    expect(desktopLink).toHaveTextContent('Proveedores');
+
+    const { drawer } = openMobileDrawer();
+    const mobileLink = within(drawer).getByRole('link', { name: /Proveedores/u });
+    expect(mobileLink).toHaveTextContent('Consulta y compara listas de compra locales');
+    expect(document.querySelector('.mobile-bottom-nav a[href="/proveedores"]')).toBeNull();
+    fireEvent.click(mobileLink);
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/proveedores');
+  });
+
+  it('hides Proveedores for Free, Staff and stale license states', () => {
+    state.app = createAppState({
+      appStatus: 'ready',
+      licenseStatus: 'active',
+      licenseDetails: { ...activeProLicense, plan_code: 'free_trial' }
+    });
+    const view = renderNavbar('/');
+    expect(document.querySelector('.desktop-sidebar a[href="/proveedores"]')).toHaveAttribute('hidden');
+
+    state.app = createAppState({
+      appStatus: 'ready',
+      licenseStatus: 'active',
+      currentDeviceRole: 'staff',
+      currentAdminUser: null,
+      currentStaffUser: { id: 'staff-a' },
+      licenseDetails: activeProLicense
+    });
+    state.actorRuntime = grantTestActor({ actorType: 'staff', actorId: 'staff-a' });
+    view.rerender(
+      <MemoryRouter initialEntries={['/']}>
+        <Navbar />
+      </MemoryRouter>
+    );
+    expect(document.querySelector('.desktop-sidebar a[href="/proveedores"]')).toHaveAttribute('hidden');
+
+    setProAdminState();
+    state.app = createAppState({
+      appStatus: 'ready',
+      licenseStatus: 'expired',
+      licenseDetails: { ...activeProLicense, status: 'expired', valid: false }
+    });
+    view.rerender(
+      <MemoryRouter initialEntries={['/']}>
+        <Navbar />
+      </MemoryRouter>
+    );
+    expect(document.querySelector('.desktop-sidebar a[href="/proveedores"]')).toHaveAttribute('hidden');
+    openMobileDrawer();
+    expect(screen.queryByRole('link', { name: /Proveedores/u })).not.toBeInTheDocument();
   });
 });
 

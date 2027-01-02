@@ -44,7 +44,9 @@ const makeCsv = (suffix) => [
   `0000000000002;Producto offline ${suffix} dos;20.00;19.00`
 ].join('\r\n');
 const importAndPublish = async (page, supplierName, suffix) => {
-  await page.locator('select').first().selectOption('');
+  const management = page.locator('#supplier-management');
+  if (!await management.evaluate((element) => element.open)) await management.locator('summary').click();
+  await page.locator('#supplier-management select').first().selectOption('');
   await page.getByLabel('Nombre del proveedor').fill(supplierName);
   await page.locator('input[type="file"]').setInputFiles({
     name: `r12-offline-${suffix}.csv`, mimeType: 'text/csv', buffer: Buffer.from(makeCsv(suffix))
