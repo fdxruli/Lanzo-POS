@@ -2526,18 +2526,60 @@ try {
             globalThis.loyR3POS.exportProjectedPendingReceiptPwaScenario(id), id);
           const exerciseIsolatedReceiptRetry = async ({ buildLabel, expectsHistoricalRed }) => {
             await control({ action: 'deployBuild', build: buildLabel });
-            // Reuse authorization/local preferences, but create a clean native
-            // database for each build. IndexedDB versions are app contracts:
-            // copying Build B's newer Dexie file into the pinned historical
-            // build must remain blocked by the production preflight. The
-            // scenario itself is copied below through the explicit fixture
-            // exporter/importer, which exercises each build's real writer.
-            const sourceStorageState = await context.storageState();
+            const sourceStorageState = await context.storageState({ indexedDB: true });
+            const sourceStorageStateDatabases = sourceStorageState.origins.flatMap(({ origin: stateOrigin, indexedDB = [] }) =>
+              indexedDB.map(({ name, version, stores = [] }) => ({
+                origin: stateOrigin,
+                name,
+                nativeVersion: version,
+                stores: stores.map(store => store.name).sort()
+              })));
+            assert.ok(sourceStorageStateDatabases.length > 0,
+              `${buildLabel} storageState must include IndexedDB.`);
+            const sourceTenantDatabase = sourceStorageStateDatabases.find(({ name }) => name.startsWith('LanzoDB_t_'));
+            assert.ok(sourceTenantDatabase, `${buildLabel} storageState must include the tenant database.`);
+            const sourceTenantOpaqueId = sourceTenantDatabase.name.slice('LanzoDB_t_'.length);
+            assert.match(sourceTenantOpaqueId, /^t_[a-f0-9]{32}$/i);
+            const historicalTenantUuid = sourceTenantOpaqueId.slice(2);
+            const legacyBusinessStorageKeys = new Set([
+              'lanzo-active-orders-storage', 'lanzo-cart-storage', 'lanzo-inventory-storage',
+              'lanzo:restaurant-order-close-pending:v1', 'ignored_expirations_ttl', 'lanzo_cash_opening_policy'
+            ]);
+            const historicalSeedStorageState = expectsHistoricalRed ? {
+              ...sourceStorageState,
+              origins: sourceStorageState.origins.map(({ indexedDB: _indexedDB, localStorage = [], ...stateOrigin }) => ({
+                ...stateOrigin,
+                localStorage: localStorage.filter(({ name }) => (
+                  name !== 'lanzo:tenant-runtime-context:v1'
+                  && !name.startsWith(`lanzo:t:${sourceTenantOpaqueId}:`)
+                  && !name.startsWith('lanzo-cart-storage-corrupted-')
+                  && !legacyBusinessStorageKeys.has(name)
+                ))
+              }))
+            } : sourceStorageState;
             const isolatedContext = await browser.newContext({
               viewport: { width: 1440, height: 1100 },
-              storageState: sourceStorageState
+              storageState: historicalSeedStorageState
             });
             await isolatedContext.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }));
+            if (expectsHistoricalRed) {
+              const tenantUuid = `${historicalTenantUuid.slice(0, 8)}-${historicalTenantUuid.slice(8, 12)}-${historicalTenantUuid.slice(12, 16)}-${historicalTenantUuid.slice(16, 20)}-${historicalTenantUuid.slice(20)}`;
+              await isolatedContext.addInitScript(({ tenantUuid: deterministicTenantUuid }) => {
+                const cryptoObject = globalThis.crypto;
+                const nativeRandomUUID = cryptoObject.randomUUID.bind(cryptoObject);
+                let assignedTenantIdentity = false;
+                Object.defineProperty(cryptoObject, 'randomUUID', {
+                  configurable: true,
+                  value: () => {
+                    if (!assignedTenantIdentity) {
+                      assignedTenantIdentity = true;
+                      return deterministicTenantUuid;
+                    }
+                    return nativeRandomUUID();
+                  }
+                });
+              }, { tenantUuid });
+            }
             let mountPreflightHeld = false;
             let allowPositiveRemoteState = false;
             let isolatedPage = null;
@@ -2568,6 +2610,25 @@ try {
             await waitFor(() => isolatedPage.evaluate(() => Boolean(globalThis.loyR3POS || globalThis.loyR3POSError)),
               `${buildLabel} isolated UI boot`);
             assert.equal(await isolatedPage.evaluate(() => globalThis.loyR3POSError), undefined);
+            const storageStateDatabases = expectsHistoricalRed
+              ? (await isolatedContext.storageState({ indexedDB: true })).origins.flatMap(({ origin: stateOrigin, indexedDB = [] }) =>
+                indexedDB.map(({ name, version, stores = [] }) => ({
+                  origin: stateOrigin,
+                  name,
+                  nativeVersion: version,
+                  stores: stores.map(store => store.name).sort()
+                })))
+              : sourceStorageStateDatabases;
+            const isolatedTenantDatabase = storageStateDatabases.find(({ name }) => name === sourceTenantDatabase.name);
+            assert.ok(isolatedTenantDatabase,
+              `${buildLabel} isolated storage must retain the original tenant database identity.`);
+            if (expectsHistoricalRed) {
+              assert.equal(isolatedTenantDatabase.nativeVersion, 350,
+                'The pinned historical build must initialize its native schema version before importing the same pending receipt snapshot.');
+            } else {
+              assert.equal(isolatedTenantDatabase.nativeVersion, sourceTenantDatabase.nativeVersion,
+                `${buildLabel} isolated storage must preserve the exported native version.`);
+            }
             await isolatedPage.evaluate(snapshot => globalThis.loyR3POS.importProjectedPendingReceiptPwaScenario(snapshot), baselineSnapshot);
             await waitFor(() => isolatedPage.getByRole('button', { name: 'Reintentar confirmación' }).isVisible(),
               `${buildLabel} retry button from isolated pending-receipt snapshot`);
@@ -2704,6 +2765,7 @@ try {
               originalIdentityRetained: true, effectsIntact: true, originalIdentity: pwaOriginalIdentity,
               requestIdentityValidBeforeRetry: true, sameRequestIdentityAfterRetry: true,
               sameRequestIdentityAfterReload: true, identityCorrelation: pwaIdentityCorrelation,
+              sourceStorageStateDatabases, tenantDatabaseSameIdentity: true, storageStateDatabases,
               ...(originalReceipt ? { receiptOperationId,
                 saleId: originalReceipt.response.payload.result.sale.id,
                 folio: originalReceipt.response.payload.result.sale.folio, receiptHash } : {}),
