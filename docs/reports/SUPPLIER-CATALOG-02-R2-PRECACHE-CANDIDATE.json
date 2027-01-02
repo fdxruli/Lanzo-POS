@@ -1,0 +1,283 @@
+{
+  "kind": "R2-CANDIDATE-WORKTREE",
+  "gitSha": "3acfdb358dc4ef272ebaca2b216617ef9e162a2d+working-tree",
+  "node": "v24.22.3",
+  "npm": "11.19.1",
+  "buildProfile": {
+    "viteSupabaseUrl": "https://qa.invalid",
+    "viteSupabasePublishableKey": "synthetic-qa",
+    "adminPwaBuildRequired": "1"
+  },
+  "workboxVersion": "7.4.0",
+  "workboxManifestEntryCount": 44,
+  "uniqueEntryCount": 44,
+  "totalBytes": 6709148,
+  "budgetBytes": 6725000,
+  "marginBytes": 15852,
+  "records": [
+    {
+      "url": "index.html",
+      "revision": "e5d57fb6d742adac50738ed4f0cbe060",
+      "bytes": 6785,
+      "sha256": "02f81d8c26a26d3d6d46863a9f5c3dc61ac5b29ad4f7275433b5582271f052e7"
+    },
+    {
+      "url": "manifest.webmanifest",
+      "revision": "818c54acae16c81e9ae9f04f5ae14979",
+      "bytes": 467,
+      "sha256": "be9d5c6387208bbfbd559f8b48121438c8422cd95264664a8b0022a77787b450"
+    },
+    {
+      "url": "logIcon.svg",
+      "revision": "84a03c03df721a37f0851f7f83001eca",
+      "bytes": 338,
+      "sha256": "fd0e93e021a8d91d0272753f295d48862fef2c8c9bff91a8e6b90ddab313c98a"
+    },
+    {
+      "url": "assets/index-jkKFE8gB.js",
+      "revision": null,
+      "bytes": 13441,
+      "sha256": "e7722de2ee1cdc93e813e67e401d60ed7ecb3ecfc205d5eb6d673213b7265a7c"
+    },
+    {
+      "url": "assets/index-Dv8Muz2p.css",
+      "revision": null,
+      "bytes": 49021,
+      "sha256": "d6126041085d18877572315caff2343d5a48da726252091547b1d092bf8d6113"
+    },
+    {
+      "url": "assets/index-CUBx8pUX.js",
+      "revision": null,
+      "bytes": 417479,
+      "sha256": "cd1c783f7f8a5bd20d9763952d7031cff7265b13341049fa01f06da5d8e3d36e"
+    },
+    {
+      "url": "assets/App-CtmAiW9B.css",
+      "revision": null,
+      "bytes": 871191,
+      "sha256": "ab3e0d96081638a62365786a193bb3d1cca99cb4ac15247499893382448d7362"
+    },
+    {
+      "url": "assets/App-BB_ESAeP.js",
+      "revision": null,
+      "bytes": 2896194,
+      "sha256": "c4c85348f5ad8143488b8693bd4e33ca5eb83c7cd2ef4afe7866bd938ebfecf2"
+    },
+    {
+      "url": "assets/databaseRuntime-Fi5PHr-M.js",
+      "revision": null,
+      "bytes": 6196,
+      "sha256": "96f32f2fc8ba904d5ac52549aeeb7f21dd75e89c1a981721e88395745a51d089"
+    },
+    {
+      "url": "assets/financialCanonicalV1-SVsOsgLG.js",
+      "revision": null,
+      "bytes": 15761,
+      "sha256": "464c78cc2471d33b01694ac665d5eb53054bbf8fc9728bf85ed8db73a0351c40"
+    },
+    {
+      "url": "assets/financialIntentRecoveryCoordinator-DgEXammU.js",
+      "revision": null,
+      "bytes": 4561,
+      "sha256": "ca16da6a0f13f6d9ad01e64afb92880757ea52b8cd3b420d13b630bc52772d3f"
+    },
+    {
+      "url": "assets/PosApplicationBootstrap-C1UqeCjF.js",
+      "revision": null,
+      "bytes": 136843,
+      "sha256": "a257f7f640ad5c86dbe9200732a74229b20212f3bbaa32ab3bc0edb7242badd4"
+    },
+    {
+      "url": "assets/vendor_react-BkMQnt2z.js",
+      "revision": null,
+      "bytes": 209343,
+      "sha256": "432968f0fa5cdf744171bc20a96f63a0c9ae7188d38363f877d2eade1349df13"
+    },
+    {
+      "url": "assets/vendor_icons-iK32yOd3.js",
+      "revision": null,
+      "bytes": 49998,
+      "sha256": "9439568ea9e22a9b3228baa3047460d1d7f2a46afb1cdf04f049df5f800aa3f2"
+    },
+    {
+      "url": "assets/vendor_supabase-gsKc_RTX.js",
+      "revision": null,
+      "bytes": 192013,
+      "sha256": "edb02701c479dce1a8bae36365de456f8a48389e01b5dd1c3aab37c80295014c"
+    },
+    {
+      "url": "assets/vendor_utils-FND0EFgs.js",
+      "revision": null,
+      "bytes": 647,
+      "sha256": "3e8dd0e0939f36ac38c738d79c0a3e0587aa8273cdb04e20df8d84f256448d77"
+    },
+    {
+      "url": "assets/useAppStore-B9WCYfH7.js",
+      "revision": null,
+      "bytes": 1043997,
+      "sha256": "53c297fbed9a13b93cb0d492f6567ad1ea799af5843c141284a6bbfb83c7add8"
+    },
+    {
+      "url": "assets/useMessageStore-Bn3AT35M.js",
+      "revision": null,
+      "bytes": 774,
+      "sha256": "6131bebb0ce87cd56fa87a3fd57056bbd078b33911a82414bc7ed1077caf8db3"
+    },
+    {
+      "url": "assets/useInventoryCatalogStore-Cl5xEAaZ.js",
+      "revision": null,
+      "bytes": 8947,
+      "sha256": "e427e0cdcfa937992bb5a151491ac2d0742368356e4877c73cf687f54c04dc33"
+    },
+    {
+      "url": "assets/usePosCatalogStore-BHmzL0Lx.js",
+      "revision": null,
+      "bytes": 141226,
+      "sha256": "184866fe1944d46cae966387a84e6b300df7132d31d68f29bc0773c0b1e056ee"
+    },
+    {
+      "url": "assets/ErrorBoundary-DWbmIn-i.css",
+      "revision": null,
+      "bytes": 8264,
+      "sha256": "9ab9a0e04e375f0b1cf9fa555c279a689eb306a148d994b9af69db8785f28155"
+    },
+    {
+      "url": "assets/ErrorBoundary-3C_OfD1R.js",
+      "revision": null,
+      "bytes": 25068,
+      "sha256": "dc17678bb1ea5355b6cbc6adbdef34f062f758be171510a6d8c87971f2b584d4"
+    },
+    {
+      "url": "assets/telegramContactReference-CrrgsScH.js",
+      "revision": null,
+      "bytes": 649,
+      "sha256": "5029ce37a0a103035f0307c6c2b44aeacee2287f25d57b956b7c303d308c7941"
+    },
+    {
+      "url": "assets/pharmacyComposition-BrSbjInM.js",
+      "revision": null,
+      "bytes": 35017,
+      "sha256": "e6315316c2439c2987ff413808f1f078efffd1a24644b0f67f59c52e898400d4"
+    },
+    {
+      "url": "assets/big-iguAmrCy.js",
+      "revision": null,
+      "bytes": 6832,
+      "sha256": "1e2f52525738c9c87ce3fd4cc81ca0c3b6b826a7e2652f2909821d40bbdbcb59"
+    },
+    {
+      "url": "assets/GlobalToaster-DDVwI1hM.js",
+      "revision": null,
+      "bytes": 6939,
+      "sha256": "f5dc9b599cb80852b923d49c228260a80eef4980ab1b2152d0e44d27f39755b5"
+    },
+    {
+      "url": "assets/storageManager-CD4qMH0i.js",
+      "revision": null,
+      "bytes": 6084,
+      "sha256": "75a2606f5e61c43b2861517183b8833ab7aa3f84014c857b006fc15031fd256d"
+    },
+    {
+      "url": "assets/posSyncBootstrapAutoCoordinator-6NsBay9J.js",
+      "revision": null,
+      "bytes": 21264,
+      "sha256": "0dda0772f7de9b8cdd5e862ba18478eb618e131dee6c93d6e51c959f5cc55f8e"
+    },
+    {
+      "url": "assets/customerSyncHandler-Br_DZci0.js",
+      "revision": null,
+      "bytes": 12996,
+      "sha256": "3e53e71dc552ee4bf17099e8694807c2a3753e33811b59d3c3baaf716dbc384a"
+    },
+    {
+      "url": "assets/customerCreditSyncHandler-Q82IXH-P.js",
+      "revision": null,
+      "bytes": 71598,
+      "sha256": "7132ca47ec78dc0dc3722060ba5e0e1238398ade95f2752a0e1a24f10a06c90d"
+    },
+    {
+      "url": "assets/productStoreRecoveryGuard-DEVbDAKw.js",
+      "revision": null,
+      "bytes": 1128,
+      "sha256": "f55e1d01e57f360fa12359fe56310f467af614c9787cc7427343361902388555"
+    },
+    {
+      "url": "assets/devConsoleCapture-DHI84KDt.js",
+      "revision": null,
+      "bytes": 3063,
+      "sha256": "fafc69c0a8b17a74f1695a1aadca978b9afa7d321dd3093a302ba3b628e15995"
+    },
+    {
+      "url": "assets/devConsolePreferences-B_eujGYp.js",
+      "revision": null,
+      "bytes": 1960,
+      "sha256": "e184cf895a2184c7f86e102e926ec9f451f0cb72199cf753ed1791dcd3f257ec"
+    },
+    {
+      "url": "assets/settingsAccessPolicy-Cx1_yvoS.js",
+      "revision": null,
+      "bytes": 3387,
+      "sha256": "3fa9fc0a637f68df8f3cc5526b802f18dd61cd864b1f155a57abc45ead8f27cc"
+    },
+    {
+      "url": "assets/incidentEventCenter-BsIHylre.js",
+      "revision": null,
+      "bytes": 7277,
+      "sha256": "39b3ffb7ea0a4b6351542090950a4872940bcd98c6391d670110c9ff49f98feb"
+    },
+    {
+      "url": "assets/mobileZoomGuard-ChvuixZe.js",
+      "revision": null,
+      "bytes": 665,
+      "sha256": "11126cc65b442aaad350af635c3de029ea08e1e391b18217dab2ae73cf5a6234"
+    },
+    {
+      "url": "assets/botReadService-D1dPmJjL.js",
+      "revision": null,
+      "bytes": 9222,
+      "sha256": "b02af32b7debc5f19662518b7c3c3f79a6af35ec6e16f9622161d306d13387f0"
+    },
+    {
+      "url": "assets/AssistantBot-Cb0gT6cO.js",
+      "revision": null,
+      "bytes": 17480,
+      "sha256": "d38ddd090675f6e1242a2fe634d7acd418540f5c44c24d710467a69d344730b0"
+    },
+    {
+      "url": "assets/AssistantBot-BfzX5-vg.css",
+      "revision": null,
+      "bytes": 7932,
+      "sha256": "2deb428f1ac8d514da1424ccb760547b9f6d9f0399552d8f74775f97571caeeb"
+    },
+    {
+      "url": "boticon.svg",
+      "revision": "fb9c74002f188f2c8673c27804b1b4a6",
+      "bytes": 1026,
+      "sha256": "93bf10b60605088cfbd4f35fe23b82f4d9f387fa604f72f5fff54931debea1c4"
+    },
+    {
+      "url": "assets/bot.worker-BFgw0Q46.js",
+      "revision": null,
+      "bytes": 57400,
+      "sha256": "7ee50584c8100d80ba02ef07742343190da96e080cbf5a785d366f8828ee80f4"
+    },
+    {
+      "url": "assets/CashCloseReceiptDialog-CrtQvB_6.js",
+      "revision": null,
+      "bytes": 15733,
+      "sha256": "1df6a3d6d81b6855142efff5953d7689f0c9c4ac2f613de7279b0e09bfea5a19"
+    },
+    {
+      "url": "assets/CashCloseReceiptDialog-B-vcGfo4.css",
+      "revision": null,
+      "bytes": 10274,
+      "sha256": "46d0cc9e6561f7aef4bf499bd73f830c2d4c526b5e612662e949c9cf044f8867"
+    },
+    {
+      "url": "assets/vendor_charts-GG964oX-.js",
+      "revision": null,
+      "bytes": 312668,
+      "sha256": "3f92db630c3dab65a10d71259d3970de2a2e3fedf3831dc24e4e1a0c63344821"
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "title": "SUPPLIER-CATALOG-02 R2 focused RED/GREEN evidence",
+  "base": "7d6f1fe7e4bc52fe10f49740998e639daee6167a",
+  "candidateStartingHead": "3acfdb358dc4ef272ebaca2b216617ef9e162a2d",
+  "P1AtomicOfferAccreditation": {
+    "red": {
+      "source": "3acfdb358dc4ef272ebaca2b216617ef9e162a2d split inspect/commit implementation",
+      "report": "SUPPLIER-CATALOG-02-R2-P1-RED-R1-SPLIT.json",
+      "barrier": "Offer inspection transaction completed; a second Dexie connection mutated offers before the metadata-only READY/publish transaction.",
+      "cases": [
+        { "phase": "ready", "mutation": "price", "writerBlocked": false, "readyContent": "0.01", "reviewedPrice": "10.00", "publish": "rejected:SUPPLIER_PUBLICATION_EVIDENCE_CHANGED", "priorList": "published" },
+        { "phase": "ready", "mutation": "compensated-delete-insert", "writerBlocked": false, "countPreserved": 2, "readyContent": "0.01", "publish": "rejected:SUPPLIER_IMPORT_COUNTS_INVALID", "priorList": "published" },
+        { "phase": "publish", "mutation": "price", "writerBlocked": false, "publishedContent": "0.01", "reviewedPrice": "9.00", "priorList": "archived" },
+        { "phase": "publish", "mutation": "compensated-delete-insert", "writerBlocked": false, "publishedContent": "0.01", "countPreserved": 2, "priorList": "archived" }
+      ]
+    },
+    "green": {
+      "report": "SUPPLIER-CATALOG-02-R2-atomic-accreditation.json",
+      "boundary": "One read-write Dexie transaction contains lists, jobs, offers, and suppliers while inspecting digest/counts and committing READY or publication.",
+      "secondConnectionWriterBlockedUntilCommit": true,
+      "statusAwareWriterRefusesStaleReadyOrPublishedMutationAfterLockRelease": true,
+      "publicationRevalidatesActualRows": true,
+      "mismatchedReviewPublication": "rejected without archiving the previous published list",
+      "legitimateCorrection": "atomically changes READY back to staging; next READY has a changed evidence digest"
+    }
+  },
+  "P2ExplorerInvalidationAndPagination": {
+    "red": {
+      "source": "3acfdb358dc4ef272ebaca2b216617ef9e162a2d component with newly added regression cases",
+      "report": "SUPPLIER-CATALOG-02-R2-P2-RED-BASELINE.log",
+      "passed": 14,
+      "failed": 7,
+      "failures": [
+        "Description cursor/back navigation",
+        "Pager unavailable on a filtered empty page",
+        "Continuation replaces the visible page before completing",
+        "Empty comparison group headings remain visible on another page",
+        "Administrative parent state rerenders the search tree",
+        "Cross-tab publication does not restart a pending first search",
+        "Cross-tab publication does not discard a pending continuation"
+      ]
+    },
+    "green": {
+      "command": "npx vitest run src/components/suppliers/__tests__/SupplierOfferExplorer.test.jsx src/services/suppliers/__tests__/supplierCatalogRepository.test.js --maxWorkers=2",
+      "filesPassed": 2,
+      "testsPassed": 89,
+      "testsFailed": 0,
+      "pagerAndCursorHistory": true,
+      "pendingFirstAndContinuationInvalidation": true,
+      "noEmptyComparisonGroups": true,
+      "administrativeRendersIsolatedWhenAuthorityAndRevisionAreStable": true
+    }
+  }
+}

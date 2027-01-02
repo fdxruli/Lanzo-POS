@@ -1,3 +1,11 @@
+# SUPPLIER-CATALOG-02 — estado R2
+
+La actualización R2 de P1 y P2 está implementada en el draft #781. La acreditación de ofertas vuelve a ser atómica; los filtros, cursores y la invalidación de consultas pasan su suite focal. El dictamen de esta ronda permanece **NO-GO** porque las consultas durante publicación exceden 200 ms y los escenarios 10k/6× y 20k/6× todavía producen tareas largas. El detalle R2 con RED/GREEN, CSV/Worker, Chromium, PWA, offline y Store está en [SUPPLIER-CATALOG-02-R2](reports/SUPPLIER-CATALOG-02-R2.md).
+
+**BASE/Main:** `7d6f1fe7e4bc52fe10f49740998e639daee6167a`. **HEAD de partida R2:** `3acfdb358dc4ef272ebaca2b216617ef9e162a2d`. El HEAD exacto publicado se mantiene en el cuerpo del PR #781. Main no avanzó durante la reanudación.
+
+El informe R1 que sigue es histórico. R2 reemplaza su conclusión sobre la transacción de ofertas y complementa sus mediciones de rendimiento; conserva la auditoría comercial y el análisis diferencial de CI anterior.
+
 # SUPPLIER-CATALOG-02 R1 — cierre técnico
 
 **Dictamen: NO-GO para habilitarlo a negocios.** La auditoría comercial no encontró recomendaciones incorrectas y las correcciones focales pasan. Sin embargo, la experiencia aún rebasa el P95 de 200 ms y el máximo de tareas de 200 ms en recorridos reales de filtro, paginación y consulta durante importación. El PR #781 sigue en borrador.

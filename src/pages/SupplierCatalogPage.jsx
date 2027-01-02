@@ -1096,6 +1096,11 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
     </table>
   ), [analysis, preview]);
 
+  const openSupplierManagement = useCallback(() => {
+    const section = document.getElementById('supplier-management');
+    if (section) { section.open = true; section.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  }, []);
+
   if (!access.allowed) return <AccessBlocked message={access.message} />;
 
   return (
@@ -1114,10 +1119,7 @@ export default function SupplierCatalogPage({ moduleLoadStartedAt = 0, moduleAss
       <SupplierOfferExplorer access={access} accessKey={accessKey} today={today} timeZone={businessTimeZone}
         suppliers={supplierDataAccessKey === accessKey ? suppliers : []}
         publishedLists={supplierDataAccessKey === accessKey ? publishedListsSummary : []}
-        onManage={() => {
-          const section = document.getElementById('supplier-management');
-          if (section) { section.open = true; section.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-        }} />
+        onManage={openSupplierManagement} />
 
       <details id="supplier-management" className="supplier-catalog-management">
         <summary><span><strong>Administrar proveedores e importaciones</strong><small>Importar listas, revisar versiones, archivar y recuperar cargas</small></span><span className="supplier-catalog-management-chevron" aria-hidden="true">⌄</span></summary>

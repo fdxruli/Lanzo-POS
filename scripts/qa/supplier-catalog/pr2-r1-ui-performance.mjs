@@ -54,6 +54,7 @@ try {
     : [4, 6];
   const uiSamples = Math.max(5, Math.min(25, Number(process.env.SUPPLIER_PR2_R1_UI_SAMPLES) || 20));
   const repositorySamples = Math.max(5, Math.min(25, Number(process.env.SUPPLIER_PR2_R1_REPOSITORY_SAMPLES) || 25));
+  const heavyDiagnostics = process.env.SUPPLIER_PR2_R2_HEAVY_DIAGNOSTICS !== '0';
   const records = [];
   for (const rowCount of sizes) {
     process.stderr.write(`[supplier-r1] seed begin rows=${rowCount}\n`);
@@ -64,7 +65,7 @@ try {
       const cdp = await context.newCDPSession(page);
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
       const heapBeforeBytes = await page.evaluate(() => performance.memory?.usedJSHeapSize ?? null);
-      await page.evaluate(() => {
+      await page.evaluate(({ instrument }) => {
         window.__supplierR1InputLatencySamples = [];
         window.__supplierR1ProfilerSamples = [];
         window.__supplierR1LongTasks = [];
@@ -89,6 +90,7 @@ try {
             window.__supplierR1PhaseStartedAt = changedAt;
           }
         });
+        if (instrument) {
         window.__supplierR1Observer?.disconnect();
         window.__supplierR1Observer = new PerformanceObserver((list) => {
           window.__supplierR1LongTasks.push(...list.getEntries().map((entry) => ({
@@ -160,6 +162,7 @@ try {
           }
           window.__supplierR1IdbRequestsPatched = true;
         }
+        }
         if (!window.__supplierR1InteractionListenersInstalled) {
           document.addEventListener('input', (event) => {
             const current = window.__supplierR1Interaction;
@@ -192,15 +195,17 @@ try {
           }, true);
           window.__supplierR1InteractionListenersInstalled = true;
         }
-        let previous = performance.now();
-        const frame = (now) => {
-          const gap = now - previous;
-          if (gap > 100) window.__supplierR1FrameGaps.push({ gapMs: gap, phase: window.__supplierR1Phase || 'idle' });
-          previous = now;
+        if (instrument) {
+          let previous = performance.now();
+          const frame = (now) => {
+            const gap = now - previous;
+            if (gap > 100) window.__supplierR1FrameGaps.push({ gapMs: gap, phase: window.__supplierR1Phase || 'idle' });
+            previous = now;
+            requestAnimationFrame(frame);
+          };
           requestAnimationFrame(frame);
-        };
-        requestAnimationFrame(frame);
-      });
+        }
+      }, { instrument: heavyDiagnostics });
 
       const repository = [];
       for (let index = 0; index < repositorySamples; index += 1) {
@@ -475,6 +480,7 @@ try {
 
   const report = {
     browser: await page.evaluate(() => navigator.userAgent),
+    diagnosticInstrumentation: heavyDiagnostics ? 'React Profiler plus PerformanceObserver/IDB request patches/frame sampling' : 'React Profiler plus interaction markers; PerformanceObserver/IDB request patches/frame sampling disabled',
     methodology: 'Browser-monotonic start-to-React-Profiler commit, continuous description keystrokes, explicit Enter, plus separate repository/query/comparison timings and browser long-task/frame observations.',
     samplesPerUiMode: uiSamples,
     repositorySamplesPerPoint: repositorySamples,

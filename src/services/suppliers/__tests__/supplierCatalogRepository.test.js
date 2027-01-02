@@ -301,7 +301,7 @@ describe('supplier catalog repository', () => {
     expect(await db.table('supplier_price_offers').count()).toBe(2);
   });
 
-  it('rechecks staged offer evidence readonly and keeps atomic activation off the offer store', async () => {
+  it('rechecks staged offer evidence and commits activation in the offer store transaction', async () => {
     const supplier = await createSupplier(handle, 'Proveedor consulta concurrente');
     const { started, prepared } = await prepare({ supplierId: supplier.id, fileHash: 'readonly-publication-audit', rows: [
       offer(2, '000891', 'Producto concurrente uno', '10'),
@@ -319,18 +319,17 @@ describe('supplier catalog repository', () => {
         confirmationEvidenceDigest: prepared.review.evidenceDigest });
     } finally { spy.mockRestore(); }
 
-    expect(transactions).toContainEqual({ mode: 'r', stores: expect.arrayContaining([
-      'supplier_price_lists', 'supplier_import_jobs', 'supplier_price_offers', 'suppliers'
-    ]) });
     const atomicActivation = transactions.find((entry) => entry.mode === 'rw'
       && entry.stores.includes('supplier_price_lists') && entry.stores.includes('supplier_import_jobs')
       && entry.stores.includes('suppliers'));
     expect(atomicActivation).toBeDefined();
-    expect(atomicActivation.stores).not.toContain('supplier_price_offers');
+    expect(atomicActivation.stores).toContain('supplier_price_offers');
+    expect(transactions.filter((entry) => entry.stores.includes('supplier_price_offers')))
+      .toEqual([atomicActivation]);
     expect(await db.table('supplier_price_lists').get(prepared.list.id)).toMatchObject({ status: 'published' });
   });
 
-  it('validates completed staging readonly and commits its READY review without locking offers for writing', async () => {
+  it('validates completed staging and commits its READY review atomically with offers', async () => {
     const supplier = await createSupplier(handle, 'Proveedor staging concurrente');
     const started = await startSupplierImport(handle, { supplierId: supplier.id, analysis: analysis('readonly-staging-audit'),
       mapping, headerRow: 1, sheetName: 'CSV', currency: 'MXN', validFrom: '2026-12-21',
@@ -351,14 +350,13 @@ describe('supplier catalog repository', () => {
       ready = await finishSupplierImportStaging(handle, { jobId: started.job.id, leaseOwner: started.leaseOwner });
     } finally { spy.mockRestore(); }
 
-    expect(transactions).toContainEqual({ mode: 'r', stores: expect.arrayContaining([
-      'supplier_price_lists', 'supplier_import_jobs', 'supplier_price_offers', 'suppliers'
-    ]) });
     const readyCommit = transactions.find((entry) => entry.mode === 'rw'
       && entry.stores.includes('supplier_price_lists') && entry.stores.includes('supplier_import_jobs')
       && entry.stores.includes('suppliers'));
     expect(readyCommit).toBeDefined();
-    expect(readyCommit.stores).not.toContain('supplier_price_offers');
+    expect(readyCommit.stores).toContain('supplier_price_offers');
+    expect(transactions.filter((entry) => entry.stores.includes('supplier_price_offers')))
+      .toEqual([readyCommit]);
     expect(ready).toMatchObject({ job: { status: 'ready' }, list: { status: 'staging' } });
   });
 

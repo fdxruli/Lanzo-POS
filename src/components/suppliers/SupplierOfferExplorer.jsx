@@ -278,7 +278,7 @@ function ExpiryNoticePanel({ lists, today, timeZone, localState, onAcknowledge }
   </section>;
 }
 
-export default function SupplierOfferExplorer({ access, accessKey, today, timeZone, suppliers = [], publishedLists = [], onManage = () => {} }) {
+function SupplierOfferExplorer({ access, accessKey, today, timeZone, suppliers = [], publishedLists = [], onManage = () => {} }) {
   const storageKey = scopedStorageKey(access);
   const [localState, setLocalState] = useState(() => readLocalState(storageKey));
   const [stateAccessKey, setStateAccessKey] = useState(accessKey);
@@ -291,6 +291,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
   const [detailPage, setDetailPage] = useState(0);
   const [isOnline, setIsOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const requestGeneration = useRef(0);
+  const activeQueryRef = useRef(null);
   const searchInputRef = useRef(null);
   const currentAccessKey = useRef(accessKey);
   const resultRef = useRef(result);
@@ -320,6 +321,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
     const barcodeMode = /^\d+$/.test(query);
     if (!query || (!barcodeMode && query.length < 2)) {
       requestGeneration.current += 1;
+      activeQueryRef.current = null;
       setResult(null);
       setSearchError(query ? 'Escribe al menos dos caracteres para buscar por descripción.' : '');
       setLoading(false);
@@ -327,10 +329,17 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
     }
     const token = ++requestGeneration.current;
     const authorizedKey = accessKey;
+    const previous = resultRef.current;
+    const cursors = previous?.query === query && previous?.kind === (barcodeMode ? 'barcode' : 'name')
+      ? [...(previous.cursors || [null])] : [null];
+    cursors[page] = after || null;
+    activeQueryRef.current = { query, accessKey: authorizedKey };
     setLoading(true);
     setSearchError('');
     setDetailPage(0);
-    if (!appendExact) setResult(null);
+    // Keep the current page mounted while a continuation is loading. A new
+    // search and authority/catalog invalidations clear it before reaching here.
+    if (!appendExact && page === 0) setResult(null);
     try {
       const handle = captureSupplierCatalogHandle();
       const lookup = async (cursor, nextPage) => barcodeMode
@@ -362,7 +371,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
       handle.assertCurrent();
       if (token !== requestGeneration.current || authorizedKey !== currentAccessKey.current) return;
       setResult({ query, kind: barcodeMode ? 'barcode' : 'name', accessKey: authorizedKey, rows, page,
-        nextCursor: cursor, hasMore, complete: !hasMore });
+        nextCursor: cursor, cursors, hasMore, complete: !hasMore });
       if (!appendExact) updateLocalState((current) => ({ ...current, recent: [
         { value: query, kind: barcodeMode ? 'barcode' : 'name' },
         ...current.recent.filter((item) => item.value !== query)
@@ -381,6 +390,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
 
   const handleSearchInputStart = useCallback(() => {
     requestGeneration.current += 1;
+    activeQueryRef.current = null;
     setResult(null);
     setLoading(false);
     setSearchError('');
@@ -389,6 +399,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
 
   useEffect(() => {
     requestGeneration.current += 1;
+    activeQueryRef.current = null;
     setResult(null);
     setLoading(false);
     setSearchError('');
@@ -404,7 +415,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
     const handle = (() => { try { return captureSupplierCatalogHandle(); } catch { return null; } })();
     if (!handle) return undefined;
     const revalidate = () => {
-      const current = resultRef.current;
+      const current = activeQueryRef.current;
       if (current?.query && current.accessKey === currentAccessKey.current && currentAccessKey.current === accessKey) {
         setResult(null);
         void executeSearch(current.query);
@@ -505,13 +516,14 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
       const start = Math.max(0, pageStart - groupStart);
       const end = Math.min(group.offers.length, Math.max(0, pageEnd - groupStart));
       return { ...group, pageOffers: group.offers.slice(start, end) };
-    });
+    }).filter((group) => group.pageOffers.length > 0);
     const separateStart = offset;
     const start = Math.max(0, pageStart - separateStart);
     const end = Math.min(comparison.separate.length, Math.max(0, pageEnd - separateStart));
     return { groups, separate: comparison.separate.slice(start, end) };
   }, [comparison, detailPage]);
-  const resultSupplierNames = new Map(allRows.map((row) => [row.list?.supplierId, row.supplier?.name || row.list?.supplierName]));
+  const resultSupplierNames = useMemo(() => new Map(allRows.map((row) => [row.list?.supplierId,
+    row.supplier?.name || row.list?.supplierName])), [allRows]);
 
   return <section className="supplier-offer-explorer" aria-labelledby="supplier-explorer-title">
     <div className="supplier-offer-explorer__heading">
@@ -549,7 +561,7 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
     {!visibleLoading && !visibleResult && !visibleSearchError && <p className="supplier-offer-empty">Escribe un código o una descripción para consultar precios. Los códigos conservan sus ceros iniciales.</p>}
     {!visibleLoading && visibleResult && filteredRows.length === 0 && <p className="supplier-offer-empty" role="status">No hay ofertas en esta página que coincidan con los filtros.</p>}
 
-    {!visibleLoading && visibleResult?.kind === 'barcode' && comparison && <div className="supplier-comparison" aria-label="Comparación de ofertas por código exacto">
+    {visibleResult?.kind === 'barcode' && comparison && <div className="supplier-comparison" aria-label="Comparación de ofertas por código exacto" aria-busy={visibleLoading}>
       {hasFilters && <p className="supplier-comparison__scope">Filtro activo: la recomendación se limita a las ofertas que se muestran.</p>}
       {comparison.warnings.map((warning) => <p key={warning} className="supplier-offer-status supplier-offer-status--warning">{warning}</p>)}
       {comparisonPage.groups.map((group) => <section key={group.key} className="supplier-comparison__group">
@@ -581,18 +593,20 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
         </button></div>}
     </div>}
 
-    {!visibleLoading && visibleResult?.kind === 'name' && visibleResult && filteredRows.length > 0 && <div className="supplier-name-results">
-      <div className="supplier-name-results__heading"><h3>Coincidencias por descripción</h3><span>{filteredRows.length} oferta(s) en esta página</span></div>
-      <div className="supplier-comparison__offers">{visibleDetails.map((row) => <div key={row.offer.id} className="supplier-name-result">
-        <OfferDetails row={row} today={today} timeZone={timeZone} accessKey={accessKey} onCompare={row.offer.barcodeState === 'valid' ? compareBarcode : undefined} />
-        {row.offer.barcodeState === 'valid' && <button type="button" className="supplier-name-result__favorite" onClick={() => toggleFavorite(row)}
-          aria-label={`${favorites.some((favorite) => favorite.barcode === row.offer.barcode) ? 'Quitar de favoritos' : 'Agregar a favoritos'}: ${row.offer.description}`}>
-          <Star size={18} fill={favorites.some((favorite) => favorite.barcode === row.offer.barcode) ? 'currentColor' : 'none'} aria-hidden="true" />
-        </button>}
-      </div>)}</div>
+    {visibleResult?.kind === 'name' && visibleResult && <div className="supplier-name-results" aria-busy={visibleLoading}>
+      {filteredRows.length > 0 && <>
+        <div className="supplier-name-results__heading"><h3>Coincidencias por descripción</h3><span>{filteredRows.length} oferta(s) en esta página</span></div>
+        <div className="supplier-comparison__offers">{visibleDetails.map((row) => <div key={row.offer.id} className="supplier-name-result">
+          <OfferDetails row={row} today={today} timeZone={timeZone} accessKey={accessKey} onCompare={row.offer.barcodeState === 'valid' ? compareBarcode : undefined} />
+          {row.offer.barcodeState === 'valid' && <button type="button" className="supplier-name-result__favorite" onClick={() => toggleFavorite(row)}
+            aria-label={`${favorites.some((favorite) => favorite.barcode === row.offer.barcode) ? 'Quitar de favoritos' : 'Agregar a favoritos'}: ${row.offer.description}`}>
+            <Star size={18} fill={favorites.some((favorite) => favorite.barcode === row.offer.barcode) ? 'currentColor' : 'none'} aria-hidden="true" />
+          </button>}
+        </div>)}</div>
+      </>}
       <div className="supplier-offer-pager">
         <button type="button" className="btn btn-secondary" disabled={visibleResult.page <= 0 || visibleLoading}
-          onClick={() => loadNamePage(visibleResult.page - 1, visibleResult.cursors?.[visibleResult.page - 1] || null)}>Anterior</button>
+          onClick={() => loadNamePage(visibleResult.page - 1, visibleResult.cursors?.[visibleResult.page - 1] ?? null)}>Anterior</button>
         <span>Página {visibleResult.page + 1}{visibleResult.hasMore ? ' · hay más' : ''}</span>
         <button type="button" className="btn btn-secondary" disabled={!visibleResult.hasMore || visibleLoading}
           onClick={() => loadNamePage(visibleResult.page + 1, visibleResult.nextCursor)}>Siguiente</button>
@@ -615,3 +629,18 @@ export default function SupplierOfferExplorer({ access, accessKey, today, timeZo
     <span className="supplier-offer-explorer__sr-only" aria-live="polite">{resultSupplierNames.size ? `${resultSupplierNames.size} proveedor(es) en la consulta.` : ''}</span>
   </section>;
 }
+
+const sameAccessScope = (left, right) => scopedStorageKey(left) === scopedStorageKey(right)
+  && left?.allowed === right?.allowed && left?.code === right?.code && left?.message === right?.message;
+
+// SupplierCatalogPage owns the import and administration state. Ignore those
+// parent renders while the authority and explorer inputs remain unchanged.
+export default memo(SupplierOfferExplorer, (previous, next) => (
+  previous.accessKey === next.accessKey
+  && sameAccessScope(previous.access, next.access)
+  && previous.today === next.today
+  && previous.timeZone === next.timeZone
+  && previous.suppliers === next.suppliers
+  && previous.publishedLists === next.publishedLists
+  && previous.onManage === next.onManage
+));

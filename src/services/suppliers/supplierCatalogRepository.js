@@ -914,10 +914,7 @@ export const finishSupplierImportStaging = async (handle, { jobId, leaseOwner })
     || Number(preflightJob.leaseExpiresAt) <= Date.now()) {
     throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
   }
-  // Staging has already committed every row before nextOffset reaches totalRows.
-  // Read and hash that immutable READY candidate without taking a write lock on
-  // offers, then commit only the small list/job review snapshot atomically.
-  const inspectedSnapshot = await withTransaction(handle, 'r', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
+  const current = await withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
     const job = await jobs.get(jobId);
     if (!job || !jobMatchesCurrentContext(job, context) || !['staging', 'ready'].includes(job.status)
       || job.leaseOwner !== leaseOwner || job.cancelRequested || Number(job.nextOffset) !== Number(job.totalRows)
@@ -933,38 +930,6 @@ export const finishSupplierImportStaging = async (handle, { jobId, leaseOwner })
     const inspected = await inspectStagedOffers(offers, job, { list, assertCurrent: () => handle.assertCurrent() });
     if (Number(job.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
     const correctionPending = job.correctionPending === true;
-    const readySnapshotMismatch = job.status === 'ready' && (!matchesAvailability(list, inspected) || !sameCounts(list.counts, inspected.counts)
-      || Number(list.offerCount) !== inspected.rowsSeen || Number(list.rowCount) !== inspected.rowsSeen
-      || job.preparedEvidenceDigest !== inspected.evidenceDigest
-      || list.preparedEvidenceDigest !== inspected.evidenceDigest
-      || Number(list.evidenceRevision) !== Number(job.evidenceRevision));
-    if (Number(job.conflictsPending || 0) !== 0
-      || (!correctionPending && (!sameCounts(job.counts, inspected.counts)
-        || inspected.counts.total !== Number(job.processedRows)
-        || readySnapshotMismatch))
-      || (!correctionPending && Number(job.conflictsProcessed || 0) !== inspected.counts.conflictCodes)) {
-      throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
-    }
-    return { inspected, correctionPending };
-  });
-  const current = await withTransaction(handle, 'rw', ['lists', 'jobs', 'suppliers'], async ({ lists, jobs, suppliers }) => {
-    const job = await jobs.get(jobId);
-    if (!job || !jobMatchesCurrentContext(job, context) || !['staging', 'ready'].includes(job.status)
-      || job.leaseOwner !== leaseOwner || job.cancelRequested || Number(job.nextOffset) !== Number(job.totalRows)
-      || Number(job.leaseExpiresAt) <= Date.now()) {
-      throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
-    }
-    const list = await lists.get(job.listId);
-    if (!list || list.status !== 'staging' || list.supplierId !== job.supplierId
-      || list.createdByActorKey !== job.actorKey || list.sourceRowCount !== job.totalRows
-      || list.sourceStartRow !== Number(job.headerRow) + 1) throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
-    const supplier = await suppliers.get(list.supplierId);
-    if (supplier?.status !== 'active') throw supplierError('SUPPLIER_NOT_AVAILABLE');
-    if ((job.correctionPending === true) !== inspectedSnapshot.correctionPending) {
-      throw supplierError('SUPPLIER_PUBLICATION_EVIDENCE_CHANGED');
-    }
-    const { inspected, correctionPending } = inspectedSnapshot;
-    if (Number(job.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
     const readySnapshotMismatch = job.status === 'ready' && (!matchesAvailability(list, inspected) || !sameCounts(list.counts, inspected.counts)
       || Number(list.offerCount) !== inspected.rowsSeen || Number(list.rowCount) !== inspected.rowsSeen
       || job.preparedEvidenceDigest !== inspected.evidenceDigest
@@ -1098,15 +1063,11 @@ export const publishSupplierList = async (handle, {
     || preflightJob.status !== 'ready' || !jobMatchesCurrentContext(preflightJob, context)
     || preflightJob.cancelRequested) throw supplierError('SUPPLIER_LIST_NOT_READY');
   if (Number(preflightJob.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
-  // Extend only an unexpired lease owned by this exact actor/runtime; publication
-  // still aborts if this window ends.
+  // The final atomic integrity pass can cover 20,000 rows. Extend only an unexpired
+  // lease owned by this exact actor/runtime; publication still aborts if this window ends.
   await renewSupplierImportLease(handle, { jobId, leaseOwner, leaseDurationMs: FINAL_PUBLICATION_LEASE_MS });
   handle.assertCurrent();
-  // Hash and validate the prepared rows in a read-only transaction. A readwrite
-  // transaction here would hold the offer store while hashing up to 20,000 rows,
-  // blocking the separate POS/Proveedores readers. Ready-list writes invalidate
-  // the stored digest/revision; the atomic commit below rechecks both markers.
-  const inspected = await withTransaction(handle, 'r', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
+  const published = await withTransaction(handle, 'rw', ['lists', 'jobs', 'offers', 'suppliers'], async ({ lists, jobs, offers, suppliers }) => {
     const list = await lists.get(listId);
     const job = await jobs.get(jobId);
     if (!list || !job || !jobMatchesCurrentContext(job, context) || job.leaseOwner !== leaseOwner
@@ -1122,36 +1083,7 @@ export const publishSupplierList = async (handle, {
     }
     const supplier = await suppliers.get(list.supplierId);
     if (supplier?.status !== 'active') throw supplierError('SUPPLIER_NOT_AVAILABLE');
-    const snapshot = await inspectStagedOffers(offers, job, { list, assertCurrent: () => handle.assertCurrent() });
-    if (Number(job.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
-    if (!sameCounts(job.counts, snapshot.counts) || !sameCounts(list.counts, snapshot.counts)
-      || Number(job.processedRows) !== snapshot.rowsSeen
-      || Number(list.offerCount) !== snapshot.rowsSeen || Number(list.rowCount) !== snapshot.rowsSeen) {
-      throw supplierError('SUPPLIER_IMPORT_COUNTS_INVALID');
-    }
-    if (!matchesAvailability(list, snapshot) || !confirmationEvidenceDigest || job.preparedEvidenceDigest !== snapshot.evidenceDigest
-      || list.preparedEvidenceDigest !== snapshot.evidenceDigest
-      || Number(list.evidenceRevision) !== Number(job.evidenceRevision)) {
-      throw supplierError('SUPPLIER_PUBLICATION_EVIDENCE_CHANGED');
-    }
-    return snapshot;
-  });
-  const published = await withTransaction(handle, 'rw', ['lists', 'jobs', 'suppliers'], async ({ lists, jobs, suppliers }) => {
-    const list = await lists.get(listId);
-    const job = await jobs.get(jobId);
-    if (!list || !job || !jobMatchesCurrentContext(job, context) || job.leaseOwner !== leaseOwner
-      || job.listId !== listId || job.status !== 'ready'
-      || list.status !== 'staging' || list.supplierId !== job.supplierId
-      || list.createdByActorKey !== job.actorKey
-      || list.sourceRowCount !== job.totalRows || list.sourceStartRow !== Number(job.headerRow) + 1
-      || Number(job.nextOffset) !== Number(job.totalRows)
-      || Number(job.processedRows) !== Number(job.totalRows) - Number(job.headerRow)
-      || Number(job.leaseExpiresAt) <= Date.now()
-      || !Number.isSafeInteger(list.counts?.total) || list.counts.total < 1) {
-      throw supplierError('SUPPLIER_LIST_NOT_READY');
-    }
-    const supplier = await suppliers.get(list.supplierId);
-    if (supplier?.status !== 'active') throw supplierError('SUPPLIER_NOT_AVAILABLE');
+    const inspected = await inspectStagedOffers(offers, job, { list, assertCurrent: () => handle.assertCurrent() });
     if (Number(job.leaseExpiresAt) <= Date.now()) throw supplierError('SUPPLIER_IMPORT_CONTEXT_STALE');
     if (!sameCounts(job.counts, inspected.counts) || !sameCounts(list.counts, inspected.counts)
       || Number(job.processedRows) !== inspected.rowsSeen

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import { Profiler, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -253,19 +254,107 @@ describe('SupplierOfferExplorer', () => {
     const nextRows = Array.from({ length: 10 }, (_, index) => row(`next-${index}`, '20.00'))
       .map((entry, index) => ({ ...entry, offer: { ...entry.offer, id: `next-offer-${index}` } }));
     const nextCursor = { key: 'medicamento', id: 'cursor-next' };
+    const thirdCursor = { key: 'medicamento', id: 'cursor-third' };
     fx.nameQuery.mockResolvedValueOnce({ rows: firstRows, hasNextPage: true, nextCursor })
-      .mockResolvedValueOnce({ rows: nextRows, hasNextPage: false, nextCursor: null });
+      .mockResolvedValueOnce({ rows: nextRows, hasNextPage: true, nextCursor: thirdCursor })
+      .mockResolvedValueOnce({ rows: [row('third', '21.00')], hasNextPage: false, nextCursor: null })
+      .mockResolvedValueOnce({ rows: nextRows, hasNextPage: true, nextCursor: thirdCursor });
     render(<SupplierOfferExplorer {...props()} />);
     await search('medicamento');
 
     expect(document.querySelectorAll('.supplier-name-result')).toHaveLength(10);
     expect(screen.getByText('Página 1 · hay más')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
-    await waitFor(() => expect(screen.getByText('Página 2')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Página 2 · hay más')).toBeInTheDocument());
     expect(document.querySelectorAll('.supplier-name-result')).toHaveLength(10);
     expect(document.querySelector('.supplier-name-result')?.textContent).toContain('Distribuidor next-0');
     expect(fx.nameQuery).toHaveBeenLastCalledWith(expect.anything(), 'medicamento',
       expect.objectContaining({ page: 1, pageSize: 10, after: nextCursor }));
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+    await waitFor(() => expect(screen.getByText('Página 3')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Anterior' }));
+    await waitFor(() => expect(screen.getByText('Página 2 · hay más')).toBeInTheDocument());
+    expect(fx.nameQuery).toHaveBeenLastCalledWith(expect.anything(), 'medicamento',
+      expect.objectContaining({ page: 1, pageSize: 10, after: nextCursor }));
+  });
+
+  it('keeps description pagination available when a page has no rows for the active supplier filter', async () => {
+    const firstRows = Array.from({ length: 10 }, (_, index) => row(`other-${index}`, '19.00'))
+      .map((entry, index) => ({ ...entry, offer: { ...entry.offer, id: `other-offer-${index}` } }));
+    const matchingRows = [row('target', '18.00')];
+    const nextCursor = { key: 'medicamento', id: 'page-two' };
+    fx.nameQuery.mockResolvedValueOnce({ rows: firstRows, hasNextPage: true, nextCursor })
+      .mockResolvedValueOnce({ rows: matchingRows, hasNextPage: false, nextCursor: null });
+    render(<SupplierOfferExplorer {...props({ suppliers: [row('target', '18.00').supplier,
+      row('other-0', '19.00').supplier] })} />);
+    await search('medicamento');
+    fireEvent.change(screen.getByLabelText('Proveedor'), { target: { value: 'target' } });
+    expect(screen.getByText('No hay ofertas en esta página que coincidan con los filtros.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Siguiente' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+    await waitFor(() => expect(screen.getByText('Página 2')).toBeInTheDocument());
+    expect(document.querySelectorAll('.supplier-name-result')).toHaveLength(1);
+    expect(document.querySelector('.supplier-name-result')?.textContent).toContain('Distribuidor target');
+    expect(fx.nameQuery).toHaveBeenLastCalledWith(expect.anything(), 'medicamento',
+      expect.objectContaining({ page: 1, after: nextCursor }));
+  });
+
+  it('keeps the current description page mounted while a continuation is pending', async () => {
+    const nextPage = deferred();
+    const cursor = { key: 'medicamento', id: 'continuation-retained' };
+    fx.nameQuery.mockResolvedValueOnce({ rows: [row('before', '19.00')], hasNextPage: true, nextCursor: cursor })
+      .mockImplementationOnce(() => nextPage.promise);
+    render(<SupplierOfferExplorer {...props()} />);
+    await search('medicamento');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+    await waitFor(() => expect(fx.nameQuery).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('Página 1 · hay más')).toBeInTheDocument();
+    expect(document.querySelector('.supplier-name-result')?.textContent).toContain('Distribuidor before');
+    expect(document.querySelector('.supplier-name-results')).toHaveAttribute('aria-busy', 'true');
+
+    await act(async () => { nextPage.resolve({ rows: [row('after', '18.00')], hasNextPage: false, nextCursor: null }); });
+    await waitFor(() => expect(screen.getByText('Página 2')).toBeInTheDocument());
+    expect(document.querySelector('.supplier-name-result')?.textContent).toContain('Distribuidor after');
+  });
+
+  it('does not render comparison group headings with no offers on the current page', async () => {
+    const rows = Array.from({ length: 31 }, (_, index) => row(`page-group-${index}`, `${20 + index}.00`, {
+      presentation: index < 15 ? 'Caja con 10 tabletas' : 'Caja con 20 tabletas'
+    }));
+    fx.barcodeQuery.mockResolvedValue({ rows, hasNextPage: false, nextCursor: null });
+    render(<SupplierOfferExplorer {...props()} />);
+    await search('0001234567890');
+
+    expect(document.querySelectorAll('.supplier-comparison__group h3')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+    await waitFor(() => expect(screen.getByText('Ofertas 31–31 de 31')).toBeInTheDocument());
+    const visibleGroupHeadings = [...document.querySelectorAll('.supplier-comparison__group h3')].map((node) => node.textContent);
+    expect(visibleGroupHeadings).toEqual(['Caja con 20 tabletas']);
+  });
+
+  it('does not rerender search results when an administrative parent state changes', async () => {
+    const stableProps = props({ onManage: vi.fn() });
+    const onExplorerCommit = vi.fn();
+    function AdminShell() {
+      const [adminStatus, setAdminStatus] = useState('idle');
+      return <>
+        <button type="button" onClick={() => setAdminStatus('busy')}>Cambiar administración</button>
+        <span>{adminStatus}</span>
+        <Profiler id="explorer" onRender={onExplorerCommit}>
+          <SupplierOfferExplorer {...stableProps} />
+        </Profiler>
+      </>;
+    }
+    render(<AdminShell />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cambiar administración' })).toBeInTheDocument());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+    const commitsBefore = onExplorerCommit.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Cambiar administración' }));
+    expect(screen.getByText('busy')).toBeInTheDocument();
+    const administrativeRenderDurations = onExplorerCommit.mock.calls.slice(commitsBefore).map((call) => call[2]);
+    expect(administrativeRenderDurations.every((duration) => duration <= 0.01)).toBe(true);
   });
 
   it('discards a late search response and clears visible data on an authority change', async () => {
@@ -286,6 +375,46 @@ describe('SupplierOfferExplorer', () => {
     view.rerender(<SupplierOfferExplorer {...props({ access: access('session-b'), accessKey: 'authority-b' })} />);
     expect(screen.getByLabelText(/código de barras o descripción/i)).toHaveValue('');
     expect(screen.queryByText('Distribuidor latest')).not.toBeInTheDocument();
+  });
+
+  it('invalidates and restarts a pending first search after a cross-tab catalog change', async () => {
+    const stale = deferred();
+    fx.nameQuery.mockImplementationOnce(() => stale.promise)
+      .mockResolvedValueOnce({ rows: [row('current', '18.00')], hasNextPage: false, nextCursor: null });
+    render(<SupplierOfferExplorer {...props()} />);
+    const input = screen.getByLabelText(/código de barras o descripción/i);
+    fireEvent.change(input, { target: { value: 'medicamento' } });
+    fireEvent.submit(input.closest('form'));
+    await waitFor(() => expect(fx.nameQuery).toHaveBeenCalledTimes(1));
+
+    act(() => { for (const listener of fx.listeners) listener({ changeType: 'list-published' }); });
+    await waitFor(() => expect(fx.nameQuery).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(document.querySelector('.supplier-offer-card__identity > strong')?.textContent)
+      .toBe('Distribuidor current'));
+    await act(async () => { stale.resolve({ rows: [row('stale', '1.00')], hasNextPage: false, nextCursor: null }); });
+    expect(document.querySelector('.supplier-offer-card__identity > strong')?.textContent).toBe('Distribuidor current');
+    expect(document.querySelector('.supplier-offer-card__identity > strong')?.textContent).not.toBe('Distribuidor stale');
+  });
+
+  it('invalidates a pending name continuation and restarts from page one after publication', async () => {
+    const staleContinuation = deferred();
+    const cursor = { key: 'medicamento', id: 'continuation' };
+    fx.nameQuery.mockResolvedValueOnce({ rows: [row('before', '19.00')], hasNextPage: true, nextCursor: cursor })
+      .mockImplementationOnce(() => staleContinuation.promise)
+      .mockResolvedValueOnce({ rows: [row('after', '18.00')], hasNextPage: false, nextCursor: null });
+    render(<SupplierOfferExplorer {...props()} />);
+    await search('medicamento');
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+    await waitFor(() => expect(fx.nameQuery).toHaveBeenCalledTimes(2));
+
+    act(() => { for (const listener of fx.listeners) listener({ changeType: 'list-published' }); });
+    await waitFor(() => expect(fx.nameQuery).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(document.querySelector('.supplier-offer-card__identity > strong')?.textContent)
+      .toBe('Distribuidor after'));
+    await act(async () => { staleContinuation.resolve({ rows: [row('stale-page', '1.00')], hasNextPage: false }); });
+    expect(document.querySelector('.supplier-offer-card__identity > strong')?.textContent).toBe('Distribuidor after');
+    expect(fx.nameQuery).toHaveBeenLastCalledWith(expect.anything(), 'medicamento',
+      expect.objectContaining({ page: 0, after: null }));
   });
 
   it('stores scoped favorites and recent searches locally and acknowledges one expiry notice per list version', async () => {

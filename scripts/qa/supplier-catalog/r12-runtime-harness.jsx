@@ -1,18 +1,26 @@
+import Dexie from 'dexie';
 import { db } from '../../../src/services/db/dexie.js';
 import { Profiler } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../../src/index.css';
 import { actorRuntimeController } from '../../../src/services/auth/actorRuntimeController.js';
-import { getActiveTenantRuntime } from '../../../src/services/db/tenantRuntimeRouter.js';
+import { getActiveTenantDatabase, getActiveTenantRuntime } from '../../../src/services/db/tenantRuntimeRouter.js';
 import {
   assertLocalTenantAccess,
   initializeLocalTenantGuard
 } from '../../../src/services/tenant/localTenantGuard.js';
 import {
   archiveSupplierList,
+  cancelSupplierImport,
+  correctStagedSupplierBarcode,
+  createSupplier,
+  finishSupplierImportStaging,
   getSupplierImportJobs,
+  publishSupplierList,
   querySupplierOffersByBarcode as byCode,
-  searchSupplierOffersByName as byName
+  searchSupplierOffersByName as byName,
+  stageSupplierImportBatch,
+  startSupplierImport
 } from '../../../src/services/suppliers/supplierCatalogRepository.js';
 import {
   captureSupplierCatalogHandle,
@@ -71,6 +79,192 @@ const grant = (role = 'admin') => {
   setLicenseState('pro_monthly', role);
 };
 
+const stageR2Candidate = async ({ handle, supplierId, label, prices = ['10.00', '20.00'], unknownBarcode = false }) => {
+  const today = getBusinessDateKey(new Date(), timeZone);
+  const validTo = getBusinessDateKey(addBusinessCalendarDays(today, 14, timeZone), timeZone);
+  const started = await startSupplierImport(handle, { supplierId,
+    analysis: { format: 'csv', fileName: `${label}.csv`, fileBytes: 256, rowCount: 3,
+      fileHash: `${label}-${crypto.randomUUID()}` },
+    mapping: { barcode: 0, description: 1, listPrice: 2, finalPrice: 3 }, headerRow: 1,
+    sheetName: 'CSV', currency: 'MXN', validFrom: today, validTo, validityConfirmed: true });
+  const rows = prices.map((amount, index) => ({ rowNumber: index + 2, sourceRow: index + 2,
+    barcode: unknownBarcode && index === 0 ? '' : `0000000000${index + 1}`,
+    barcodeState: unknownBarcode && index === 0 ? 'unknown' : 'valid',
+    description: `R2 ${label} producto ${index + 1}`, normalizedName: `r2 ${label} producto ${index + 1}`,
+    presentation: 'caja con 20 tabletas', listPrice: { state: 'valid', amount, raw: amount },
+    finalPrice: { state: 'zero', amount: '0', raw: '0' }, currency: 'MXN', promotion: '',
+    promotionValidityState: 'not_applicable', quality: unknownBarcode && index === 0 ? 'incomplete' : 'valid',
+    issues: unknownBarcode && index === 0 ? ['barcode_not_plain_digits'] : [] }));
+  await stageSupplierImportBatch(handle, { jobId: started.job.id, leaseOwner: started.leaseOwner,
+    offset: 0, nextOffset: 3, totalRows: 3, rows,
+    summary: { total: 2, valid: unknownBarcode ? 1 : 2, incomplete: unknownBarcode ? 1 : 0,
+      invalid: 0, ignored: 0, duplicateRows: 0, conflictCodes: 0 }, conflictBarcodes: [] });
+  return { started };
+};
+
+const makeR2Candidate = async ({ handle, supplierId, label, prices = ['10.00', '20.00'] }) => {
+  const staged = await stageR2Candidate({ handle, supplierId, label, prices });
+  return { ...staged, ready: await finishSupplierImportStaging(handle, {
+    jobId: staged.started.job.id, leaseOwner: staged.started.leaseOwner
+  }) };
+};
+
+const installR2OfferCommitBarrier = () => {
+  let reached;
+  let release;
+  const barrierReached = new Promise((resolve) => { reached = resolve; });
+  const hold = new Promise((resolve) => { release = resolve; });
+  const targetDb = getActiveTenantDatabase();
+  const original = targetDb.transaction;
+  const bound = original.bind(targetDb);
+  let intercepted = false;
+  let followingTransactionsEntered = 0;
+  targetDb.transaction = (mode, scopes, ...rest) => {
+    const stores = scopes.map((scope) => typeof scope === 'string' ? scope : scope.name);
+    if (intercepted && mode === 'rw' && stores.includes('supplier_price_offers') && typeof rest[0] === 'function') {
+      const [scope, ...tail] = rest;
+      return bound(mode, scopes, async function (...args) {
+        const value = await scope.apply(this, args);
+        followingTransactionsEntered += 1;
+        return value;
+      }, ...tail);
+    }
+    if (intercepted || mode !== 'rw' || !stores.includes('supplier_price_offers') || typeof rest[0] !== 'function') {
+      return bound(mode, scopes, ...rest);
+    }
+    intercepted = true;
+    const [scope, ...tail] = rest;
+    return bound(mode, scopes, async function (...args) {
+      const value = await scope.apply(this, args);
+      const transaction = this?.idbtrans || Dexie.currentTransaction?.idbtrans;
+      if (!transaction) throw new Error('R2_NATIVE_TRANSACTION_NOT_AVAILABLE');
+      let keepingAlive = true;
+      const keepAlive = () => {
+        if (!keepingAlive) return;
+        try {
+          const request = transaction.objectStore('supplier_price_offers').count();
+          request.onsuccess = keepAlive;
+          request.onerror = keepAlive;
+        } catch { /* transaction completion is observed by the caller */ }
+      };
+      keepAlive();
+      reached({ mode, stores, insideTransaction: true });
+      await hold;
+      keepingAlive = false;
+      return value;
+    }, ...tail);
+  };
+  return { barrierReached, release, followingTransactionsEntered: () => followingTransactionsEntered,
+    restore: () => { targetDb.transaction = original; } };
+};
+
+const runR2AtomicOfferCommitRace = async ({ phase, mutation }) => {
+  if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');
+  const handle = captureSupplierCatalogHandle();
+  const token = `${phase}-${mutation}-${crypto.randomUUID()}`;
+  const supplier = await createSupplier(handle, `R2 concurrencia ${token}`);
+  let candidate;
+  let previous = null;
+  if (phase === 'publish' || phase === 'ready') {
+    previous = await makeR2Candidate({ handle, supplierId: supplier.id, label: `r2-prev-${token}`, prices: ['11.00', '21.00'] });
+    await publishSupplierList(handle, { listId: previous.ready.list.id, jobId: previous.started.job.id,
+      leaseOwner: previous.started.leaseOwner, confirmation: true,
+      confirmationEvidenceDigest: previous.ready.review.evidenceDigest });
+  }
+  if (phase === 'publish') {
+    candidate = await makeR2Candidate({ handle, supplierId: supplier.id, label: `r2-next-${token}`, prices: ['9.00', '19.00'] });
+  } else {
+    candidate = await stageR2Candidate({ handle, supplierId: supplier.id, label: `r2-ready-${token}` });
+  }
+  const barrier = installR2OfferCommitBarrier();
+  const operation = phase === 'publish'
+    ? publishSupplierList(handle, { listId: candidate.ready.list.id, jobId: candidate.started.job.id,
+      leaseOwner: candidate.started.leaseOwner, replaceListId: previous.ready.list.id,
+      confirmation: true, confirmationEvidenceDigest: candidate.ready.review.evidenceDigest })
+    : finishSupplierImportStaging(handle, { jobId: candidate.started.job.id, leaseOwner: candidate.started.leaseOwner });
+  let other;
+  try {
+    const boundary = await Promise.race([barrier.barrierReached, operation.then(() => {
+      throw new Error('R2_OFFER_COMMIT_BARRIER_NOT_REACHED');
+    })]);
+    other = new Dexie(db.name);
+    await other.open();
+    const offers = other.table('supplier_price_offers');
+    const lists = other.table('supplier_price_lists');
+    const jobs = other.table('supplier_import_jobs');
+    let beforeMutationOffer = null;
+    let mutationApplied = false;
+    const writing = other.transaction('rw', [lists, jobs, offers], async () => {
+      const liveJob = await jobs.get(candidate.started.job.id);
+      const liveList = await lists.get(candidate.ready?.list.id || candidate.started.list.id);
+      beforeMutationOffer = await offers.get(`${candidate.ready?.list.id || candidate.started.list.id}:2`);
+      const row = beforeMutationOffer;
+      const mutationIsStillAllowed = phase === 'ready'
+        ? liveJob?.status === 'staging' && liveList?.status === 'staging'
+        : liveJob?.status === 'ready' && liveList?.status === 'staging';
+      if (!mutationIsStillAllowed) return;
+      mutationApplied = true;
+      if (mutation === 'price') {
+        await offers.update(row.id, { listPrice: { ...row.listPrice, amount: '0.01', raw: '0.01' } });
+      } else {
+        await offers.delete(row.id);
+        await offers.add({ ...row, id: `${row.id}:replacement`,
+          listPrice: { ...row.listPrice, amount: '0.01', raw: '0.01' } });
+      }
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const writerWasBlockedBeforeCommit = beforeMutationOffer === null;
+    barrier.release();
+    const committed = await operation;
+    await writing;
+    const beforeMutation = {
+      job: await jobs.get(candidate.started.job.id),
+      list: await lists.get(candidate.ready?.list.id || candidate.started.list.id),
+      previous: previous ? await lists.get(previous.ready.list.id) : null,
+      offer: beforeMutationOffer
+    };
+    let publishAfterReady = null;
+    if (phase === 'ready' && mutationApplied) {
+      try {
+        await publishSupplierList(handle, { listId: candidate.started.list.id, jobId: candidate.started.job.id,
+          leaseOwner: candidate.started.leaseOwner, replaceListId: previous.ready.list.id,
+          confirmation: true, confirmationEvidenceDigest: committed.review.evidenceDigest });
+        publishAfterReady = { status: 'published', error: null };
+      } catch (error) {
+        publishAfterReady = { status: 'rejected', error: error?.code || error?.message || 'unknown' };
+      }
+    }
+    const final = {
+      job: await jobs.get(candidate.started.job.id),
+      list: await lists.get(candidate.ready?.list.id || candidate.started.list.id),
+      previous: previous ? await lists.get(previous.ready.list.id) : null,
+      count: await offers.where('listId').equals(candidate.ready?.list.id || candidate.started.list.id).count(),
+      priceAmount: (await offers.where('[listId+rowNumber]').equals([
+        candidate.ready?.list.id || candidate.started.list.id, 2
+      ]).first())?.listPrice?.amount || null
+    };
+    if (phase === 'ready') await cancelSupplierImport(handle, {
+      jobId: candidate.started.job.id, leaseOwner: candidate.started.leaseOwner
+    });
+    return {
+      phase, mutation, boundary, writerWasBlockedBeforeCommit,
+      beforeMutation: {
+        jobStatus: beforeMutation.job.status, listStatus: beforeMutation.list.status,
+        previousStatus: beforeMutation.previous?.status || null, priceAmount: beforeMutation.offer.listPrice.amount
+      },
+      mutationApplied, publishAfterReady,
+      committed: { id: committed.list?.id || committed.id, status: committed.list?.status || committed.status,
+        jobStatus: committed.job?.status || null },
+      final: { jobStatus: final.job.status, listStatus: final.list.status,
+        previousStatus: final.previous?.status || null, count: final.count, priceAmount: final.priceAmount }
+    };
+  } finally {
+    barrier.release();
+    barrier.restore();
+    other?.close();
+  }
+};
+
 await initializeLocalTenantGuard('supplier-r12-browser-acceptance');
 await assertLocalTenantAccess({ license_key: licenseKey }, { reason: 'supplier_r12_synthetic_authorized_admin' });
 grant('admin');
@@ -119,6 +313,38 @@ window.__supplierR12QA = Object.freeze({
   setFree: () => setLicenseState('free_trial', 'admin'),
   grantStaff: () => grant('staff'),
   grantAdmin: () => grant('admin'),
+  runR2AtomicOfferCommitRace: ({ phase, mutation }) => runR2AtomicOfferCommitRace({ phase, mutation }),
+  runR2ConcurrentCorrection: async () => {
+    if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');
+    const handle = captureSupplierCatalogHandle();
+    const supplier = await createSupplier(handle, `R2 corrección concurrente ${crypto.randomUUID()}`);
+    const staged = await stageR2Candidate({ handle, supplierId: supplier.id, label: `r2-correction-${crypto.randomUUID()}`,
+      unknownBarcode: true });
+    const barrier = installR2OfferCommitBarrier();
+    const finishing = finishSupplierImportStaging(handle, { jobId: staged.started.job.id,
+      leaseOwner: staged.started.leaseOwner });
+    try {
+      const boundary = await barrier.barrierReached;
+      const correction = correctStagedSupplierBarcode(handle, { listId: staged.started.list.id,
+        offerId: `${staged.started.list.id}:2`, barcode: '000000000099', evidence: 'verificado en empaque original',
+        leaseOwner: staged.started.leaseOwner });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const correctionBlockedBeforeCommit = barrier.followingTransactionsEntered() === 0;
+      barrier.release();
+      const firstReady = await finishing;
+      const corrected = await correction;
+      const statusAfterCorrection = (await db.table('supplier_import_jobs').get(staged.started.job.id))?.status;
+      const finalized = await finishSupplierImportStaging(handle, { jobId: staged.started.job.id,
+        leaseOwner: staged.started.leaseOwner });
+      return { boundary, correctionBlockedBeforeCommit,
+        firstReadyStatus: firstReady.job.status, correction: { barcode: corrected.barcode, barcodeState: corrected.barcodeState },
+        statusAfterCorrection,
+        finalStatus: finalized.job.status, evidenceDigestChanged: finalized.job.preparedEvidenceDigest !== firstReady.job.preparedEvidenceDigest };
+    } finally {
+      barrier.release();
+      barrier.restore();
+    }
+  },
   seedR121InvalidationFixture: async () => {
     if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');
     const handle = captureSupplierCatalogHandle();
