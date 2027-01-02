@@ -22,6 +22,38 @@ describe('Operational knowledge and intent recognition', () => {
     ['quiero agregar un producto', 'product'], ['necesito registrar un abono', 'customer_payment'],
     ['como veo los pedidos online', 'online_orders'], ['el stock no cuadra', 'inventory_error']
   ])('%s → %s', (question, intent) => expect(detectIntent(question)).toBe(intent));
+  it.each([
+    '¿Dónde consulto el historial de cortes y movimientos de caja? No quiero registrar ningún movimiento.',
+    'Quiero revisar los movimientos de caja de ayer, sin anotar una entrada ni una salida.',
+    '¿Cómo puedo ver los cortes anteriores de mi turno?',
+    'Busca el historial de entradas y retiros de efectivo.',
+    'Necesito auditar los movimientos ya registrados en caja.'
+  ])('cash consultation keeps a read intent: %s', (question) => {
+    expect(detectIntent(question)).toBe('cash_history');
+  });
+  it.each([
+    '¿Cómo registro una entrada o salida?',
+    'Necesito hacer un retiro de caja.',
+    'Quiero registrar una salida de efectivo.',
+    '¿Cómo hago el corte de caja?'
+  ])('explicit cash operation keeps its write guide: %s', (question) => {
+    expect(detectIntent(question)).toMatch(/^(cash_movements|cash_close)$/);
+  });
+  it.each([
+    [false, 'Free'], [true, 'Pro']
+  ])('responds to a cash-history question with read navigation in %s', async (cloud) => {
+    const response = await processBotMessage(
+      '¿Dónde consulto el historial de cortes y movimientos de caja? No quiero registrar ningún movimiento.',
+      { cloud, online: true, pathname: '/caja' }
+    );
+    expect(response.actions[0].path).toBe('/caja');
+    expect(response.message).toContain('Historial');
+    expect(response.message).not.toContain('Captura importe');
+  });
+  it('keeps a real cash movement request on the writing guide', async () => {
+    const response = await processBotMessage('Necesito hacer un retiro de caja.');
+    expect(response.message).toContain('Captura importe y concepto');
+  });
   it('handles an unknown question without inventing capabilities', async () => {
     expect((await processBotMessage('xyz123', { pathname: '/clientes', search: '?tab=add' })).options[0].query).toBe('¿Cómo registro un cliente?');
   });
