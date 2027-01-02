@@ -1,6 +1,6 @@
 {
   "title": "SUPPLIER-CATALOG-02 R2 clean Store output audit",
-  "sourceWorktreeBase": "3acfdb358dc4ef272ebaca2b216617ef9e162a2d",
+  "sourceWorktreeBase": "109052f9da12e4f06eb2c61848d4e31840982fd7",
   "buildProfile": {
     "viteSupabaseUrl": "https://qa.invalid",
     "viteSupabasePublishableKey": "synthetic-qa"

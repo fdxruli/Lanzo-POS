@@ -72,7 +72,7 @@ El script de CPU V8/Chromium no mostró ordenamiento global ni evaluación de to
 
 ## PWA, offline y Store
 
-La build BASE limpia y la candidata limpia usan el mismo perfil: `VITE_SUPABASE_URL=https://qa.invalid`, `VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-qa`, `LANZO_ADMIN_PWA_BUILD_REQUIRED=1`, Node `v24.22.3`, npm `11.19.1`, Workbox `7.4.0`.
+La build BASE limpia y la candidata limpia usan el mismo perfil: `VITE_SUPABASE_URL=https://qa.invalid`, `VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-qa`, `LANZO_ADMIN_PWA_BUILD_REQUIRED=1`, Node `v24.22.3`, npm `11.19.1`, Workbox `7.4.0`. El inventario candidato final se reconstruyó limpiamente desde el commit de código `109052f9da12e4f06eb2c61848d4e31840982fd7`; el commit final de evidencia solo agrega documentación y logs, sin tocar fuentes del build.
 
 - BASE: 44 entradas, **6.708.600 B**, margen 16.400 B.
 - Candidate: 44 entradas, **6.709.148 B**, delta +548 B, margen **15.852 B** del techo fijo de 6.725.000 B.
@@ -81,7 +81,7 @@ La build BASE limpia y la candidata limpia usan el mismo perfil: `VITE_SUPABASE_
 - En perfil preparado, búsqueda, publicación y reconsulta local funcionan offline; los datos siguen tras reiniciar. El perfil limpio sin preparación mantiene Caja offline y bloquea Proveedores con el estado “no preparado”. Los avisos de vigencia se recalculan al abrir, no se prometen en segundo plano.
 - La medición previa de **3.941.507 B** no representa una optimización: omitió el perfil sintético y cambió el grafo de Workbox (App 2.896.194→653.248 B; `vendor_supabase` 192.013→1 B; `vendor_charts` 312.668→36 B). Se conserva el presupuesto original.
 
-[Manifiesto BASE](SUPPLIER-CATALOG-02-R2-PRECACHE-BASE.json), [manifiesto candidato](SUPPLIER-CATALOG-02-R2-PRECACHE-CANDIDATE.json), [offline Chromium](SUPPLIER-CATALOG-02-R2-OFFLINE.json) y [auditoría Store](SUPPLIER-CATALOG-02-R2-STORE-ASSET-AUDIT.json).
+[Manifiesto BASE](SUPPLIER-CATALOG-02-R2-PRECACHE-BASE.json), [manifiesto candidato final](SUPPLIER-CATALOG-02-R2-PRECACHE-CANDIDATE.json), [log de build POS/Workbox final](SUPPLIER-CATALOG-02-R2-PWA-FINAL-BUILD.log), [offline Chromium](SUPPLIER-CATALOG-02-R2-OFFLINE.json), [auditoría Store](SUPPLIER-CATALOG-02-R2-STORE-ASSET-AUDIT.json) y [log de build Store final](SUPPLIER-CATALOG-02-R2-STORE-FINAL-BUILD.log).
 
 ## CI y validación final
 
