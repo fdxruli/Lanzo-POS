@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fx = vi.hoisted(() => ({
@@ -18,7 +18,12 @@ const fx = vi.hoisted(() => ({
   supplierStatusGate: null,
   supplierStatusCalls: [],
   changeListener: null,
+  changeListeners: new Set(),
   getSupplierOfferPage: vi.fn(),
+  getSupplierHistoricalOfferPage: vi.fn(),
+  querySupplierOffersByBarcode: vi.fn(),
+  searchSupplierOffersByName: vi.fn(),
+  getSupplierPublishedListSummary: vi.fn(),
   getSupplierImportJobs: vi.fn(),
   getSupplierReadyImport: vi.fn(),
   getSupplierById: vi.fn(),
@@ -49,7 +54,7 @@ vi.mock('../../services/suppliers/supplierCatalogRepository', () => {
       if (fx.archiveListGate) await fx.archiveListGate.promise;
       const list = fx.lists.find((item) => item.id === listId);
       if (list) list.status = 'archived';
-      fx.changeListener?.({ supplierId: list?.supplierId, listId, changeType: 'list-archived' });
+      for (const listener of fx.changeListeners) listener({ supplierId: list?.supplierId, listId, changeType: 'list-archived' });
       return list;
     }),
     cancelSupplierImport: vi.fn(), cleanupStagedSupplierImport: vi.fn(), createSupplier: vi.fn(),
@@ -64,6 +69,10 @@ vi.mock('../../services/suppliers/supplierCatalogRepository', () => {
       return { lists, hasMore, nextCursor: hasMore ? { supplierId, offset: offset + limit } : null };
     }),
     getSupplierOfferPage: (...args) => fx.getSupplierOfferPage(...args),
+    getSupplierHistoricalOfferPage: (...args) => fx.getSupplierHistoricalOfferPage(...args),
+    querySupplierOffersByBarcode: (...args) => fx.querySupplierOffersByBarcode(...args),
+    searchSupplierOffersByName: (...args) => fx.searchSupplierOffersByName(...args),
+    getSupplierPublishedListSummary: (...args) => fx.getSupplierPublishedListSummary(...args),
     getSupplierPublicationReview: (...args) => fx.getSupplierPublicationReview(...args),
     getSupplierReadyImport: (...args) => fx.getSupplierReadyImport(...args),
     getStagedSupplierOfferPage: (...args) => fx.getStagedSupplierOfferPage(...args),
@@ -74,13 +83,14 @@ vi.mock('../../services/suppliers/supplierCatalogRepository', () => {
       if (fx.supplierStatusGate) await fx.supplierStatusGate.promise;
       const supplier = fx.suppliers.find((item) => item.id === supplierId);
       supplier.status = status;
-      fx.changeListener?.({ supplierId, changeType: 'supplier-status' });
+      for (const listener of fx.changeListeners) listener({ supplierId, changeType: 'supplier-status' });
       return supplier;
     }),
     stageSupplierImportBatch: vi.fn(), startSupplierImport: vi.fn(),
     subscribeSupplierCatalogChanges: vi.fn((_handle, callback) => {
       fx.changeListener = callback;
-      return () => { if (fx.changeListener === callback) fx.changeListener = null; };
+      fx.changeListeners.add(callback);
+      return () => { fx.changeListeners.delete(callback); if (fx.changeListener === callback) fx.changeListener = null; };
     })
   };
 });
@@ -118,8 +128,9 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 const pageQuery = (targetList, page) => fx.offerReads.get(`${targetList.id}:${page}`)?.shift();
-const selectHistorySupplier = (id) => fireEvent.change(screen.getAllByLabelText('Proveedor')[1], { target: { value: id } });
-const selectImportSupplier = (id) => fireEvent.change(screen.getAllByLabelText('Proveedor')[0], { target: { value: id } });
+const selectHistorySupplier = (id) => fireEvent.change(within(document.getElementById('supplier-management')).getAllByLabelText('Proveedor')[1], { target: { value: id } });
+const selectImportSupplier = (id) => fireEvent.change(within(document.getElementById('supplier-management')).getAllByLabelText('Proveedor')[0], { target: { value: id } });
+const supplierSelects = () => within(document.getElementById('supplier-management')).getAllByLabelText('Proveedor');
 const visiblePrice = async (amount) => {
   const matches = await screen.findAllByText(new RegExp(amount.replace('.', '\\.'), 'u'));
   expect(matches.length).toBeGreaterThan(0);
@@ -145,6 +156,7 @@ beforeEach(() => {
   fx.supplierStatusGate = null;
   fx.supplierStatusCalls = [];
   fx.changeListener = null;
+  fx.changeListeners.clear();
   fx.listSupplierCalls.mockClear();
   fx.getSupplierImportJobs.mockReset().mockResolvedValue([]);
   fx.getSupplierReadyImport.mockReset().mockResolvedValue(null);
@@ -154,6 +166,15 @@ beforeEach(() => {
   fx.getSupplierPublicationReview.mockReset().mockResolvedValue(null);
   fx.getStagedSupplierOfferPage.mockReset().mockResolvedValue({ rows: [] });
   fx.getSupplierOfferPage.mockClear();
+  fx.getSupplierHistoricalOfferPage.mockReset().mockImplementation(async (_handle, listId, options) => {
+    const historicalList = fx.lists.find((item) => item.id === listId && ['published', 'archived'].includes(item.status));
+    const owner = fx.suppliers.find((item) => item.id === options.supplierId);
+    if (!historicalList || historicalList.supplierId !== options.supplierId || !owner) return { list: null, rows: [], hasMore: false };
+    return offerPage(historicalList, options.page || 0);
+  });
+  fx.querySupplierOffersByBarcode.mockReset().mockResolvedValue({ rows: [], hasNextPage: false, nextCursor: null });
+  fx.searchSupplierOffersByName.mockReset().mockResolvedValue({ rows: [], hasNextPage: false, nextCursor: null });
+  fx.getSupplierPublishedListSummary.mockReset().mockResolvedValue([]);
   fx.listSuppliers.mockReset().mockImplementation(async (_handle, { offset = 0, limit = 30, status = 'active' } = {}) => {
     fx.listSupplierCalls({ offset, limit, status });
     return fx.suppliers.filter((item) => item.status === status).slice(offset, offset + limit);
@@ -186,9 +207,26 @@ const usePaginatedSupplierB = () => fx.getSupplierOfferPage.mockImplementation(a
     hasMore: currentList.id === 'list-b' && page === 0
   });
 });
-const renderPage = () => render(<SupplierCatalogPage />);
+const renderPage = () => {
+  const view = render(<SupplierCatalogPage />);
+  fireEvent.click(view.container.querySelector('#supplier-management > summary'));
+  return view;
+};
 
 describe('SupplierCatalogPage query identity', () => {
+  it('opens archived list rows only through the explicit history read path', async () => {
+    fx.lists[0].status = 'archived';
+    renderPage();
+    const button = await screen.findByRole('button', { name: 'Consultar historial' });
+    fireEvent.click(button);
+    await screen.findByRole('heading', { name: 'Proveedor Ámbar · Versión 1' });
+    expect(fx.getSupplierHistoricalOfferPage).toHaveBeenCalledWith(expect.anything(), 'list-a', expect.objectContaining({
+      supplierId: 'supplier-a', page: 0, pageSize: 10
+    }));
+    expect(await screen.findByText(/Vista histórica · no participa en la comparación actual/u)).toBeInTheDocument();
+    expect(screen.getByText('supplier-a oferta página 0')).toBeInTheDocument();
+  });
+
   it('clears provider A immediately, then keeps only the newest response after A → B → A', async () => {
     const a1 = deferred(); const b = deferred(); const a2 = deferred();
     const view = renderPage();
@@ -305,8 +343,8 @@ describe('SupplierCatalogPage query identity', () => {
     await act(async () => { archiveGate.resolve(); });
     await waitFor(() => expect(fx.lists.find((item) => item.id === 'list-a').status).toBe('archived'));
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Proveedor Azul · Versión 3' })).toBeVisible());
-    expect(screen.getAllByLabelText('Proveedor')[0]).toHaveValue('supplier-b');
-    expect(screen.getAllByLabelText('Proveedor')[1]).toHaveValue('supplier-b');
+    expect(supplierSelects()[0]).toHaveValue('supplier-b');
+    expect(supplierSelects()[1]).toHaveValue('supplier-b');
     expect(screen.getByText('list-b.csv')).toBeVisible();
     expect(screen.getByText('Página 2')).toBeVisible();
     await visiblePrice('24.00');
@@ -334,8 +372,8 @@ describe('SupplierCatalogPage query identity', () => {
     await act(async () => { archiveGate.resolve(); });
     await waitFor(() => expect(fx.suppliers.find((item) => item.id === 'supplier-a').status).toBe('archived'));
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Proveedor Azul · Versión 3' })).toBeVisible());
-    expect(screen.getAllByLabelText('Proveedor')[0]).toHaveValue('supplier-b');
-    expect(screen.getAllByLabelText('Proveedor')[1]).toHaveValue('supplier-b');
+    expect(supplierSelects()[0]).toHaveValue('supplier-b');
+    expect(supplierSelects()[1]).toHaveValue('supplier-b');
     expect(screen.getByText('list-b.csv')).toBeVisible();
     expect(screen.getByText('Página 2')).toBeVisible();
     await visiblePrice('24.00');
@@ -358,8 +396,8 @@ describe('SupplierCatalogPage query identity', () => {
     await screen.findByText('list-b.csv');
     await act(async () => { staleSupplier.resolve(supplier('supplier-a', 'Proveedor Ámbar obsoleto')); });
 
-    await waitFor(() => expect(screen.getAllByLabelText('Proveedor')[0]).toHaveValue('supplier-b'));
-    expect(screen.getAllByLabelText('Proveedor')[1]).toHaveValue('supplier-b');
+    await waitFor(() => expect(supplierSelects()[0]).toHaveValue('supplier-b'));
+    expect(supplierSelects()[1]).toHaveValue('supplier-b');
     expect(screen.queryByText('list-a.csv')).not.toBeInTheDocument();
   });
 
@@ -379,7 +417,7 @@ describe('SupplierCatalogPage query identity', () => {
     await screen.findByText('list-b.csv');
     await act(async () => { staleSupplier.reject(new Error('stale refresh rejection')); });
 
-    expect(screen.getAllByLabelText('Proveedor')[0]).toHaveValue('supplier-b');
+    expect(supplierSelects()[0]).toHaveValue('supplier-b');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByText('Actualizando…')).not.toBeInTheDocument();
   });
@@ -406,7 +444,7 @@ describe('SupplierCatalogPage query identity', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(false);
     fireEvent.click(screen.getByRole('button', { name: 'Archivar proveedor' }));
     expect(window.confirm).toHaveBeenCalledWith('¿Archivar al proveedor Proveedor Ámbar vigente?');
-    expect(screen.getAllByLabelText('Proveedor')[0]).toHaveValue('supplier-a');
+    expect(supplierSelects()[0]).toHaveValue('supplier-a');
     view.unmount();
   });
 
@@ -427,7 +465,7 @@ describe('SupplierCatalogPage query identity', () => {
       ready.resolve({ job: readyJob, list: list('ready-list-a', 'supplier-a', 4, { status: 'staging' }) });
     });
 
-    await waitFor(() => expect(screen.getAllByLabelText('Proveedor')[0]).toHaveValue('supplier-b'));
+    await waitFor(() => expect(supplierSelects()[0]).toHaveValue('supplier-b'));
     expect(screen.queryByRole('heading', { name: 'Revisión antes de publicar' })).not.toBeInTheDocument();
     expect(screen.queryByText(/Se recuperó una preparación/u)).not.toBeInTheDocument();
     expect(screen.queryByText('list-b.csv')).toBeInTheDocument();
@@ -561,10 +599,10 @@ describe('SupplierCatalogPage query identity', () => {
     await waitFor(() => expect(fx.listSuppliers).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: 'Más proveedores activos' }));
     await waitFor(() => expect(screen.getByText(/Proveedores activos · página 2/u)).toBeInTheDocument());
-    await waitFor(() => expect(screen.getAllByLabelText('Proveedor')[0].options).toHaveLength(3));
+    await waitFor(() => expect(supplierSelects()[0].options).toHaveLength(3));
 
     await act(async () => { staleRows.resolve(fx.suppliers.slice(0, 31)); });
-    const activeOptions = [...screen.getAllByLabelText('Proveedor')[0].options].map((option) => option.textContent);
+    const activeOptions = [...supplierSelects()[0].options].map((option) => option.textContent);
     expect(screen.getByText(/Proveedores activos · página 2/u)).toBeInTheDocument();
     expect(activeOptions.some((name) => name.includes('Proveedor 30'))).toBe(true);
     expect(activeOptions.some((name) => name.includes('Proveedor 01'))).toBe(false);
@@ -602,12 +640,12 @@ describe('SupplierCatalogPage query identity', () => {
     fireEvent.change(historyFilter, { target: { value: 'active' } });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Más proveedores de historial' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Más proveedores de historial' }));
-    await waitFor(() => expect(screen.getAllByLabelText('Proveedor')[1]).toHaveTextContent('Proveedor 41'));
+    await waitFor(() => expect(supplierSelects()[1]).toHaveTextContent('Proveedor 41'));
     selectHistorySupplier('supplier-41');
-    await waitFor(() => expect(screen.getAllByLabelText('Proveedor')[1]).toHaveValue('supplier-41'));
+    await waitFor(() => expect(supplierSelects()[1]).toHaveValue('supplier-41'));
     fireEvent.change(historyFilter, { target: { value: 'archived' } });
-    await waitFor(() => expect(screen.getAllByLabelText('Proveedor')[1].options.length).toBeGreaterThan(2));
-    expect([...screen.getAllByLabelText('Proveedor')[1].options].some((option) => /archivado/u.test(option.textContent))).toBe(true);
+    await waitFor(() => expect(supplierSelects()[1].options.length).toBeGreaterThan(2));
+    expect([...supplierSelects()[1].options].some((option) => /archivado/u.test(option.textContent))).toBe(true);
     view.unmount();
   });
 
@@ -619,7 +657,7 @@ describe('SupplierCatalogPage query identity', () => {
     const moreHistoryProviders = screen.getByRole('button', { name: 'Más proveedores de historial' });
     await waitFor(() => expect(moreHistoryProviders).toBeEnabled());
     fireEvent.click(moreHistoryProviders);
-    await waitFor(() => expect(screen.getAllByLabelText('Proveedor')[1]).toHaveTextContent('Proveedor 41'));
+    await waitFor(() => expect(supplierSelects()[1]).toHaveTextContent('Proveedor 41'));
     selectHistorySupplier('supplier-41');
 
     const moreActiveProviders = screen.getByRole('button', { name: 'Más proveedores activos' });

@@ -1,0 +1,838 @@
+{
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+  "fixtureModel": "Three active suppliers, one published list each; one exact matching product per provider plus unique description rows.",
+  "samplesPerPoint": 25,
+  "records": [
+    {
+      "rowCountPerSupplier": 1967,
+      "totalPublishedOffers": 5901,
+      "cpuThrottleRate": 1,
+      "samplesPerPoint": 25,
+      "exactSearch": {
+        "medianMs": 5.1,
+        "p95Ms": 40.6,
+        "maxMs": 55.7
+      },
+      "comparison": {
+        "medianMs": 0.6,
+        "p95Ms": 1.5,
+        "maxMs": 7.3
+      },
+      "descriptionFirstPage": {
+        "medianMs": 8.2,
+        "p95Ms": 17.1,
+        "maxMs": 54.8
+      },
+      "descriptionContinuation": {
+        "medianMs": 28.4,
+        "p95Ms": 68,
+        "maxMs": 71.9
+      },
+      "exactUiSearchMs": 229,
+      "descriptionUiSearchMs": 336.5,
+      "exactRenderedCards": 3,
+      "descriptionRenderedCards": 30,
+      "searchResults": {
+        "exactOffers": 3,
+        "currentOffers": 2,
+        "recommendedSupplier": "Distribuidor Centro",
+        "descriptionPageSize": 30,
+        "hasNextPage": true,
+        "nextPageSize": 30
+      },
+      "heapAndStorage": {
+        "heapUsedBytes": 51768663,
+        "storage": {
+          "quota": 8593709110,
+          "usage": 3774518,
+          "usageDetails": {
+            "indexedDB": 3774518
+          }
+        }
+      }
+    },
+    {
+      "rowCountPerSupplier": 1967,
+      "totalPublishedOffers": 5901,
+      "cpuThrottleRate": 4,
+      "samplesPerPoint": 25,
+      "exactSearch": {
+        "medianMs": 14.9,
+        "p95Ms": 36.9,
+        "maxMs": 77.1
+      },
+      "comparison": {
+        "medianMs": 2.1,
+        "p95Ms": 3.8,
+        "maxMs": 4.8
+      },
+      "descriptionFirstPage": {
+        "medianMs": 16.6,
+        "p95Ms": 48.9,
+        "maxMs": 49.4
+      },
+      "descriptionContinuation": {
+        "medianMs": 81.2,
+        "p95Ms": 210,
+        "maxMs": 215.4
+      },
+      "exactUiSearchMs": 1093.4,
+      "descriptionUiSearchMs": 1969.8,
+      "exactRenderedCards": 3,
+      "descriptionRenderedCards": 30,
+      "searchResults": {
+        "exactOffers": 3,
+        "currentOffers": 2,
+        "recommendedSupplier": "Distribuidor Centro",
+        "descriptionPageSize": 30,
+        "hasNextPage": true,
+        "nextPageSize": 30
+      },
+      "heapAndStorage": {
+        "heapUsedBytes": 51768663,
+        "storage": {
+          "quota": 8593709110,
+          "usage": 3774518,
+          "usageDetails": {
+            "indexedDB": 3774518
+          }
+        }
+      }
+    },
+    {
+      "rowCountPerSupplier": 1967,
+      "totalPublishedOffers": 5901,
+      "cpuThrottleRate": 6,
+      "samplesPerPoint": 25,
+      "exactSearch": {
+        "medianMs": 44.5,
+        "p95Ms": 74.1,
+        "maxMs": 84.9
+      },
+      "comparison": {
+        "medianMs": 5.8,
+        "p95Ms": 18.3,
+        "maxMs": 45.5
+      },
+      "descriptionFirstPage": {
+        "medianMs": 62.2,
+        "p95Ms": 103.9,
+        "maxMs": 156.7
+      },
+      "descriptionContinuation": {
+        "medianMs": 251.1,
+        "p95Ms": 336.6,
+        "maxMs": 366.5
+      },
+      "exactUiSearchMs": 1138.4,
+      "descriptionUiSearchMs": 2247.7,
+      "exactRenderedCards": 3,
+      "descriptionRenderedCards": 30,
+      "searchResults": {
+        "exactOffers": 3,
+        "currentOffers": 2,
+        "recommendedSupplier": "Distribuidor Centro",
+        "descriptionPageSize": 30,
+        "hasNextPage": true,
+        "nextPageSize": 30
+      },
+      "heapAndStorage": {
+        "heapUsedBytes": 51768663,
+        "storage": {
+          "quota": 8593709110,
+          "usage": 3774518,
+          "usageDetails": {
+            "indexedDB": 3774518
+          }
+        }
+      }
+    },
+    {
+      "rowCountPerSupplier": 10000,
+      "totalPublishedOffers": 30000,
+      "cpuThrottleRate": 1,
+      "samplesPerPoint": 25,
+      "exactSearch": {
+        "medianMs": 5.1,
+        "p95Ms": 46.5,
+        "maxMs": 46.6
+      },
+      "comparison": {
+        "medianMs": 0.6,
+        "p95Ms": 0.9,
+        "maxMs": 1
+      },
+      "descriptionFirstPage": {
+        "medianMs": 7.9,
+        "p95Ms": 57.8,
+        "maxMs": 59.4
+      },
+      "descriptionContinuation": {
+        "medianMs": 45.6,
+        "p95Ms": 120.6,
+        "maxMs": 175.4
+      },
+      "exactUiSearchMs": 167.3,
+      "descriptionUiSearchMs": 270.6,
+      "exactRenderedCards": 3,
+      "descriptionRenderedCards": 30,
+      "searchResults": {
+        "exactOffers": 3,
+        "currentOffers": 2,
+        "recommendedSupplier": "Distribuidor Centro",
+        "descriptionPageSize": 30,
+        "hasNextPage": true,
+        "nextPageSize": 30
+      },
+      "heapAndStorage": {
+        "heapUsedBytes": 68723170,
+        "storage": {
+          "quota": 8625427592,
+          "usage": 35493000,
+          "usageDetails": {
+            "indexedDB": 35493000
+          }
+        }
+      }
+    },
+    {
+      "rowCountPerSupplier": 10000,
+      "totalPublishedOffers": 30000,
+      "cpuThrottleRate": 4,
+      "samplesPerPoint": 25,
+      "exactSearch": {
+        "medianMs": 34.6,
+        "p95Ms": 62.9,
+        "maxMs": 76.1
+      },
+      "comparison": {
+        "medianMs": 2.9,
+        "p95Ms": 7.1,
+        "maxMs": 18.6
+      },
+      "descriptionFirstPage": {
+        "medianMs": 42.4,
+        "p95Ms": 83.6,
+        "maxMs": 91.8
+      },
+      "descriptionContinuation": {
+        "medianMs": 154.1,
+        "p95Ms": 215,
+        "maxMs": 248.4
+      },
+      "exactUiSearchMs": 773.6,
+      "descriptionUiSearchMs": 1188.7,
+      "exactRenderedCards": 3,
+      "descriptionRenderedCards": 30,
+      "searchResults": {
+        "exactOffers": 3,
+        "currentOffers": 2,
+        "recommendedSupplier": "Distribuidor Centro",
+        "descriptionPageSize": 30,
+        "hasNextPage": true,
+        "nextPageSize": 30
+      },
+      "heapAndStorage": {
+        "heapUsedBytes": 68723170,
+        "storage": {
+          "quota": 8625427592,
+          "usage": 35493000,
+          "usageDetails": {
+            "indexedDB": 35493000
+          }
+        }
+      }
+    },
+    {
+      "rowCountPerSupplier": 10000,
+      "totalPublishedOffers": 30000,
+      "cpuThrottleRate": 6,
+      "samplesPerPoint": 25,
+      "exactSearch": {
+        "medianMs": 40.3,
+        "p95Ms": 75.9,
+        "maxMs": 91.3
+      },
+      "comparison": {
+        "medianMs": 5,
+        "p95Ms": 8.4,
+        "maxMs": 30
+      },
+      "descriptionFirstPage": {
+        "medianMs": 53.2,
+        "p95Ms": 76.7,
+        "maxMs": 88
+      },
+      "descriptionContinuation": {
+        "medianMs": 248.7,
+        "p95Ms": 317.1,
+        "maxMs": 317.5
+      },
+      "exactUiSearchMs": 605.7,
+      "descriptionUiSearchMs": 1359.9,
+      "exactRenderedCards": 3,
+      "descriptionRenderedCards": 30,
+      "searchResults": {
+        "exactOffers": 3,
+        "currentOffers": 2,
+        "recommendedSupplier": "Distribuidor Centro",
+        "descriptionPageSize": 30,
+        "hasNextPage": true,
+        "nextPageSize": 30
+      },
+      "heapAndStorage": {
+        "heapUsedBytes": 68723170,
+        "storage": {
+          "quota": 8625427592,
+          "usage": 35493000,
+          "usageDetails": {
+            "indexedDB": 35493000
+          }
+        }
+      }
+    },
+    {
+      "rowCountPerSupplier": 20000,
+      "totalPublishedOffers": 60000,
+      "cpuThrottleRate": 1,
+      "samplesPerPoint": 25,
+      "exactSearch": {
+        "medianMs": 4.1,
+        "p95Ms": 38.7,
+        "maxMs": 51.5
+      },
+      "comparison": {
+        "medianMs": 0.6,
+        "p95Ms": 1.3,
+        "maxMs": 2.6
+      },
+      "descriptionFirstPage": {
+        "medianMs": 10.4,
+        "p95Ms": 39,
+        "maxMs": 103.6
+      },
+      "descriptionContinuation": {
+        "medianMs": 24.8,
+        "p95Ms": 68.5,
+        "maxMs": 85
+      },
+      "exactUiSearchMs": 213.6,
+      "descriptionUiSearchMs": 306.1,
+      "exactRenderedCards": 3,
+      "descriptionRenderedCards": 30,
+      "searchResults": {
+        "exactOffers": 3,
+        "currentOffers": 2,
+        "recommendedSupplier": "Distribuidor Centro",
+        "descriptionPageSize": 30,
+        "hasNextPage": true,
+        "nextPageSize": 30
+      },
+      "heapAndStorage": {
+        "heapUsedBytes": 65027833,
+        "storage": {
+          "quota": 8643899953,
+          "usage": 53965361,
+          "usageDetails": {
+            "indexedDB": 53965361
+          }
+        }
+      }
+    },
+    {
+      "rowCountPerSupplier": 20000,
+      "totalPublishedOffers": 60000,
+      "cpuThrottleRate": 4,
+      "samplesPerPoint": 25,
+      "exactSearch": {
+        "medianMs": 17.1,
+        "p95Ms": 25.2,
+        "maxMs": 26.5
+      },
+      "comparison": {
+        "medianMs": 3.1,
+        "p95Ms": 9.8,
+        "maxMs": 10.3
+      },
+      "descriptionFirstPage": {
+        "medianMs": 19.4,
+        "p95Ms": 31.7,
+        "maxMs": 32
+      },
+      "descriptionContinuation": {
+        "medianMs": 75.8,
+        "p95Ms": 242.8,
+        "maxMs": 248.5
+      },
+      "exactUiSearchMs": 457.4,
+      "descriptionUiSearchMs": 810.4,
+      "exactRenderedCards": 3,
+      "descriptionRenderedCards": 30,
+      "searchResults": {
+        "exactOffers": 3,
+        "currentOffers": 2,
+        "recommendedSupplier": "Distribuidor Centro",
+        "descriptionPageSize": 30,
+        "hasNextPage": true,
+        "nextPageSize": 30
+      },
+      "heapAndStorage": {
+        "heapUsedBytes": 65027833,
+        "storage": {
+          "quota": 8643899953,
+          "usage": 53965361,
+          "usageDetails": {
+            "indexedDB": 53965361
+          }
+        }
+      }
+    },
+    {
+      "rowCountPerSupplier": 20000,
+      "totalPublishedOffers": 60000,
+      "cpuThrottleRate": 6,
+      "samplesPerPoint": 25,
+      "exactSearch": {
+        "medianMs": 25.8,
+        "p95Ms": 79.2,
+        "maxMs": 177.4
+      },
+      "comparison": {
+        "medianMs": 5.2,
+        "p95Ms": 12.8,
+        "maxMs": 83.4
+      },
+      "descriptionFirstPage": {
+        "medianMs": 29.9,
+        "p95Ms": 66.3,
+        "maxMs": 86.5
+      },
+      "descriptionContinuation": {
+        "medianMs": 115.6,
+        "p95Ms": 230.2,
+        "maxMs": 245
+      },
+      "exactUiSearchMs": 599.8,
+      "descriptionUiSearchMs": 1231.9,
+      "exactRenderedCards": 3,
+      "descriptionRenderedCards": 30,
+      "searchResults": {
+        "exactOffers": 3,
+        "currentOffers": 2,
+        "recommendedSupplier": "Distribuidor Centro",
+        "descriptionPageSize": 30,
+        "hasNextPage": true,
+        "nextPageSize": 30
+      },
+      "heapAndStorage": {
+        "heapUsedBytes": 65027833,
+        "storage": {
+          "quota": 8643899953,
+          "usage": 53965361,
+          "usageDetails": {
+            "indexedDB": 53965361
+          }
+        }
+      }
+    }
+  ],
+  "duringStagingWriteAtSixTimesCpu": {
+    "update": {
+      "rowCount": 20000,
+      "durationMs": 13935.5
+    },
+    "query": {
+      "exactMs": 221,
+      "comparisonMs": 11.699999999720603,
+      "nameFirstMs": 304.8000000002794,
+      "nameNextMs": 543.5,
+      "exactCount": 3,
+      "currentCount": 2,
+      "bestSupplier": "Distribuidor Centro",
+      "nameFirstCount": 30,
+      "nameHasNextPage": true,
+      "nameNextCount": 30
+    },
+    "uiSearchMs": 933.9,
+    "elapsedMs": 14224.3,
+    "longTasks": [
+      {
+        "startTime": 116365.19999999972,
+        "duration": 69
+      },
+      {
+        "startTime": 116514.5,
+        "duration": 79
+      },
+      {
+        "startTime": 116866.79999999981,
+        "duration": 114
+      },
+      {
+        "startTime": 117098.6000000001,
+        "duration": 65
+      },
+      {
+        "startTime": 117454.8999999999,
+        "duration": 213
+      },
+      {
+        "startTime": 117710,
+        "duration": 80
+      },
+      {
+        "startTime": 117839.69999999972,
+        "duration": 66
+      },
+      {
+        "startTime": 117963.1000000001,
+        "duration": 88
+      },
+      {
+        "startTime": 118073.69999999972,
+        "duration": 76
+      },
+      {
+        "startTime": 118178.69999999972,
+        "duration": 117
+      },
+      {
+        "startTime": 118341.79999999981,
+        "duration": 57
+      },
+      {
+        "startTime": 118546.69999999972,
+        "duration": 160
+      },
+      {
+        "startTime": 118758.1000000001,
+        "duration": 351
+      },
+      {
+        "startTime": 119155.29999999981,
+        "duration": 54
+      },
+      {
+        "startTime": 119293.3999999999,
+        "duration": 75
+      },
+      {
+        "startTime": 119575.5,
+        "duration": 125
+      },
+      {
+        "startTime": 119795.79999999981,
+        "duration": 182
+      },
+      {
+        "startTime": 120010.8999999999,
+        "duration": 89
+      },
+      {
+        "startTime": 120280.6000000001,
+        "duration": 165
+      },
+      {
+        "startTime": 120468.69999999972,
+        "duration": 140
+      },
+      {
+        "startTime": 120660.29999999981,
+        "duration": 81
+      },
+      {
+        "startTime": 120764,
+        "duration": 116
+      },
+      {
+        "startTime": 120904.1000000001,
+        "duration": 68
+      },
+      {
+        "startTime": 120992.8999999999,
+        "duration": 94
+      },
+      {
+        "startTime": 121102.69999999972,
+        "duration": 108
+      },
+      {
+        "startTime": 121248.3999999999,
+        "duration": 58
+      },
+      {
+        "startTime": 121462.29999999981,
+        "duration": 96
+      },
+      {
+        "startTime": 121677.19999999972,
+        "duration": 74
+      },
+      {
+        "startTime": 121899.6000000001,
+        "duration": 66
+      },
+      {
+        "startTime": 122001.6000000001,
+        "duration": 54
+      },
+      {
+        "startTime": 122087.1000000001,
+        "duration": 91
+      },
+      {
+        "startTime": 122203,
+        "duration": 79
+      },
+      {
+        "startTime": 122299.79999999981,
+        "duration": 84
+      },
+      {
+        "startTime": 122403.79999999981,
+        "duration": 79
+      },
+      {
+        "startTime": 122510.29999999981,
+        "duration": 81
+      },
+      {
+        "startTime": 122690.69999999972,
+        "duration": 51
+      },
+      {
+        "startTime": 122798,
+        "duration": 71
+      },
+      {
+        "startTime": 123008.5,
+        "duration": 91
+      },
+      {
+        "startTime": 123151,
+        "duration": 62
+      },
+      {
+        "startTime": 123265.29999999981,
+        "duration": 89
+      },
+      {
+        "startTime": 123392,
+        "duration": 64
+      },
+      {
+        "startTime": 123482.8999999999,
+        "duration": 93
+      },
+      {
+        "startTime": 123594.8999999999,
+        "duration": 62
+      },
+      {
+        "startTime": 123704.79999999981,
+        "duration": 53
+      },
+      {
+        "startTime": 123886.79999999981,
+        "duration": 114
+      },
+      {
+        "startTime": 124048.5,
+        "duration": 102
+      },
+      {
+        "startTime": 124179.6000000001,
+        "duration": 95
+      },
+      {
+        "startTime": 124303.69999999972,
+        "duration": 94
+      },
+      {
+        "startTime": 124444.5,
+        "duration": 58
+      },
+      {
+        "startTime": 124556.3999999999,
+        "duration": 84
+      },
+      {
+        "startTime": 124659.1000000001,
+        "duration": 90
+      },
+      {
+        "startTime": 124795.19999999972,
+        "duration": 104
+      },
+      {
+        "startTime": 124948,
+        "duration": 116
+      },
+      {
+        "startTime": 125095.5,
+        "duration": 99
+      },
+      {
+        "startTime": 125244.79999999981,
+        "duration": 53
+      },
+      {
+        "startTime": 125467.29999999981,
+        "duration": 92
+      },
+      {
+        "startTime": 125590.3999999999,
+        "duration": 91
+      },
+      {
+        "startTime": 125713,
+        "duration": 95
+      },
+      {
+        "startTime": 125921.5,
+        "duration": 78
+      },
+      {
+        "startTime": 126052.8999999999,
+        "duration": 101
+      },
+      {
+        "startTime": 126181.1000000001,
+        "duration": 93
+      },
+      {
+        "startTime": 126304.29999999981,
+        "duration": 78
+      },
+      {
+        "startTime": 126402,
+        "duration": 74
+      },
+      {
+        "startTime": 126505.3999999999,
+        "duration": 86
+      },
+      {
+        "startTime": 126642.8999999999,
+        "duration": 71
+      },
+      {
+        "startTime": 126866.6000000001,
+        "duration": 99
+      },
+      {
+        "startTime": 127003.29999999981,
+        "duration": 98
+      },
+      {
+        "startTime": 127265.5,
+        "duration": 91
+      },
+      {
+        "startTime": 127386.29999999981,
+        "duration": 80
+      },
+      {
+        "startTime": 127500,
+        "duration": 95
+      },
+      {
+        "startTime": 127652.1000000001,
+        "duration": 58
+      },
+      {
+        "startTime": 127775.1000000001,
+        "duration": 89
+      },
+      {
+        "startTime": 127887.6000000001,
+        "duration": 178
+      },
+      {
+        "startTime": 128147.8999999999,
+        "duration": 91
+      },
+      {
+        "startTime": 128261.1000000001,
+        "duration": 58
+      },
+      {
+        "startTime": 128363.79999999981,
+        "duration": 77
+      },
+      {
+        "startTime": 128463,
+        "duration": 101
+      },
+      {
+        "startTime": 128585.6000000001,
+        "duration": 58
+      },
+      {
+        "startTime": 128678.6000000001,
+        "duration": 64
+      },
+      {
+        "startTime": 128776.1000000001,
+        "duration": 113
+      },
+      {
+        "startTime": 128951.3999999999,
+        "duration": 89
+      },
+      {
+        "startTime": 129059.69999999972,
+        "duration": 89
+      },
+      {
+        "startTime": 129178.8999999999,
+        "duration": 62
+      },
+      {
+        "startTime": 129466.69999999972,
+        "duration": 82
+      },
+      {
+        "startTime": 129693.5,
+        "duration": 72
+      },
+      {
+        "startTime": 129787.8999999999,
+        "duration": 54
+      },
+      {
+        "startTime": 129886.5,
+        "duration": 66
+      },
+      {
+        "startTime": 130001.69999999972,
+        "duration": 76
+      },
+      {
+        "startTime": 130159.79999999981,
+        "duration": 117
+      },
+      {
+        "startTime": 130307.79999999981,
+        "duration": 107
+      }
+    ],
+    "frameGaps": [
+      216.6999999999971,
+      116.60000000000582,
+      150,
+      350,
+      166.60000000000582,
+      150,
+      166.59999999999127,
+      183.39999999999418
+    ],
+    "heapUsedBytes": 70552556,
+    "domOfferCards": 3
+  },
+  "longTaskMaxMs": 351,
+  "frameGapMaxMs": 350,
+  "externalRequests": [],
+  "pageErrors": [],
+  "physicalAndroidAvailable": false
+}

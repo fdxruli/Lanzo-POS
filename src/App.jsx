@@ -53,7 +53,8 @@ import {
 import { createRecoveryContextGuard } from './services/diagnostics/recoveryContext';
 
 const APP_BOOT_TIMEOUT_MS = 15_000;
-const loadSupplierCatalogPage = () => import('./pages/SupplierCatalogPage.jsx');
+const loadSupplierCatalogModule = () => import('./pages/SupplierCatalogPage.jsx');
+const SupplierCatalogPageLazy = lazy(loadSupplierCatalogModule);
 
 const lazyRetry = (importFn, componentName = 'Component') => (
   lazy(async () => {
@@ -110,7 +111,9 @@ function SupplierCatalogRouteGate() {
       .map((link) => link.href));
     setRoute({ status: 'loading', Component: null, moduleLoadStartedAt, moduleAssetUrls: [] });
     try {
-      const module = await loadSupplierCatalogPage();
+      // Keep this literal dynamic import at the guarded route boundary. Vite
+      // must emit the module as an optional chunk, never into the POS shell.
+      const module = await loadSupplierCatalogModule();
       if (token !== loadToken.current) return;
       const moduleAssetUrls = Array.from(document.querySelectorAll('link[rel="modulepreload"], link[rel="stylesheet"]'))
         .map((link) => link.href).filter((href) => !existingPreloads.has(href));
@@ -135,8 +138,7 @@ function SupplierCatalogRouteGate() {
   }, [loadModule]);
 
   if (route.status === 'ready' && route.Component) {
-    const SupplierCatalogPage = route.Component;
-    return <SupplierCatalogPage moduleLoadStartedAt={route.moduleLoadStartedAt} moduleAssetUrls={route.moduleAssetUrls} />;
+    return <SupplierCatalogPageLazy moduleLoadStartedAt={route.moduleLoadStartedAt} moduleAssetUrls={route.moduleAssetUrls} />;
   }
   if (route.status === 'loading') return <PageLoader />;
   return (

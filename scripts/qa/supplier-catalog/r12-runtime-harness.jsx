@@ -18,6 +18,8 @@ import {
   readSupplierCatalogAccess
 } from '../../../src/services/suppliers/supplierCatalogPolicy.js';
 import { useAppStore } from '../../../src/store/useAppStore.js';
+import { addBusinessCalendarDays, getBusinessDateKey } from '../../../src/utils/businessTime.js';
+import { compareSupplierBarcodeOffers } from '../../../src/services/suppliers/supplierOfferComparison.js';
 
 // The read-only experiment is restricted to the QA entry and synthetic fixtures.
 const readPilot = import.meta.env.VITE_QA_SUPPLIER_READER === '1' && location.pathname.endsWith('r12-runtime-harness.html')
@@ -174,6 +176,139 @@ window.__supplierR12QA = Object.freeze({
       }
       handle.assertCurrent();
     });
+  },
+  seedPr2ComparisonFixture: async () => {
+    if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');
+    const handle = captureSupplierCatalogHandle();
+    const suppliers = db.table('suppliers');
+    const lists = db.table('supplier_price_lists');
+    const offers = db.table('supplier_price_offers');
+    const fixtures = [
+      { id: 'pr2-supplier-farmalive', name: 'Farmalive', listId: 'pr2-list-farmalive', amount: '17.84', days: -1 },
+      { id: 'pr2-supplier-centro', name: 'Distribuidor Centro', listId: 'pr2-list-centro', amount: '19.00', days: 5 },
+      { id: 'pr2-supplier-norte', name: 'Mayoreo Norte', listId: 'pr2-list-norte', amount: '20.00', days: 14 }
+    ];
+    const today = getBusinessDateKey(new Date(), timeZone);
+    const dayKey = (offset) => getBusinessDateKey(addBusinessCalendarDays(today, offset, timeZone), timeZone);
+    const validFrom = dayKey(-30);
+    await db.transaction('rw', suppliers, lists, offers, async () => {
+      handle.assertCurrent();
+      for (const fixture of fixtures) {
+        await offers.where('listId').equals(fixture.listId).delete();
+        await lists.delete(fixture.listId);
+        await suppliers.put({ id: fixture.id, name: fixture.name, nameKey: fixture.name.toLowerCase(), status: 'active',
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+        await lists.put({ id: fixture.listId, supplierId: fixture.id, version: 1, filename: `${fixture.name}.xlsx`,
+          format: 'xlsx', status: 'published', importedAt: new Date().toISOString(), publishedAt: new Date().toISOString(),
+          validFrom, validTo: dayKey(fixture.days), validityConfirmed: true,
+          businessTimeZone: timeZone, currency: 'MXN', availabilityBasis: 'structural', offerCount: 1,
+          counts: { total: 1, valid: 1, incomplete: 0, invalid: 0, duplicates: 0, conflicts: 0 } });
+        await offers.put({ id: `${fixture.listId}:2`, listId: fixture.listId, importJobId: 'pr2-visual-fixture',
+          rowNumber: 2, sourceRow: 2, barcode: '0001234567890', barcodeState: 'valid',
+          description: 'Paracetamol 500 mg', normalizedName: 'paracetamol 500 mg',
+          presentation: 'Caja con 20 tabletas', listPrice: { state: 'valid', amount: fixture.amount },
+          finalPrice: { state: 'valid', amount: fixture.amount }, currency: 'MXN', promotion: '',
+          promotionPeriod: '', promotionValidityState: 'not_applicable', quality: 'valid', conflictState: 'none',
+          issues: [], usable: true });
+      }
+      handle.assertCurrent();
+    });
+    return { barcode: '0001234567890', today, offers: fixtures.map(({ name, amount, days }) => ({ name, amount, validTo: dayKey(days) })) };
+  },
+  seedPr2PerformanceFixture: async (rowCount) => {
+    if (!location.pathname.endsWith('r12-runtime-harness.html')) throw Error('QA_ROUTE_REQUIRED');
+    if (!Number.isInteger(rowCount) || rowCount < 1 || rowCount > 20_000) throw Error('PR2_FIXTURE_SIZE_INVALID');
+    const handle = captureSupplierCatalogHandle();
+    const suppliers = db.table('suppliers');
+    const lists = db.table('supplier_price_lists');
+    const offers = db.table('supplier_price_offers');
+    const fixtureSuppliers = [
+      { id: 'pr2-perf-farmalive', name: 'Farmalive', listId: 'pr2-perf-list-farmalive', amount: '17.84', days: -1 },
+      { id: 'pr2-perf-centro', name: 'Distribuidor Centro', listId: 'pr2-perf-list-centro', amount: '19.00', days: 20 },
+      { id: 'pr2-perf-norte', name: 'Mayoreo Norte', listId: 'pr2-perf-list-norte', amount: '20.00', days: 30 }
+    ];
+    const today = getBusinessDateKey(new Date(), timeZone);
+    const dayKey = (offset) => getBusinessDateKey(addBusinessCalendarDays(today, offset, timeZone), timeZone);
+    const validFrom = dayKey(-30);
+    await db.transaction('rw', suppliers, lists, offers, async () => {
+      handle.assertCurrent();
+      for (const fixture of fixtureSuppliers) {
+        await offers.where('listId').equals(fixture.listId).delete();
+        await lists.delete(fixture.listId);
+        await suppliers.put({ id: fixture.id, name: fixture.name, nameKey: fixture.name.toLowerCase(), status: 'active',
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+        await lists.put({ id: fixture.listId, supplierId: fixture.id, version: 1, filename: `${fixture.name}.csv`,
+          format: 'csv', status: 'published', importedAt: new Date().toISOString(), publishedAt: new Date().toISOString(),
+          validFrom, validTo: dayKey(fixture.days), validityConfirmed: true,
+          businessTimeZone: timeZone, currency: 'MXN', availabilityBasis: 'structural', offerCount: rowCount,
+          counts: { total: rowCount, valid: rowCount, incomplete: 0, invalid: 0, duplicates: 0, conflicts: 0 } });
+        for (let offset = 0; offset < rowCount; offset += 500) {
+          const batch = Array.from({ length: Math.min(500, rowCount - offset) }, (_, batchIndex) => {
+            const index = offset + batchIndex;
+            const barcode = index === 0 ? '0000000000001' : String(index + 1).padStart(13, '0');
+            const description = index === 0 ? 'Paracetamol 500 mg' : `Producto semanal ${String(index + 1).padStart(5, '0')}`;
+            const amount = index === 0 ? fixture.amount : String(35 + fixtureSuppliers.indexOf(fixture)) + '.00';
+            return { id: `${fixture.listId}:${index + 2}`, listId: fixture.listId, importJobId: 'pr2-performance-fixture',
+              rowNumber: index + 2, sourceRow: index + 2, barcode, barcodeState: 'valid', description,
+              normalizedName: description.toLowerCase(), presentation: 'Caja con 20 tabletas',
+              listPrice: { state: 'valid', amount }, finalPrice: { state: 'valid', amount }, currency: 'MXN',
+              promotion: '', promotionPeriod: '', promotionValidityState: 'not_applicable', quality: 'valid',
+              conflictState: 'none', issues: [], usable: true };
+          });
+          await offers.bulkPut(batch);
+        }
+      }
+      handle.assertCurrent();
+    });
+    return { rowCount, totalOffers: rowCount * fixtureSuppliers.length, barcode: '0000000000001', today,
+      timeZone, suppliers: fixtureSuppliers.map(({ id, name, listId, amount }) => ({ id, name, listId, amount })) };
+  },
+  benchmarkPr2Queries: async () => {
+    const handle = captureSupplierCatalogHandle();
+    const barcode = '0000000000001';
+    const exactStart = performance.now();
+    const exact = await querySupplierOffersByBarcode(handle, barcode, { pageSize: 100 });
+    const exactMs = performance.now() - exactStart;
+    const compareStart = performance.now();
+    const comparison = compareSupplierBarcodeOffers({ rows: exact.rows, barcode, today: getBusinessDateKey(new Date(), timeZone),
+      timeZone, complete: !exact.hasNextPage });
+    const comparisonMs = performance.now() - compareStart;
+    const nameStart = performance.now();
+    const namePage = await searchSupplierOffersByName(handle, 'producto semanal', { pageSize: 30 });
+    const nameFirstMs = performance.now() - nameStart;
+    const nextStart = performance.now();
+    const nameNext = namePage.hasNextPage ? await searchSupplierOffersByName(handle, 'producto semanal',
+      { pageSize: 30, page: 1, after: namePage.nextCursor }) : null;
+    const nameNextMs = performance.now() - nextStart;
+    handle.assertCurrent();
+    return { exactMs, comparisonMs, nameFirstMs, nameNextMs, exactCount: exact.rows.length,
+      currentCount: comparison.groups[0]?.currentCount || 0, bestSupplier: comparison.groups[0]?.bestOffers[0]?.supplier?.name || null,
+      nameFirstCount: namePage.rows.length, nameHasNextPage: namePage.hasNextPage,
+      nameNextCount: nameNext?.rows.length || 0 };
+  },
+  writePr2StagingRows: async (rowCount) => {
+    if (!Number.isInteger(rowCount) || rowCount < 1 || rowCount > 20_000) throw Error('PR2_UPDATE_SIZE_INVALID');
+    const handle = captureSupplierCatalogHandle();
+    const offers = db.table('supplier_price_offers');
+    const listId = 'pr2-update-staging';
+    await db.table('supplier_price_lists').put({ id: listId, supplierId: 'pr2-perf-centro', status: 'staging' });
+    await offers.where('listId').equals(listId).delete();
+    const startedAt = performance.now();
+    for (let offset = 0; offset < rowCount; offset += 200) {
+      handle.assertCurrent();
+      const batch = Array.from({ length: Math.min(200, rowCount - offset) }, (_, batchIndex) => {
+        const index = offset + batchIndex;
+        const amount = String(40 + index % 20) + '.00';
+        return { id: `${listId}:${index + 2}`, listId, rowNumber: index + 2,
+          barcode: String(100_000 + index).padStart(13, '0'), normalizedName: `actualizacion staging ${index}`,
+          description: `Actualización staging ${index}`, presentation: 'Unidad', currency: 'MXN',
+          finalPrice: { state: 'valid', amount }, listPrice: { state: 'valid', amount }, quality: 'valid' };
+      });
+      await offers.bulkPut(batch);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    handle.assertCurrent();
+    return { rowCount, durationMs: performance.now() - startedAt };
   },
   cancellationState: async () => {
     const handle = captureSupplierCatalogHandle();

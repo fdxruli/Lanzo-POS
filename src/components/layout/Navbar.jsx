@@ -13,6 +13,9 @@ import { ROUTE_PERMISSIONS } from '../../services/auth/routePermissions';
 import { evaluatePharmacyLoyaltyAccess } from '../../services/auth/pharmacyLoyaltyAccess';
 import { hasKitchenContext } from '../../services/restaurant/kitchenAccess';
 import { getCommercialAIAgentAccessState } from '../../services/auth/aiAgentAuthorization';
+import { assertLocalTransactionAllowed } from '../../store/slices/license/licenseGuards';
+import { resolveCommercialTier } from '../../services/license/commercialTier';
+import { resolveEffectiveLicenseLifecycle } from '../../utils/licenseStatusPresentation';
 import usePostDowngradeCashPending from '../../hooks/usePostDowngradeCashPending';
 import Logo from '../common/Logo';
 import NotificationBell from '../notifications/NotificationBell';
@@ -34,6 +37,7 @@ import {
   ShieldAlert,
   AlertCircle,
   ShoppingBag,
+  Truck,
   Globe2,
   Sparkles,
   Activity
@@ -106,6 +110,21 @@ function Navbar({ isSuppressed = false, isMobileNavCollapsed = false, onExpandMo
     licenseDetails,
     actorSnapshot: actorRuntime
   });
+  const supplierCatalogLifecycle = resolveEffectiveLicenseLifecycle(licenseDetails, { licenseStatus });
+  const supplierCatalogAccess = {
+    allowed: actorAccess.isAdmin
+      && appStatus === 'ready'
+      && licenseDetails?.valid === true
+      && Boolean(licenseDetails?.license_key)
+      && resolveCommercialTier(licenseDetails) === 'pro'
+      && ['active', 'grace_period'].includes(supplierCatalogLifecycle)
+      && assertLocalTransactionAllowed(licenseDetails, {
+        appStatus,
+        licenseStatus,
+        gracePeriodEnds,
+        currentDeviceRole: actorAccess.isAdmin ? 'admin' : null
+      }).ok
+  };
   const pharmacyLoyaltyAccess = evaluatePharmacyLoyaltyAccess({
     licenseDetails,
     companyProfile,
@@ -307,6 +326,12 @@ function Navbar({ isSuppressed = false, isMobileNavCollapsed = false, onExpandMo
       icon: <Users size={21} />
     },
     {
+      to: '/proveedores',
+      label: 'Proveedores',
+      description: 'Consulta y compara listas de compra locales',
+      icon: <Truck size={21} />
+    },
+    {
       to: '/fidelizacion',
       label: 'Fidelización',
       description: 'Monedero de farmacia',
@@ -347,6 +372,7 @@ function Navbar({ isSuppressed = false, isMobileNavCollapsed = false, onExpandMo
     if (path === '/ventas') return canReadReports;
     if (path === '/agentes-ia') return commercialAIAgentAccess.canSeeEntry;
     if (path === '/fidelizacion') return pharmacyLoyaltyAccess.canEnter;
+    if (path === '/proveedores') return supplierCatalogAccess.allowed;
     const requiredPermissions = ROUTE_PERMISSIONS[path];
     return !requiredPermissions || (Array.isArray(requiredPermissions)
       ? requiredPermissions.some((permission) => canAccess(permission))
@@ -864,6 +890,17 @@ function Navbar({ isSuppressed = false, isMobileNavCollapsed = false, onExpandMo
             tabIndex={isBackupLoading ? -1 : 0}
           >
             <Package size={20} /> Productos
+          </NavLink>
+
+          <NavLink
+            to="/proveedores"
+            className={getDesktopClass}
+            onClick={handleProtectedNavClick}
+            hidden={!isRouteAllowed('/proveedores')}
+            aria-disabled={isBackupLoading}
+            tabIndex={isBackupLoading ? -1 : 0}
+          >
+            <Truck size={20} /> Proveedores
           </NavLink>
 
           <NavLink

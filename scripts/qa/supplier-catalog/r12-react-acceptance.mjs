@@ -76,6 +76,8 @@ try {
   const restored = await page.evaluate(() => ({ access: window.__supplierR12QA.access(), authority: window.__supplierR12QA.authority(), state: window.__supplierR12QA.storeState() }));
   if (!restored.access?.allowed) throw new Error(`R12_ADMIN_RESTORE_DENIED:${JSON.stringify(restored)}`);
   await page.getByRole('heading', { name: 'Proveedores', exact: true }).waitFor();
+  const management = page.locator('#supplier-management');
+  if (!await management.evaluate((element) => element.open)) await management.locator('summary').click();
 
   const viewportChecks = [];
   for (const width of [320, 360, 390, 1024, 1280]) {
@@ -257,7 +259,7 @@ try {
           return { duration: performance.now() - start, tasks: window.__r12LongTasks.splice(0),
             gaps: window.__r12FrameGaps.splice(0), frames: window.supplierFrames.splice(0) };
         });
-        const supplierSelect = page.locator('select').first();
+        const supplierSelect = page.locator('#supplier-management select').first();
         await supplierSelect.selectOption('');
         await page.getByLabel('Nombre del proveedor').fill(`Proveedor ${scenarioName}`);
         await page.evaluate((phase) => { window.__r12Phase = phase; window.__r12PhaseMarkers.push({ phase, at: performance.now() }); }, 'analysis');
@@ -384,7 +386,7 @@ try {
     if (scenarioIndex >= scenarioLimit) break;
   }
 
-  await page.locator('select').first().selectOption('');
+  await page.locator('#supplier-management select').first().selectOption('');
   await page.getByLabel('Nombre del proveedor').fill('Cancelar');
   const cancelFile = path.join(profileDirectory, 'cancel.csv');
   await writeFile(cancelFile, makeCsv(1967, 'cancel'));
