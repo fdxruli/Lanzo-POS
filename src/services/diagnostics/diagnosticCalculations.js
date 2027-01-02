@@ -341,7 +341,8 @@ const buildInventoryDiagnostic = ({ period, menu = [], wasteLogs = [], batches =
       noMovementProducts.push({ id: productId, name: productName, stock });
     }
 
-    if (product.batchManagement?.enabled === true || product.batch_management?.enabled === true) {
+    if (product.batchManagement?.enabled === true
+      || product.batch_management?.enabled === true || product.hasBatches === true) {
       const valuation = resolveAvailableBatchValuation({ product, batches: normalizedBatches });
       if (valuation.status === 'complete') {
         capitalDetained += valuation.value;

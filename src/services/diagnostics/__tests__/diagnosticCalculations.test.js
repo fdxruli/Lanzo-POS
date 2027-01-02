@@ -94,6 +94,13 @@ describe('diagnosticCalculations', () => {
       { ...batchA, id: 'variant-a', stock: 1, attributes: { color: 'rojo' } },
       { ...batchB, id: 'variant-b', stock: 1, attributes: { color: 'azul' } }
     ]).metrics.capitalDetained).toBe(50);
+    const legacyProjection = buildDiagnosticResult({
+      diagnosticType: DIAGNOSTIC_TYPES.INVENTORY,
+      period,
+      menu: [{ ...product, batchManagement: undefined, hasBatches: true, stock: 5 }],
+      batches: [batchA, { ...batchB, stock: 0 }]
+    });
+    expect(legacyProjection.metrics.capitalDetained).toBe(100);
   });
 
   it('withholds lot valuation when batch quantities, cost evidence, or committed allocation contradict stock', () => {
