@@ -518,6 +518,28 @@ describe('historical receipt model', () => {
     expect(result.model.warnings.join(' ')).toContain('cancellation_identity_missing');
   });
 
+  it('respects an applied Cloud inventory reversal when detail is unavailable and rejects a contradictory no-return plan', () => {
+    const base = localSale({
+      status: 'cancelled', sourceMode: 'cloud_committed', sourceModeKnown: true,
+      cloudSaleId: 'cloud-cancelled-applied-1', cancellationId: 'cloud-cancel-1',
+      cancelledAt: '2026-06-13T10:00:00.000Z',
+      cancellationFinancials: { version: 1, cancellationId: 'cloud-cancel-1', cancelledAt: '2026-06-13T10:00:00.000Z',
+        refundTotal: '0', cashRefundTotal: '0', refunds: [] },
+      cashReversalStatus: 'not_required', inventoryReversalStatus: 'applied', creditReversalStatus: 'not_required'
+    });
+    const applied = buildHistoricalReceiptModel({ sale: base, sourceMode: 'cloud_final' });
+    expect(applied.model.canExportCancellation).toBe(true);
+    expect(applied.model.cancellation.inventory.inventoryText).not.toBe('Stock no devuelto');
+    expect(applied.model.cancellation.inventory.inventoryText).toMatch(/aplicada.*detalle/i);
+
+    const contradictory = buildHistoricalReceiptModel({ sale: { ...base,
+      cancellationDisposition: [{ lineId: 'line-no-return', itemIndex: 0, itemId: 'product-no-return',
+        productId: 'product-no-return', action: 'no_return', quantity: 1 }]
+    }, sourceMode: 'cloud_final' });
+    expect(contradictory.model).toMatchObject({ canConsult: true, canExportCancellation: false });
+    expect(contradictory.reason || contradictory.model.warnings.join(' ')).toMatch(/contradict|inventario/i);
+  });
+
   it('keeps a confirmed split child independent from its parent amount', () => {
     const child = buildHistoricalReceiptModel({
       sale: localSale({

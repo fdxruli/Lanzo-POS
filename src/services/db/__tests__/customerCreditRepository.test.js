@@ -56,9 +56,9 @@ describe('customerCreditRepository.processPayment', () => {
   it('reconciles cancellation refunds through Dexie writers for cash and card', async () => {
     const cancelledAt = '2027-01-01T12:00:00.000Z';
     const cashSale = {
-      id: 'dexie-cash-sale', status: 'closed', timestamp: '2027-01-01T10:00:00.000Z', total: '10',
-      paymentMethod: 'cash', amountPaid: '10', items: [],
-      payments: [{ id: 'cash-tender-1', method: 'cash', amount: '10' }]
+      id: 'dexie-cash-sale', status: 'closed', timestamp: '2027-01-01T10:00:00.000Z', total: '40',
+      paymentMethod: 'cash', amountPaid: '40', items: [],
+      payments: [{ id: 'cash-tender-1', method: 'cash', amount: '40' }]
     };
     const cardSale = {
       id: 'dexie-card-sale', status: 'closed', timestamp: '2027-01-01T10:00:00.000Z', total: '20',
@@ -86,10 +86,28 @@ describe('customerCreditRepository.processPayment', () => {
       cash_session_id: session.id, saleId: cashSale.id, cancellationId: cancelledCash.cancellationId,
       referenceType: 'sale', referenceId: cashSale.id
     });
+    expect(cashResult).toMatchObject({ success: true, refunds: [{ method: 'cash', amount: '10' }] });
     expect(readCancellationFinancialEvidence(cancelledCash).complete).toBe(true);
     expect(reconcileCancellationCashRefundEvidence(cancelledCash, movements)).toMatchObject({ complete: true });
     expect(readCancellationFinancialEvidence(cancelledCard).complete).toBe(true);
     expect(reconcileCancellationCashRefundEvidence(cancelledCard, movements)).toMatchObject({ complete: true, movementIds: [] });
+
+    const report = await reportingService.getDashboardReport({ incluirCanceladas: true, incluirProductos: false });
+    expect(report.cashReversalMovements.map((movement) => movement.id)).toContain(movements[0].id);
+    expect(summarizeLocalDashboardFinance({ ...report, currentDebt: 0 }).collected)
+      .toMatchObject({ value: 30, status: 'complete' });
+  });
+
+  it('does not drop an undated payment from a bounded report without warning', async () => {
+    const payment = { id: 'payment-without-date', type: 'PAYMENT', amount: '-10.00', paymentMethod: 'card' };
+    await db.table(STORES.CUSTOMER_LEDGER).put(payment);
+    const report = await reportingService.getDashboardReport({
+      rangoFechas: { start: '2027-01-01T00:00:00.000Z', end: '2027-01-01T23:59:59.999Z' },
+      incluirCanceladas: true, incluirProductos: false
+    });
+    expect(report.customerLedger.map((row) => row.id)).toContain(payment.id);
+    expect(summarizeLocalDashboardFinance({ ...report, currentDebt: 0, range: report.meta.rangoFechas }).collected)
+      .toMatchObject({ value: null, status: 'incomplete' });
   });
 
   it('keeps a real later credit payment and its cancellation refund in their respective periods', async () => {

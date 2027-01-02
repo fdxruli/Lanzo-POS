@@ -439,6 +439,44 @@ describe('summarizeLocalDashboardFinance', () => {
       cancellationId: 'cancel-card-no-cash' }])).toMatchObject({ complete: false, reason: 'unexpected_cash_refund_movement' });
   });
 
+  it('accepts a credit cancellation refund funded by the initial and a later assigned payment', () => {
+    const saleId = 'credit-refund-all-payments';
+    const cancelled = sale({ id: saleId, status: 'cancelled', cancellationId: 'cancel-credit-all',
+      timestamp: '2026-11-07T10:00:00.000Z', cancelledAt: range.start,
+      total: '40', amountPaid: '10', abono: '10', initialCreditAmount: '30', paymentMethod: 'credit',
+      payments: [{ id: 'initial-transfer', method: 'transfer', amount: '10' }],
+      paymentCollections: [{ id: 'collection-later-card', paymentId: 'ledger-later-card', method: 'card', amount: '30',
+        timestamp: '2026-11-08T12:00:00.000Z', cashSessionId: null, cashMovementId: null }],
+      cancellationFinancials: { version: 1, cancellationId: 'cancel-credit-all', cancelledAt: range.start,
+        refundTotal: '40', cashRefundTotal: '0', refunds: [
+          { refundId: 'refund-initial-transfer', method: 'transfer', amount: '10', returnedAt: range.start,
+            sourcePayments: [{ paymentId: 'initial-transfer', amount: '10' }] },
+          { refundId: 'refund-later-card', method: 'card', amount: '30', returnedAt: range.start,
+            sourcePayments: [{ paymentId: 'collection-later-card', amount: '30' }] }
+        ] }
+    });
+    const ledger = [
+      { id: 'credit-charge', type: 'CHARGE', amount: '30', reference: saleId, timestamp: cancelled.timestamp },
+      { id: 'ledger-later-card', type: 'PAYMENT', amount: '-30', paymentMethod: 'card',
+        timestamp: '2026-11-08T12:00:00.000Z', allocations: [{ saleId, amountApplied: '30' }] }
+    ];
+    const result = summarizeLocalDashboardFinance({ cancelledSales: [cancelled], customerLedger: ledger,
+      currentDebt: 0, range });
+    expect(result.collected).toMatchObject({ value: 0, status: 'complete' });
+  });
+
+  it('keeps repeated records of the same partial cancellation incomplete instead of doubling the refund', () => {
+    const cancelled = sale({ id: 'duplicate-cancelled-sale', status: 'cancelled', cancellationId: 'duplicate-cancel',
+      total: '60', amountPaid: '60', paymentMethod: 'card', cancelledAt: range.start,
+      payments: [{ id: 'duplicate-cancel-card', method: 'card', amount: '60' }],
+      cancellationFinancials: { version: 1, cancellationId: 'duplicate-cancel', cancelledAt: range.start,
+        refundTotal: '30', cashRefundTotal: '0', refunds: [{ refundId: 'duplicate-cancel-refund', method: 'card',
+          amount: '30', returnedAt: range.start, sourcePayments: [{ paymentId: 'duplicate-cancel-card', amount: '30' }] }] }
+    });
+    const result = summarizeLocalDashboardFinance({ cancelledSales: [cancelled, { ...cancelled }], currentDebt: 0, range });
+    expect(result.collected).toMatchObject({ value: null, status: 'incomplete' });
+  });
+
   it('attributes later payments by their event timestamp and flags unlocated rows in bounded periods', () => {
     const outsideRange = summarizeLocalDashboardFinance({
       sales: [],

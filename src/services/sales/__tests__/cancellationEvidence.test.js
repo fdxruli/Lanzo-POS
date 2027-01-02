@@ -137,6 +137,65 @@ describe('cancellation evidence', () => {
     });
   });
 
+  it('reads the pre-R1 cancellation v1 writer shape without requiring fields that writer never stored', () => {
+    const sale = {
+      id: 'nexo-legacy-sale-fixture', status: 'cancelled', timestamp: '2027-01-01T10:00:00.000Z',
+      total: '40', amountPaid: '40', paymentMethod: 'card',
+      payments: [{ id: 'nexo-legacy-tender', method: 'card', amount: '40' }],
+      cancellationId: 'cancel:nexo-legacy-sale-fixture', cancelledAt: '2027-01-01T11:00:00.000Z',
+      cancellationFinancials: {
+        version: 1, cancellationId: 'cancel:nexo-legacy-sale-fixture', cancelledAt: '2027-01-01T11:00:00.000Z',
+        refundTotal: '40', cashRefundTotal: '0', cashRefundSessionId: null, cashRefundMovementId: null,
+        refunds: [{ method: 'card', amount: '40', returnedAt: '2027-01-01T11:00:00.000Z',
+          cashSessionId: null, cashMovementId: null,
+          sourcePayments: [{ paymentId: 'nexo-legacy-tender', amount: '40' }] }]
+      }
+    };
+    const evidence = readCancellationFinancialEvidence(sale);
+    expect(evidence).toMatchObject({ complete: true, refundTotal: expect.anything(),
+      refunds: [{ method: 'card', amount: expect.anything(), identitySource: 'legacy_source_signature' }] });
+  });
+
+  it('reconstructs legacy restitution only from matching durable reversal events, never event ids alone', () => {
+    const sale = { id: 'legacy-restock-sale', status: 'cancelled', cancellationId: 'legacy-restock-cancel',
+      items: [{ id: 'product-legacy', lineId: 'line-legacy', quantity: 2, stockDeducted: 2 }],
+      cancellationDisposition: [{ lineId: 'line-legacy', itemIndex: 0, itemId: 'product-legacy',
+        productId: 'product-legacy', quantity: 2, action: 'restock' }],
+      inventoryRestored: true, inventoryReversalEventIds: ['legacy-event-1'] };
+    const event = { id: 'legacy-event-1', type: 'INVENTORY_REVERSAL', productId: 'product-legacy',
+      saleId: sale.id, operationId: sale.cancellationId, delta: 2,
+      restoredTargets: [{ type: 'product', id: 'product-legacy', productId: 'product-legacy', restoredQuantity: 2 }] };
+    expect(summarizeCancellationDisposition(sale, [event]))
+      .toMatchObject({ restorationEvidence: true, executionState: 'complete', allReturned: true });
+    expect(summarizeCancellationDisposition(sale, [{ ...event, saleId: 'another-sale' }]))
+      .toMatchObject({ restorationEvidence: false, executionState: 'unknown', allReturned: false });
+    expect(summarizeCancellationDisposition(sale, [])).toMatchObject({ restorationEvidence: false, allReturned: false });
+  });
+
+  it('turns malformed money and quantities into incomplete evidence without throwing', () => {
+    const malformed = {
+      id: 'malformed-cancel', status: 'cancelled', cancellationId: 'malformed-cancel-id',
+      cancelledAt: '2027-01-01T11:00:00.000Z', total: 40, paymentMethod: 'card',
+      payments: [{ id: 'malformed-tender', method: 'card', amount: 40 }],
+      cancellationFinancials: { version: 1, cancellationId: 'malformed-cancel-id',
+        cancelledAt: '2027-01-01T11:00:00.000Z', refundTotal: Symbol('bad-money'), cashRefundTotal: 0,
+        refunds: [{ method: 'card', amount: 1, returnedAt: '2027-01-01T11:00:00.000Z',
+          sourcePayments: [{ paymentId: 'malformed-tender', amount: 1 }] }] }
+    };
+    expect(() => readCancellationFinancialEvidence(malformed)).not.toThrow();
+    expect(readCancellationFinancialEvidence(malformed)).toMatchObject({ complete: false, reason: 'refund_total_invalid_or_ambiguous' });
+    expect(() => summarizeCancellationDisposition({
+      id: 'bad-quantity-sale', items: [{ id: 'bad-quantity-product', quantity: Symbol('bad-quantity') }],
+      cancellationDisposition: [{ lineId: 'line-bad', itemIndex: 0, itemId: 'bad-quantity-product',
+        productId: 'bad-quantity-product', action: 'restock', quantity: Symbol('bad-quantity') }]
+    })).not.toThrow();
+    expect(summarizeCancellationDisposition({
+      id: 'bad-quantity-sale', items: [{ id: 'bad-quantity-product', quantity: Symbol('bad-quantity') }],
+      cancellationDisposition: [{ lineId: 'line-bad', itemIndex: 0, itemId: 'bad-quantity-product',
+        productId: 'bad-quantity-product', action: 'restock', quantity: Symbol('bad-quantity') }]
+    })).toMatchObject({ executionState: 'plan_incomplete', restorationEvidence: false });
+  });
+
   it('does not select one of contradictory sale identities when a Cloud identity is also present', () => {
     const sale = { id: 'local-sale-1', localSaleId: 'another-local-sale', cloudSaleId: 'cloud-sale-1',
       cancellationId: 'cancel-1', cancelledAt: '2027-01-01T10:00:00.000Z', paymentMethod: 'card', total: 10,
