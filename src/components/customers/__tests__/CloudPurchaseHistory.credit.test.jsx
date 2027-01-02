@@ -195,19 +195,19 @@ describe('Cloud purchase credit balances', () => {
     });
     renderHistory();
     const saleButton = await screen.findByRole('button', { name: /FM-01-000076/ });
-    expect(saleButton).toHaveTextContent('Sin conciliar por nota');
+    expect(saleButton).toHaveTextContent('Conciliación histórica insuficiente');
     expect(saleButton).not.toHaveTextContent('Pago pendiente');
     expect(saleButton).not.toHaveTextContent('$12.00');
     fireEvent.click(saleButton);
     expect(await screen.findByText('Saldo vigente:')).toBeInTheDocument();
-    expect(screen.getAllByText('Sin conciliar por nota').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Conciliación histórica insuficiente').length).toBeGreaterThan(0);
   });
 
   it('leaves the balance unavailable when the credit summary query fails', async () => {
     mocks.summary = { success: false };
     renderHistory();
     const saleButton = await screen.findByRole('button', { name: /FM-01-000076/ });
-    expect(saleButton).toHaveTextContent('Sin conciliar por nota');
+    expect(saleButton).toHaveTextContent('Resumen no disponible');
     expect(saleButton).not.toHaveTextContent('$12.00');
   });
 
