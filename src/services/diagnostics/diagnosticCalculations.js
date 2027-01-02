@@ -4,6 +4,7 @@ import {
   normalizeFinancialNumber,
   summarizeFinancialSales
 } from '../sales/financialPolicy';
+import { resolveAvailableBatchValuation } from './inventoryBatchValuation';
 
 export const DIAGNOSTIC_TYPES = Object.freeze({
   INVENTORY: 'inventory',
@@ -308,6 +309,11 @@ const buildInventoryDiagnostic = ({ period, menu = [], wasteLogs = [], batches =
   const capitalByProduct = [];
   let capitalDetained = 0;
 
+  const normalizedBatches = [
+    ...(Array.isArray(batches) ? batches : []),
+    ...products.flatMap((product) => product.batches || product.lots || [])
+  ];
+
   products.forEach((product) => {
     if (product.trackStock === false) return;
     const rawStock = valueFrom(product, ['stock', 'currentStock']);
@@ -335,25 +341,31 @@ const buildInventoryDiagnostic = ({ period, menu = [], wasteLogs = [], batches =
       noMovementProducts.push({ id: productId, name: productName, stock });
     }
 
-    const rawCost = valueFrom(product, ['cost', 'unitCost', 'unit_cost']);
-    if (stock > 0 && !hasValue(rawCost)) {
-      missingFields.push(`cost:${productId || productName}`);
-    } else if (stock > 0) {
-      const cost = normalizeFinancialNumber(rawCost, Number.NaN);
-      if (Number.isFinite(cost)) {
-        const value = Math.max(availableStock, 0) * cost;
-        capitalDetained += value;
-        capitalByProduct.push({ id: productId, name: productName, value });
+    if (product.batchManagement?.enabled === true
+      || product.batch_management?.enabled === true || product.hasBatches === true) {
+      const valuation = resolveAvailableBatchValuation({ product, batches: normalizedBatches });
+      if (valuation.status === 'complete') {
+        capitalDetained += valuation.value;
+        if (valuation.value > 0) capitalByProduct.push({ id: productId, name: productName, value: valuation.value });
       } else {
+        missingFields.push(`batch_valuation:${productId || productName}:${valuation.reason}`);
+      }
+    } else {
+      const rawCost = valueFrom(product, ['cost', 'unitCost', 'unit_cost']);
+      if (stock > 0 && !hasValue(rawCost)) {
         missingFields.push(`cost:${productId || productName}`);
+      } else if (stock > 0) {
+        const cost = normalizeFinancialNumber(rawCost, Number.NaN);
+        if (Number.isFinite(cost)) {
+          const value = Math.max(availableStock, 0) * cost;
+          capitalDetained += value;
+          capitalByProduct.push({ id: productId, name: productName, value });
+        } else {
+          missingFields.push(`cost:${productId || productName}`);
+        }
       }
     }
   });
-
-  const normalizedBatches = [
-    ...(Array.isArray(batches) ? batches : []),
-    ...products.flatMap((product) => product.batches || product.lots || [])
-  ];
   const asOf = new Date(period.to);
   const expiringLots = normalizedBatches
     .filter((batch) => batch && batch.isActive !== false && Number(batch.stock || 0) > 0)
