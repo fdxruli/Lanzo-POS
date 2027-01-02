@@ -265,6 +265,51 @@ describe('summarizeLocalDashboardFinance', () => {
     expect(missing.creditGenerated).toMatchObject({ value: null, status: 'incomplete' });
   });
 
+  it('reconciles the Cloud gross charge, tagged initial payment, and assigned later payment', () => {
+    const cancelled = sale({ id: 'cloud-credit-note', cancellationId: 'cancel-cloud-credit', status: 'cancelled',
+      timestamp: '2026-11-08T10:00:00.000Z', cancelledAt: '2026-11-08T12:00:00.000Z',
+      total: '40', amountPaid: '10', abono: '10', paymentMethod: 'credit',
+      payments: [{ id: 'cloud-initial-tender', method: 'cash', amount: '10' }],
+      paymentCollections: [{ id: 'cloud-later-payment:cloud-credit-note', paymentId: 'cloud-later-payment',
+        method: 'cash', amount: '30', timestamp: '2026-11-08T11:00:00.000Z',
+        cashSessionId: 'cash-session', cashMovementId: 'later-payment-movement' }],
+      cancellationFinancials: { version: 1, cancellationId: 'cancel-cloud-credit',
+        cancelledAt: '2026-11-08T12:00:00.000Z', refundTotal: '0', cashRefundTotal: '0', refunds: [] } });
+    const ledger = [
+      { id: 'cloud-charge', type: 'CHARGE', amount: '40', referenceType: 'sale',
+        referenceId: cancelled.id, saleId: cancelled.id, timestamp: '2026-11-08T10:00:00.000Z' },
+      { id: 'cloud-initial-payment', type: 'PAYMENT', amount: '-10', paymentMethod: 'cash',
+        referenceType: 'sale', referenceId: cancelled.id, saleId: cancelled.id,
+        timestamp: '2026-11-08T10:00:00.000Z',
+        allocationPayload: [{ saleId: cancelled.id, chargeLedgerId: 'cloud-charge', amount: '10' }],
+        metadata: { source: 'pos_create_cloud_sale_credit', initial_payment_amount: '10' } },
+      { id: 'cloud-later-payment', type: 'PAYMENT', amount: '-30', paymentMethod: 'cash',
+        referenceType: 'customer', referenceId: 'customer-1', timestamp: '2026-11-08T11:00:00.000Z',
+        allocation_payload: [{ sale_id: cancelled.id, amount_applied: '30' }],
+        metadata: { source: 'pos_record_customer_payment', sale_allocation_version: 1,
+          sale_allocation_status: 'applied' } }
+    ];
+
+    expect(reconcileCancellationCreditLedgerEvidence(cancelled, ledger, { creditAmount: 30 })).toMatchObject({
+      complete: true, reason: null, outstanding: expect.anything()
+    });
+    expect(reconcileCancellationCreditLedgerEvidence(cancelled, ledger.filter((row) => row.id !== 'cloud-initial-payment'),
+      { creditAmount: 30 })).toMatchObject({ complete: false, reason: 'credit_initial_payment_missing_or_conflicting' });
+
+    const pending = { ...cancelled, paymentCollections: [] };
+    const pendingLedger = [ledger[0], ledger[1], { id: 'cloud-cancel-charge', type: 'CANCEL_CHARGE', amount: '-30',
+      referenceType: 'sale', referenceId: pending.id, saleId: pending.id, cancellationId: pending.cancellationId,
+      timestamp: pending.cancelledAt }];
+    expect(reconcileCancellationCreditLedgerEvidence(pending, pendingLedger, { creditAmount: 30 })).toMatchObject({
+      complete: true, reason: null, outstanding: expect.anything()
+    });
+
+    const contradictoryInitial = ledger.map((row) => row.id === 'cloud-initial-payment'
+      ? { ...row, amount: '-9', allocationPayload: [{ ...row.allocationPayload[0], amount: '9' }] } : row);
+    expect(reconcileCancellationCreditLedgerEvidence(cancelled, contradictoryInitial, { creditAmount: 30 }))
+      .toMatchObject({ complete: false, reason: 'credit_initial_payment_missing_or_conflicting' });
+  });
+
   it('keeps a later credit payment refund in its cancellation period when its source allocation and cash effect reconcile', () => {
     const refundAt = '2026-11-08T12:00:00.000Z';
     const cancelled = sale({ id: 'note-later-paid', cancellationId: 'cancel-later', status: 'cancelled',

@@ -356,7 +356,9 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
   let expectedCredit;
   try { expectedCredit = Money.init(creditAmount); } catch { return incomplete('credit_origin_missing'); }
   if (expectedCredit.lt(0)) return incomplete('credit_origin_invalid');
-  if (expectedCredit.eq(0)) return { complete: true, reason: null, outstanding: expectedCredit };
+  const saleTotalField = getConsistentMoney(sale, ['total', 'totalAmount', 'total_amount'], { required: true });
+  if (!saleTotalField.ok || saleTotalField.value.lt(expectedCredit)) return incomplete('credit_origin_invalid');
+  const initialPaid = Money.subtract(saleTotalField.value, expectedCredit);
 
   const rows = Array.isArray(ledgerRows) ? ledgerRows : [];
   const charges = rows.filter((row) => ledgerType(row) === 'CHARGE'
@@ -364,13 +366,22 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
   if (charges.length !== 1) return incomplete('credit_charge_missing_or_duplicate');
   const charge = ledgerAmount(charges[0]);
   const chargeAt = ledgerInstant(charges[0]);
-  if (!charge.ok || !charge.value.eq(expectedCredit) || !chargeAt || Date.parse(chargeAt) > Date.parse(financial.cancelledAt)) {
+  const chargeIsNet = charge.ok && charge.value.eq(expectedCredit);
+  const chargeIsGross = charge.ok && charge.value.eq(saleTotalField.value);
+  if (!charge.ok || (!chargeIsNet && !chargeIsGross) || !chargeAt
+      || Date.parse(chargeAt) > Date.parse(financial.cancelledAt)) {
     return incomplete('credit_charge_conflict');
   }
 
   let paidBeforeCancellation = Money.init(0);
+  let initialPaymentTotal = Money.init(0);
+  let initialPaymentCount = 0;
   const paymentRows = rows.filter((row) => ledgerType(row) === 'PAYMENT');
   for (const row of paymentRows) {
+    const metadata = row?.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+    const referenceType = String(row?.referenceType || row?.reference_type || '').trim().toLowerCase();
+    const initialPayment = metadata.source === 'pos_create_cloud_sale_credit'
+      || metadata.initial_payment_amount !== undefined || referenceType === 'sale';
     const allocationResult = ledgerAllocations(row);
     if (!allocationResult.ok) return incomplete('credit_payment_allocations_ambiguous');
     const allocations = allocationResult.value;
@@ -394,7 +405,22 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
       return incomplete('credit_payment_conflict');
     }
     const allocated = saleAllocations.reduce((sum, value) => Money.add(sum, value), Money.init(0));
-    paidBeforeCancellation = Money.add(paidBeforeCancellation, allocated);
+    if (initialPayment) {
+      const direct = ledgerSaleReference(row);
+      if (!direct.ok || !sameIdentity(direct.value, financial.saleId)
+          || !Money.multiply(paymentAmount.value, -1).eq(allocated)) {
+        return incomplete('credit_initial_payment_missing_or_conflicting');
+      }
+      initialPaymentCount += 1;
+      initialPaymentTotal = Money.add(initialPaymentTotal, allocated);
+    } else {
+      paidBeforeCancellation = Money.add(paidBeforeCancellation, allocated);
+    }
+  }
+  if ((chargeIsGross && !initialPaymentTotal.eq(initialPaid))
+      || (chargeIsNet && !initialPaymentTotal.eq(0))
+      || (initialPaid.gt(0) && initialPaymentCount > 1)) {
+    return incomplete('credit_initial_payment_missing_or_conflicting');
   }
   const outstanding = Money.subtract(expectedCredit, paidBeforeCancellation);
   if (outstanding.lt(0)) return incomplete('credit_payment_overallocated');
