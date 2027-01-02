@@ -488,7 +488,12 @@ describe('historical receipt model', () => {
       }
     });
     const localSales = { getSalesByIds: vi.fn(async () => [sale]) };
-    const service = createHistoricalReceiptService({ authority: authority(), getContext: () => authorizedContext, localSales });
+    const durableInventoryEvent = { ...sale.inventoryDispositionExecution.events[0],
+      reversesType: 'INVENTORY_DEDUCTION', timestamp: '2026-06-13T10:00:00.000Z' };
+    const getInventoryEventsByIds = vi.fn(async (ids) => ids.map((id) => id === durableInventoryEvent.id
+      ? durableInventoryEvent : undefined));
+    const service = createHistoricalReceiptService({ authority: authority(), getContext: () => authorizedContext,
+      localSales, getInventoryEventsByIds });
     const result = await service.resolve({ selectedSale: { id: sale.id }, source: { mode: 'local' }, contextKey: authorizedContext.contextKey });
     await expect(result.assertCurrent()).resolves.toBe(true);
     await expect(result.assertExportable()).resolves.toBe(true);
@@ -496,6 +501,7 @@ describe('historical receipt model', () => {
     expect(result.model.canExportCancellation).toBe(true);
     expect(result.model.statusLabel).toBe('Venta cancelada');
     expect(result.model.cancellation.inventory.inventoryText).toContain('completamente');
+    expect(getInventoryEventsByIds).toHaveBeenCalledWith(['inventory-reversal-1']);
   });
 
   it('does not let contradictory cancellation identity aliases use the Cloud cancellation exception', () => {
@@ -538,6 +544,23 @@ describe('historical receipt model', () => {
     }, sourceMode: 'cloud_final' });
     expect(contradictory.model).toMatchObject({ canConsult: true, canExportCancellation: false });
     expect(contradictory.reason || contradictory.model.warnings.join(' ')).toMatch(/contradict|inventario/i);
+  });
+
+  it('keeps conflicting authoritative Cloud inventory aliases blocked through reportsMapper and receipt export', () => {
+    const mapped = reportsMapper.normalizeSalesFinalHistoryPayload({ rows: [{
+      id: 'cloud-inventory-status-conflict', status: 'cancelled', source_mode: 'cloud_committed',
+      sourceMode: 'cloud_committed', timestamp: '2026-06-12T18:30:00.000Z', cancelled_at: '2026-06-13T10:00:00.000Z',
+      cancellation_id: 'cloud-status-conflict-cancel', inventory_reversal_status: 'applied',
+      inventoryReversalStatus: 'not_required', cash_reversal_status: 'not_required', credit_reversal_status: 'not_required',
+      total: '15.00', currency: 'MXN', business_name_snapshot: 'Abarrotes Muse',
+      cancellation_financials: { version: 1, cancellation_id: 'cloud-status-conflict-cancel',
+        cancelled_at: '2026-06-13T10:00:00.000Z', refund_total: '0', cash_refund_total: '0', refunds: [] }
+    }] }).rows[0];
+    const result = buildHistoricalReceiptModel({ sale: mapped, sourceMode: 'cloud_final' });
+    expect(result.model).toMatchObject({ canConsult: true, canExportCancellation: false });
+    expect(result.model.cancellation.inventory).toMatchObject({
+      inventoryStatus: 'conflicting_aliases', statusContradiction: true
+    });
   });
 
   it('keeps a confirmed split child independent from its parent amount', () => {

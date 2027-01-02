@@ -44,3 +44,12 @@ Alcance: contratos de cancelación Free Local/Pro Cloud. S4.1/S4.2 y FIN01 perma
 Se conserva el escenario acreditado en #782: producto $40; lotes A 5×$20 y B 3×$30; Caja +$50 y −$10; efectivo 2×B por $80, recibido $100/cambio $20; crédito 1×B por $40, abono $10 y liquidación $30; tarjeta 1×A por $40; cancelación y restitución de esa tarjeta; corte esperado $160.
 
 Aceptación final, en Free Local y Pro Cloud: ventas vigentes $120, cobrado $120, crédito originado $30, deuda $0, COGS $90, utilidad $30, A 5/B 0, efectivo neto $160, comprobante cancelado correcto y bitácora coherente. No cerrar turnos de QA ni modificar datos productivos; usar fixtures desechables con writers, pantallas montadas, recarga y reapertura.
+
+## Checkpoint de implementación
+
+Estado tras el primer GREEN focal (aún no es aceptación integral):
+
+- RED conservada en commit `4773881b238b192b3e3a4bab6977ff437024c39a`: 8 fallos de evidencia observados antes de implementar (reembolso de Caja excluido, PAYMENT sin timestamp omitido, refund superior al pago inicial rechazado, cancelación duplicada sumada, snapshot pre-R1 rechazado, restitución legacy ignorada, cantidades `Symbol` lanzando y estado Cloud `applied` representado como no devuelto).
+- GREEN focal actual: seis suites, 145 pruebas; incluyen escritor real de cancelación y cobro de cliente en Dexie, reconstrucción tras lectura, servicio y `HistoricalSaleReceiptDialog` montado, flujo completo de abono inicial + pago posterior + devolución, y mapper Cloud.
+- Los eventos de inventario previos a R1 solo acreditan devolución legacy completa cuando venta, plan, IDs, timestamp, producto, total y lotes señalados concuerdan. Si el evento agrupó varios lotes y no guardó cantidad por lote, la restitución permanece desconocida.
+- Pendiente: PostgreSQL 17/RPC Cloud con fixture desechable, Chromium real, reapertura y jornada completa Free/Pro, regresiones amplias, CI y medición del precache contra main. La forma Nexo se prueba con un fixture construido del escritor histórico; el artefacto QA original no está disponible en el workspace de esta sesión.

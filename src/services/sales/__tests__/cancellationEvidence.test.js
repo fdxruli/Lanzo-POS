@@ -128,6 +128,11 @@ describe('cancellation evidence', () => {
       eventIds: ['some-event'], events: [event]
     } };
     expect(summarizeCancellationDisposition(executed)).toMatchObject({ restorationEvidence: true, executionState: 'complete', allReturned: true });
+    const durableEvent = { ...event, reversesType: 'INVENTORY_DEDUCTION', timestamp: '2027-01-01T12:00:00.000Z' };
+    expect(summarizeCancellationDisposition(executed, [durableEvent]))
+      .toMatchObject({ restorationEvidence: true, executionState: 'complete', allReturned: true });
+    expect(summarizeCancellationDisposition(executed, [{ ...durableEvent, delta: 1 }]))
+      .toMatchObject({ restorationEvidence: false, executionState: 'unknown', allReturned: false });
     const partial = { ...executed, inventoryDispositionExecution: { ...executed.inventoryDispositionExecution,
       events: [{ ...event, delta: 1, restoredTargets: [{ type: 'product', id: 'product-1', productId: 'product-1', restoredQuantity: 1 }] }] } };
     expect(summarizeCancellationDisposition(partial)).toMatchObject({ restorationEvidence: true, executionState: 'partial', allReturned: false });
@@ -158,18 +163,34 @@ describe('cancellation evidence', () => {
 
   it('reconstructs legacy restitution only from matching durable reversal events, never event ids alone', () => {
     const sale = { id: 'legacy-restock-sale', status: 'cancelled', cancellationId: 'legacy-restock-cancel',
+      cancelledAt: '2026-11-08T11:00:00.000Z',
       items: [{ id: 'product-legacy', lineId: 'line-legacy', quantity: 2, stockDeducted: 2 }],
       cancellationDisposition: [{ lineId: 'line-legacy', itemIndex: 0, itemId: 'product-legacy',
         productId: 'product-legacy', quantity: 2, action: 'restock' }],
       inventoryRestored: true, inventoryReversalEventIds: ['legacy-event-1'] };
     const event = { id: 'legacy-event-1', type: 'INVENTORY_REVERSAL', productId: 'product-legacy',
       saleId: sale.id, operationId: sale.cancellationId, delta: 2,
-      restoredTargets: [{ type: 'product', id: 'product-legacy', productId: 'product-legacy', restoredQuantity: 2 }] };
+      reversesType: 'INVENTORY_DEDUCTION', sourceBatchIds: [], timestamp: sale.cancelledAt };
     expect(summarizeCancellationDisposition(sale, [event]))
       .toMatchObject({ restorationEvidence: true, executionState: 'complete', allReturned: true });
     expect(summarizeCancellationDisposition(sale, [{ ...event, saleId: 'another-sale' }]))
       .toMatchObject({ restorationEvidence: false, executionState: 'unknown', allReturned: false });
     expect(summarizeCancellationDisposition(sale, [])).toMatchObject({ restorationEvidence: false, allReturned: false });
+  });
+
+  it('keeps legacy multi-batch restitution unknown when the historical event has no per-batch quantities', () => {
+    const sale = { id: 'legacy-multi-batch-sale', status: 'cancelled', cancellationId: 'legacy-multi-batch-cancel',
+      cancelledAt: '2027-01-01T11:00:00.000Z',
+      items: [{ id: 'product-batches', lineId: 'line-batches', quantity: 2, stockDeducted: 2,
+        batchesUsed: [{ batchId: 'batch-a', quantity: 1 }, { batchId: 'batch-b', quantity: 1 }] }],
+      cancellationDisposition: [{ lineId: 'line-batches', itemIndex: 0, itemId: 'product-batches',
+        productId: 'product-batches', quantity: 2, action: 'restock' }],
+      inventoryReversalEventIds: ['legacy-batch-reversal'] };
+    const event = { id: 'legacy-batch-reversal', type: 'INVENTORY_REVERSAL', productId: 'product-batches',
+      saleId: sale.id, operationId: sale.cancellationId, reversesType: 'INVENTORY_DEDUCTION',
+      delta: 2, sourceBatchIds: ['batch-a', 'batch-b'], timestamp: sale.cancelledAt };
+    expect(summarizeCancellationDisposition(sale, [event]))
+      .toMatchObject({ restorationEvidence: false, executionState: 'unknown', allReturned: false });
   });
 
   it('turns malformed money and quantities into incomplete evidence without throwing', () => {

@@ -442,16 +442,16 @@ describe('summarizeLocalDashboardFinance', () => {
   it('accepts a credit cancellation refund funded by the initial and a later assigned payment', () => {
     const saleId = 'credit-refund-all-payments';
     const cancelled = sale({ id: saleId, status: 'cancelled', cancellationId: 'cancel-credit-all',
-      timestamp: '2026-11-07T10:00:00.000Z', cancelledAt: range.start,
+      timestamp: '2026-11-08T10:00:00.000Z', cancelledAt: '2026-11-08T20:00:00.000Z',
       total: '40', amountPaid: '10', abono: '10', initialCreditAmount: '30', paymentMethod: 'credit',
       payments: [{ id: 'initial-transfer', method: 'transfer', amount: '10' }],
       paymentCollections: [{ id: 'collection-later-card', paymentId: 'ledger-later-card', method: 'card', amount: '30',
         timestamp: '2026-11-08T12:00:00.000Z', cashSessionId: null, cashMovementId: null }],
-      cancellationFinancials: { version: 1, cancellationId: 'cancel-credit-all', cancelledAt: range.start,
+      cancellationFinancials: { version: 1, cancellationId: 'cancel-credit-all', cancelledAt: '2026-11-08T20:00:00.000Z',
         refundTotal: '40', cashRefundTotal: '0', refunds: [
-          { refundId: 'refund-initial-transfer', method: 'transfer', amount: '10', returnedAt: range.start,
+          { refundId: 'refund-initial-transfer', method: 'transfer', amount: '10', returnedAt: '2026-11-08T20:00:00.000Z',
             sourcePayments: [{ paymentId: 'initial-transfer', amount: '10' }] },
-          { refundId: 'refund-later-card', method: 'card', amount: '30', returnedAt: range.start,
+          { refundId: 'refund-later-card', method: 'card', amount: '30', returnedAt: '2026-11-08T20:00:00.000Z',
             sourcePayments: [{ paymentId: 'collection-later-card', amount: '30' }] }
         ] }
     });
@@ -462,6 +462,8 @@ describe('summarizeLocalDashboardFinance', () => {
     ];
     const result = summarizeLocalDashboardFinance({ cancelledSales: [cancelled], customerLedger: ledger,
       currentDebt: 0, range });
+    expect(reconcileCancellationCreditLedgerEvidence(cancelled, ledger, { creditAmount: 30 }))
+      .toMatchObject({ complete: true });
     expect(result.collected).toMatchObject({ value: 0, status: 'complete' });
   });
 

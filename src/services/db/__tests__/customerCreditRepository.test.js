@@ -110,6 +110,19 @@ describe('customerCreditRepository.processPayment', () => {
       .toMatchObject({ value: null, status: 'incomplete' });
   });
 
+  it('preserves a ledger row with contradictory type aliases and marks collections incomplete', async () => {
+    const payment = { id: 'payment-type-conflict', type: 'PAYMENT', tipo: 'CHARGE', amount: '-10.00',
+      paymentMethod: 'card', timestamp: '2027-01-01T12:00:00.000Z' };
+    await db.table(STORES.CUSTOMER_LEDGER).put(payment);
+    const report = await reportingService.getDashboardReport({
+      rangoFechas: { start: '2027-01-01T00:00:00.000Z', end: '2027-01-01T23:59:59.999Z' },
+      incluirCanceladas: true, incluirProductos: false
+    });
+    expect(report.customerLedger.map((row) => row.id)).toContain(payment.id);
+    expect(summarizeLocalDashboardFinance({ ...report, currentDebt: 0, range: report.meta.rangoFechas }).collected)
+      .toMatchObject({ value: null, status: 'incomplete' });
+  });
+
   it('keeps a real later credit payment and its cancellation refund in their respective periods', async () => {
     const saleAt = new Date(Date.now() - 86_400_000).toISOString();
     const cancelledAt = new Date(Date.now() + 2_000).toISOString();
@@ -146,7 +159,9 @@ describe('customerCreditRepository.processPayment', () => {
     const payment = await customerCreditRepository.processPayment(customerId, '30', 'tarjeta', null,
       'Liquidación posterior', [{ saleId, amountApplied: '30' }]);
     expect(payment.success).toBe(true);
-    const cancelled = await cancelSaleCore({ saleId, refunds: [{ method: 'card', amount: '10' }] }, {
+    const cancelled = await cancelSaleCore({ saleId, refunds: [
+      { method: 'transfer', amount: '10' }, { method: 'card', amount: '30' }
+    ] }, {
       db, STORES, assertActorCurrent() {}, generateId: () => 'credit-period-cancel-log', now: () => cancelledAt,
       Logger: { error: vi.fn() }
     });
@@ -164,7 +179,12 @@ describe('customerCreditRepository.processPayment', () => {
     };
     const summary = summarizeLocalDashboardFinance({ cancelledSales: [cancelledSale], customerLedger: ledger,
       currentDebt: 0, range: refundPeriod });
-    expect(summary.collected).toMatchObject({ value: 20, status: 'complete' });
+    // The cancellation-period result is negative by the $10 initial payment
+    // made in the previous period; the full-span result conserves $10 + $30 - $40.
+    expect(summary.collected).toMatchObject({ value: -10, status: 'complete' });
+    const fullSpan = summarizeLocalDashboardFinance({ cancelledSales: [cancelledSale], customerLedger: ledger,
+      currentDebt: 0, range: { start: saleAt, end: cancelledAt } });
+    expect(fullSpan.collected).toMatchObject({ value: 0, status: 'complete' });
     const report = await reportingService.getDashboardReport({ rangoFechas: refundPeriod, incluirCanceladas: true,
       incluirProductos: false, incluirClientes: true });
     expect(report.hasUnresolvedCreditCancellation).toBe(false);

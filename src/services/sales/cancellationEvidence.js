@@ -20,8 +20,12 @@ const aliasValues = (record, keys) => keys.filter((key) => present(record?.[key]
 const sameIdentity = (left, right) => String(left ?? '').trim() === String(right ?? '').trim();
 const parseInstant = (value) => {
   if (!present(value)) return null;
-  const time = Date.parse(value);
-  return Number.isFinite(time) ? time : null;
+  try {
+    const time = Date.parse(value);
+    return Number.isFinite(time) ? time : null;
+  } catch {
+    return null;
+  }
 };
 const sameInstant = (left, right) => {
   const a = parseInstant(left);
@@ -66,15 +70,72 @@ const structurallyEqual = (left, right) => {
   try { return JSON.stringify(stableValue(left)) === JSON.stringify(stableValue(right)); } catch { return false; }
 };
 
+const FINANCIAL_LEDGER_TYPES = new Set([
+  'CHARGE', 'PAYMENT', 'CANCEL_PAYMENT', 'PAYMENT_REVERSAL', 'REFUND', 'CANCEL_CHARGE'
+]);
+
+/** Canonical ledger event readers shared by reporting and dashboard consumers. */
+export const readCancellationLedgerType = (row = {}) => {
+  const values = aliasValues(row, ['type', 'tipo']).map(({ value }) => String(value).trim().toUpperCase());
+  if (!values.length || values.some((value) => value !== values[0])) return null;
+  return values[0];
+};
+
+export const readCancellationLedgerTimestamp = (row = {}) => {
+  const result = getConsistentInstant(row, ['timestamp', 'createdAt', 'created_at', 'fecha'], { required: true });
+  return result.ok && parseInstant(result.value) !== null
+    ? { ok: true, value: result.value, reason: null }
+    : { ok: false, value: null, reason: result.ok ? 'ledger_timestamp_invalid' : 'ledger_timestamp_missing_or_conflicting' };
+};
+
+export const isCancellationLedgerEvent = (row = {}) => aliasValues(row, ['type', 'tipo'])
+  .some(({ value }) => FINANCIAL_LEDGER_TYPES.has(String(value).trim().toUpperCase()));
+
+export const isCancellationCollectionLedgerEvent = (row = {}) => aliasValues(row, ['type', 'tipo'])
+  .some(({ value }) => ['PAYMENT', 'CANCEL_CHARGE', 'CANCEL_PAYMENT', 'PAYMENT_REVERSAL', 'REFUND']
+    .includes(String(value).trim().toUpperCase()));
+
+export const isInitialSaleLedgerPayment = (row = {}) => {
+  if (readCancellationLedgerType(row) !== 'PAYMENT') return false;
+  const metadata = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata) ? row.metadata : {};
+  const referenceType = String(row.referenceType || row.reference_type || '').trim().toLowerCase();
+  const source = String(metadata.source || '').trim().toLowerCase();
+  return Boolean(row.saleId || row.sale_id || referenceType === 'sale'
+    || metadata.initial_payment_amount !== undefined || source === 'pos_create_cloud_sale_credit');
+};
+
+export const readCancellationLedgerSaleIds = (row = {}) => {
+  const values = new Set();
+  [row.saleId, row.sale_id, row.metadata?.original_sale_id, row.metadata?.originalSaleId].forEach((value) => {
+    if (present(value)) values.add(String(value).trim());
+  });
+  const type = readCancellationLedgerType(row);
+  const referenceTypes = aliasValues(row, ['referenceType', 'reference_type'])
+    .map(({ value }) => String(value).trim().toLowerCase());
+  const reference = aliasValues(row, ['reference', 'referenceId', 'reference_id']);
+  if (referenceTypes.length && referenceTypes.every((value) => value === 'sale')
+      && reference.length && reference.every(({ value }) => sameIdentity(value, reference[0].value))) {
+    values.add(String(reference[0].value).trim());
+  } else if (!referenceTypes.length && ['CHARGE', 'CANCEL_CHARGE'].includes(type)
+      && reference.length && reference.every(({ value }) => sameIdentity(value, reference[0].value))) {
+    values.add(String(reference[0].value).trim());
+  }
+  const allocations = row.allocationPayload || row.allocation_payload || row.allocations;
+  if (Array.isArray(allocations)) allocations.forEach((entry) => {
+    if (present(entry?.saleId || entry?.sale_id)) values.add(String(entry.saleId || entry.sale_id).trim());
+  });
+  return values;
+};
+
 /**
  * Reads the durable local/Cloud cancellation snapshot without deriving missing
  * identities, dates, amounts, tender sources, or reversals from current state.
  */
-export const readCancellationFinancialEvidence = (sale = {}) => {
+const readCancellationFinancialEvidenceUnsafe = (sale = {}) => {
   const camelRecord = sale.cancellationFinancials;
   const snakeRecord = sale.cancellation_financials;
   if (camelRecord && snakeRecord && camelRecord !== snakeRecord
-      && JSON.stringify(camelRecord) !== JSON.stringify(snakeRecord)) {
+      && !structurallyEqual(camelRecord, snakeRecord)) {
     return incomplete('cancellation_snapshot_alias_conflict');
   }
   const record = camelRecord || snakeRecord;
@@ -129,12 +190,12 @@ export const readCancellationFinancialEvidence = (sale = {}) => {
   const sourceTotals = new Map();
   const usedSources = new Set();
   const refundIds = new Set();
+  const legacyRefundSignatures = new Set();
   const rows = [];
   for (const refund of refunds) {
     if (!refund || typeof refund !== 'object' || Array.isArray(refund)) return incomplete('refund_row_invalid');
-    const refundId = getConsistentIdentity(refund, ['refundId', 'refund_id'], { required: true });
-    if (!refundId.ok || refundIds.has(refundId.value)) return incomplete('refund_identity_missing_or_ambiguous');
-    refundIds.add(refundId.value);
+    const refundId = getConsistentIdentity(refund, ['refundId', 'refund_id']);
+    if (!refundId.ok) return incomplete('refund_identity_missing_or_ambiguous');
     const methodFields = aliasValues(refund, ['method', 'paymentMethod', 'payment_method']);
     const method = normalizeRestaurantSplitPaymentMethod(methodFields[0]?.value);
     if (!method || !['cash', 'card', 'transfer'].includes(method)
@@ -173,6 +234,24 @@ export const readCancellationFinancialEvidence = (sale = {}) => {
     const allocated = allocations.reduce((sum, entry) => Money.add(sum, entry.amount), Money.init(0));
     if (!allocated.eq(amountField.value)) return incomplete('refund_source_total_conflict');
 
+    let identitySource = 'persisted';
+    let stableRefundId = refundId.value;
+    if (!stableRefundId) {
+      const signature = JSON.stringify({
+        method,
+        amount: amountField.value.toString(),
+        returnedAt: new Date(parseInstant(returnedAt.value)).toISOString(),
+        sources: allocations.map(({ paymentId, amount }) => ({ paymentId, amount: amount.toString() }))
+          .sort((left, right) => left.paymentId.localeCompare(right.paymentId))
+      });
+      stableRefundId = `legacy:${cancellationId.value}:${signature}`;
+      identitySource = 'legacy_source_signature';
+      if (legacyRefundSignatures.has(stableRefundId)) return incomplete('refund_identity_duplicate');
+      legacyRefundSignatures.add(stableRefundId);
+    }
+    if (refundIds.has(stableRefundId)) return incomplete('refund_identity_duplicate');
+    refundIds.add(stableRefundId);
+
     const movementId = getConsistentIdentity(refund, ['cashMovementId', 'cash_movement_id'], { required: method === 'cash' });
     const sessionId = getConsistentIdentity(refund, ['cashSessionId', 'cash_session_id'], { required: method === 'cash' });
     if (!movementId.ok || !sessionId.ok) return incomplete('cash_refund_identity_missing_or_ambiguous');
@@ -180,7 +259,8 @@ export const readCancellationFinancialEvidence = (sale = {}) => {
       return incomplete('non_cash_refund_has_cash_identity');
     }
     rows.push({
-      id: refundId.value,
+      id: stableRefundId,
+      identitySource,
       method,
       amount: amountField.value,
       returnedAt: returnedAt.value,
@@ -224,6 +304,14 @@ export const readCancellationFinancialEvidence = (sale = {}) => {
   };
 };
 
+export const readCancellationFinancialEvidence = (sale = {}) => {
+  try {
+    return readCancellationFinancialEvidenceUnsafe(sale);
+  } catch {
+    return incomplete('cancellation_snapshot_invalid');
+  }
+};
+
 const movementInstant = (row = {}) => {
   const values = ['fecha', 'timestamp', 'createdAt', 'created_at']
     .flatMap((key) => [row?.[key], row?.metadata?.[key]])
@@ -254,8 +342,18 @@ const movementType = (row = {}) => {
 };
 const movementAmount = (row = {}) => getConsistentMoney(row, ['monto', 'amount'], { required: true });
 
+/** Broad event admission is centralized; detailed identity/amount checks stay in the reconciler. */
+export const isCancellationCashMovement = (movement = {}) => {
+  const sources = movementAliasValues(movement, ['source', 'origen'])
+    .map(({ value }) => String(value).trim().toLowerCase());
+  const types = movementAliasValues(movement, ['tipo', 'type'])
+    .map(({ value }) => String(value).trim().toLowerCase());
+  return sources.some((source) => ['sale_cancellation', 'sale_cancellation_refund', 'sale_refund', 'credit_allocation_refund'].includes(source))
+    || types.some((type) => ['cancelacion', 'cancelacion_venta', 'cancelacion_abono_inicial', 'sale_refund', 'cash_refund', 'refund'].includes(type));
+};
+
 /** Verifies the actual cash writer row against each recorded cash refund effect. */
-export const reconcileCancellationCashRefundEvidence = (sale = {}, movements = []) => {
+const reconcileCancellationCashRefundEvidenceUnsafe = (sale = {}, movements = []) => {
   const financial = readCancellationFinancialEvidence(sale);
   if (!financial.complete) return incomplete(financial.reason);
   const cashRefunds = financial.refunds.filter((refund) => refund.method === 'cash');
@@ -308,11 +406,12 @@ export const reconcileCancellationCashRefundEvidence = (sale = {}, movements = [
   return { complete: true, reason: null, movementIds: [String(movement.id || movement.movementId || movement.movement_id)] };
 };
 
-const ledgerType = (row = {}) => {
-  const values = aliasValues(row, ['type', 'tipo']).map(({ value }) => String(value).trim().toUpperCase());
-  if (!values.length || values.some((value) => value !== values[0])) return null;
-  return values[0];
+export const reconcileCancellationCashRefundEvidence = (sale = {}, movements = []) => {
+  try { return reconcileCancellationCashRefundEvidenceUnsafe(sale, movements); }
+  catch { return incomplete('cash_refund_evidence_invalid'); }
 };
+
+const ledgerType = readCancellationLedgerType;
 const ledgerAmount = (row = {}) => getConsistentMoney(row, ['amount', 'monto'], { required: true });
 const ledgerInstant = (row = {}) => {
   const values = aliasValues(row, ['timestamp', 'createdAt', 'created_at', 'fecha']);
@@ -400,7 +499,7 @@ const validateCloudCancellationReversal = (row, {
 };
 
 /** Reconciles the Free net-charge writer and the Cloud gross-charge/reversal writer. */
-export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows = [], {
+const reconcileCancellationCreditLedgerEvidenceUnsafe = (sale = {}, ledgerRows = [], {
   creditAmount, cashReversalMovements = []
 } = {}) => {
   const financial = readCancellationFinancialEvidence(sale);
@@ -682,9 +781,16 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
     : { complete: true, reason: null, outstanding };
 };
 
+export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows = [], options = {}) => {
+  try { return reconcileCancellationCreditLedgerEvidenceUnsafe(sale, ledgerRows, options); }
+  catch { return incomplete('credit_cancellation_evidence_invalid'); }
+};
+
 const finiteQuantity = (value) => {
-  const quantity = Number(value);
-  return Number.isFinite(quantity) && quantity > 0 ? quantity : null;
+  try {
+    const quantity = Number(value);
+    return Number.isFinite(quantity) && quantity > 0 ? quantity : null;
+  } catch { return null; }
 };
 
 const originalSaleItems = (sale = {}) => (Array.isArray(sale.items) ? sale.items : []).map((item, index) => ({
@@ -721,14 +827,104 @@ const getLineTargets = (item = {}) => {
   return targets;
 };
 
-const compareExecution = (sale, plan, restock) => {
+const buildLegacyInventoryExecution = (sale, plan, restock, inventoryEvents = []) => {
+  if (!restock.length) return { state: 'not_required', evidence: false, lineQuantities: [] };
+  const cancellationId = getConsistentIdentity(sale, ['cancellationId', 'cancellation_id'], { required: true });
+  const cancelledAt = getConsistentInstant(sale, ['cancelledAt', 'cancelled_at'], { required: true });
+  const eventIdAliases = aliasValues(sale, ['inventoryReversalEventIds', 'inventory_reversal_event_ids']);
+  if (!cancellationId.ok || !cancelledAt.ok || parseInstant(cancelledAt.value) === null
+      || eventIdAliases.length > 1
+      && eventIdAliases.some(({ value }) => !structurallyEqual(value, eventIdAliases[0].value))) {
+    return executionWithoutEvidence();
+  }
+  const eventIds = eventIdAliases[0]?.value;
+  if (!Array.isArray(eventIds) || !eventIds.length || eventIds.some((id) => !present(id))
+      || new Set(eventIds.map(String)).size !== eventIds.length) return executionWithoutEvidence();
+  const rows = Array.isArray(inventoryEvents) ? inventoryEvents : [];
+  const matches = eventIds.map((id) => rows.filter((row) => sameIdentity(row?.id, id)));
+  if (matches.some((found) => found.length !== 1)) return executionWithoutEvidence();
+  const events = matches.map(([event]) => event);
+  if (events.length !== rows.length) return executionWithoutEvidence();
+
+  const originals = originalSaleItems(sale);
+  const salePlan = Array.isArray(sale.items) ? sale.items : [];
+  if (!originals.length || plan.length !== originals.length || salePlan.length !== plan.length) {
+    return executionWithoutEvidence('plan_incomplete');
+  }
+  for (let index = 0; index < originals.length; index += 1) {
+    const original = originals[index];
+    const planned = plan[index];
+    const expectedLineId = String(original.item?.lineId || original.item?.cartItemId
+      || original.item?.orderItemId || `${original.itemId || 'item'}:${index}`);
+    if (planned.lineId !== expectedLineId || planned.entry.itemIndex !== index
+        || !sameIdentity(planned.entry.itemId || '', original.itemId || '')
+        || !sameIdentity(planned.entry.productId || '', original.productId || '')
+        || planned.quantity === null || original.quantity === null
+        || planned.quantity !== original.quantity) return executionWithoutEvidence('plan_incomplete');
+  }
+
+  const expectedByProduct = new Map();
+  for (const entry of restock) {
+    const original = originals.find((row) => row.lineId === entry.lineId);
+    const targets = original && getLineTargets(original.item);
+    if (!targets) return executionWithoutEvidence();
+    for (const target of targets) {
+      const productId = String(target.productId || '');
+      if (!productId) return executionWithoutEvidence();
+      const expected = expectedByProduct.get(productId) || { quantity: Money.init(0), batches: new Set() };
+      expected.quantity = Money.add(expected.quantity, target.quantity);
+      if (target.type === 'batch') expected.batches.add(String(target.id));
+      expectedByProduct.set(productId, expected);
+    }
+  }
+  if (events.length !== expectedByProduct.size) return executionWithoutEvidence();
+  const seenProducts = new Set();
+  for (const event of events) {
+    const id = getConsistentIdentity(event, ['id'], { required: true });
+    const eventSaleId = getConsistentIdentity(event, ['saleId', 'sale_id'], { required: true });
+    const operationId = getConsistentIdentity(event, ['operationId', 'operation_id'], { required: true });
+    const productId = getConsistentIdentity(event, ['productId', 'product_id'], { required: true });
+    const at = getConsistentInstant(event, ['timestamp', 'createdAt', 'created_at', 'fecha'], { required: true });
+    const delta = getConsistentMoney(event, ['delta'], { required: true });
+    const expected = productId.ok ? expectedByProduct.get(productId.value) : null;
+    const sourceBatchIds = event.sourceBatchIds;
+    if (!id.ok || !eventIds.some((candidate) => sameIdentity(candidate, id.value))
+        || event.type !== 'INVENTORY_REVERSAL'
+        || !eventSaleId.ok || !sameIdentity(eventSaleId.value, saleIdForInventoryEvent(sale))
+        || !operationId.ok || !sameIdentity(operationId.value, cancellationId.value)
+        || event.reversesType !== 'INVENTORY_DEDUCTION'
+        || !productId.ok || !expected || seenProducts.has(productId.value)
+        || !at.ok || !sameInstant(at.value, cancelledAt.value)
+        || !delta.ok || !delta.value.eq(expected.quantity)
+        || !Array.isArray(sourceBatchIds)) return executionWithoutEvidence();
+    const recordedBatches = sourceBatchIds.map(String);
+    if (expected.batches.size > 1 || new Set(recordedBatches).size !== recordedBatches.length
+        || recordedBatches.length !== expected.batches.size
+        || [...expected.batches].some((batchId) => !recordedBatches.includes(batchId))) {
+      return executionWithoutEvidence();
+    }
+    seenProducts.add(productId.value);
+  }
+  if (seenProducts.size !== expectedByProduct.size) return executionWithoutEvidence();
+  return {
+    state: 'complete',
+    evidence: true,
+    evidenceSource: 'legacy_inventory_events',
+    lineQuantities: restock.map((entry) => ({ lineId: entry.lineId, quantity: entry.quantity }))
+  };
+};
+
+const compareExecution = (sale, plan, restock, inventoryEvents) => {
   if (restock.length === 0) return { state: 'not_required', evidence: false, lineQuantities: [] };
   const executionAliases = aliasValues(sale, ['inventoryDispositionExecution', 'inventory_disposition_execution']);
   if (executionAliases.length > 1 && executionAliases.some(({ value }) => !structurallyEqual(value, executionAliases[0].value))) {
     return executionWithoutEvidence();
   }
   const execution = executionAliases[0]?.value;
-  if (!execution || Number(execution.version) !== 1 || !Array.isArray(execution.originalItems)
+  if (!execution) {
+    return buildLegacyInventoryExecution(sale, plan, restock, inventoryEvents);
+  }
+  if (Number(execution.version) !== 1 || !Array.isArray(execution.originalItems)
       || !Array.isArray(execution.eventIds) || !Array.isArray(execution.events)) {
     return executionWithoutEvidence();
   }
@@ -750,6 +946,32 @@ const compareExecution = (sale, plan, restock) => {
       || execution.eventIds.length !== saleEventIds.length
       || execution.eventIds.some((id, index) => !sameIdentity(id, saleEventIds[index]))) {
     return executionWithoutEvidence();
+  }
+  if (inventoryEvents !== undefined) {
+    const durableRows = Array.isArray(inventoryEvents) ? inventoryEvents : [];
+    if (durableRows.length !== saleEventIds.length) return executionWithoutEvidence();
+    for (const expectedEvent of execution.events) {
+      const rows = durableRows.filter((row) => sameIdentity(row?.id, expectedEvent?.id));
+      if (rows.length !== 1) return executionWithoutEvidence();
+      const [durable] = rows;
+      const durableSaleId = getConsistentIdentity(durable, ['saleId', 'sale_id'], { required: true });
+      const durableOperationId = getConsistentIdentity(durable, ['operationId', 'operation_id'], { required: true });
+      const durableProductId = getConsistentIdentity(durable, ['productId', 'product_id'], { required: true });
+      const durableAt = getConsistentInstant(durable, ['timestamp', 'createdAt', 'created_at', 'fecha'], { required: true });
+      const durableDelta = getConsistentMoney(durable, ['delta'], { required: true });
+      let snapshotDelta;
+      try { snapshotDelta = Money.init(expectedEvent.delta); } catch { return executionWithoutEvidence(); }
+      if (durable.type !== 'INVENTORY_REVERSAL'
+          || durable.reversesType !== 'INVENTORY_DEDUCTION'
+          || !durableSaleId.ok || !sameIdentity(durableSaleId.value, saleIdForInventoryEvent(sale))
+          || !durableOperationId.ok || !sameIdentity(durableOperationId.value, cancellationId.value)
+          || !durableProductId.ok || !sameIdentity(durableProductId.value, expectedEvent.productId)
+          || !durableAt.ok || !sameInstant(durableAt.value, executionAppliedAt.value)
+          || !durableDelta.ok || !durableDelta.value.eq(snapshotDelta)
+          || !structurallyEqual(durable.restoredTargets, expectedEvent.restoredTargets)) {
+        return executionWithoutEvidence();
+      }
+    }
   }
   const eventIds = new Set();
   const restoredTargets = [];
@@ -842,7 +1064,7 @@ const saleIdForInventoryEvent = (sale) => sale?.id || sale?.localSaleId || sale?
   || sale?.cloudSaleId || sale?.cloud_sale_id || null;
 
 /** Summarizes a persisted plan only when it agrees with the original sale and execution evidence. */
-export const summarizeCancellationDisposition = (sale = {}) => {
+const summarizeCancellationDispositionUnsafe = (sale = {}, inventoryEvents) => {
   const planAliases = aliasValues(sale, ['cancellationDisposition', 'cancellation_disposition']);
   const planAmbiguous = planAliases.length > 1
     && planAliases.some(({ value }) => !structurallyEqual(value, planAliases[0].value));
@@ -862,7 +1084,17 @@ export const summarizeCancellationDisposition = (sale = {}) => {
   const noReturn = lines('NO_RETURN');
   const execution = planAmbiguous
     ? executionWithoutEvidence('plan_incomplete')
-    : compareExecution(sale, plan, restock);
+    : compareExecution(sale, plan, restock, inventoryEvents);
+  const inventoryStatusValues = aliasValues(sale, ['inventoryReversalStatus', 'inventory_reversal_status'])
+    .map(({ value }) => String(value).trim().toLowerCase());
+  const inventoryStatusConflict = inventoryStatusValues.some((value) => value !== inventoryStatusValues[0]);
+  const inventoryStatus = inventoryStatusConflict ? 'conflicting_aliases' : (inventoryStatusValues[0] || null);
+  const cloudAuthority = String(sale.sourceMode || sale.source_mode || '').toLowerCase() === 'cloud_committed';
+  const durableRestoration = execution.evidence;
+  const statusContradiction = cloudAuthority && (inventoryStatusConflict
+    || (['not_required', 'none'].includes(inventoryStatus) && restock.length > 0)
+    || (['not_applied', 'failed', 'pending', 'pending_cloud'].includes(inventoryStatus) && durableRestoration)
+    || (inventoryStatus === 'applied' && restock.length === 0 && (noReturn.length > 0 || waste.length > 0)));
   const restored = execution.evidence;
   const allReturned = completePlan && restock.length > 0 && execution.state === 'complete';
   const someReturned = execution.evidence && execution.state === 'partial';
@@ -877,6 +1109,9 @@ export const summarizeCancellationDisposition = (sale = {}) => {
   else if (someReturned) inventoryText = `Stock devuelto parcialmente (${quantityLabel(restoredLines.length, restoredUnits)})`;
   else if (restock.length && execution.state === 'plan_incomplete') inventoryText = 'Plan de restitución incompleto; ejecución no acreditada';
   else if (restock.length) inventoryText = 'Restitución indicada, pero la ejecución es desconocida';
+  if (cloudAuthority && inventoryStatus === 'applied' && !durableRestoration) {
+    inventoryText = 'Reversión de inventario aplicada en Cloud; detalle de partidas no disponible';
+  }
 
   const dispositionText = [
     restock.length ? `Restitución ${execution.state === 'complete' ? 'aplicada' : execution.state === 'partial' ? 'parcialmente aplicada' : 'sin acreditar'}: ${quantityLabel(restock.length, units(restock))}` : null,
@@ -894,7 +1129,20 @@ export const summarizeCancellationDisposition = (sale = {}) => {
     restorationEvidence: execution.evidence,
     executionState: completePlan ? execution.state : 'plan_incomplete',
     allReturned,
+    inventoryStatus,
+    statusContradiction,
     inventoryText,
     dispositionText
   };
+};
+
+export const summarizeCancellationDisposition = (sale = {}, inventoryEvents) => {
+  try { return summarizeCancellationDispositionUnsafe(sale, inventoryEvents); }
+  catch {
+    return {
+      plan: [], restock: [], waste: [], noReturn: [], restored: false, restorationEvidence: false,
+      executionState: 'unknown', allReturned: false, inventoryText: 'Estado de inventario no disponible',
+      dispositionText: 'No se pudo validar la evidencia de disposición', reason: 'inventory_evidence_invalid'
+    };
+  }
 };

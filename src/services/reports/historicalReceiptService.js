@@ -6,6 +6,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { getLicenseKeyFromDetails } from '../sync/syncConstants';
 import { salesRepository } from '../db/sales';
+import { db, STORES } from '../db/dexie';
 import { reportsRepository } from './reportsRepository';
 import { Money } from '../../utils/moneyMath';
 import { formatBusinessInstant } from '../../utils/businessTime';
@@ -943,7 +944,10 @@ export const buildHistoricalReceiptModel = ({
 
   const archived = Boolean(sale.deletedAt || sale.deleted_at || sale.archivedAt || sale.archived_at
     || sale.isArchived === true || sale.isDeleted === true || sale.is_deleted === true);
-  const cancellation = canceled ? summarizeCancellationDisposition(sale) : null;
+  const cancellation = canceled ? summarizeCancellationDisposition(
+    sale,
+    Array.isArray(sale.inventoryReversalEvidenceRows) ? sale.inventoryReversalEvidenceRows : undefined
+  ) : null;
   const cancellationFinancials = sale.cancellationFinancials || sale.cancellation_financials || null;
   const cancellationFinancialEvidence = canceled ? readCancellationFinancialEvidence(sale) : null;
   const cancellationFinancialEvidenceConflict = Boolean(cancellationFinancials) && !cancellationFinancialEvidence?.complete;
@@ -958,6 +962,9 @@ export const buildHistoricalReceiptModel = ({
   };
   const cloudReversalsKnown = isCloud && Object.values(reversalStatuses).every((value) => hasValue(value)
     && ['applied', 'not_required', 'not_applied', 'none'].includes(String(value).toLowerCase()));
+  if (cancellation?.inventoryStatus === 'applied' && !cancellation.restorationEvidence) {
+    addWarning(warnings, 'Reversión de inventario aplicada en Cloud; detalle de partidas no disponible.');
+  }
   if (canceled) {
     addWarning(warnings, 'Venta cancelada. El comprobante conserva la operación original y no acredita una venta vigente.');
     if (cancellationFinancialEvidence?.complete) {
@@ -976,6 +983,9 @@ export const buildHistoricalReceiptModel = ({
       addWarning(warnings, `Reversión de inventario: ${cancellation.inventoryText}.`);
     } else if (cancellation?.restock.length) {
       addWarning(warnings, 'La disposición indica restitución, pero no hay evidencia durable de su aplicación.');
+    }
+    if (cancellation?.statusContradiction) {
+      addWarning(warnings, 'El estado autorizado de inventario contradice el plan o la ejecución durable; no se permite exportar este documento.');
     }
   }
   if (archived) addWarning(warnings, 'Venta archivada. Esta consulta no acredita vigencia y no permite exportar un comprobante de venta vigente.');
@@ -1017,7 +1027,8 @@ export const buildHistoricalReceiptModel = ({
     canExport: !stale && !canceled && !archived,
     canConsult: !archived,
     canExportCancellation: canceled && !stale && !archived && !financialConflict && !cancellationFinancialEvidenceConflict
-      && !cancellationIdentityConflict && Boolean(cancellationFinancialEvidence?.complete || cloudReversalsKnown),
+      && !cancellationIdentityConflict && !cancellation?.statusContradiction
+      && Boolean(cancellationFinancialEvidence?.complete || cloudReversalsKnown),
     cancellation: canceled ? {
       cancelledAt: sale.cancelledAt || sale.cancelled_at || null,
       cancelledBy: sale.cancelledBy || sale.cancelled_by || null,
@@ -1130,20 +1141,29 @@ const receiptEvidenceBinding = (sale = {}) => JSON.stringify({
   serverVersion: sale.serverVersion || sale.server_version || sale.cloudServerVersion || null,
   cancellationId: sale.cancellationId || sale.cancellation_id || null,
   cancelledAt: sale.cancelledAt || sale.cancelled_at || null,
-  cancellationFinancials: sale.cancellationFinancials || sale.cancellation_financials || null,
-  cancellationDisposition: sale.cancellationDisposition || sale.cancellation_disposition || null,
-  inventoryReversalEventIds: sale.inventoryReversalEventIds || sale.inventory_reversal_event_ids || null,
-  inventoryDispositionExecution: sale.inventoryDispositionExecution || sale.inventory_disposition_execution || null,
-  cashReversalStatus: sale.cashReversalStatus || sale.cash_reversal_status || null,
-  inventoryReversalStatus: sale.inventoryReversalStatus || sale.inventory_reversal_status || null,
-  creditReversalStatus: sale.creditReversalStatus || sale.credit_reversal_status || null
+  cancellationFinancials: sale.cancellationFinancials || null,
+  cancellation_financials: sale.cancellation_financials || null,
+  cancellationDisposition: sale.cancellationDisposition || null,
+  cancellation_disposition: sale.cancellation_disposition || null,
+  inventoryReversalEventIds: sale.inventoryReversalEventIds || null,
+  inventory_reversal_event_ids: sale.inventory_reversal_event_ids || null,
+  inventoryDispositionExecution: sale.inventoryDispositionExecution || null,
+  inventory_disposition_execution: sale.inventory_disposition_execution || null,
+  cashReversalStatus: sale.cashReversalStatus || null,
+  cash_reversal_status: sale.cash_reversal_status || null,
+  inventoryReversalStatus: sale.inventoryReversalStatus || null,
+  inventory_reversal_status: sale.inventory_reversal_status || null,
+  inventoryReversalEvidenceRows: sale.inventoryReversalEvidenceRows || null,
+  creditReversalStatus: sale.creditReversalStatus || null,
+  credit_reversal_status: sale.credit_reversal_status || null
 });
 
 export const createHistoricalReceiptService = ({
   authority = actorRuntimeController,
   getContext = currentReceiptContext,
   localSales = salesRepository,
-  cloudReports = reportsRepository
+  cloudReports = reportsRepository,
+  getInventoryEventsByIds = (ids) => db.table(STORES.INVENTORY_EVENTS).bulkGet(ids)
 } = {}) => ({
   async resolve({ selectedSale, source, contextKey } = {}) {
     let actorHandle;
@@ -1194,7 +1214,15 @@ export const createHistoricalReceiptService = ({
             message: 'La venta ya no está disponible en el almacenamiento local de este dispositivo.', model: null
           }
         };
-        return { sale: matches[0], sourceMode: 'local' };
+        const sale = matches[0];
+        const eventIds = sale.inventoryReversalEventIds || sale.inventory_reversal_event_ids;
+        let inventoryReversalEvidenceRows = [];
+        if (Array.isArray(eventIds) && eventIds.length) {
+          try { inventoryReversalEvidenceRows = await getInventoryEventsByIds(eventIds); }
+          catch { inventoryReversalEvidenceRows = []; }
+        }
+        assertContextCurrent();
+        return { sale: { ...sale, inventoryReversalEvidenceRows }, sourceMode: 'local' };
       }
       if (mode === 'cloud_final' && source?.final === true) {
         if (!['mine', 'license'].includes(capturedContext.scope)) return {

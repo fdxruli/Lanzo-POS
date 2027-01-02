@@ -132,6 +132,51 @@ describe('HistoricalSaleReceiptDialog', () => {
     expect(downloadCustomerMessageImage).toHaveBeenCalledOnce();
   });
 
+  it('consults and exports a pre-R1 cancellation from its original sale and durable inventory event', async () => {
+    const context = { contextKey: 'legacy-cancel-context', scope: 'mine', businessName: 'Nexo QA', businessTimezone: 'UTC' };
+    const sale = {
+      id: 'nexo-legacy-cancel', status: 'cancelled', timestamp: '2027-01-01T10:00:00.000Z',
+      cancelledAt: '2027-01-01T11:00:00.000Z', cancellationId: 'cancel:nexo-legacy-cancel',
+      businessNameSnapshot: 'Nexo QA', currency: 'MXN', posFolio: 'FN-01-000012',
+      total: '40', amountPaid: '40', paymentMethod: 'card',
+      payments: [{ id: 'nexo-legacy-tender', method: 'card', amount: '40' }],
+      items: [{ id: 'nexo-product', lineId: 'line-nexo-product', name: 'Producto QA',
+        quantity: 1, stockDeducted: 1, unitPrice: '40', total: '40' }],
+      cancellationFinancials: { version: 1, cancellationId: 'cancel:nexo-legacy-cancel',
+        cancelledAt: '2027-01-01T11:00:00.000Z', refundTotal: '40', cashRefundTotal: '0',
+        cashRefundSessionId: null, cashRefundMovementId: null,
+        refunds: [{ method: 'card', amount: '40', returnedAt: '2027-01-01T11:00:00.000Z',
+          cashSessionId: null, cashMovementId: null,
+          sourcePayments: [{ paymentId: 'nexo-legacy-tender', amount: '40' }] }] },
+      cancellationDisposition: [{ lineId: 'line-nexo-product', itemIndex: 0, itemId: 'nexo-product',
+        productId: 'nexo-product', quantity: 1, action: 'restock' }],
+      inventoryReversalEventIds: ['nexo-legacy-inventory-event']
+    };
+    const inventoryEvent = { id: 'nexo-legacy-inventory-event', type: 'INVENTORY_REVERSAL',
+      productId: 'nexo-product', saleId: sale.id, operationId: sale.cancellationId,
+      reversesType: 'INVENTORY_DEDUCTION', delta: 1, sourceBatchIds: [], timestamp: sale.cancelledAt };
+    const getInventoryEventsByIds = vi.fn(async (ids) => ids.map((id) => id === inventoryEvent.id ? inventoryEvent : undefined));
+    const service = createHistoricalReceiptService({
+      authority: { capture: () => ({ assertCurrent: vi.fn() }) },
+      getContext: () => context,
+      localSales: { getSalesByIds: vi.fn(async () => [sale]) },
+      getInventoryEventsByIds
+    });
+    const resolved = await service.resolve({ selectedSale: { id: sale.id }, source: { mode: 'local' }, contextKey: context.contextKey });
+    expect(resolved.status).toBe('partial');
+    expect(resolved.model.cancellation.inventory).toMatchObject({ restorationEvidence: true, allReturned: true });
+    renderDialog({ service, contextKey: context.contextKey, selectedSale: { id: sale.id }, source: { mode: 'local' } });
+
+    expect(await screen.findByText('Venta cancelada')).toBeVisible();
+    expect(await screen.findAllByText(/Stock devuelto completamente/)).not.toHaveLength(0);
+    const download = screen.getByRole('button', { name: 'Descargar documento cancelado' });
+    expect(download).toBeEnabled();
+    fireEvent.click(download);
+    await waitFor(() => expect(downloadCustomerMessageImage).toHaveBeenCalledOnce());
+    expect(renderReceiptModelImage.mock.calls[0][1].filename).toContain('comprobante-cancelado');
+    expect(getInventoryEventsByIds).toHaveBeenCalledWith(['nexo-legacy-inventory-event']);
+  });
+
   it('keeps the live sale output barrier in the real dialog when a reversal is applied', async () => {
     const context = { contextKey: 'live-barrier-context', scope: 'mine', businessName: 'Nexo QA', businessTimezone: 'UTC' };
     const selectedSale = { id: 'sale-live-barrier' };

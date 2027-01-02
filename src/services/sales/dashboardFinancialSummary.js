@@ -7,6 +7,11 @@ import {
 import { normalizeCustomerDebtCents } from '../db/customerDebtIndex';
 import { normalizeFinancialNumber, summarizeFinancialSales } from './financialPolicy';
 import {
+  isCancellationCashMovement,
+  isCancellationCollectionLedgerEvent,
+  isInitialSaleLedgerPayment,
+  readCancellationLedgerTimestamp,
+  readCancellationLedgerType,
   readCancellationFinancialEvidence,
   reconcileCancellationCashRefundEvidence,
   reconcileCancellationCreditLedgerEvidence
@@ -131,13 +136,13 @@ export const resolveInitialPaidAmount = (sale = {}) => {
   };
 };
 
-const eventTimestamp = (row = {}) => (
-  row.timestamp || row.createdAt || row.created_at || row.fecha || null
-);
+const eventTimestamp = (row = {}) => readCancellationLedgerTimestamp(row).value;
 const sameInstant = (left, right) => {
-  const a = Date.parse(left || '');
-  const b = Date.parse(right || '');
-  return Number.isFinite(a) && Number.isFinite(b) && a === b;
+  try {
+    const a = Date.parse(left || '');
+    const b = Date.parse(right || '');
+    return Number.isFinite(a) && Number.isFinite(b) && a === b;
+  } catch { return false; }
 };
 
 const rangeBound = (range, side) => {
@@ -161,30 +166,9 @@ const isInRange = (value, range = null) => {
   return (!Number.isFinite(start) || time >= start) && (!Number.isFinite(end) || time <= end);
 };
 
-const ledgerType = (row = {}) => String(row.type || row.tipo || '').trim().toUpperCase();
+const ledgerType = readCancellationLedgerType;
 const ledgerAmount = (row = {}) => normalizeFinancialNumber(row.amount ?? row.monto, Number.NaN);
 const ledgerStatus = (row = {}) => String(row.status || row.paymentStatus || row.payment_status || '').trim().toLowerCase();
-
-const isInitialSaleLedgerPayment = (row = {}) => {
-  const metadata = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
-  const referenceType = String(row.referenceType || row.reference_type || '').toLowerCase();
-  const source = String(metadata.source || '').toLowerCase();
-  return Boolean(
-    row.saleId || row.sale_id
-    || referenceType === 'sale'
-    || metadata.initial_payment_amount !== undefined
-    || source === 'pos_create_cloud_sale_credit'
-  );
-};
-
-const isCashReversalMovement = (row = {}) => {
-  const type = String(row.type || row.tipo || '').trim().toLowerCase();
-  const source = String(row.source || row.origen || row.metadata?.source || '').trim().toLowerCase();
-  return [
-    'cancelacion', 'cancelacion_venta', 'cancelacion_abono_inicial',
-    'sale_refund', 'cash_refund', 'refund'
-  ].includes(type) || ['sale_cancellation', 'sale_cancellation_refund', 'sale_refund', 'credit_allocation_refund'].includes(source);
-};
 const ledgerReferenceType = (row = {}) => String(row.referenceType || row.reference_type || '').trim().toLowerCase();
 const ledgerSaleId = (row = {}) => String(row.saleId || row.sale_id || row.metadata?.original_sale_id || '').trim();
 
@@ -258,13 +242,11 @@ export const summarizeLocalDashboardFinance = ({
     else hasIncompleteCreditEvidence = true;
   }
 
-  const rawPaymentLedger = (customerLedger || []).filter((row) => (
-    ['PAYMENT', 'CANCEL_CHARGE', ...PAYMENT_REVERSAL_TYPES].includes(ledgerType(row))
-  ));
+  const rawPaymentLedger = (customerLedger || []).filter(isCancellationCollectionLedgerEvent);
   const finiteRange = Boolean(rangeBound(range, 'start') || rangeBound(range, 'end'));
-  const unlocatedPayment = finiteRange && rawPaymentLedger.some((row) => !eventTimestamp(row));
+  const unlocatedPayment = rawPaymentLedger.some((row) => !readCancellationLedgerTimestamp(row).ok);
   const inPeriodLedger = rawPaymentLedger.filter((row) => (
-    !eventTimestamp(row) ? !finiteRange : isInRange(eventTimestamp(row), range)
+    !readCancellationLedgerTimestamp(row).ok ? !finiteRange : isInRange(eventTimestamp(row), range)
   ));
   const relevantLedger = inPeriodLedger;
   const unconfirmedPayment = relevantLedger.some((row) => BLOCKED_PAYMENT_STATUSES.has(ledgerStatus(row)));
@@ -277,7 +259,27 @@ export const summarizeLocalDashboardFinance = ({
     return Number.isFinite(amount) ? Money.add(sum, Math.abs(amount)) : sum;
   }, Money.init(0));
 
-  const cancellationRows = (cancelledSales || []).map((sale) => {
+  const seenCancelledSales = new Set();
+  let duplicateCancellationEvidence = false;
+  const uniqueCancelledSales = [];
+  for (const sale of Array.isArray(cancelledSales) ? cancelledSales : []) {
+    const saleId = String(sale?.cloudSaleId || sale?.cloud_sale_id || sale?.id
+      || sale?.localSaleId || sale?.local_sale_id || '').trim();
+    const tenantId = String(sale?.licenseKey || sale?.license_key || sale?.tenantId || sale?.tenant_id
+      || sale?.businessId || sale?.business_id || '').trim();
+    const cancellationId = String(sale?.cancellationId || sale?.cancellation_id
+      || sale?.cancellationFinancials?.cancellationId || sale?.cancellation_financials?.cancellation_id || '').trim();
+    const key = saleId && cancellationId
+      ? JSON.stringify([String(sale?.sourceMode || sale?.source_mode || 'local'), tenantId, saleId, cancellationId])
+      : null;
+    if (key && seenCancelledSales.has(key)) {
+      duplicateCancellationEvidence = true;
+      continue;
+    }
+    if (key) seenCancelledSales.add(key);
+    uniqueCancelledSales.push(sale);
+  }
+  const cancellationRows = uniqueCancelledSales.map((sale) => {
     const payment = resolveInitialPaidAmount(sale);
     const financial = readCancellationFinancialEvidence(sale);
     const cash = reconcileCancellationCashRefundEvidence(sale, cashReversalMovements);
@@ -298,13 +300,12 @@ export const summarizeLocalDashboardFinance = ({
       && isInRange(eventTimestamp(row), range));
     const relevant = saleInPeriod || cancellationInPeriod || cancellationDateMissing || creditPaymentRefundInPeriod;
     const paymentRelevant = saleInPeriod && !payment.paymentComplete;
-    const refundRelevant = cancellationInPeriod && (!financial.complete || !payment.paymentComplete
-      || financial.refundTotal.gt(payment.amount));
+    const refundRelevant = cancellationInPeriod && (!financial.complete || !payment.paymentComplete);
     return { sale, payment, financial, cash, creditLedger, saleInPeriod, cancellationInPeriod,
       cancellationDateMissing, creditPaymentRefundInPeriod, relevant, paymentRelevant, refundRelevant };
   });
   const cancellationOrRefundInPeriod = cancellationRows.some((row) => row.relevant)
-    || (cashReversalMovements || []).some(isCashReversalMovement)
+    || (cashReversalMovements || []).some(isCancellationCashMovement)
     || inPeriodLedger.some((row) => ['CANCEL_CHARGE', ...PAYMENT_REVERSAL_TYPES].includes(ledgerType(row)));
   const cancelledInitialCollections = cancellationRows.reduce((sum, row) => (
     row.saleInPeriod && row.payment.paymentComplete ? Money.add(sum, row.payment.amount) : sum
@@ -325,11 +326,11 @@ export const summarizeLocalDashboardFinance = ({
       ? (row.creditLedger.customerPaymentRefunds || []).map((refund) => refund.cashMovementId).filter(Boolean)
       : []
   )));
-  const reversalMovementIds = (cashReversalMovements || []).filter(isCashReversalMovement)
+  const reversalMovementIds = (cashReversalMovements || []).filter(isCancellationCashMovement)
     .map((movement) => String(movement.id || movement.movementId || '')).filter(Boolean);
   const hasDuplicateCashReversal = new Set(reversalMovementIds).size !== reversalMovementIds.length;
   const unmatchedCashReversal = (cashReversalMovements || []).some((movement) => (
-    isCashReversalMovement(movement)
+    isCancellationCashMovement(movement)
       && !cancellationRefundMovementIds.has(String(movement.id || movement.movementId || ''))
       && !creditPaymentRefundMovementIds.has(String(movement.id || movement.movementId || ''))
   ));
@@ -372,10 +373,11 @@ export const summarizeLocalDashboardFinance = ({
   });
   const customerPaymentRefundTotal = customerPaymentRefunds.reduce((sum, refund) => Money.add(sum, refund.amount), Money.init(0));
 
-  const collectionsBlocked = cancellationEvidenceIncomplete || unmatchedCashReversal || hasDuplicateCashReversal
+  const collectionsBlocked = duplicateCancellationEvidence || cancellationEvidenceIncomplete
+    || unmatchedCashReversal || hasDuplicateCashReversal
     || paymentReversalsWithoutCancellationEvidence || hasIncompleteInitialPayment
     || cancellationPaymentSourceIncomplete || creditPaymentRefundEvidenceIncomplete || unlocatedPayment || unconfirmedPayment
-    || relevantLedger.some((row) => !Number.isFinite(ledgerAmount(row)));
+    || relevantLedger.some((row) => !ledgerType(row) || !Number.isFinite(ledgerAmount(row)));
 
   const cancelledCreditEvidenceIncomplete = cancellationRows.some((row) => {
     if (!row.saleInPeriod || !row.payment.creditComplete) return row.saleInPeriod;
