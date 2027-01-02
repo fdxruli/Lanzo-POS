@@ -18,11 +18,11 @@ The current Cloud credit repository invalidates its customer-credit cache after 
 - GREEN after implementation: focused customer history and credit repository suites, 95 tests passed across 5 files. After the final dependency/memoization adjustment, both customer-history UI suites passed again: 68 tests across 2 files. ESLint passed for both components and the changed test files.
 - Existing tests verify successful fully paid rows, historical-unallocated rows, request-context changes, Cloud/local identity matching, and cache-recovery behavior.
 - D08 production QA read-only evidence from the investigation showed FM-01-000027 ledger +40, -10, -30, debt 0, $30 assigned to the note, row status `reconciled`, and `current_balance_due=0`.
-- The separate Postgres 17 synthetic function test likewise returned `reconciled`, balance 0, and no pending note when the allocation exists. An unallocated control stayed unknown at note level.
+- The PostgreSQL 17.12 fixture was rerun in an isolated cluster with the repository's real `pos_get_customer_credit_summary_unlimited` function text. The note returned `reconciled` and current balance 0 with ledger +40, -10, -30; the unallocated control returned `historical_unallocated` and no individual balance. The fixture transaction was rolled back and the cluster stopped.
 
 ## Scope limitation
 
-The exact transient payload/state seen by the Muse browser is unavailable. The stable QA note is currently correctly reconciled in PostgreSQL. This branch fixes the demonstrated UI timing and per-note authority bugs but cannot claim it recreated the exact original Muse trigger or fully validated authenticated Pro Cloud in Chromium.
+The exact transient payload/state seen by the Muse browser is unavailable. The stable QA note is currently correctly reconciled in PostgreSQL. This branch fixes the demonstrated UI timing and per-note authority bugs but cannot claim it recreated the exact original Muse trigger or fully validated authenticated Pro Cloud in Chromium. Chromium's production/offline shell boot passed; it does not exercise an authenticated note payment flow.
 
 ## Build validation
 
