@@ -7,5 +7,6 @@
 - D02 replaces the blanket cancellation block with separate original-payment and refund-period contributions. Version 1 cancellation financials must reconcile refund totals, cash totals and refund allocations against identified original tender sources. Cash reversals require movement identity. Duplicate or unmatched reversal rows remain incomplete. Credit cancellation requires linked charge and cancel-charge evidence.
 - D04 shares disposition normalization for uppercase/lowercase and legacy action spellings. The reader distinguishes lines from units and requires durable reversal evidence before claiming a full restoration.
 - New regressions cover full and partial card refunds, cash refund movement identity, duplicates, date periods, credit independence, local/Cloud canceled receipt policy, concurrent status change and disposition display.
-- First post-change focused run: 86 tests passed before the latest additional period/refund and mounted history tests. Final focused run is in progress.
-- PWA audit, production build, complete integral fixture and review of the final integrated branches remain pending.
+- Final block-focused run passed 95 tests across five suites. The consolidated branch passed 16 suites and 496 tests across the five blocks. ESLint passed for every changed file.
+- The integration production build with the synthetic CI profile is still running. The changed code does not update PWA configuration or precache limits.
+- No real authenticated Cloud journey or complete mounted-screen journey was performed in this block; synthetic Free/Cloud receipt paths and mounted history dialog regressions were run.
