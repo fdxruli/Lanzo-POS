@@ -40,7 +40,7 @@ const saleTotal = (sale = {}) => {
   return summary.hasUnknownSaleRevenue ? Number.NaN : summary.totalRevenue;
 };
 
-const resolveInitialPaidAmount = (sale = {}) => {
+export const resolveInitialPaidAmount = (sale = {}) => {
   const total = saleTotal(sale);
   const unavailable = (reason) => ({
     paymentComplete: false,
@@ -134,6 +134,11 @@ const resolveInitialPaidAmount = (sale = {}) => {
 const eventTimestamp = (row = {}) => (
   row.timestamp || row.createdAt || row.created_at || row.fecha || null
 );
+const sameInstant = (left, right) => {
+  const a = Date.parse(left || '');
+  const b = Date.parse(right || '');
+  return Number.isFinite(a) && Number.isFinite(b) && a === b;
+};
 
 const rangeBound = (range, side) => {
   const keys = side === 'start'
@@ -178,8 +183,10 @@ const isCashReversalMovement = (row = {}) => {
   return [
     'cancelacion', 'cancelacion_venta', 'cancelacion_abono_inicial',
     'sale_refund', 'cash_refund', 'refund'
-  ].includes(type) || ['sale_cancellation', 'sale_cancellation_refund', 'sale_refund'].includes(source);
+  ].includes(type) || ['sale_cancellation', 'sale_cancellation_refund', 'sale_refund', 'credit_allocation_refund'].includes(source);
 };
+const ledgerReferenceType = (row = {}) => String(row.referenceType || row.reference_type || '').trim().toLowerCase();
+const ledgerSaleId = (row = {}) => String(row.saleId || row.sale_id || row.metadata?.original_sale_id || '').trim();
 
 const isClosedSale = (sale = {}) => CLOSED_STATUSES.has(String(sale.status || '').toLowerCase());
 const isCancelledSale = (sale = {}) => (
@@ -274,18 +281,27 @@ export const summarizeLocalDashboardFinance = ({
     const payment = resolveInitialPaidAmount(sale);
     const financial = readCancellationFinancialEvidence(sale);
     const cash = reconcileCancellationCashRefundEvidence(sale, cashReversalMovements);
+    const creditLedger = payment.creditComplete && payment.creditAmount > 0
+      ? reconcileCancellationCreditLedgerEvidence(sale, customerLedger || [], {
+        creditAmount: payment.creditAmount, cashReversalMovements
+      })
+      : null;
     const cancellationAt = sale.cancelledAt || sale.cancelled_at
       || financial.record?.cancelledAt || financial.record?.cancelled_at || null;
     const soldAt = eventTimestamp(sale);
     const saleInPeriod = !finiteRange || (soldAt ? isInRange(soldAt, range) : false);
     const cancellationInPeriod = !finiteRange || (cancellationAt ? isInRange(cancellationAt, range) : false);
     const cancellationDateMissing = finiteRange && !cancellationAt;
-    const relevant = saleInPeriod || cancellationInPeriod || cancellationDateMissing;
+    const creditPaymentRefundInPeriod = (customerLedger || []).some((row) => ledgerType(row) === 'CANCEL_PAYMENT'
+      && ledgerReferenceType(row) === 'credit_allocation_refund_v1'
+      && ledgerSaleId(row) === String(sale?.id || '')
+      && isInRange(eventTimestamp(row), range));
+    const relevant = saleInPeriod || cancellationInPeriod || cancellationDateMissing || creditPaymentRefundInPeriod;
     const paymentRelevant = saleInPeriod && !payment.paymentComplete;
     const refundRelevant = cancellationInPeriod && (!financial.complete || !payment.paymentComplete
       || financial.refundTotal.gt(payment.amount));
-    return { sale, payment, financial, cash, saleInPeriod, cancellationInPeriod, cancellationDateMissing, relevant,
-      paymentRelevant, refundRelevant };
+    return { sale, payment, financial, cash, creditLedger, saleInPeriod, cancellationInPeriod,
+      cancellationDateMissing, creditPaymentRefundInPeriod, relevant, paymentRelevant, refundRelevant };
   });
   const cancellationOrRefundInPeriod = cancellationRows.some((row) => row.relevant)
     || (cashReversalMovements || []).some(isCashReversalMovement)
@@ -304,11 +320,18 @@ export const summarizeLocalDashboardFinance = ({
     row.cash.complete && row.financial.complete && row.financial.cashRefundTotal.gt(0)
       ? row.cash.movementIds : []
   )));
+  const creditPaymentRefundMovementIds = new Set(cancellationRows.flatMap((row) => (
+    row.creditLedger?.complete
+      ? (row.creditLedger.customerPaymentRefunds || []).map((refund) => refund.cashMovementId).filter(Boolean)
+      : []
+  )));
   const reversalMovementIds = (cashReversalMovements || []).filter(isCashReversalMovement)
     .map((movement) => String(movement.id || movement.movementId || '')).filter(Boolean);
   const hasDuplicateCashReversal = new Set(reversalMovementIds).size !== reversalMovementIds.length;
   const unmatchedCashReversal = (cashReversalMovements || []).some((movement) => (
-    isCashReversalMovement(movement) && !cancellationRefundMovementIds.has(String(movement.id || movement.movementId || ''))
+    isCashReversalMovement(movement)
+      && !cancellationRefundMovementIds.has(String(movement.id || movement.movementId || ''))
+      && !creditPaymentRefundMovementIds.has(String(movement.id || movement.movementId || ''))
   ));
   const paymentReversalsWithoutCancellationEvidence = paymentReversals.some((row) => {
     if (ledgerType(row) === 'CANCEL_CHARGE') return false;
@@ -324,28 +347,46 @@ export const summarizeLocalDashboardFinance = ({
     const usesCustomerPayment = entry.financial.refunds.some((refund) => refund.sourcePayments
       .some((source) => source.source?.source === 'customer_payment'));
     if (!usesCustomerPayment) return false;
-    return !reconcileCancellationCreditLedgerEvidence(entry.sale, customerLedger || [], {
-      creditAmount: entry.payment.creditAmount
-    }).complete;
+    return !entry.creditLedger?.complete;
   });
+
+  const creditPaymentRefundEvidenceIncomplete = cancellationRows.some((entry) => (
+    entry.creditPaymentRefundInPeriod && !entry.creditLedger?.complete
+  ));
+  const customerPaymentRefunds = cancellationRows.flatMap((entry) => {
+    if (!entry.creditLedger?.complete) return [];
+    const snapshotRefunds = entry.financial.complete ? entry.financial.refunds.flatMap((refund) => (
+      refund.sourcePayments.filter((source) => source.source?.source === 'customer_payment').map((source) => {
+        const collection = (entry.sale.paymentCollections || []).find((row) => String(row?.id || '') === source.paymentId);
+        return { paymentId: collection?.paymentId || collection?.payment_id || null,
+          amount: source.amount, timestamp: refund.returnedAt };
+      })
+    )) : [];
+    return (entry.creditLedger.customerPaymentRefunds || []).filter((reversal) => (
+      isInRange(reversal.timestamp, range)
+      && !snapshotRefunds.some((snapshot) => snapshot.paymentId
+        && String(snapshot.paymentId) === reversal.paymentId
+        && snapshot.amount.eq(reversal.amount)
+        && sameInstant(snapshot.timestamp, reversal.timestamp))
+    ));
+  });
+  const customerPaymentRefundTotal = customerPaymentRefunds.reduce((sum, refund) => Money.add(sum, refund.amount), Money.init(0));
 
   const collectionsBlocked = cancellationEvidenceIncomplete || unmatchedCashReversal || hasDuplicateCashReversal
     || paymentReversalsWithoutCancellationEvidence || hasIncompleteInitialPayment
-    || cancellationPaymentSourceIncomplete || unlocatedPayment || unconfirmedPayment
+    || cancellationPaymentSourceIncomplete || creditPaymentRefundEvidenceIncomplete || unlocatedPayment || unconfirmedPayment
     || relevantLedger.some((row) => !Number.isFinite(ledgerAmount(row)));
 
   const cancelledCreditEvidenceIncomplete = cancellationRows.some((row) => {
     if (!row.saleInPeriod || !row.payment.creditComplete) return row.saleInPeriod;
     if (!(row.payment.creditAmount > 0)) return false;
-    return !reconcileCancellationCreditLedgerEvidence(row.sale, customerLedger || [], {
-      creditAmount: row.payment.creditAmount
-    }).complete;
+    return !row.creditLedger?.complete;
   });
   const creditBlocked = hasIncompleteCreditEvidence || hasUnresolvedCreditCancellation || cancelledCreditEvidenceIncomplete;
 
   const collectedTotal = Money.subtract(
     Money.add(Money.add(initialCollections, ledgerCollections), cancelledInitialCollections),
-    cancellationRefunds
+    Money.add(cancellationRefunds, customerPaymentRefundTotal)
   );
 
   let currentDebtMetric;

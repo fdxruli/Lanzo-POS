@@ -319,18 +319,28 @@ const ledgerInstant = (row = {}) => {
   if (!values.length || values.some(({ value }) => !sameInstant(value, values[0].value))) return null;
   return values[0].value;
 };
+const ledgerReferenceType = (row = {}) => {
+  const values = aliasValues(row, ['referenceType', 'reference_type'])
+    .map(({ value }) => String(value).trim().toLowerCase());
+  if (values.some((value) => value !== values[0])) return { ok: false, value: null };
+  return { ok: true, value: values[0] || '' };
+};
+const ledgerReferenceIdentity = (row = {}) => getConsistentIdentity(row, ['reference', 'referenceId', 'reference_id']);
+const ledgerMetadata = (row = {}) => row?.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+  ? row.metadata : {};
 const ledgerSaleReference = (row = {}) => {
   const direct = getConsistentIdentity(row, ['saleId', 'sale_id']);
-  const referenceTypes = aliasValues(row, ['referenceType', 'reference_type'])
-    .map(({ value }) => String(value).trim().toLowerCase());
-  if (referenceTypes.some((value) => value !== referenceTypes[0])) return { ok: false, value: null };
-  const referenceType = referenceTypes[0] || '';
-  const reference = getConsistentIdentity(row, ['reference', 'referenceId', 'reference_id']);
+  const typeResult = ledgerReferenceType(row);
+  const referenceType = typeResult.value;
+  const reference = ledgerReferenceIdentity(row);
   if (!direct.ok || !reference.ok) return { ok: false, value: null };
-  if (direct.value && reference.value && (['CHARGE', 'CANCEL_CHARGE'].includes(ledgerType(row)) || referenceType === 'sale')
+  if (!typeResult.ok) return { ok: false, value: null };
+  const referenceIdentifiesSale = referenceType === 'sale'
+    || (!referenceType && ['CHARGE', 'CANCEL_CHARGE'].includes(ledgerType(row)));
+  if (direct.value && reference.value && referenceIdentifiesSale
       && !sameIdentity(direct.value, reference.value)) return { ok: false, value: null };
   if (direct.value) return { ok: true, value: direct.value };
-  if (['CHARGE', 'CANCEL_CHARGE'].includes(ledgerType(row)) || referenceType === 'sale') {
+  if (referenceIdentifiesSale) {
     return { ok: true, value: reference.value };
   }
   return { ok: true, value: null };
@@ -348,9 +358,51 @@ const ledgerAllocationIdentity = (allocation = {}) => getConsistentIdentity(allo
 const ledgerAllocationAmount = (allocation = {}) => getConsistentMoney(allocation,
   ['amountApplied', 'amount_applied', 'amount'], { required: true });
 
-/** Reconciles a cancelled note against CHARGE, PAYMENT.allocations, and the
- * optional CANCEL_CHARGE the actual writer emits for positive balance only. */
-export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows = [], { creditAmount } = {}) => {
+const ledgerRowsForSale = (rows, type, saleId, cancellationId) => rows.filter((row) => {
+  if (ledgerType(row) !== type) return false;
+  const directAliases = aliasValues(row, ['saleId', 'sale_id']);
+  if (directAliases.some(({ value }) => sameIdentity(value, saleId))) return true;
+  const saleReference = ledgerSaleReference(row);
+  if (saleReference.ok && sameIdentity(saleReference.value, saleId)) return true;
+  const referenceType = ledgerReferenceType(row);
+  const reference = ledgerReferenceIdentity(row);
+  return referenceType.ok && reference.ok && referenceType.value === 'sale_cancellation'
+    && sameIdentity(reference.value, cancellationId);
+});
+
+const validateCloudCancellationReversal = (row, {
+  saleId, cancellationId, cancelledAt, originalId, amount
+} = {}) => {
+  const id = getConsistentIdentity(row, ['id'], { required: true });
+  const sale = getConsistentIdentity(row, ['saleId', 'sale_id'], { required: true });
+  const referenceType = ledgerReferenceType(row);
+  const reference = ledgerReferenceIdentity(row);
+  const at = ledgerInstant(row);
+  const rowAmount = ledgerAmount(row);
+  const metadata = ledgerMetadata(row);
+  const reversalOf = getConsistentIdentity(metadata, ['reversalOf', 'reversal_of'], { required: true });
+  const metadataSale = getConsistentIdentity(metadata, ['originalSaleId', 'original_sale_id'], { required: true });
+  const metadataCancellation = getConsistentIdentity(metadata, ['saleCancellationId', 'sale_cancellation_id'], { required: true });
+  const allocations = ledgerAllocations(row);
+  if (!id.ok || !sale.ok || !sameIdentity(sale.value, saleId)
+      || !referenceType.ok || referenceType.value !== 'sale_cancellation'
+      || !reference.ok || !sameIdentity(reference.value, cancellationId)
+      || !at || !sameInstant(at, cancelledAt) || !rowAmount.ok || !rowAmount.value.eq(amount)
+      || metadata.reversal !== true || !reversalOf.ok || !sameIdentity(reversalOf.value, originalId)
+      || !metadataSale.ok || !sameIdentity(metadataSale.value, saleId)
+      || !metadataCancellation.ok || !sameIdentity(metadataCancellation.value, cancellationId)
+      || !allocations.ok || !Array.isArray(allocations.value) || allocations.value.length !== 1) return false;
+  const allocation = allocations.value[0];
+  const allocationReversal = getConsistentIdentity(allocation, ['reversalOf', 'reversal_of'], { required: true });
+  const allocationAmount = getConsistentMoney(allocation, ['amount', 'monto'], { required: true });
+  return allocationReversal.ok && sameIdentity(allocationReversal.value, originalId)
+    && allocationAmount.ok && allocationAmount.value.eq(amount);
+};
+
+/** Reconciles the Free net-charge writer and the Cloud gross-charge/reversal writer. */
+export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows = [], {
+  creditAmount, cashReversalMovements = []
+} = {}) => {
   const financial = readCancellationFinancialEvidence(sale);
   if (!financial.complete) return incomplete(financial.reason);
   let expectedCredit;
@@ -368,18 +420,30 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
   const chargeAt = ledgerInstant(charges[0]);
   const chargeIsNet = charge.ok && charge.value.eq(expectedCredit);
   const chargeIsGross = charge.ok && charge.value.eq(saleTotalField.value);
-  if (!charge.ok || (!chargeIsNet && !chargeIsGross) || !chargeAt
+  const chargeId = getConsistentIdentity(charges[0], ['id'], { required: true });
+  const chargeReferenceType = ledgerReferenceType(charges[0]);
+  const chargeMetadata = ledgerMetadata(charges[0]);
+  const cloudGrossWriter = chargeReferenceType.ok && chargeReferenceType.value === 'sale'
+    || chargeMetadata.source === 'pos_create_cloud_sale_credit';
+  if (!charge.ok || !chargeId.ok || !chargeReferenceType.ok
+      || (cloudGrossWriter ? !chargeIsGross : !chargeIsNet) || !chargeAt
       || Date.parse(chargeAt) > Date.parse(financial.cancelledAt)) {
     return incomplete('credit_charge_conflict');
   }
 
+  const cloudMode = Boolean(cloudGrossWriter);
   let paidBeforeCancellation = Money.init(0);
   let initialPaymentTotal = Money.init(0);
   let initialPaymentCount = 0;
+  let initialPaymentId = null;
+  const laterPayments = new Map();
+  const usedLedgerIds = new Set([chargeId.value]);
   const paymentRows = rows.filter((row) => ledgerType(row) === 'PAYMENT');
   for (const row of paymentRows) {
-    const metadata = row?.metadata && typeof row.metadata === 'object' ? row.metadata : {};
-    const referenceType = String(row?.referenceType || row?.reference_type || '').trim().toLowerCase();
+    const metadata = ledgerMetadata(row);
+    const typeResult = ledgerReferenceType(row);
+    if (!typeResult.ok) return incomplete('credit_payment_reference_ambiguous');
+    const referenceType = typeResult.value;
     const initialPayment = metadata.source === 'pos_create_cloud_sale_credit'
       || metadata.initial_payment_amount !== undefined || referenceType === 'sale';
     const allocationResult = ledgerAllocations(row);
@@ -398,48 +462,166 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
       if (sameIdentity(id.value, financial.saleId)) saleAllocations.push(amount.value);
     }
     if (!saleAllocations.length) continue;
+    if (saleAllocations.length !== 1) return incomplete('credit_payment_allocation_duplicate');
     const paymentAmount = ledgerAmount(row);
     const paymentAt = ledgerInstant(row);
     if (!paymentAmount.ok || paymentAmount.value.gte(0) || !paymentAt
         || Date.parse(paymentAt) > Date.parse(financial.cancelledAt)) {
       return incomplete('credit_payment_conflict');
     }
-    const allocated = saleAllocations.reduce((sum, value) => Money.add(sum, value), Money.init(0));
+    const allocated = saleAllocations[0];
+    const paymentId = getConsistentIdentity(row, ['id'], { required: true });
+    if (!paymentId.ok || usedLedgerIds.has(paymentId.value)) return incomplete('credit_payment_identity_missing_or_duplicate');
+    usedLedgerIds.add(paymentId.value);
+    if (allocated.gt(Money.multiply(paymentAmount.value, -1))) return incomplete('credit_payment_overallocated');
     if (initialPayment) {
       const direct = ledgerSaleReference(row);
-      if (!direct.ok || !sameIdentity(direct.value, financial.saleId)
+      if (!cloudMode || !direct.ok || !sameIdentity(direct.value, financial.saleId)
           || !Money.multiply(paymentAmount.value, -1).eq(allocated)) {
         return incomplete('credit_initial_payment_missing_or_conflicting');
       }
       initialPaymentCount += 1;
+      initialPaymentId = paymentId.value;
       initialPaymentTotal = Money.add(initialPaymentTotal, allocated);
     } else {
       paidBeforeCancellation = Money.add(paidBeforeCancellation, allocated);
+      laterPayments.set(paymentId.value, {
+        id: paymentId.value,
+        amount: allocated,
+        timestamp: paymentAt,
+        method: normalizeRestaurantSplitPaymentMethod(row.paymentMethod || row.payment_method)
+      });
     }
   }
-  if ((chargeIsGross && !initialPaymentTotal.eq(initialPaid))
-      || (chargeIsNet && !initialPaymentTotal.eq(0))
-      || (initialPaid.gt(0) && initialPaymentCount > 1)) {
+  if ((cloudMode && (!initialPaymentTotal.eq(initialPaid) || initialPaymentCount !== (initialPaid.gt(0) ? 1 : 0)))
+      || (!cloudMode && initialPaymentCount !== 0)) {
     return incomplete('credit_initial_payment_missing_or_conflicting');
   }
-  const outstanding = Money.subtract(expectedCredit, paidBeforeCancellation);
-  if (outstanding.lt(0)) return incomplete('credit_payment_overallocated');
 
-  const cancellations = rows.filter((row) => ledgerType(row) === 'CANCEL_CHARGE'
-    && ledgerSaleReference(row).ok && sameIdentity(ledgerSaleReference(row).value, financial.saleId));
-  const expectedRows = outstanding.gt(0) ? 1 : 0;
-  if (cancellations.length !== expectedRows) return incomplete('credit_cancellation_charge_missing_or_duplicate');
-  if (outstanding.gt(0)) {
-    const reversal = cancellations[0];
-    const amount = ledgerAmount(reversal);
-    const cancellationId = getConsistentIdentity(reversal, ['cancellationId', 'cancellation_id'], { required: true });
-    const at = ledgerInstant(reversal);
-    if (!amount.ok || !amount.value.eq(Money.multiply(outstanding, -1))
-        || !cancellationId.ok || !sameIdentity(cancellationId.value, financial.cancellationId)
-        || !at || !sameInstant(at, financial.cancelledAt)) {
-      return incomplete('credit_cancellation_charge_conflict');
+  const saleCancelCharges = ledgerRowsForSale(rows, 'CANCEL_CHARGE', financial.saleId, financial.cancellationId);
+  if (saleCancelCharges.some((row) => !ledgerSaleReference(row).ok
+      || !sameIdentity(ledgerSaleReference(row).value, financial.saleId))) {
+    return incomplete('credit_cancellation_charge_conflict');
+  }
+  const saleCancelPayments = ledgerRowsForSale(rows, 'CANCEL_PAYMENT', financial.saleId, financial.cancellationId);
+  if (saleCancelPayments.some((row) => !ledgerSaleReference(row).ok
+      || !sameIdentity(ledgerSaleReference(row).value, financial.saleId))) {
+    return incomplete('credit_payment_reversal_conflict');
+  }
+
+  const initialPaymentReversals = saleCancelPayments.filter((row) => ledgerReferenceType(row).value === 'sale_cancellation');
+  const customerPaymentReversals = saleCancelPayments.filter((row) => ledgerReferenceType(row).value === 'credit_allocation_refund_v1');
+  if (saleCancelPayments.length !== initialPaymentReversals.length + customerPaymentReversals.length) {
+    return incomplete('credit_payment_reversal_unrecognized');
+  }
+  if (cloudMode) {
+    const expectedInitialReversals = initialPaid.gt(0) ? 1 : 0;
+    if (initialPaymentReversals.length !== expectedInitialReversals || saleCancelCharges.length !== 1) {
+      return incomplete('credit_cloud_reversal_missing_or_duplicate');
+    }
+    if (!validateCloudCancellationReversal(saleCancelCharges[0], {
+      saleId: financial.saleId, cancellationId: financial.cancellationId, cancelledAt: financial.cancelledAt,
+      originalId: chargeId.value, amount: Money.multiply(saleTotalField.value, -1)
+    })) return incomplete('credit_cancellation_charge_conflict');
+    const chargeReversalId = getConsistentIdentity(saleCancelCharges[0], ['id'], { required: true });
+    if (!chargeReversalId.ok || usedLedgerIds.has(chargeReversalId.value)) {
+      return incomplete('credit_cancellation_charge_identity_conflict');
+    }
+    usedLedgerIds.add(chargeReversalId.value);
+    if (initialPaid.gt(0) && !validateCloudCancellationReversal(initialPaymentReversals[0], {
+      saleId: financial.saleId, cancellationId: financial.cancellationId, cancelledAt: financial.cancelledAt,
+      originalId: initialPaymentId, amount: initialPaid
+    })) return incomplete('credit_initial_payment_reversal_conflict');
+    if (initialPaid.gt(0)) {
+      const initialReversalId = getConsistentIdentity(initialPaymentReversals[0], ['id'], { required: true });
+      if (!initialReversalId.ok || usedLedgerIds.has(initialReversalId.value)) {
+        return incomplete('credit_initial_payment_reversal_conflict');
+      }
+      usedLedgerIds.add(initialReversalId.value);
+    }
+  } else {
+    const outstandingBeforeCancellation = Money.subtract(expectedCredit, paidBeforeCancellation);
+    const expectedRows = outstandingBeforeCancellation.gt(0) ? 1 : 0;
+    if (saleCancelCharges.length !== expectedRows || initialPaymentReversals.length > 0) {
+      return incomplete('credit_cancellation_charge_missing_or_duplicate');
+    }
+    if (outstandingBeforeCancellation.gt(0)) {
+      const reversal = saleCancelCharges[0];
+      const amount = ledgerAmount(reversal);
+      const cancellationId = getConsistentIdentity(reversal, ['cancellationId', 'cancellation_id'], { required: true });
+      const at = ledgerInstant(reversal);
+      if (!amount.ok || !amount.value.eq(Money.multiply(outstandingBeforeCancellation, -1))
+          || !cancellationId.ok || !sameIdentity(cancellationId.value, financial.cancellationId)
+          || !at || !sameInstant(at, financial.cancelledAt)) {
+        return incomplete('credit_cancellation_charge_conflict');
+      }
     }
   }
+
+  const paymentRefundTotals = new Map();
+  const paymentRefundRows = [];
+  for (const reversal of customerPaymentReversals) {
+    const id = getConsistentIdentity(reversal, ['id'], { required: true });
+    const paymentId = ledgerReferenceIdentity(reversal);
+    const amount = ledgerAmount(reversal);
+    const at = ledgerInstant(reversal);
+    const metadata = ledgerMetadata(reversal);
+    const original = paymentId.ok ? laterPayments.get(paymentId.value) : null;
+    const method = normalizeRestaurantSplitPaymentMethod(reversal.paymentMethod || reversal.payment_method);
+    if (!id.ok || usedLedgerIds.has(id.value) || !paymentId.ok || !original || !amount.ok || amount.value.lte(0)
+        || !at || Date.parse(at) < Date.parse(original.timestamp) || Date.parse(at) > Date.parse(financial.cancelledAt)
+        || metadata.reversal !== true || (method && original.method && method !== original.method)) {
+      return incomplete('credit_payment_refund_conflict');
+    }
+    usedLedgerIds.add(id.value);
+    const total = Money.add(paymentRefundTotals.get(paymentId.value) || 0, amount.value);
+    if (total.gt(original.amount)) return incomplete('credit_payment_refund_overallocated');
+    paymentRefundTotals.set(paymentId.value, total);
+    const cashMovementId = getConsistentIdentity(reversal, ['cashMovementId', 'cash_movement_id']);
+    const cashSessionId = getConsistentIdentity(reversal, ['cashSessionId', 'cash_session_id']);
+    if (!cashMovementId.ok || !cashSessionId.ok
+        || (method === 'cash' && (!cashMovementId.value || !cashSessionId.value))
+        || (method && method !== 'cash' && (cashMovementId.value || cashSessionId.value))) {
+      return incomplete('credit_payment_refund_cash_identity_conflict');
+    }
+    if (method === 'cash') {
+      const movements = Array.isArray(cashReversalMovements) ? cashReversalMovements : [];
+      const movementMatches = movements.filter((movement) => {
+        const movementId = movementIdentity(movement, ['id', 'movementId', 'movement_id']);
+        return movementId.ok && sameIdentity(movementId.value, cashMovementId.value);
+      });
+      if (movementMatches.length !== 1) return incomplete('credit_payment_refund_cash_movement_missing_or_duplicate');
+      const movement = movementMatches[0];
+      const movementLedgerId = movementIdentity(movement, ['customerLedgerId', 'customer_ledger_id', 'referenceId', 'reference_id']);
+      const movementSaleId = movementIdentity(movement, ['originalSaleId', 'original_sale_id']);
+      const movementSessionId = movementIdentity(movement, ['cashSessionId', 'cash_session_id', 'cajaId', 'caja_id']);
+      const movementAt = movementInstant(movement);
+      const movementAmountValue = movementAmount(movement);
+      const movementReferenceTypes = movementAliasValues(movement, ['referenceType', 'reference_type'])
+        .map(({ value }) => String(value).trim().toLowerCase());
+      if (!movementLedgerId.ok || !sameIdentity(movementLedgerId.value, id.value)
+          || !movementSaleId.ok || !sameIdentity(movementSaleId.value, financial.saleId)
+          || !movementSessionId.ok || !sameIdentity(movementSessionId.value, cashSessionId.value)
+          || movementType(movement) !== 'salida' || movementSource(movement) !== 'credit_allocation_refund'
+          || movementReferenceTypes.length === 0 || movementReferenceTypes.some((value) => value !== 'customer_ledger')
+          || !movementAt || !sameInstant(movementAt, at)
+          || !movementAmountValue.ok || !movementAmountValue.value.eq(amount.value)) {
+        return incomplete('credit_payment_refund_cash_movement_conflict');
+      }
+    }
+    paymentRefundRows.push({
+      id: id.value, paymentId: paymentId.value, amount: amount.value, timestamp: at,
+      method, cashMovementId: cashMovementId.value, cashSessionId: cashSessionId.value
+    });
+  }
+  for (const [paymentId, payment] of laterPayments) {
+    const refunded = paymentRefundTotals.get(paymentId) || Money.init(0);
+    if (cloudMode && !refunded.eq(payment.amount)) return incomplete('credit_payment_refund_missing_or_incomplete');
+  }
+  const refundedLaterPayments = Array.from(paymentRefundTotals.values())
+    .reduce((sum, value) => Money.add(sum, value), Money.init(0));
+  const outstanding = Money.subtract(Money.subtract(expectedCredit, paidBeforeCancellation), Money.multiply(refundedLaterPayments, -1));
+  if (outstanding.lt(0)) return incomplete('credit_payment_overallocated');
 
   const collections = Array.isArray(sale.paymentCollections) ? sale.paymentCollections : [];
   const usedCollectionIds = new Set();
@@ -495,7 +677,9 @@ export const reconcileCancellationCreditLedgerEvidence = (sale = {}, ledgerRows 
       }
     }
   }
-  return { complete: true, reason: null, outstanding };
+  return paymentRefundRows.length
+    ? { complete: true, reason: null, outstanding, customerPaymentRefunds: paymentRefundRows }
+    : { complete: true, reason: null, outstanding };
 };
 
 const finiteQuantity = (value) => {

@@ -1,6 +1,8 @@
 import { db, STORES } from './dexie';
 import { handleDexieError } from './utils';
 import { buildLayawayFinancialProjection } from '../layawayFinancialProjection';
+import { resolveInitialPaidAmount } from '../sales/dashboardFinancialSummary';
+import { reconcileCancellationCreditLedgerEvidence } from '../sales/cancellationEvidence';
 
 const toIsoOrNull = (value) => {
   if (!value) return null;
@@ -82,12 +84,43 @@ const isCancelledSale = (sale = {}) => {
   return status === 'cancelled' || fulfillmentStatus === 'cancelled';
 };
 
-const ledgerSaleReference = (row = {}) => (
-  row.saleId || row.sale_id || row.reference || row.referenceId || row.reference_id || null
-);
+const ledgerType = (row = {}) => String(row.type || row.tipo || '').trim().toUpperCase();
+const ledgerReferenceType = (row = {}) => String(row.referenceType || row.reference_type || '').trim().toLowerCase();
+const ledgerReference = (row = {}) => row.reference || row.referenceId || row.reference_id || null;
+const ledgerRelatedToSale = (row = {}, saleId) => {
+  if ([row.saleId, row.sale_id, row.metadata?.original_sale_id, row.metadata?.originalSaleId]
+    .some(value => value !== null && value !== undefined && String(value) === String(saleId))) return true;
+  const referenceType = ledgerReferenceType(row);
+  const type = ledgerType(row);
+  if ((referenceType === 'sale' || (!referenceType && ['CHARGE', 'CANCEL_CHARGE'].includes(type)))
+      && String(ledgerReference(row) || '') === String(saleId)) return true;
+  const allocations = row.allocationPayload || row.allocation_payload || row.allocations;
+  return Array.isArray(allocations) && allocations.some(entry => (
+    String(entry?.saleId || entry?.sale_id || '') === String(saleId)
+  ));
+};
+
+const ledgerSaleIds = (row = {}) => {
+  const values = new Set();
+  [row.saleId, row.sale_id, row.metadata?.original_sale_id, row.metadata?.originalSaleId].forEach(value => {
+    if (value !== null && value !== undefined && String(value).trim()) values.add(String(value).trim());
+  });
+  const referenceType = ledgerReferenceType(row);
+  const type = ledgerType(row);
+  if (referenceType === 'sale' || (!referenceType && ['CHARGE', 'CANCEL_CHARGE'].includes(type))) {
+    const reference = ledgerReference(row);
+    if (reference) values.add(String(reference).trim());
+  }
+  const allocations = row.allocationPayload || row.allocation_payload || row.allocations;
+  if (Array.isArray(allocations)) allocations.forEach(entry => {
+    const id = entry?.saleId || entry?.sale_id;
+    if (id) values.add(String(id).trim());
+  });
+  return values;
+};
 
 const isDashboardPaymentEvent = (row = {}) => (
-  ['PAYMENT', 'CANCEL_PAYMENT', 'PAYMENT_REVERSAL', 'REFUND', 'CANCEL_CHARGE'].includes(
+  ['CHARGE', 'PAYMENT', 'CANCEL_PAYMENT', 'PAYMENT_REVERSAL', 'REFUND', 'CANCEL_CHARGE'].includes(
     String(row.type || '').trim().toUpperCase()
   )
 );
@@ -110,22 +143,20 @@ const isCashReversalMovement = (movement = {}) => [
 ].includes(String(movement.type || movement.tipo || '').trim().toLowerCase())
   || ['sale_cancellation_refund', 'sale_refund'].includes(
     String(movement.source || movement.origen || movement.metadata?.source || '').trim().toLowerCase()
-  );
+  )
+  || String(movement.source || movement.origen || movement.metadata?.source || '').trim().toLowerCase()
+    === 'credit_allocation_refund';
 
-const hasUnresolvedCreditCancellation = (cancelledSales = [], customerLedger = []) => {
+const hasUnresolvedCreditCancellation = (cancelledSales = [], customerLedger = [], cashMovements = []) => {
   const ledgerRows = Array.isArray(customerLedger) ? customerLedger : [];
 
   return (cancelledSales || []).some((sale) => {
-    const hasCharge = ledgerRows.some((row) => (
-      String(row.type || '').trim().toUpperCase() === 'CHARGE'
-      && String(ledgerSaleReference(row) || '') === String(sale?.id || '')
-    ));
-    if (!hasCharge) return false;
-
-    return !ledgerRows.some((row) => (
-      String(row.type || '').trim().toUpperCase() === 'CANCEL_CHARGE'
-      && String(ledgerSaleReference(row) || '') === String(sale?.id || '')
-    ));
+    const payment = resolveInitialPaidAmount(sale);
+    if (!payment.paymentComplete || !payment.creditComplete) return true;
+    if (!(payment.creditAmount > 0)) return false;
+    return !reconcileCancellationCreditLedgerEvidence(sale, ledgerRows, {
+      creditAmount: payment.creditAmount, cashReversalMovements: cashMovements
+    }).complete;
   });
 };
 
@@ -227,21 +258,35 @@ export const reportingService = {
         if (range.endIso && (!timestamp || Date.parse(timestamp) > Date.parse(range.endIso))) return false;
         return true;
       });
-      const customerLedger = rawCustomerLedger.filter((row) => {
-        if (!isDashboardPaymentEvent(row)) return false;
-        const timestamp = getEventTimestamp(row);
-        return !timestamp || isTimestampInRange(timestamp, range);
-      });
-      const cashReversalMovements = rawCashMovements.filter((movement) => {
-        if (!isCashReversalMovement(movement)) return false;
-        const timestamp = getEventTimestamp(movement);
-        return !timestamp || isTimestampInRange(timestamp, range);
-      });
+      const inPeriodCustomerLedger = rawCustomerLedger.filter((row) => (
+        isDashboardPaymentEvent(row) && isTimestampInRange(getEventTimestamp(row), range)
+      ));
+      const ledgerLinkedSaleIds = new Set(inPeriodCustomerLedger.flatMap(row => [...ledgerSaleIds(row)]));
       const cancelledSales = allCancelledSales.filter((sale) => (
         !sale.cancelledAt && !sale.cancelled_at
         || isTimestampInRange(sale.timestamp, range)
         || isTimestampInRange(sale.cancelledAt || sale.cancelled_at, range)
+        || ledgerLinkedSaleIds.has(String(sale?.id || ''))
       ));
+      const relevantCancelledSaleIds = new Set(cancelledSales.map(sale => String(sale?.id || '')).filter(Boolean));
+      const customerLedger = rawCustomerLedger.filter((row) => {
+        if (!isDashboardPaymentEvent(row)) return false;
+        if (isTimestampInRange(getEventTimestamp(row), range)) return true;
+        return [...relevantCancelledSaleIds].some(saleId => ledgerRelatedToSale(row, saleId));
+      });
+      const relatedCreditRefundIds = new Set(customerLedger.filter(row => (
+        ledgerType(row) === 'CANCEL_PAYMENT' && ledgerReferenceType(row) === 'credit_allocation_refund_v1'
+      )).map(row => String(row?.id || '')).filter(Boolean));
+      const cashReversalMovements = rawCashMovements.filter((movement) => {
+        if (!isCashReversalMovement(movement)) return false;
+        if (isTimestampInRange(getEventTimestamp(movement), range)) return true;
+        const linkedSale = movement.saleId || movement.sale_id || movement.metadata?.original_sale_id
+          || movement.metadata?.originalSaleId;
+        if (linkedSale && relevantCancelledSaleIds.has(String(linkedSale))) return true;
+        const linkedLedgerId = movement.customerLedgerId || movement.customer_ledger_id
+          || (ledgerReferenceType(movement) === 'customer_ledger' ? ledgerReference(movement) : null);
+        return linkedLedgerId && relatedCreditRefundIds.has(String(linkedLedgerId));
+      });
       const layawayFinancial = buildLayawayFinancialProjection({
         layaways,
         sales,
@@ -257,7 +302,9 @@ export const reportingService = {
         customerLedger,
         cancelledSales,
         cashReversalMovements,
-        hasUnresolvedCreditCancellation: hasUnresolvedCreditCancellation(allCancelledSales, rawCustomerLedger),
+        hasUnresolvedCreditCancellation: hasUnresolvedCreditCancellation(
+          allCancelledSales, rawCustomerLedger, rawCashMovements
+        ),
         layawayFinancial,
         meta: {
           rangoFechas: {
