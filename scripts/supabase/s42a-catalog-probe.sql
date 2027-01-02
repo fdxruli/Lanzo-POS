@@ -54,10 +54,11 @@ select prior.baseline_ledger,
   (select count(*)=50 from pg_trigger t join pg_proc p on p.oid=t.tgfoid
     where p.pronamespace='private'::regnamespace and left(p.proname,4)='s41_' and t.tgenabled='O')
   and case when exists(select from candidate) then
-    (select count(*)=4 from api)
+    (select count(*)=6 from api)
     and not exists(select from interfaces i left join api p on p.oid=to_regprocedure(i.signature)
       where p.oid is null or p.proowner<>'postgres'::regrole or p.prosecdef<>i.exposed
-        or p.prorettype<>case when p.proname='s42_cash' then 'boolean'::regtype
+        or p.prorettype<>case when p.proname in ('s42_cash','s42_batch_stock_evidence') then 'boolean'::regtype
+          when p.proname='s42_batch_mutation_guard' then 'trigger'::regtype
           when p.proname='s42_sku_digest' then 'text'::regtype else 'jsonb'::regtype end
         or p.proconfig is distinct from array['search_path=""']::text[]
         or encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')<>i.body_hash
@@ -74,6 +75,9 @@ select prior.baseline_ledger,
       where f.ok is not true or e.tbl is null or (e.target is not null and f.confrelid is distinct from to_regclass(e.target)))
     and (select count(*)=2 from storage where relname in ('s42_business','s42_origin')
       and relowner='postgres'::regrole and relkind='r' and relrowsecurity)
+    and exists(select from pg_trigger t where t.tgrelid='public.pos_product_batches'::regclass
+      and t.tgname='s42_batch_mutation_guard' and t.tgfoid=to_regprocedure('private.s42_batch_mutation_guard()')
+      and not t.tgisinternal and t.tgenabled='O')
     and not exists(select from storage c cross join roles where
       has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
       or has_any_column_privilege(r,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))

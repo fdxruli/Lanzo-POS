@@ -31,10 +31,96 @@ revoke all on private.s42_business,private.s42_origin from public,anon,authentic
 
 create function private.s42_sku_digest(p public.pos_products) returns text
 language sql stable set search_path='' as $$
-  select encode(sha256(convert_to(((to_jsonb(p)#-'{metadata,lastInventorySaleId}'#-'{metadata,lastInventoryMovementAt}'#-'{metadata,source}'#-'{metadata,projection_recalculated_at}')-array['stock','committed_stock','updated_at',
+  select encode(sha256(convert_to(((to_jsonb(p)#-'{metadata,lastInventorySaleId}'#-'{metadata,lastInventoryMovementAt}'#-'{metadata,lastInventoryCancellationId}'#-'{metadata,lastInventoryReturnAt}'#-'{metadata,source}'#-'{metadata,projection_recalculated_at}')-array['stock','committed_stock','updated_at',
     'created_at','server_version','low_stock_alert_status','active_stock_status','last_idempotency_key',
     'updated_by_device_id','updated_by_staff_user_id'])::text,'UTF8')),'hex')
 $$;
+
+-- Stock is admissible only when its current batch balance is the sum of
+-- movements written by the authenticated receipt, sale, or full-cancellation
+-- paths. The product/batch projection and a surviving receipt marker alone
+-- cannot authorize stock edited later through the catalogue RPC.
+create function private.s42_batch_stock_evidence(
+  p_license_id uuid,p_product_id text,p_batch_id text,p_stock numeric
+) returns boolean language sql stable set search_path='' as $$
+  select coalesce(
+    count(*)>0
+    and count(*) filter(where m.movement_type='manual_in' and m.source='inventory_entry')>0
+    and sum(m.new_batch_stock-m.previous_batch_stock) is not distinct from p_stock
+    and bool_and(
+      m.quantity>0 and m.previous_batch_stock is not null and m.new_batch_stock is not null
+      and m.previous_batch_stock>=0 and m.new_batch_stock>=0
+      and abs(m.new_batch_stock-m.previous_batch_stock)=m.quantity
+      and case
+        when m.movement_type='manual_in' and m.source='inventory_entry' then
+          m.new_batch_stock>m.previous_batch_stock and m.sale_id is null and m.sale_item_id is null
+        when m.movement_type='sale_out' and m.source='sale' then
+          m.previous_batch_stock>m.new_batch_stock and m.sale_id is not null and m.sale_item_id is not null
+          and exists(
+            select from public.pos_sales s join public.pos_sale_items i
+              on i.license_id=s.license_id and i.sale_id=s.id
+            where s.license_id=m.license_id and s.id=m.sale_id
+              and s.inventory_effect_status='applied'
+              and i.id=m.sale_item_id and i.product_id=m.product_id
+              and i.inventory_effect_status='applied'
+              and (i.inventory_movement_id=m.id
+                or coalesce(i.metadata->'inventoryMovementIds','[]'::jsonb) @> jsonb_build_array(m.id))
+          )
+        when m.movement_type='return_in' and m.source='sale_cancellation' then
+          m.new_batch_stock>m.previous_batch_stock and m.sale_id is not null and m.sale_item_id is not null
+          and m.metadata->>'reversal'='true'
+          and m.metadata->>'phase'='fase6e_cloud_sale_cancellations'
+          and exists(
+            select from public.pos_inventory_movements o
+              join public.pos_sale_items i on i.license_id=o.license_id
+                and i.sale_id=o.sale_id and i.id=o.sale_item_id
+              join public.pos_sale_cancellations c on c.license_id=o.license_id
+                and c.sale_id=o.sale_id and c.id=m.metadata->>'sale_cancellation_id'
+            where o.license_id=m.license_id and o.product_id=m.product_id and o.batch_id=m.batch_id
+              and o.id=m.metadata->>'reversal_of' and o.sale_id=m.sale_id
+              and o.sale_item_id=m.sale_item_id and o.movement_type='sale_out' and o.source='sale'
+              and o.quantity=m.quantity and i.product_id=o.product_id
+              and i.inventory_effect_status='applied'
+              and (i.inventory_movement_id=o.id
+                or coalesce(i.metadata->'inventoryMovementIds','[]'::jsonb) @> jsonb_build_array(o.id))
+              and i.inventory_reversal_status='applied'
+              and coalesce(i.metadata->'inventoryReversalMovementIds','[]'::jsonb) @> jsonb_build_array(m.id)
+              and i.metadata->>'saleCancellationId'=c.id
+              and c.status='completed' and c.inventory_reversal_status='applied'
+              and c.inventory_reversal_quantity=(select coalesce(sum(r.quantity),0)
+                from public.pos_inventory_movements r where r.license_id=c.license_id
+                  and r.sale_id=c.sale_id and r.source='sale_cancellation' and r.movement_type='return_in'
+                  and r.metadata->>'sale_cancellation_id'=c.id)
+              and (select count(*) from public.pos_inventory_movements r
+                where r.license_id=o.license_id and r.movement_type='return_in'
+                  and r.source='sale_cancellation' and r.metadata->>'reversal_of'=o.id)=1
+          )
+        else false
+      end
+    ),false)
+  from public.pos_inventory_movements m
+  where m.license_id=p_license_id and m.product_id=p_product_id and m.batch_id=p_batch_id
+$$;
+
+-- Archive and cancellation writers lock a batch before recalculating its
+-- product, opposite to the checkout's product-then-batch order. Refuse those
+-- two batch mutations while a matching S4.1 attempt is unresolved so the
+-- writer releases its batch lock before it can wait on the checkout product.
+create function private.s42_batch_mutation_guard() returns trigger
+language plpgsql set search_path='' as $$
+begin
+  if not ((new.deleted_at is not null and old.deleted_at is null)
+      or new.metadata->>'lastInventoryCancellationId' is distinct from old.metadata->>'lastInventoryCancellationId')
+     then return new; end if;
+  if exists(select from private.s41_attempt a where a.license_id=new.license_id
+      and a.decision='PREPARED'
+      and a.request @> jsonb_build_object('items',jsonb_build_array(jsonb_build_object('product_id',new.product_id))))
+     then raise exception 'S42_BATCH_MUTATION_BLOCKED_OPEN_ATTEMPT' using errcode='P0001'; end if;
+  return new;
+end $$;
+revoke all on function private.s42_batch_mutation_guard() from public,anon,authenticated,service_role;
+create trigger s42_batch_mutation_guard before update of deleted_at,metadata on public.pos_product_batches
+  for each row execute function private.s42_batch_mutation_guard();
 
 -- Validate by reconstructing the ONLY accepted input from locked catalogue
 -- rows. Equality also rejects extra fields, client aliases and JSON nulls.
@@ -72,10 +158,9 @@ begin
            or b.track_stock is not true or b.expiry_date is not null or b.alert_target_date is not null
            or b.alert_type is not null or b.manufacturer_batch_id is not null
            or b.attributes is not null and b.attributes<>'{}'::jsonb
+           or b.committed_stock<>0
            or b.metadata->>'source' is distinct from 'inventory_entry'
-           or not exists(select from public.pos_inventory_movements m where m.license_id=tenant
-             and m.product_id=product.id and m.batch_id=b.id and m.movement_type='manual_in'
-             and m.source='inventory_entry' and m.quantity>0)))
+           or private.s42_batch_stock_evidence(tenant,product.id,b.id,b.stock) is not true))
        or product.stock is distinct from (select coalesce(sum(b.stock),0) from public.pos_product_batches b
          where b.license_id=tenant and b.product_id=product.id and b.deleted_at is null)
        or product.committed_stock is distinct from (select coalesce(sum(b.committed_stock),0)
@@ -102,7 +187,8 @@ begin
       'received_amount',tender,'change_amount',tender-total)));
 end $$;
 
-revoke all on function private.s42_cash(uuid,jsonb,jsonb),private.s42_sku_digest(public.pos_products)
+revoke all on function private.s42_cash(uuid,jsonb,jsonb),private.s42_sku_digest(public.pos_products),
+  private.s42_batch_stock_evidence(uuid,text,text,numeric)
   from public,anon,authenticated,service_role;
 
 create function private.s42_identity(a private.s41_attempt) returns jsonb

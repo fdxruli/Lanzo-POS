@@ -356,7 +356,7 @@ async function exerciseAuthority() {
     await sqlIn('postgres', 'create database ' + database + ' template ' + PGDATABASE);
     const query = statement => sqlIn(database, statement);
     const { testGateway } = await import('./s42a-postgres.mjs');
-    await testGateway({ query, auth, tenant, books: () => books(query),
+    await testGateway({ query, queryDatabase: sqlIn, auth, tenant, books: () => books(query),
       race: (first, second) => race(first, second, 'commit', async () => {}, database) });
     // Exercise all existing compatibility assertions with the gateway installed dark.
     await run('-1', '-f', M + '20270101023000_pos_direct_gateway_s42a.sql');
