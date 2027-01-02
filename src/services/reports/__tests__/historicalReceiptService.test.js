@@ -444,13 +444,48 @@ describe('historical receipt model', () => {
     expect(cloudCanceled.model.canExportCancellation).toBe(true);
   });
 
+  it.each(['applied', 'pending', 'unknown'])('keeps a live sale behind the reversal barrier for %s evidence', status => {
+    const result = buildHistoricalReceiptModel({ sale: localSale({
+      cashReversalStatus: status,
+      reversalStatusReason: `cash ${status}`
+    }) });
+    expect(result).toMatchObject({ state: 'unavailable', canExport: false });
+    expect(result.reason).toContain(status);
+  });
+
+  it('keeps a live sale blocked when reversal status aliases contradict each other', () => {
+    const result = buildHistoricalReceiptModel({ sale: localSale({
+      cashReversalStatus: 'none', cash_reversal_status: 'applied'
+    }) });
+    expect(result).toMatchObject({ state: 'unavailable', canExport: false });
+    expect(result.reason).toContain('aliases contradictorios');
+  });
+
+  it('keeps an authorized stale snapshot consultable while its export remains disabled', () => {
+    const result = buildHistoricalReceiptModel({ sale: localSale(), stale: true,
+      snapshotAt: '2026-06-12T19:00:00.000Z', businessTimezone: authorizedContext.businessTimezone });
+    expect(result.model).toMatchObject({ canConsult: true, canExport: false, canExportCancellation: false });
+    expect(result.model.imageModel.rows).toContainEqual(expect.objectContaining({ label: 'Total comercial original' }));
+  });
+
   it('allows consultation and explicitly identified cancellation export without exporting a live sale', async () => {
     const sale = localSale({
       status: 'cancelled',
-      cancellationFinancials: { version: 1, refundTotal: '0', cashRefundTotal: '0', refunds: [] },
-      cancellationDisposition: [{ lineId: 'line-1', action: 'restock', quantity: 1 }],
+      cancellationId: 'cancel:local-sale-01', cancelledAt: '2026-06-13T10:00:00.000Z',
+      items: [{ id: 'product-1', lineId: 'line-1', name: 'Producto histórico', quantity: 1, unitPrice: '15', total: '15' }],
+      cancellationFinancials: { version: 1, cancellationId: 'cancel:local-sale-01', cancelledAt: '2026-06-13T10:00:00.000Z',
+        refundTotal: '0', cashRefundTotal: '0', refunds: [] },
+      cancellationDisposition: [{ lineId: 'line-1', itemIndex: 0, itemId: 'product-1', productId: 'product-1', action: 'restock', quantity: 1 }],
       inventoryRestored: true,
-      inventoryReversalEventIds: ['inventory-reversal-1']
+      inventoryReversalEventIds: ['inventory-reversal-1'],
+      inventoryDispositionExecution: {
+        version: 1, cancellationId: 'cancel:local-sale-01', appliedAt: '2026-06-13T10:00:00.000Z',
+        originalItems: [{ lineId: 'line-1', itemId: 'product-1', productId: 'product-1', quantity: 1, saleQuantity: 1 }],
+        eventIds: ['inventory-reversal-1'],
+        events: [{ id: 'inventory-reversal-1', type: 'INVENTORY_REVERSAL', productId: 'product-1',
+          saleId: 'local-sale-01', operationId: 'cancel:local-sale-01', delta: 1,
+          restoredTargets: [{ type: 'product', id: 'product-1', productId: 'product-1', restoredQuantity: 1 }] }]
+      }
     });
     const localSales = { getSalesByIds: vi.fn(async () => [sale]) };
     const service = createHistoricalReceiptService({ authority: authority(), getContext: () => authorizedContext, localSales });
@@ -461,6 +496,26 @@ describe('historical receipt model', () => {
     expect(result.model.canExportCancellation).toBe(true);
     expect(result.model.statusLabel).toBe('Venta cancelada');
     expect(result.model.cancellation.inventory.inventoryText).toContain('completamente');
+  });
+
+  it('does not let contradictory cancellation identity aliases use the Cloud cancellation exception', () => {
+    const result = buildHistoricalReceiptModel({ sale: localSale({
+      status: 'cancelled', sourceMode: 'cloud_committed', sourceModeKnown: true,
+      cancellationId: 'cancel-current', cancellation_id: 'cancel-other',
+      cashReversalStatus: 'applied', inventoryReversalStatus: 'applied', creditReversalStatus: 'applied'
+    }), sourceMode: 'cloud_final' });
+    expect(result.model).toMatchObject({ canExport: false, canExportCancellation: false });
+  });
+
+  it('does not let recognized Cloud reversals bypass a present but incomplete financial snapshot', () => {
+    const result = buildHistoricalReceiptModel({ sale: localSale({
+      status: 'cancelled', sourceMode: 'cloud_committed', sourceModeKnown: true,
+      cancellationId: 'cancel-current', cancelledAt: '2026-06-13T10:00:00.000Z',
+      cancellationFinancials: { version: 1, refundTotal: '0', cashRefundTotal: '0', refunds: [] },
+      cashReversalStatus: 'applied', inventoryReversalStatus: 'applied', creditReversalStatus: 'not_required'
+    }), sourceMode: 'cloud_final' });
+    expect(result.model).toMatchObject({ canConsult: true, canExport: false, canExportCancellation: false });
+    expect(result.model.warnings.join(' ')).toContain('cancellation_identity_missing');
   });
 
   it('keeps a confirmed split child independent from its parent amount', () => {
@@ -549,6 +604,20 @@ describe('historical receipt authorized adapter', () => {
     await expect(result.assertCurrent()).rejects.toMatchObject({ code: 'RECEIPT_SALE_STATUS_CHANGED' });
     await expect(result.assertExportable()).rejects.toMatchObject({ code: 'RECEIPT_SALE_STATUS_CHANGED' });
     expect(localSales.getSalesByIds).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects cancellation export when its durable evidence changes after the original document was prepared', async () => {
+    const sale = localSale({ status: 'cancelled', cancellationId: 'cancel:local-sale-01',
+      cancelledAt: '2026-06-13T10:00:00.000Z',
+      cancellationFinancials: { version: 1, cancellationId: 'cancel:local-sale-01', cancelledAt: '2026-06-13T10:00:00.000Z',
+        refundTotal: '0', cashRefundTotal: '0', refunds: [] } });
+    const localSales = { getSalesByIds: vi.fn(async () => [sale]) };
+    const service = createHistoricalReceiptService({ authority: authority(), getContext: () => authorizedContext, localSales });
+    const result = await service.resolve({ selectedSale: { id: sale.id }, source: { mode: 'local', final: false },
+      contextKey: authorizedContext.contextKey });
+    expect(result.model.canExportCancellation).toBe(true);
+    sale.cancellationFinancials = { ...sale.cancellationFinancials, refundTotal: '1', cashRefundTotal: '0' };
+    await expect(result.assertExportable()).rejects.toMatchObject({ code: 'RECEIPT_SALE_CHANGED' });
   });
 
   it('revalidates Cloud status through the same authorized final-history scope before an export', async () => {

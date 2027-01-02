@@ -6,7 +6,11 @@ import {
 } from './paymentMethodContract';
 import { normalizeCustomerDebtCents } from '../db/customerDebtIndex';
 import { normalizeFinancialNumber, summarizeFinancialSales } from './financialPolicy';
-import { readCancellationFinancialEvidence } from './cancellationEvidence';
+import {
+  readCancellationFinancialEvidence,
+  reconcileCancellationCashRefundEvidence,
+  reconcileCancellationCreditLedgerEvidence
+} from './cancellationEvidence';
 
 const CLOSED_STATUSES = new Set(['closed', 'completed']);
 const PAYMENT_REVERSAL_TYPES = new Set(['CANCEL_PAYMENT', 'PAYMENT_REVERSAL', 'REFUND']);
@@ -174,7 +178,7 @@ const isCashReversalMovement = (row = {}) => {
   return [
     'cancelacion', 'cancelacion_venta', 'cancelacion_abono_inicial',
     'sale_refund', 'cash_refund', 'refund'
-  ].includes(type) || ['sale_cancellation_refund', 'sale_refund'].includes(source);
+  ].includes(type) || ['sale_cancellation', 'sale_cancellation_refund', 'sale_refund'].includes(source);
 };
 
 const isClosedSale = (sale = {}) => CLOSED_STATUSES.has(String(sale.status || '').toLowerCase());
@@ -269,6 +273,7 @@ export const summarizeLocalDashboardFinance = ({
   const cancellationRows = (cancelledSales || []).map((sale) => {
     const payment = resolveInitialPaidAmount(sale);
     const financial = readCancellationFinancialEvidence(sale);
+    const cash = reconcileCancellationCashRefundEvidence(sale, cashReversalMovements);
     const cancellationAt = sale.cancelledAt || sale.cancelled_at
       || financial.record?.cancelledAt || financial.record?.cancelled_at || null;
     const soldAt = eventTimestamp(sale);
@@ -279,7 +284,7 @@ export const summarizeLocalDashboardFinance = ({
     const paymentRelevant = saleInPeriod && !payment.paymentComplete;
     const refundRelevant = cancellationInPeriod && (!financial.complete || !payment.paymentComplete
       || financial.refundTotal.gt(payment.amount));
-    return { sale, payment, financial, saleInPeriod, cancellationInPeriod, cancellationDateMissing, relevant,
+    return { sale, payment, financial, cash, saleInPeriod, cancellationInPeriod, cancellationDateMissing, relevant,
       paymentRelevant, refundRelevant };
   });
   const cancellationOrRefundInPeriod = cancellationRows.some((row) => row.relevant)
@@ -293,10 +298,11 @@ export const summarizeLocalDashboardFinance = ({
   ), Money.init(0));
   const cancellationEvidenceIncomplete = cancellationRows.some((row) => (
     row.paymentRelevant || row.refundRelevant || row.cancellationDateMissing
+      || (row.cancellationInPeriod && !row.cash.complete)
   ));
   const cancellationRefundMovementIds = new Set(cancellationRows.flatMap((row) => (
-    row.financial.complete && row.financial.cashRefundTotal.gt(0)
-      ? [String(row.financial.record.cashRefundMovementId || row.financial.record.cash_refund_movement_id)] : []
+    row.cash.complete && row.financial.complete && row.financial.cashRefundTotal.gt(0)
+      ? row.cash.movementIds : []
   )));
   const reversalMovementIds = (cashReversalMovements || []).filter(isCashReversalMovement)
     .map((movement) => String(movement.id || movement.movementId || '')).filter(Boolean);
@@ -312,23 +318,28 @@ export const summarizeLocalDashboardFinance = ({
     return !cancellationRows.some((entry) => String(entry.sale?.id || '') === reference && entry.financial.complete);
   });
 
+  const cancellationPaymentSourceIncomplete = cancellationRows.some((entry) => {
+    if (!entry.cancellationInPeriod || !entry.financial.complete || !entry.payment.creditComplete
+        || !(entry.payment.creditAmount > 0)) return false;
+    const usesCustomerPayment = entry.financial.refunds.some((refund) => refund.sourcePayments
+      .some((source) => source.source?.source === 'customer_payment'));
+    if (!usesCustomerPayment) return false;
+    return !reconcileCancellationCreditLedgerEvidence(entry.sale, customerLedger || [], {
+      creditAmount: entry.payment.creditAmount
+    }).complete;
+  });
+
   const collectionsBlocked = cancellationEvidenceIncomplete || unmatchedCashReversal || hasDuplicateCashReversal
     || paymentReversalsWithoutCancellationEvidence || hasIncompleteInitialPayment
-    || unlocatedPayment || unconfirmedPayment
+    || cancellationPaymentSourceIncomplete || unlocatedPayment || unconfirmedPayment
     || relevantLedger.some((row) => !Number.isFinite(ledgerAmount(row)));
 
   const cancelledCreditEvidenceIncomplete = cancellationRows.some((row) => {
     if (!row.saleInPeriod || !row.payment.creditComplete) return row.saleInPeriod;
     if (!(row.payment.creditAmount > 0)) return false;
-    const saleId = String(row.sale?.id || row.sale?.saleId || row.sale?.sale_id || '');
-    const linked = (customerLedger || []).filter((entry) => {
-      const referenceType = String(entry?.referenceType || entry?.reference_type || '').toLowerCase();
-      const reference = entry?.saleId || entry?.sale_id || (referenceType === 'sale' ? entry?.reference : null);
-      return String(reference || '') === saleId;
-    });
-    const hasCharge = linked.some((entry) => ledgerType(entry) === 'CHARGE');
-    const hasChargeReversal = linked.some((entry) => ledgerType(entry) === 'CANCEL_CHARGE');
-    return !hasCharge || !hasChargeReversal;
+    return !reconcileCancellationCreditLedgerEvidence(row.sale, customerLedger || [], {
+      creditAmount: row.payment.creditAmount
+    }).complete;
   });
   const creditBlocked = hasIncompleteCreditEvidence || hasUnresolvedCreditCancellation || cancelledCreditEvidenceIncomplete;
 

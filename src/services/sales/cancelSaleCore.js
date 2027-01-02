@@ -417,6 +417,13 @@ export const cancelSaleCore = async (
         saleId: saleFound.id,
         reversesType: 'INVENTORY_DEDUCTION',
         sourceBatchIds: entry.sourceBatchIds,
+        restoredTargets: restored.filter((target) => target.productId === entry.productId)
+          .map((target) => ({
+            type: target.type,
+            id: target.id,
+            productId: target.productId || null,
+            restoredQuantity: target.restoredQuantity
+          })),
         timestamp: cancelledAt,
         synced: false
       }));
@@ -513,10 +520,36 @@ export const cancelSaleCore = async (
       const cashRefundTotal = cashRefund ? Money.init(cashRefund.amount) : Money.init(0);
       const recordedRefunds = refundsWithSources.map((refund) => ({
         ...refund,
+        refundId: `refund:${cancellationId}:${refund.method}`,
         returnedAt: cancelledAt,
         cashSessionId: refund.method === 'cash' ? cashSession.id : null,
         cashMovementId: refund.method === 'cash' ? cashRefundMovement?.id || null : null
       }));
+      const inventoryDispositionExecution = {
+        version: 1,
+        cancellationId,
+        appliedAt: cancelledAt,
+        originalItems: normalizedPlan.map((entry) => {
+          const item = saleFound.items?.[entry.itemIndex] || {};
+          return {
+            lineId: entry.lineId,
+            itemId: item.id || null,
+            productId: entry.productId || null,
+            quantity: entry.quantity,
+            saleQuantity: item.quantity ?? null
+          };
+        }),
+        eventIds: reversalEvents.map((event) => event.id),
+        events: reversalEvents.map((event) => ({
+          id: event.id,
+          type: event.type,
+          productId: event.productId,
+          saleId: event.saleId,
+          operationId: event.operationId,
+          delta: event.delta,
+          restoredTargets: event.restoredTargets
+        }))
+      };
 
       const cancelledSale = {
         ...saleFound,
@@ -543,6 +576,7 @@ export const cancelSaleCore = async (
         cancellationDisposition: normalizedPlan,
         inventoryRestored: restockItems.length > 0,
         inventoryReversalEventIds: reversalEvents.map((event) => event.id),
+        inventoryDispositionExecution,
         cancellationWasteRecordIds: wasteRecords.map((record) => record.id),
         updatedAt: cancelledAt
       };

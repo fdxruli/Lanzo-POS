@@ -8,6 +8,7 @@ import { productLocalRepository } from '../../products/productLocalRepository';
 import { createApparelSkuCandidate } from '../../products/apparelSku';
 import { salesRepository } from '../../db/sales';
 import { cancelSaleCore } from '../cancelSaleCore';
+import { summarizeCancellationDisposition } from '../cancellationEvidence';
 import { processSaleCore } from '../processSaleCore';
 import { calculatePricingDetails } from '../../pricingLogic';
 import { mapLocalCheckoutToCloudSale } from '../../salesCloud/salesCloudCashierMapper';
@@ -407,6 +408,9 @@ describe('Apparel sale and cancellation through processSaleCore and Dexie', () =
     const afterCancellation = await getBatchesInCreatedOrder('shirt');
     expect(afterCancellation.map((batch) => batch.stock)).toEqual([3, 5, 4]);
     expect(afterCancellation.reduce((sum, batch) => sum + batch.stock, 0)).toBe(12);
+    const disposition = summarizeCancellationDisposition(await db.table(STORES.SALES).get(saleResult.saleId));
+    expect(disposition).toMatchObject({ restorationEvidence: true, executionState: 'complete', allReturned: true });
+    expect(disposition.inventoryText).toBe('Stock devuelto completamente (1 línea, 2 piezas)');
     const retry = await cancelSaleCore(cancellationInput, cancelDeps);
     expect(retry).toMatchObject({ success: true, code: 'ALREADY_CANCELLED', alreadyCancelled: true });
     expect((await getBatchesInCreatedOrder('shirt')).map((batch) => batch.stock)).toEqual([3, 5, 4]);

@@ -2526,7 +2526,13 @@ try {
             globalThis.loyR3POS.exportProjectedPendingReceiptPwaScenario(id), id);
           const exerciseIsolatedReceiptRetry = async ({ buildLabel, expectsHistoricalRed }) => {
             await control({ action: 'deployBuild', build: buildLabel });
-            const sourceStorageState = await context.storageState({ indexedDB: true });
+            // Reuse authorization/local preferences, but create a clean native
+            // database for each build. IndexedDB versions are app contracts:
+            // copying Build B's newer Dexie file into the pinned historical
+            // build must remain blocked by the production preflight. The
+            // scenario itself is copied below through the explicit fixture
+            // exporter/importer, which exercises each build's real writer.
+            const sourceStorageState = await context.storageState();
             const isolatedContext = await browser.newContext({
               viewport: { width: 1440, height: 1100 },
               storageState: sourceStorageState

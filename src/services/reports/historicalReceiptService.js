@@ -591,11 +591,28 @@ const hasReturnEvidence = (sale = {}) => (
   || Boolean(sale.returnedAt || sale.returned_at || sale.refundedAt || sale.refunded_at)
 );
 
-const hasPendingReversal = (sale = {}) => [
-  sale.cashReversalStatus || sale.cash_reversal_status,
-  sale.inventoryReversalStatus || sale.inventory_reversal_status,
-  sale.creditReversalStatus || sale.credit_reversal_status
-].some((value) => hasValue(value) && ['pending', 'unconfirmed', 'failed', 'conflict'].includes(String(value).toLowerCase()));
+const readReversalStatus = (sale, keys) => {
+  const values = keys.filter((key) => hasValue(sale?.[key]))
+    .map((key) => String(sale[key]).trim().toLowerCase());
+  if (!values.length) return null;
+  return values.every((value) => value === values[0]) ? values[0] : 'conflicting_aliases';
+};
+
+const getLiveReversalBarrierReason = (sale = {}) => {
+  const fields = [
+    ['efectivo', readReversalStatus(sale, ['cashReversalStatus', 'cash_reversal_status'])],
+    ['inventario', readReversalStatus(sale, ['inventoryReversalStatus', 'inventory_reversal_status'])],
+    ['crédito', readReversalStatus(sale, ['creditReversalStatus', 'credit_reversal_status'])]
+  ];
+  const allowed = new Set(['none', 'not_required', 'not_applied']);
+  const blocked = new Set(['applied', 'pending', 'pending_cloud', 'unconfirmed', 'failed', 'conflict', 'unknown']);
+  const issue = fields.find(([, value]) => hasValue(value)
+    && (blocked.has(String(value).toLowerCase()) || !allowed.has(String(value).toLowerCase())));
+  return issue
+    ? `La venta sigue vigente y el estado de reversión de ${issue[0]} ${issue[1] === 'conflicting_aliases'
+      ? 'tiene aliases contradictorios' : `es «${String(issue[1])}»`}. El comprobante no se puede exportar hasta que el historial acredite la cancelación o descarte esa reversión.`
+    : null;
+};
 
 const addWarning = (warnings, warning) => {
   if (warning && !warnings.includes(warning)) warnings.push(warning);
@@ -893,9 +910,10 @@ export const buildHistoricalReceiptModel = ({
     reason: 'La cuenta separada padre no tiene autoridad comercial propia. Consulta un ticket hijo.', warnings, model: null
   };
   const canceled = ['cancelled', 'canceled'].includes(status.code);
-  if ((!canceled && hasReturnEvidence(sale)) || hasPendingReversal(sale)) return {
+  const liveReversalBarrier = !canceled ? getLiveReversalBarrierReason(sale) : null;
+  if ((!canceled && hasReturnEvidence(sale)) || liveReversalBarrier) return {
     state: 'unavailable', canExport: false, title: RECEIPT_TITLES.unavailable,
-    reason: 'La venta tiene evidencia de devolución. La representación original requiere una autoridad de devolución que este historial no ofrece.', warnings, model: null
+    reason: liveReversalBarrier || 'La venta tiene evidencia de devolución. La representación original requiere una autoridad de devolución que este historial no ofrece.', warnings, model: null
   };
   if (!['closed', 'completed', 'cancelled', 'canceled'].includes(status.code)) return {
     state: 'unavailable', canExport: false, title: RECEIPT_TITLES.unavailable,
@@ -928,10 +946,15 @@ export const buildHistoricalReceiptModel = ({
   const cancellation = canceled ? summarizeCancellationDisposition(sale) : null;
   const cancellationFinancials = sale.cancellationFinancials || sale.cancellation_financials || null;
   const cancellationFinancialEvidence = canceled ? readCancellationFinancialEvidence(sale) : null;
+  const cancellationFinancialEvidenceConflict = Boolean(cancellationFinancials) && !cancellationFinancialEvidence?.complete;
+  const cancellationIdentityAliases = ['cancellationId', 'cancellation_id']
+    .filter((key) => hasValue(sale[key])).map((key) => String(sale[key]).trim());
+  const cancellationIdentityConflict = cancellationIdentityAliases.length > 1
+    && cancellationIdentityAliases.some((value) => value !== cancellationIdentityAliases[0]);
   const reversalStatuses = {
-    cash: sale.cashReversalStatus || sale.cash_reversal_status || null,
-    inventory: sale.inventoryReversalStatus || sale.inventory_reversal_status || null,
-    credit: sale.creditReversalStatus || sale.credit_reversal_status || null
+    cash: readReversalStatus(sale, ['cashReversalStatus', 'cash_reversal_status']),
+    inventory: readReversalStatus(sale, ['inventoryReversalStatus', 'inventory_reversal_status']),
+    credit: readReversalStatus(sale, ['creditReversalStatus', 'credit_reversal_status'])
   };
   const cloudReversalsKnown = isCloud && Object.values(reversalStatuses).every((value) => hasValue(value)
     && ['applied', 'not_required', 'not_applied', 'none'].includes(String(value).toLowerCase()));
@@ -942,6 +965,8 @@ export const buildHistoricalReceiptModel = ({
       addWarning(warnings, `Reversiones financieras registradas: ${refunds.length
         ? refunds.map((refund) => `${refund.method || refund.paymentMethod || 'medio no identificado'} ${formatHistoricalMoney(refund.amount, currency)}`).join(', ')
         : 'sin reembolso registrado'}.`);
+    } else if (cancellationFinancialEvidenceConflict) {
+      addWarning(warnings, `El snapshot financiero de la cancelación está incompleto o contradictorio (${cancellationFinancialEvidence?.reason || 'unknown'}).`);
     } else if (cloudReversalsKnown) {
       addWarning(warnings, `Estados de reversión Cloud: efectivo ${reversalStatuses.cash}, inventario ${reversalStatuses.inventory}, crédito ${reversalStatuses.credit}.`);
     } else {
@@ -990,9 +1015,9 @@ export const buildHistoricalReceiptModel = ({
   const model = {
     state,
     canExport: !stale && !canceled && !archived,
-    canConsult: !stale && !archived,
-    canExportCancellation: canceled && !stale && !archived && !financialConflict
-      && Boolean(cancellationFinancialEvidence?.complete || cloudReversalsKnown),
+    canConsult: !archived,
+    canExportCancellation: canceled && !stale && !archived && !financialConflict && !cancellationFinancialEvidenceConflict
+      && !cancellationIdentityConflict && Boolean(cancellationFinancialEvidence?.complete || cloudReversalsKnown),
     cancellation: canceled ? {
       cancelledAt: sale.cancelledAt || sale.cancelled_at || null,
       cancelledBy: sale.cancelledBy || sale.cancelled_by || null,
@@ -1095,6 +1120,24 @@ const getStableId = (sale = {}, mode) => mode === 'cloud_final' || mode === 'cac
 const getResolvedId = (sale = {}, mode) => getStableId(sale, mode);
 
 const isActorError = (error) => String(error?.code || error?.message || '').startsWith('ACTOR_');
+
+const receiptEvidenceBinding = (sale = {}) => JSON.stringify({
+  id: sale.id || null,
+  localSaleId: sale.localSaleId || sale.local_sale_id || null,
+  cloudSaleId: sale.cloudSaleId || sale.cloud_sale_id || null,
+  status: sale.status || null,
+  updatedAt: sale.updatedAt || sale.updated_at || null,
+  serverVersion: sale.serverVersion || sale.server_version || sale.cloudServerVersion || null,
+  cancellationId: sale.cancellationId || sale.cancellation_id || null,
+  cancelledAt: sale.cancelledAt || sale.cancelled_at || null,
+  cancellationFinancials: sale.cancellationFinancials || sale.cancellation_financials || null,
+  cancellationDisposition: sale.cancellationDisposition || sale.cancellation_disposition || null,
+  inventoryReversalEventIds: sale.inventoryReversalEventIds || sale.inventory_reversal_event_ids || null,
+  inventoryDispositionExecution: sale.inventoryDispositionExecution || sale.inventory_disposition_execution || null,
+  cashReversalStatus: sale.cashReversalStatus || sale.cash_reversal_status || null,
+  inventoryReversalStatus: sale.inventoryReversalStatus || sale.inventory_reversal_status || null,
+  creditReversalStatus: sale.creditReversalStatus || sale.credit_reversal_status || null
+});
 
 export const createHistoricalReceiptService = ({
   authority = actorRuntimeController,
@@ -1215,8 +1258,13 @@ export const createHistoricalReceiptService = ({
       });
       assertContextCurrent();
       const initialRender = result.model?.imageModel ? JSON.stringify(result.model.imageModel) : null;
+      const initialEvidenceBinding = receiptEvidenceBinding(resolvedSale);
       const validateForCurrentSale = async () => {
         assertContextCurrent();
+        // A cached snapshot remains a valid read-only representation. Re-reading
+        // it as if it were a live sale would erase its unverified-state label,
+        // so stale receipts are context-checked only and never become exportable.
+        if (stale) return result;
         const latest = await readAuthorizedSale();
         assertContextCurrent();
         if (latest.denied) {
@@ -1229,13 +1277,16 @@ export const createHistoricalReceiptService = ({
           businessName: capturedContext.businessName,
           businessTimezone: capturedContext.businessTimezone
         });
-        if (!currentResult.model) {
+        if ((currentResult.model?.status ?? null) !== (result.model?.status ?? null)) {
           throw Object.assign(new Error('RECEIPT_SALE_STATUS_CHANGED'), { code: 'RECEIPT_SALE_STATUS_CHANGED' });
         }
-        if (currentResult.model.status !== result.model?.status) {
-          throw Object.assign(new Error('RECEIPT_SALE_STATUS_CHANGED'), { code: 'RECEIPT_SALE_STATUS_CHANGED' });
+        if (receiptEvidenceBinding(latest.sale) !== initialEvidenceBinding) {
+          throw Object.assign(new Error('RECEIPT_SALE_CHANGED'), { code: 'RECEIPT_SALE_CHANGED' });
         }
-        if (JSON.stringify(currentResult.model.imageModel) !== initialRender) {
+        const currentRender = currentResult.model?.imageModel
+          ? JSON.stringify(currentResult.model.imageModel)
+          : null;
+        if (currentRender !== initialRender) {
           throw Object.assign(new Error('RECEIPT_SALE_CHANGED'), { code: 'RECEIPT_SALE_CHANGED' });
         }
         return currentResult;
@@ -1246,7 +1297,7 @@ export const createHistoricalReceiptService = ({
       };
       const assertExportable = async () => {
         const currentResult = await validateForCurrentSale();
-        if (!currentResult.model.canExport && !currentResult.model.canExportCancellation) {
+        if (!currentResult.model || (!currentResult.model.canExport && !currentResult.model.canExportCancellation)) {
           throw Object.assign(new Error('RECEIPT_SALE_NOT_EXPORTABLE'), { code: 'RECEIPT_SALE_NOT_EXPORTABLE' });
         }
         return true;

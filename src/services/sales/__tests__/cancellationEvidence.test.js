@@ -11,9 +11,26 @@ describe('cancellation evidence', () => {
 
   it('identifies fully restored lines and units only when durable application evidence exists', () => {
     const summary = summarizeCancellationDisposition({
-      cancellationDisposition: [{ action: 'restock', quantity: 1 }, { action: 'RESTOCK', quantity: 2 }],
+      id: 'sale-1', cancellationId: 'cancel-1',
+      items: [{ id: 'product-1', lineId: 'line-1', quantity: 1 }, { id: 'product-2', lineId: 'line-2', quantity: 2 }],
+      cancellationDisposition: [
+        { lineId: 'line-1', itemIndex: 0, itemId: 'product-1', productId: 'product-1', action: 'restock', quantity: 1 },
+        { lineId: 'line-2', itemIndex: 1, itemId: 'product-2', productId: 'product-2', action: 'RESTOCK', quantity: 2 }
+      ],
       inventoryRestored: true,
-      inventoryReversalEventIds: ['event-1']
+      inventoryReversalEventIds: ['event-1', 'event-2'],
+      inventoryDispositionExecution: {
+        version: 1, cancellationId: 'cancel-1', appliedAt: '2027-01-01T12:00:00Z',
+        originalItems: [
+          { lineId: 'line-1', itemId: 'product-1', productId: 'product-1', quantity: 1, saleQuantity: 1 },
+          { lineId: 'line-2', itemId: 'product-2', productId: 'product-2', quantity: 2, saleQuantity: 2 }
+        ], eventIds: ['event-1', 'event-2'], events: [
+          { id: 'event-1', type: 'INVENTORY_REVERSAL', productId: 'product-1', saleId: 'sale-1', operationId: 'cancel-1', delta: 1,
+            restoredTargets: [{ type: 'product', id: 'product-1', productId: 'product-1', restoredQuantity: 1 }] },
+          { id: 'event-2', type: 'INVENTORY_REVERSAL', productId: 'product-2', saleId: 'sale-1', operationId: 'cancel-1', delta: 2,
+            restoredTargets: [{ type: 'product', id: 'product-2', productId: 'product-2', restoredQuantity: 2 }] }
+        ]
+      }
     });
     expect(summary.allReturned).toBe(true);
     expect(summary.inventoryText).toBe('Stock devuelto completamente (2 líneas, 3 piezas)');
@@ -21,32 +38,113 @@ describe('cancellation evidence', () => {
 
   it('distinguishes partial return, waste and no return by line and unit count', () => {
     const summary = summarizeCancellationDisposition({
+      id: 'sale-1', cancellationId: 'cancel-1',
+      items: [
+        { id: 'product-1', lineId: 'line-1', quantity: 2 },
+        { id: 'product-2', lineId: 'line-2', quantity: 1 },
+        { id: 'product-3', lineId: 'line-3', quantity: 3 }
+      ],
       cancellationDisposition: [
-        { action: 'restock', quantity: 2 }, { action: 'waste', quantity: 1 }, { action: 'no_return', quantity: 3 }
-      ], inventoryRestored: true, inventoryReversalEventIds: ['event-1']
+        { lineId: 'line-1', itemIndex: 0, itemId: 'product-1', productId: 'product-1', action: 'restock', quantity: 2 },
+        { lineId: 'line-2', itemIndex: 1, itemId: 'product-2', productId: 'product-2', action: 'waste', quantity: 1 },
+        { lineId: 'line-3', itemIndex: 2, itemId: 'product-3', productId: 'product-3', action: 'no_return', quantity: 3 }
+      ], inventoryRestored: true, inventoryReversalEventIds: ['event-1'],
+      inventoryDispositionExecution: {
+        version: 1, cancellationId: 'cancel-1', appliedAt: '2027-01-01T12:00:00Z',
+        originalItems: [
+          { lineId: 'line-1', itemId: 'product-1', productId: 'product-1', quantity: 2, saleQuantity: 2 },
+          { lineId: 'line-2', itemId: 'product-2', productId: 'product-2', quantity: 1, saleQuantity: 1 },
+          { lineId: 'line-3', itemId: 'product-3', productId: 'product-3', quantity: 3, saleQuantity: 3 }
+        ], eventIds: ['event-1'], events: [{ id: 'event-1', type: 'INVENTORY_REVERSAL', productId: 'product-1',
+          saleId: 'sale-1', operationId: 'cancel-1', delta: 2,
+          restoredTargets: [{ type: 'product', id: 'product-1', productId: 'product-1', restoredQuantity: 2 }] }]
+      }
     });
-    expect(summary.inventoryText).toBe('Stock devuelto parcialmente (1 línea, 2 piezas)');
+    expect(summary.inventoryText).toBe('Stock devuelto completamente (1 línea, 2 piezas)');
     expect(summary.dispositionText).toContain('Merma: 1 línea, 1 pieza');
     expect(summary.dispositionText).toContain('Sin retorno: 1 línea, 3 piezas');
   });
 
   it('does not turn an unexecuted restock plan into evidence of returned stock', () => {
     const summary = summarizeCancellationDisposition({
-      cancellationDisposition: [{ action: 'restock', quantity: 1 }], inventoryRestored: true
+      id: 'sale-1', cancellationDisposition: [{ lineId: 'line-1', itemIndex: 0, itemId: 'product-1', productId: 'product-1', action: 'restock', quantity: 1 }],
+      items: [{ id: 'product-1', lineId: 'line-1', quantity: 1 }], inventoryRestored: true
     });
     expect(summary.restorationEvidence).toBe(false);
-    expect(summary.inventoryText).toContain('sin evidencia durable');
+    expect(summary.executionState).toBe('unknown');
+    expect(summary.inventoryText).toContain('ejecución es desconocida');
   });
 
   it('requires cancellation refunds to match original tender identities and totals', () => {
-    const sale = { id: 'sale-1', paymentMethod: 'card', total: 50, amountPaid: 50,
+    const sale = { id: 'sale-1', cancellationId: 'cancel-1', cancelledAt: '2027-01-01T10:00:00.000Z', paymentMethod: 'card', total: 50, amountPaid: 50,
       payments: [{ id: 'payment-1', method: 'card', amount: 50 }],
-      cancellationFinancials: { version: 1, refundTotal: 40, cashRefundTotal: 0,
-        refunds: [{ method: 'card', amount: 40, sourcePayments: [{ paymentId: 'payment-1', amount: 40 }] }] } };
+      cancellationFinancials: { version: 1, cancellationId: 'cancel-1', cancelledAt: '2027-01-01T10:00:00.000Z', refundTotal: 20, cashRefundTotal: 0,
+        refunds: [{ refundId: 'refund-a', method: 'card', amount: 20, returnedAt: '2027-01-01T10:00:00.000Z',
+          sourcePayments: [{ paymentId: 'payment-1', amount: 20 }] }] } };
     expect(readCancellationFinancialEvidence(sale).complete).toBe(true);
     const duplicateRefund = { ...sale, cancellationFinancials: { ...sale.cancellationFinancials,
-      refundTotal: 60, refunds: [{ method: 'card', amount: 30, sourcePayments: [{ paymentId: 'payment-1', amount: 30 }] },
-        { method: 'card', amount: 30, sourcePayments: [{ paymentId: 'payment-1', amount: 30 }] }] } };
-    expect(readCancellationFinancialEvidence(duplicateRefund)).toMatchObject({ complete: false, reason: 'refund_exceeds_payment_source' });
+      refundTotal: 60, refunds: [{ refundId: 'refund-b', method: 'card', amount: 30, returnedAt: '2027-01-01T10:00:00.000Z', sourcePayments: [{ paymentId: 'payment-1', amount: 30 }] },
+        { refundId: 'refund-c', method: 'card', amount: 30, returnedAt: '2027-01-01T10:00:00.000Z', sourcePayments: [{ paymentId: 'payment-1', amount: 30 }] }] } };
+    expect(readCancellationFinancialEvidence(duplicateRefund)).toMatchObject({ complete: false, reason: 'refund_source_reused' });
+  });
+
+  it.each([
+    ['missing cancellation identity', { cancellationId: undefined }, 'cancellation_identity_missing'],
+    ['conflicting cancellation aliases', { cancellation_id: 'other-cancel' }, 'cancellation_identity_conflict'],
+    ['compensated refund total aliases', { refund_total: '0' }, 'refund_total_invalid_or_ambiguous'],
+    ['ambiguous refund source aliases', { refunds: [{ refundId: 'refund-a', method: 'card', amount: 10,
+      returnedAt: '2027-01-01T10:00:00.000Z', sourcePayments: [{ paymentId: 'payment-1', amount: 10 }],
+      source_payments: [{ paymentId: 'other-payment', amount: 10 }] }] }, 'refund_sources_missing_or_ambiguous'],
+    ['negative source allocation', { refunds: [{ refundId: 'refund-a', method: 'card', amount: 10, returnedAt: '2027-01-01T10:00:00.000Z',
+      sourcePayments: [{ paymentId: 'payment-1', amount: -10 }] }] }, 'refund_source_invalid'],
+    ['conflicting refund dates', { refunds: [{ refundId: 'refund-a', method: 'card', amount: 10, returnedAt: '2027-01-02T10:00:00.000Z',
+      sourcePayments: [{ paymentId: 'payment-1', amount: 10 }] }] }, 'refund_date_missing_or_conflicting'],
+    ['reused source allocation', { refunds: [
+      { method: 'card', amount: 10, refundId: 'refund-a', returnedAt: '2027-01-01T10:00:00.000Z', sourcePayments: [{ paymentId: 'payment-1', amount: 10 }] },
+      { method: 'card', amount: 10, refundId: 'refund-b', returnedAt: '2027-01-01T10:00:00.000Z', sourcePayments: [{ paymentId: 'payment-1', amount: 10 }] }
+    ] }, 'refund_source_reused']
+  ])('rejects %s instead of certifying compensated or ambiguous evidence', (_label, patch, reason) => {
+    const sale = { id: 'sale-1', cancellationId: 'cancel-1', cancelledAt: '2027-01-01T10:00:00.000Z', status: 'cancelled', paymentMethod: 'card', total: 50,
+      payments: [{ id: 'payment-1', method: 'card', amount: 50 }], cancellationFinancials: {
+        version: 1, cancellationId: 'cancel-1', cancelledAt: '2027-01-01T10:00:00.000Z', refundTotal: 10, cashRefundTotal: 0,
+      refunds: [{ method: 'card', amount: 10, refundId: 'refund-a', returnedAt: '2027-01-01T10:00:00.000Z',
+          sourcePayments: [{ paymentId: 'payment-1', amount: 10 }] }]
+      } };
+    const next = { ...sale, cancellationFinancials: { ...sale.cancellationFinancials, ...patch } };
+    expect(readCancellationFinancialEvidence(next)).toMatchObject({ complete: false, reason });
+  });
+
+  it('treats arbitrary inventory event ids as unknown until execution matches the original restock plan', () => {
+    const base = { id: 'sale-1', status: 'cancelled', items: [{ lineId: 'line-1', id: 'product-1', parentId: 'product-1', quantity: 2 }],
+      cancellationDisposition: [{ lineId: 'line-1', itemIndex: 0, itemId: 'product-1', productId: 'product-1', quantity: 2, action: 'restock' }],
+      inventoryRestored: true, inventoryReversalEventIds: ['some-event'] };
+    expect(summarizeCancellationDisposition(base)).toMatchObject({ restorationEvidence: false, executionState: 'unknown' });
+    const event = { id: 'some-event', type: 'INVENTORY_REVERSAL', productId: 'product-1', saleId: 'sale-1',
+      operationId: 'cancel: sale-1', delta: 2,
+      restoredTargets: [{ type: 'product', id: 'product-1', productId: 'product-1', restoredQuantity: 2 }] };
+    const executed = { ...base, cancellationId: 'cancel: sale-1', inventoryDispositionExecution: {
+      version: 1, cancellationId: 'cancel: sale-1', appliedAt: '2027-01-01T12:00:00.000Z',
+      originalItems: [{ lineId: 'line-1', itemId: 'product-1', productId: 'product-1', quantity: 2, saleQuantity: 2 }],
+      eventIds: ['some-event'], events: [event]
+    } };
+    expect(summarizeCancellationDisposition(executed)).toMatchObject({ restorationEvidence: true, executionState: 'complete', allReturned: true });
+    const partial = { ...executed, inventoryDispositionExecution: { ...executed.inventoryDispositionExecution,
+      events: [{ ...event, delta: 1, restoredTargets: [{ type: 'product', id: 'product-1', productId: 'product-1', restoredQuantity: 1 }] }] } };
+    expect(summarizeCancellationDisposition(partial)).toMatchObject({ restorationEvidence: true, executionState: 'partial', allReturned: false });
+    const wrongPlan = { ...executed, cancellationDisposition: [{ ...executed.cancellationDisposition[0], quantity: 1 }] };
+    expect(summarizeCancellationDisposition(wrongPlan)).toMatchObject({
+      restorationEvidence: false, executionState: 'plan_incomplete', allReturned: false
+    });
+  });
+
+  it('does not select one of contradictory sale identities when a Cloud identity is also present', () => {
+    const sale = { id: 'local-sale-1', localSaleId: 'another-local-sale', cloudSaleId: 'cloud-sale-1',
+      cancellationId: 'cancel-1', cancelledAt: '2027-01-01T10:00:00.000Z', paymentMethod: 'card', total: 10,
+      payments: [{ id: 'payment-1', method: 'card', amount: 10 }], cancellationFinancials: {
+        version: 1, cancellationId: 'cancel-1', cancelledAt: '2027-01-01T10:00:00.000Z', refundTotal: 0, cashRefundTotal: 0, refunds: []
+      } };
+    expect(readCancellationFinancialEvidence(sale)).toMatchObject({
+      complete: false, reason: 'sale_identity_missing_or_ambiguous'
+    });
   });
 });

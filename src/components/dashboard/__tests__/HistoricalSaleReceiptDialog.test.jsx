@@ -23,6 +23,7 @@ vi.mock('../../../services/customerMessaging/imageShare', () => ({
 }));
 
 import HistoricalSaleReceiptDialog from '../HistoricalSaleReceiptDialog';
+import { createHistoricalReceiptService } from '../../../services/reports/historicalReceiptService';
 import { downloadCustomerMessageImage, shareCustomerMessageImage } from '../../../services/customerMessaging/imageShare';
 import { renderReceiptModelImage } from '../../../services/customerMessaging/imageRenderer';
 
@@ -76,7 +77,7 @@ const renderDialog = ({
 );
 
 describe('HistoricalSaleReceiptDialog', () => {
-  it('shows a canceled original as a consultation and keeps all export actions disabled', async () => {
+  it('shows the original and exposes only the explicitly labeled cancellation document', async () => {
     const original = receiptResult();
     original.model.canExport = false;
     original.canExport = false;
@@ -92,6 +93,94 @@ describe('HistoricalSaleReceiptDialog', () => {
     expect(screen.getByRole('button', { name: 'Descargar documento cancelado' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Compartir' })).toBeEnabled();
     expect(original.assertCurrent).toHaveBeenCalled();
+  });
+
+  it('exports an accredited cancellation through the real service and dialog', async () => {
+    const context = { contextKey: 'cancel-export-context', scope: 'mine', businessName: 'Nexo QA', businessTimezone: 'America/Mexico_City' };
+    let sale = {
+      id: 'sale-cancel-export', status: 'cancelled', timestamp: '2027-01-01T12:00:00.000Z',
+      cancelledAt: '2027-01-01T12:10:00.000Z', cancellationId: 'cancel-export-1', cancelReason: 'Prueba QA',
+      businessNameSnapshot: 'Nexo QA', currency: 'MXN', posFolio: 'POS-CANCEL-18', total: '40',
+      amountPaid: '40', paymentMethod: 'cash', payments: [{ id: 'payment-export-1', method: 'cash', amount: '40' }],
+      items: [{ id: 'product-export-1', lineId: 'line-export-1', name: 'Producto QA', quantity: 1, unitPrice: '40', total: '40' }],
+      cancellationDisposition: [{ lineId: 'line-export-1', itemIndex: 0, itemId: 'product-export-1',
+        productId: 'product-export-1', quantity: 1, action: 'no_return' }],
+      cancellationFinancials: { version: 1, cancellationId: 'cancel-export-1', cancelledAt: '2027-01-01T12:10:00.000Z',
+        refundTotal: '0', cashRefundTotal: '0', refunds: [] }
+    };
+    const service = createHistoricalReceiptService({
+      authority: { capture: () => ({ assertCurrent: vi.fn() }) },
+      getContext: () => context,
+      localSales: { getSalesByIds: vi.fn(async () => [sale]) }
+    });
+    const source = { mode: 'local' };
+    const selectedSale = { id: sale.id };
+    renderDialog({ service, contextKey: context.contextKey, selectedSale, source });
+
+    expect(await screen.findByText('Venta cancelada')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Descargar documento cancelado' })).toBeEnabled();
+    await waitFor(() => expect(renderReceiptModelImage).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar documento cancelado' }));
+    await waitFor(() => expect(downloadCustomerMessageImage).toHaveBeenCalledOnce());
+    expect(renderReceiptModelImage.mock.calls[0][1].filename).toContain('comprobante-cancelado');
+    expect(downloadCustomerMessageImage).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Descargar documento cancelado' })).toBeEnabled());
+    sale = { ...sale, status: 'closed', cancelledAt: null, cancellationId: null, cancellationFinancials: null };
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar documento cancelado' }));
+    expect(await screen.findByText(/No se descargó el comprobante/)).toBeVisible();
+    expect(downloadCustomerMessageImage).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the live sale output barrier in the real dialog when a reversal is applied', async () => {
+    const context = { contextKey: 'live-barrier-context', scope: 'mine', businessName: 'Nexo QA', businessTimezone: 'UTC' };
+    const selectedSale = { id: 'sale-live-barrier' };
+    const service = createHistoricalReceiptService({
+      authority: { capture: () => ({ assertCurrent: vi.fn() }) },
+      getContext: () => context,
+      localSales: { getSalesByIds: vi.fn(async () => [{
+        id: selectedSale.id, status: 'closed', cashReversalStatus: 'applied',
+        timestamp: '2027-01-01T12:00:00.000Z', total: '40', businessNameSnapshot: 'Nexo QA', currency: 'MXN'
+      }]) }
+    });
+    const resolved = await service.resolve({ selectedSale, source: { mode: 'local' }, contextKey: context.contextKey });
+    expect(resolved.status).toBe('unavailable');
+    expect(resolved.reason).toContain('reversión de efectivo');
+    await expect(resolved.assertCurrent()).resolves.toBe(true);
+    renderDialog({ service: { resolve: vi.fn().mockResolvedValue(resolved) },
+      contextKey: context.contextKey, selectedSale, source: { mode: 'local' } });
+    expect(await screen.findByText(/estado de reversión de efectivo es «applied»/i)).toBeVisible();
+    for (const name of ['Imprimir', 'Descargar imagen', 'Compartir']) {
+      expect(screen.getByRole('button', { name })).toBeDisabled();
+    }
+    expect(renderReceiptModelImage).not.toHaveBeenCalled();
+  });
+
+  it('renders an authorized offline snapshot in the real dialog without export actions', async () => {
+    const context = { contextKey: 'offline-receipt-context', scope: 'mine', businessName: 'Nexo QA', businessTimezone: 'America/Mexico_City' };
+    const service = createHistoricalReceiptService({
+      authority: { capture: () => ({ assertCurrent: vi.fn() }) },
+      getContext: () => context,
+      localSales: { getSalesByIds: vi.fn() }
+    });
+    const selectedSale = {
+      id: 'offline-sale-1', cloudSaleId: 'offline-sale-1', status: 'closed', sourceMode: 'cloud_committed',
+      timestamp: '2026-06-12T18:30:00.000Z', businessNameSnapshot: 'Nexo QA', currency: 'MXN',
+      total: '40', amountPaid: '40', paymentMethod: 'cash', items: [{ id: 'prod-1', name: 'Producto', quantity: 1, unitPrice: 40, total: 40 }]
+    };
+    const source = { mode: 'cache', final: true, stale: true, generatedAt: '2026-06-12T19:00:00.000Z' };
+    const result = await service.resolve({ selectedSale, source, contextKey: context.contextKey });
+    renderDialog({
+      service: { resolve: vi.fn().mockResolvedValue(result) },
+      contextKey: context.contextKey,
+      source,
+      selectedSale
+    });
+    expect(await screen.findByText('Nexo QA')).toBeVisible();
+    expect(screen.getAllByText(/Último registro Cloud disponible — estado no verificado/).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Imprimir' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Descargar imagen' })).toBeDisabled();
+    expect(renderReceiptModelImage).not.toHaveBeenCalled();
   });
   it.each(['Imprimir', 'Descargar imagen', 'Compartir'])('discards delayed %s across close, B and A again', async name => {
     for (const backToA of [false, true]) {
